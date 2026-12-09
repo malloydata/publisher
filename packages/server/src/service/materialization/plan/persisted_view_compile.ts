@@ -40,15 +40,7 @@ import {
    ownLevelNotes,
    type AnnotationNote,
    type AnnotationsDef,
-   type NotePosition,
 } from "../../annotations";
-import {
-   notesDeclarePersist,
-   placementOf,
-   readNotesIfAny,
-   tableOwnerOf,
-} from "./declaration";
-import { noteSpanKey } from "../text/persist_blanking";
 import { plannedSources } from "./addressing";
 import { routeOfNote } from "../../annotation_reader";
 import {
@@ -95,13 +87,14 @@ import {
 } from "../text/generated_files";
 import { SourceMap } from "../text/source_map";
 import {
+   storedBaseBuildSource,
    storedBaseCopies,
    storedMaterializeUpstream,
    type MaterializedBases,
    type StoredMaterializeBase,
 } from "./stored_base_copy";
+import { modelDefOf } from "../../governance/ir/compiled_model";
 import { overlayKey } from "../../overlay_key";
-import { reachedSourceIDsOf } from "./downstream_upstreams";
 import type { Omission } from "../domain/omitted_sources";
 import type { RefusedReason } from "../domain/types";
 import {
@@ -734,9 +727,8 @@ export async function tryCompilePersistedViewCompanion(args: {
 /**
  * The persisted views and queries that may be built over their upstreams'
  * stored tables, and what their second compile needs: a view or query whose
- * definition reaches a source whose own notes declare a `#@ persist` (each
- * such note kept, `keep`), or one `#(materialize)` source planned as a plain
- * table in this model ({@link storedMaterializeUpstream}: its copy re-rooted
+ * definition reaches one `#(materialize)` source (or its `#@ persist`
+ * synonym) planned as a plain table in this model ({@link storedMaterializeUpstream}: its copy re-rooted
  * on its build source, `stored`, by the build sourceID), and no source
  * stored where the view cannot read it in place (a second `#(materialize)`,
  * another zone). Those over a `#(materialize)` upstream
@@ -749,7 +741,6 @@ function overStoredUpstreamNotes(
    modelFile: string,
    materialized: MaterializedBases | undefined,
 ): {
-   keep: Map<string, Set<string>>;
    candidates: Set<string>;
    stored: Map<string, StoredMaterializeBase>;
    /** By build sourceID: the persisted upstreams it reads the tables of. */
@@ -760,8 +751,6 @@ function overStoredUpstreamNotes(
    const map = SourceMap.of(modelDef);
    const contents =
       (modelDef as { contents?: Record<string, unknown> }).contents ?? {};
-   // By build sourceID: each candidate's own upstreams' notes.
-   const keep = new Map<string, Set<string>>();
    const upstreams = new Map<string, string[]>();
    const candidates = new Set<string>();
    const stored = new Map<string, StoredMaterializeBase>();
@@ -775,19 +764,6 @@ function overStoredUpstreamNotes(
    ];
    for (const plan of plans) {
       if (plan.root === undefined) continue;
-      const spans: string[] = [];
-      const upstreamIDs: string[] = [];
-      let chainable = true;
-      for (const sourceID of reachedSourceIDsOf(plan.root, modelDef, map)) {
-         const upstream = upstreamTableOf(map, sourceID, contents);
-         if (upstream === undefined) continue;
-         if (upstream === "unreadable") {
-            chainable = false;
-            break;
-         }
-         spans.push(...upstream);
-         upstreamIDs.push(sourceID);
-      }
       const base = storedMaterializeUpstream(
          map,
          plan.root,
@@ -796,57 +772,16 @@ function overStoredUpstreamNotes(
          materialized,
          { pairs: true },
       );
-      if (!chainable) continue;
-      if (base && "unusable" in base) {
+      if (base === undefined) continue;
+      if ("unusable" in base) {
          unusable.set(plan.buildSourceID, base.unusable);
          continue;
       }
-      if (spans.length === 0 && base === undefined) continue;
-      keep.set(plan.buildSourceID, new Set(spans));
-      upstreams.set(plan.buildSourceID, [
-         ...upstreamIDs,
-         ...(base ? [base.plan.sourceID] : []),
-      ]);
-      if (base) stored.set(plan.buildSourceID, base);
+      upstreams.set(plan.buildSourceID, [base.plan.sourceID]);
+      stored.set(plan.buildSourceID, base);
       candidates.add(plan.buildSourceID);
    }
-   return { keep, candidates, stored, upstreams, unusable };
-}
-
-/**
- * What the source `sourceID` is as an upstream a view or query may read the
- * table of: the spans of its own `#@ persist` notes; `unreadable` when its
- * notes cannot be placed; undefined when its own notes do not declare
- * `#@ persist`.
- */
-function upstreamTableOf(
-   map: SourceMap,
-   sourceID: string,
-   contents: Readonly<Record<string, unknown>>,
-): string[] | "unreadable" | undefined {
-   const def = map.node(sourceID)?.def as
-      | { annotations?: AnnotationsDef; type?: unknown }
-      | undefined;
-   // Only a source the persist leg owns has a table of its own: an extension
-   // that only inherits `#@ persist` is a chain over its base, which the
-   // walk reaches too.
-   if (!def || tableOwnerOf(def as never, contents) !== "persist") {
-      return undefined;
-   }
-   // A `#(materialize)` upstream is read through its build source
-   // (storedMaterializeUpstream), never its author's notes.
-   const own = ownLevelNotes(def?.annotations).filter(
-      (n) => routeOfNote(n.text) === "@",
-   );
-   if (!notesDeclarePersist(own)) return undefined;
-   const tag = readNotesIfAny(own, "@");
-   const placed = tag ? placementOf(tag) : undefined;
-   if (!placed || !("placement" in placed)) return "unreadable";
-   const spans = own.flatMap((n) => {
-      const at = (n as { at?: NotePosition }).at;
-      return at ? [noteSpanKey(at.url, at.range)] : [];
-   });
-   return spans.length === own.length ? spans : "unreadable";
+   return { candidates, stored, upstreams, unusable };
 }
 
 /**
@@ -876,10 +811,7 @@ async function compileOverStoredUpstreams(args: {
    const { overStored } = args;
    const groups = new Map<string, string[]>();
    for (const id of overStored.candidates) {
-      const key = JSON.stringify([
-         [...(overStored.keep.get(id) ?? [])].sort(),
-         overStored.stored.get(id)?.plan.sourceID ?? null,
-      ]);
+      const key = overStored.stored.get(id)?.plan.sourceID ?? "";
       groups.set(key, [...(groups.get(key) ?? []), id]);
    }
    const out = new Map<string, OverStoredBase>();
@@ -919,10 +851,7 @@ async function overStoredInputs(
 > {
    const { overStored, files, modelFile } = args;
    try {
-      const kept = await files.blanked(
-         args.modelDef,
-         overStored.keep.get(buildSourceID) ?? new Set(),
-      );
+      const kept = await files.blanked(args.modelDef);
       if (!kept) return undefined;
       const base = overStored.stored.get(buildSourceID);
       if (!base) return { kept };
@@ -970,15 +899,11 @@ async function compileOverStoredGroup(
          await compiled.runtime.getBuildTargets(compiled.model),
       );
       const baseBuildSource = base
-         ? sources.find(
-              (s) =>
-                 s.name === base.plan.buildSourceName &&
-                 overlayKey(splitSourceID(s.sourceID)?.url ?? "") ===
-                    overlayKey(
-                       pathToFileURL(
-                          path.join(path.dirname(modelFile), base.importFrom),
-                       ).href,
-                    ),
+         ? storedBaseBuildSource(
+              sources,
+              base,
+              modelFile,
+              modelDefOf(compiled.model),
            )
          : undefined;
       if (base && !baseBuildSource) return new Map();

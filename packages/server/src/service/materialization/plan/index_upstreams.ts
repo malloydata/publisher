@@ -6,24 +6,24 @@
  * answered from (`BuildPlan.indexes`), so a host re-embeds only the indexes
  * a run could have changed.
  *
- * The reach is the union of three over-approximations, each covering what
- * the others miss:
+ * The reach is the union of two over-approximations, each covering what
+ * the other misses:
  *
  * - The recorded lookups: Malloy's own, while the fingerprint query compiled
- *   (`service/entities/index_reach_record.ts`): exact for the SQL it emits,
- *   through a query stage that names its source and a refinement that lost
- *   its `sourceID`.
- * - The struct walk: every struct marked persistent beneath the indexed source, by build
- *   ID ({@link persistentStructs}, {@link buildIdOf}): joins the fingerprint
- *   SQL left out (an optional given unset, a narrower query), and the
- *   cross-check that each one's ID could be computed at all.
+ *   (`service/entities/index_reach_record.ts`), each a build ID matched to
+ *   planned sources as the bind matches them (an address, or the compiler
+ *   key it is filed under). Malloy looks up only a struct it marks
+ *   persistent, a source's `#@ persist`, which Publisher reads as
+ *   `#(materialize)`: a lookup under such a struct's own build ID
+ *   ({@link buildIdOf}) that no planned source is filed under reads no
+ *   table, and is dropped; any other that matches none makes the reach
+ *   unknown.
  * - The declared reach: every sourceID the indexed source reaches by its edges
- *   ({@link reachableSourceIDs}): the tables only Publisher reads
- *   (`#(materialize)`, which the served copy re-roots, joins included), and every rollup over any of them.
+ *   ({@link reachableSourceIDs}): the tables Publisher reads (`#(materialize)`
+ *   and its `#@ persist` synonym, which the served copy re-roots, joins
+ *   included), and every rollup over any of them.
  *
- * The first two give build IDs, matched to planned sources as the bind matches
- * them (an address, or the compiler key it is filed under); one that matches
- * none makes the reach unknown. The reach is held by sourceID, so a
+ * The reach is held by sourceID, so a
  * connection edit's re-derived plan renders each source's new address
  * without walking again ({@link renderIndexes}).
  *
@@ -210,6 +210,7 @@ export class RootReaches {
       const first = structReachOf(root, modelDef, this.inputs);
       if ("unknown" in first) return first;
       const buildIds = new Set(first.buildIds);
+      const synonymBuildIds = new Set(first.synonymBuildIds ?? []);
       const reachable = new Set(first.reachable);
       // Each reached source again, in the file that declares it: a file that
       // only imports an extension's base (an import of an import) holds no
@@ -230,6 +231,7 @@ export class RootReaches {
          }
          if ("unknown" in reach) return reach;
          for (const id of reach.buildIds) buildIds.add(id);
+         for (const id of reach.synonymBuildIds ?? []) synonymBuildIds.add(id);
          for (const next of reach.reachable) {
             if (!reachable.has(next)) {
                reachable.add(next);
@@ -237,7 +239,13 @@ export class RootReaches {
             }
          }
       }
-      return { buildIds: [...buildIds], reachable: [...reachable].sort() };
+      return {
+         buildIds: [...buildIds],
+         reachable: [...reachable].sort(),
+         ...(synonymBuildIds.size > 0
+            ? { synonymBuildIds: [...synonymBuildIds] }
+            : {}),
+      };
    }
 }
 
@@ -368,21 +376,23 @@ function structReachOf(
    const { structs, tooDeep, composite } = scanStruct(struct);
    if (composite) return { unknown: "composite" };
    if (tooDeep) return { unknown: "depth_limit" };
-   const buildIds: string[] = [];
+   // Every struct Malloy marks persistent is a source's `#@ persist`, which
+   // Publisher reads as `#(materialize)`: its table is the declared reach's
+   // to list. Its build ID is kept only to recognize Malloy's lookups of it.
+   const synonymBuildIds: string[] = [];
    for (const persistent of structs) {
       const connection = (persistent as { connection?: unknown }).connection;
       const digest =
          typeof connection === "string"
             ? inputs.connectionDigests[connection]
             : undefined;
-      if (digest === undefined) return { unknown: "digest_missing" };
       const id = buildIdOf(modelDef, persistent, digest);
-      if (id === undefined) return { unknown: "build_id" };
-      buildIds.push(id);
+      if (id !== undefined) synonymBuildIds.push(id);
    }
    return {
-      buildIds,
+      buildIds: [],
       reachable: [...reachableSourceIDs([struct], modelDef)],
+      ...(synonymBuildIds.length > 0 ? { synonymBuildIds } : {}),
    };
 }
 
@@ -396,8 +406,10 @@ function reachOf(
    if ("unknown" in recorded) return recorded;
    if ("unknown" in root) return root;
    const bound = new Map<string, string>();
+   const synonyms = new Set(root.synonymBuildIds ?? []);
    for (const id of new Set([...recorded.buildIds, ...root.buildIds])) {
       const matched = match(id);
+      if ("unknown" in matched && synonyms.has(id)) continue;
       if ("unknown" in matched) return matched;
       for (const { sourceID, connectionName } of matched.bound) {
          bound.set(sourceID, connectionName);

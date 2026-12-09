@@ -59,13 +59,11 @@ import {
    type ModelContext,
    planModelMaterialize,
    materializedUnbuiltReason,
-   persistParentOf,
    type MaterializeRefusal,
 } from "./materialize_plan";
 import { splitSourceID, type MaterializePlan } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 import type { TermUse } from "../domain/read_time_terms";
-import { SourceMap } from "../text/source_map";
 import {
    companionFailure,
    companionOmissions,
@@ -74,6 +72,7 @@ import {
    GeneratedFiles,
    type SynthesizedRuntimeFactory,
 } from "../text/generated_files";
+import { persistBlankedText } from "../text/persist_blanking";
 import { leftOutWindowTerms } from "./rolling_window";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import {
@@ -365,7 +364,15 @@ function companionCompiler(
    const files = GeneratedFiles.over(args.getRuntime);
    let modelText: Promise<string> | undefined;
    const readModelText = () =>
-      (modelText ??= files.read(pathToFileURL(modelFile)));
+      (modelText ??= files
+         .read(pathToFileURL(modelFile))
+         .then((text) =>
+            persistBlankedText(
+               { contents: args.contents },
+               pathToFileURL(modelFile).href,
+               text,
+            ),
+         ));
    // A build copy compiled on its own, beside the author's model, so its
    // imports resolve as the author's do; never run. The hidden-field check
    // reads which hidden fields the copy lets the build select off it.
@@ -1077,9 +1084,6 @@ async function copiedPlan(
    });
    if (reason) return { plan, ...reason };
    const leftOut = given || windowsOut.length > 0;
-   if (plan.buildsOver?.persistParent) {
-      return overPersistParent(plan, leftOut || liftAccess);
-   }
    const foreign = plan.buildsOver?.crossFile
       ? ctx.foreign.get(plan.sourceID)
       : undefined;
@@ -1171,38 +1175,6 @@ async function copiedPlan(
       plan: given ? withGivenImports(plan, givens, modelFile) : plan,
       level: plan.buildsOver ? parentLevel + 1 : 0,
    };
-}
-
-/**
- * {@link copiedPlan} for an extension of a `#@ persist` parent, which needs
- * no build copy: a build in the parent's warehouse reads the parent's table
- * through Malloy's build manifest, as any build over a `#@ persist` source
- * does, and applies the extension's own refinements over it. One whose build
- * would leave terms out or lift hidden fields needs a build copy, which
- * would declare the parent a second time, so it is refused, never built over
- * the raw chain.
- */
-function overPersistParent(
-   plan: MaterializePlan,
-   needsCopy: boolean,
-):
-   | { plan: MaterializePlan; level: number }
-   | { plan: MaterializePlan; reason: string; refusal: RefusedReason } {
-   const over = plan.buildsOver;
-   const unchained = (why: string) => ({
-      plan,
-      reason: unchainedReason(plan, why),
-      refusal: UPSTREAM_TABLE_UNUSABLE_REASON,
-   });
-   if (!over?.persistParent) return { plan, level: 0 };
-   if (needsCopy) {
-      return unchained(
-         "whose build would leave a term out or lift a hidden field over " +
-            "that #@ persist source's table, which needs a build copy that " +
-            "declares the source a second time",
-      );
-   }
-   return { plan, level: 0 };
 }
 
 /**
@@ -1871,7 +1843,7 @@ async function compileCrossFileCompanion(
    return {
       ...(generated ? { generated } : {}),
       ...(failure ? { failed: true as const } : {}),
-      text: await files.read(url),
+      text: persistBlankedText(def, url.href, await files.read(url)),
       modelFile: file,
       modelDef: def,
    };
@@ -1973,10 +1945,6 @@ async function crossFileParents(
             refused.push(found.refuse);
             break;
          }
-         if (found && "persisted" in found) {
-            chained.set(plan.sourceID, found.persisted);
-            break;
-         }
          if (found) {
             chained.set(plan.sourceID, found.plan);
             parents.set(plan.sourceID, found.parent);
@@ -2052,7 +2020,6 @@ function chainOver(
    via: CrossFileParent["via"],
 ):
    | { plan: MaterializePlan; parent: CrossFileParent }
-   | { persisted: MaterializePlan }
    | { refuse: MaterializeRefusal }
    | undefined {
    const generated = companion.generated;
@@ -2064,45 +2031,6 @@ function chainOver(
       const parent = generated?.plans.find(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
       );
-      // A `#@ persist` source the persist leg owns is a stored parent too,
-      // planned by that leg, not by this file's companion.
-      const persisted = parent
-         ? undefined
-         : persistParentOf(
-              SourceMap.of(parentDef).node(candidate.sourceID)?.def,
-              (parentDef.contents ?? {}) as Record<string, unknown>,
-           );
-      if (persisted) {
-         const verdict = chainVerdict(plan, persisted.stored);
-         if ("refuse" in verdict) {
-            return {
-               refuse: extensionRefusal(
-                  plan,
-                  persisted.stored.sourceName,
-                  verdict.refuse,
-               ),
-            };
-         }
-         return {
-            persisted: {
-               ...plan,
-               buildsOver: {
-                  sourceID: persisted.stored.sourceID,
-                  sourceName: persisted.stored.sourceName,
-                  declaration: candidate.declaration,
-                  mode: verdict.link,
-                  path: [...candidate.path, ...below],
-                  persistParent: persisted.reroot,
-                  crossFile: {
-                     modelFile: companion.modelFile,
-                     ...(via.length > 0
-                        ? { via: via.map((v) => v.modelFile) }
-                        : {}),
-                  },
-               },
-            },
-         };
-      }
       if (!parent || !generated) {
          // A parent refused for an unbound parameter, or an unkeyable
          // build, builds no table: its extension is refused, never built
@@ -2290,11 +2218,7 @@ async function withCrossFileColumnsKept(
    refused: MaterializeRefusal[],
    foreign: CrossFileParents,
 ): Promise<CompanionRound> {
-   // An extension of a `#@ persist` parent has no build copy: its build
-   // reads the raw chain's columns, over the parent's table.
-   const chained = round.plans.filter(
-      (p) => p.buildsOver?.crossFile && !p.buildsOver.persistParent,
-   );
+   const chained = round.plans.filter((p) => p.buildsOver?.crossFile);
    if (!round.generated || chained.length === 0) return round;
    // The raw chain's shape: each stored column as the author's compiled
    // source types its field, which is what the build over the raw chain
@@ -2387,8 +2311,6 @@ const COMPANION_FAILURE_TEXT: Record<CompanionFailure["kind"], string> = {
    rollup: "Failed to plan or compile the generated #(rollup) companion",
    rollup_blanking:
       "A #(rollup) companion was not built: a `#@` line of the author's files could not be left out of it",
-   persist:
-      "Failed to plan a model's #@ persist sources; the ones it declares are left out of the build plan",
 };
 
 /**

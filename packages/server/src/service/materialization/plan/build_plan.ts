@@ -31,11 +31,9 @@ import type { KeyCheckCompiler } from "../domain/key_check";
 import {
    modelDefIfAny,
    modelDefOf,
-   persistSourceOf,
    sourceDefOf,
 } from "../../governance/ir/compiled_model";
 import type {
-   BuildTarget,
    Connection as MalloyConnection,
    Model as MalloyModel,
    ModelDef,
@@ -66,22 +64,18 @@ import {
    PERSIST_QUERY_INVALID_CODE,
    MATERIALIZE_QUERY_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
-   persistAnnotationFindings,
    type PackageAnnotationFinding,
    sigilLineOpens,
 } from "../../annotation_reader";
 import {
-   declares,
+   materializeNotes,
    readNotesIfAny,
    readRouteIfAny,
    tableOwnerOf,
 } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
 import { ownModelNoteObjects } from "../../annotations";
-import {
-   persistDeclarationProblems,
-   persistNameProblems,
-} from "./persist_annotation_validation";
+import { persistNameProblems } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
 import { redactDriverText } from "../../../pg_helpers";
@@ -168,12 +162,9 @@ import {
    tryCompileRollupCompanion,
    type MaterializedBases,
 } from "./rollup_compile";
-import { companionTargets, type PersistLegSource } from "./persist_compile";
 import {
    materializeOwnerAlongChain,
-   nearestPersistUpstreams,
-   persistOwnerAlongChain,
-   selectPersistSources,
+   persistLineFindings,
 } from "./persist_plan";
 import {
    rollupGateEnforcedAtRead,
@@ -203,7 +194,6 @@ import {
    isUnkeyable,
    planAddresses,
    planAddressOf,
-   attachBuildTarget,
    plannedSources,
    plannedTargetOf,
    presentAs,
@@ -276,7 +266,6 @@ import {
 } from "./plan_layers";
 import {
    finalizeOmissions,
-   omittedByID,
    type Omission,
    type OmittedSourceReason,
 } from "../domain/omitted_sources";
@@ -543,15 +532,6 @@ function addAnnotationFinding(
    const k = key(finding);
    if (!parts.annotationFindings.some((f) => key(f) === k)) {
       parts.annotationFindings.push(finding);
-   }
-}
-
-/** Whether a persist source declares an incremental refresh, read like the planner does. */
-function isIncrementalSource(source: PersistSource): boolean {
-   try {
-      return deriveAnnotationFields(source).refresh === "incremental";
-   } catch {
-      return false;
    }
 }
 
@@ -1336,31 +1316,7 @@ export async function collectModelBuildPlan(
    addAccessReads(parts, args.malloyModel);
    addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
    await collectGeneratedTables(parts, args);
-   // Contained like every other leg: a throw costs this file's `#@ persist`
-   // sources, never the package's plan.
-   recordLegOutcome(
-      parts,
-      await runContainedLeg(
-         parts,
-         {
-            kind: "persist",
-            file: authorModelHref(args),
-            // The file's own: an imported source is its declaring file's,
-            // which plans it whatever happens here.
-            sourceIDs: () =>
-               selectPersistSources(
-                  (modelDefOf(args.malloyModel).contents ?? {}) as Record<
-                     string,
-                     unknown
-                  >,
-                  (url) => sameFile(url, authorModelHref(args)),
-                  args.modelPath,
-               ).selected.map((s) => s.sourceID),
-         },
-         () => collectPersistLeg(parts, args),
-      ),
-      args.modelPath,
-   );
+   collectPersistLines(parts, args);
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
@@ -1546,110 +1502,51 @@ function omitAfterMaterializeFailure(
 }
 
 /**
- * The persist leg over one model file: the sources it declares that the
- * persist leg owns, each given its `BuildTarget` by the file's companion and
- * every other fact read off the author's source in this compile; then the
- * sources a dot-directory file declares that this model reaches, which no
- * model list holds, each planned in that file's own compile.
+ * A model file's own `#@` lines on its sources: each that does not parse, a
+ * source whose `#@ persist` cannot be attributed (refused alone), and the
+ * `#@ persist` keys a source reads as `#(materialize)`'s synonym, which warn
+ * (persist_plan.ts); then each source it declares that is served through
+ * another's table ({@link recordServedThroughFreshness}).
  */
-async function collectPersistLeg(
-   parts: BuildPlanParts,
-   args: CollectArgs,
-): Promise<void> {
+function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    const href = authorModelHref(args);
-   await planPersistFile(parts, args, {
-      href,
-      modelPath: args.modelPath,
-      model: args.malloyModel,
-      materializer: args.materializer,
-   });
-   for (const file of dotDirectoryFiles(args)) {
-      const modelPath = path
-         .relative(args.packagePath, fileURLToPath(file.href))
-         .split(path.sep)
-         .join("/");
-      let compiled;
-      try {
-         compiled = await GeneratedFiles.over(args.getRuntime).compile(
-            new URL(file.href),
-         );
-      } catch {
-         parts.omittedSources.push(
-            ...omittedByID(file.sourceIDs, "persist_companion_failed"),
-         );
-         continue;
-      }
-      await planPersistFile(parts, args, {
-         href: file.href,
-         modelPath,
-         model: compiled.model,
-         materializer: compiled.materializer,
-         only: new Set(file.sourceIDs),
-      });
-   }
-}
-
-/**
- * The persist-leg sources this model reaches that a file under a
- * dot-directory of the package declares (`listPackageTree` lists no such
- * file), by file, not yet planned.
- */
-function dotDirectoryFiles(
-   args: CollectArgs,
-): { href: string; sourceIDs: string[] }[] {
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
-   const map = SourceMap.of(authorDef);
-   const byFile = new Map<string, string[]>();
-   for (const node of map.nodes()) {
-      const at = splitSourceID(node.sourceID);
-      if (!at || !at.url.startsWith("file:")) continue;
-      let relative: string;
-      try {
-         relative = path.relative(args.packagePath, fileURLToPath(at.url));
-      } catch {
-         continue;
+   for (const finding of persistLineFindings(
+      contents,
+      (url) => sameFile(url, href),
+      args.modelPath,
+   )) {
+      // Reported at debug: the finding is what an operator sees.
+      if (finding.code === "persist-unparseable") {
+         reportPlanDiagnostic(
+            "debug",
+            "persist_annotation_unparseable",
+            "Persist annotation issue",
+            {
+               modelPath: args.modelPath,
+               code: finding.code,
+               severity: "error",
+            },
+         );
       }
-      if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
-      const inDotDirectory = relative
-         .split(path.sep)
-         .slice(0, -1)
-         .some((segment) => segment.startsWith("."));
-      if (!inDotDirectory) continue;
-      const def = node.def as Parameters<typeof tableOwnerOf>[0];
-      if (tableOwnerOf(def, contents) !== "persist") continue;
-      const ids = byFile.get(at.url) ?? [];
-      if (!ids.includes(node.sourceID)) ids.push(node.sourceID);
-      byFile.set(at.url, ids);
+      addAnnotationFinding(parts, finding);
    }
-   return [...byFile].map(([href, sourceIDs]) => ({ href, sourceIDs }));
-}
-
-/** One declaring file for {@link planPersistFile}: its compile and its path. */
-interface PersistFile {
-   href: string;
-   modelPath: string;
-   model: MalloyModel;
-   materializer: ModelMaterializer;
-   /** Only these sourceIDs (a dot-directory file's reached sources). */
-   only?: ReadonlySet<string>;
+   recordServedThroughFreshness(parts, args, href, authorDef, contents);
 }
 
 /**
- * Record each source `file` declares that is served through another's
- * table rather than planned: it owns no table (`tableOwnerOf` is `none`),
- * and either its chain declares `persist` (Malloy's parse, so `#@ -persist`
- * opts out) and a source the persist leg owns is reached along it, or a
- * source the materialize leg owns is (an own `#@ -persist` opts out). Its
- * effective freshness, short of the package layer, is folded into that
- * table's at projection ({@link foldServedThroughFreshness}). Over a
- * `#(materialize)` table only its own `#@ freshness` keys are recorded,
- * since its base's freshness is on `#(materialize)`, which no `#@` chain
- * inherits: one that writes none folds nothing.
+ * Record each source the model file at `href` declares that is served
+ * through another's table rather than planned: it owns no table
+ * (`tableOwnerOf` is `none`), and a source the materialize leg owns is
+ * reached along its chain (an own `#@ -persist` opts out). Its effective
+ * freshness, short of the package layer, is folded into that table's at
+ * projection ({@link foldServedThroughFreshness}).
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
-   file: PersistFile,
+   args: CollectArgs,
+   href: string,
    authorDef: unknown,
    contents: Readonly<Record<string, unknown>>,
 ): void {
@@ -1661,57 +1558,30 @@ function recordServedThroughFreshness(
       const sourceID = def.sourceID;
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = splitSourceID(sourceID);
-      if (!at || at.name !== name || !sameFile(at.url, file.href)) continue;
-      if (file.only && !file.only.has(sourceID)) continue;
+      if (!at || at.name !== name || !sameFile(at.url, href)) continue;
       let owner: string | undefined;
-      let overMaterialize = false;
       try {
          if (tableOwnerOf(def as never, contents) !== "none") continue;
-         const notes = new Annotations(
-            (def.annotations ?? {}) as ConstructorParameters<
-               typeof Annotations
-            >[0],
-         );
-         if (declares(notes, "@", "persist")) {
-            owner = persistOwnerAlongChain(authorDef, sourceID);
-         } else if (!ownNotesOptOut(def.annotations)) {
-            owner = materializeOwnerAlongChain(authorDef, sourceID);
-            overMaterialize = true;
-         }
+         if (ownNotesOptOut(def.annotations)) continue;
+         owner = materializeOwnerAlongChain(authorDef, sourceID);
       } catch {
          continue;
       }
       if (owner === undefined || owner === sourceID) continue;
-      if (overMaterialize) {
-         addOwnFreshnessFindings(
-            parts,
-            def.annotations,
-            `Source "${name}"`,
-            name,
-            file.modelPath,
-         );
-         parts.servedThroughFreshness[sourceID] = {
-            owner,
-            freshness: servedThroughMaterializeFreshness(
-               def.annotations,
-               ownerMaterializeTag(authorDef, owner),
-               file.model,
-            ),
-         };
-         continue;
-      }
-      const source = persistSourceOf(file.model, sourceID);
-      if (!source) continue;
       addOwnFreshnessFindings(
          parts,
          def.annotations,
-         `#@ persist source "${name}"`,
+         `Source "${name}"`,
          name,
-         file.modelPath,
+         args.modelPath,
       );
       parts.servedThroughFreshness[sourceID] = {
          owner,
-         freshness: resolveFreshness(source, null),
+         freshness: servedThroughMaterializeFreshness(
+            def.annotations,
+            ownerMaterializeTag(authorDef, owner),
+            args.malloyModel,
+         ),
       };
    }
 }
@@ -1791,7 +1661,10 @@ function ownerMaterializeTag(
    const def = SourceMap.of(modelDef).node(owner)?.def as
       | { annotations?: unknown }
       | undefined;
-   const own = ownNotes(def?.annotations);
+   const own = materializeNotes(
+      def ?? {},
+      ownNotes(def?.annotations) as { text: string }[],
+   );
    return own.length > 0 ? readNotesIfAny(own, "materialize") : undefined;
 }
 
@@ -1894,210 +1767,6 @@ function foldSharedAddressFreshness(
          wireSources[id] = { ...wireSources[id], freshness: folded };
       }
    }
-}
-
-/** Plan the persist-leg sources of one declaring file into `parts`. */
-async function planPersistFile(
-   parts: BuildPlanParts,
-   args: CollectArgs,
-   file: PersistFile,
-): Promise<void> {
-   const authorDef = modelDefOf(file.model);
-   const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
-   recordServedThroughFreshness(parts, file, authorDef, contents);
-   const selection = selectPersistSources(
-      contents,
-      (url) => sameFile(url, file.href),
-      file.modelPath,
-   );
-   for (const finding of selection.findings) {
-      // Reported at debug: the finding is what an operator sees.
-      if (finding.code === "persist-unparseable") {
-         reportPlanDiagnostic(
-            "debug",
-            "persist_annotation_unparseable",
-            "Persist annotation issue",
-            {
-               modelPath: file.modelPath,
-               code: finding.code,
-               severity: "error",
-            },
-         );
-      }
-      if (
-         file.only &&
-         finding.refused &&
-         !file.only.has(finding.refused.sourceID)
-      ) {
-         continue;
-      }
-      addAnnotationFinding(parts, finding);
-   }
-   const map = SourceMap.of(authorDef);
-   const owns = (id: string): "persist" | "materialize" | undefined => {
-      const def = map.node(id)?.def as Parameters<typeof tableOwnerOf>[0];
-      if (!def) return undefined;
-      const owner = tableOwnerOf(def, contents);
-      return owner === "persist" || owner === "materialize" ? owner : undefined;
-   };
-   const sources: PersistLegSource[] = [];
-   for (const s of selection.selected) {
-      if (file.only && !file.only.has(s.sourceID)) continue;
-      if (parts.tables[s.sourceID]) continue;
-      const author = persistSourceOf(file.model, s.sourceID);
-      if (!author) {
-         parts.omittedSources.push(
-            ...omittedByID([s.sourceID], "persist_companion_failed"),
-         );
-         continue;
-      }
-      addPersistLineFindings(parts, author, file.modelPath);
-      sources.push({
-         ...s,
-         author,
-         persistUpstreams: nearestPersistUpstreams(authorDef, s.sourceID, owns),
-      });
-   }
-   if (sources.length === 0) return;
-   // Each `#@ persist` upstream's notes are kept in the second compile.
-   const upstreamDefs = new Map<string, Record<string, unknown>>();
-   for (const id of sources.flatMap((s) => s.persistUpstreams)) {
-      const def = map.node(id)?.def;
-      if (def) upstreamDefs.set(id, def as Record<string, unknown>);
-   }
-   const { built, omitted } = await companionTargets({
-      files: GeneratedFiles.over(args.getRuntime),
-      href: file.href,
-      modelDef: authorDef as { contents?: Record<string, unknown> },
-      sources,
-      upstreamDefs,
-   });
-   if (omitted.size > 0) {
-      parts.omittedSources.push(
-         ...omittedByID(omitted.keys(), "persist_companion_failed"),
-      );
-      reportPlanDiagnostic(
-         "warn",
-         "persist_companion_omitted",
-         "A #@ persist companion left sources out of the plan",
-         {
-            modelPath: file.modelPath,
-            count: omitted.size,
-         },
-      );
-   }
-   const planned = sources.filter((s) => built.has(s.sourceID));
-   for (const s of planned) {
-      attachBuildTarget(s.author, built.get(s.sourceID)!);
-   }
-   const deps = gateDepsFor(file.model, file.modelPath);
-   for (const s of planned) {
-      await recordPersistTable(parts, s.author, { ...file, authorDef, deps });
-   }
-   parts.builds.push(...persistBuildsOf(planned, built));
-}
-
-/** A planned persist source's line findings: unknown, retired and invalid keys. */
-function addPersistLineFindings(
-   parts: BuildPlanParts,
-   source: PersistSource,
-   modelPath: string,
-): void {
-   // Never lets the reader break the plan (mirrors deriveAnnotationFields).
-   try {
-      for (const finding of persistAnnotationFindings(
-         source.annotations,
-         source.name,
-         modelPath,
-         { incremental: isIncrementalSource(source) },
-      )) {
-         addAnnotationFinding(parts, finding);
-      }
-      for (const problem of persistDeclarationProblems(source.annotations)) {
-         addAnnotationFinding(parts, {
-            route: "@",
-            outcome: "malformed",
-            code: PERSIST_INVALID_CODE,
-            message: `#@ persist source "${source.name}" is invalid: ${problem}`,
-            subject: source.name,
-            model: modelPath,
-         });
-      }
-   } catch (err) {
-      reportPlanDiagnostic(
-         "warn",
-         "persist_annotations_unread",
-         "Failed to read a persist source's annotations; planned without their findings",
-         {
-            modelPath,
-            sourceID: source.sourceID,
-            sourceName: source.name,
-            code: errorCodeOf(err),
-         },
-      );
-   }
-}
-
-/** Record one planned persist source's table: its facts, read off the author's source. */
-async function recordPersistTable(
-   parts: BuildPlanParts,
-   source: PersistSource,
-   ctx: PersistFile & {
-      authorDef: ModelDef;
-      deps: GateClassificationDeps;
-   },
-): Promise<void> {
-   parts.tables[source.sourceID] = {
-      kind: "persist",
-      ...plannedFacts(source, ctx.modelPath),
-      gate: await classifyPersistSourceGate(
-         source,
-         ctx.authorDef,
-         ctx.materializer,
-         ctx.deps,
-         ctx.modelPath,
-      ),
-   };
-}
-
-/**
- * The builds of one file's planned persist sources, one per connection:
- * each source, upstreams first, with an edge to each nearest persisted
- * upstream; an unkeyable source reads nothing, as Malloy reports one.
- */
-function persistBuildsOf(
-   planned: readonly PersistLegSource[],
-   built: ReadonlyMap<string, { target: BuildTarget } | { unkeyable: string }>,
-): SourceBuild[] {
-   const byConnection = new Map<string, PersistLegSource[]>();
-   for (const s of planned) {
-      const list = byConnection.get(s.author.connectionName) ?? [];
-      list.push(s);
-      byConnection.set(s.author.connectionName, list);
-   }
-   return [...byConnection].map(([connectionName, list]) => {
-      const local = new Set(list.map((s) => s.sourceID));
-      const order: string[] = [];
-      const placed = new Set<string>();
-      const place = (s: PersistLegSource, depth = 0): void => {
-         if (placed.has(s.sourceID) || depth > 64) return;
-         for (const id of s.persistUpstreams) {
-            const up = list.find((x) => x.sourceID === id);
-            if (up && local.has(id)) place(up, depth + 1);
-         }
-         placed.add(s.sourceID);
-         order.push(s.sourceID);
-      };
-      for (const s of list) place(s);
-      const dependsOn: Record<string, string[]> = {};
-      for (const s of list) {
-         dependsOn[s.sourceID] =
-            "target" in (built.get(s.sourceID) ?? {})
-               ? [...s.persistUpstreams]
-               : [];
-      }
-      return { connectionName, order, dependsOn };
-   });
 }
 
 /**
@@ -2592,20 +2261,19 @@ export function finishBuildPlan(
       planProxiesAsHost?: boolean;
    },
 ): FinishedBuildPlan {
-   const kept = withoutFailedPersistLegSources(parts);
    const plan = {
       ...(ctx.versionScoped ? { versionScoped: true } : {}),
-      ...kept,
+      ...parts,
       // A downstream's edges to the tables it is computed from, which its
       // companion's own targets do not name, and a `#(materialize)` table's
       // to each persisted table its build reads that Malloy's targets drop.
       builds: withReadEdges(
-         kept.builds,
-         kept.tables,
+         parts.builds,
+         parts.tables,
          (table, upstreamID, reads) =>
             buildReadsTable(
                {
-                  tables: kept.tables,
+                  tables: parts.tables,
                   connectionDigests: ctx.connectionDigests,
                   upstreamSchemas: ctx.upstreamSchemas,
                },
@@ -2624,15 +2292,10 @@ export function finishBuildPlan(
          : {}),
    };
    const tableFolds = foldDistinctTableNames(plan);
-   // A failed `#@ persist` leg's sources left the plan, but the compiler
-   // still keys them: they count toward a key's connections.
-   const alsoKeyed = Object.fromEntries(
-      Object.entries(parts.tables).filter(([id]) => !(id in kept.tables)),
-   );
    const full = {
       ...plan,
       tableFolds,
-      addresses: planAddresses({ ...plan, tableFolds, alsoKeyed }),
+      addresses: planAddresses({ ...plan, tableFolds }),
    };
    type Full = typeof full;
    return applyRefusals<Full>(full, [
@@ -2894,41 +2557,6 @@ function omittedIn(
       if (ids.has(sourceID)) return true;
       const url = splitSourceID(sourceID)?.url;
       return url !== undefined && files.has(url);
-   };
-}
-
-/**
- * `parts` less every `persist` table whose declaring file's `#@ persist` leg
- * failed (`persist_companion_failed`): another model that imports the file
- * walks those sources again, but without the declaring model's own reading
- * (its string reads), so the source stays omitted, as its declaring file
- * left it, rather than planned from the importer with no trace of the
- * failure. Its downstreams keep their edges to it, and are refused as over
- * an upstream that is not planned ({@link overMissingUpstreams}).
- */
-function withoutFailedPersistLegSources(parts: BuildPlanParts): BuildPlanParts {
-   const failed = omittedIn(parts.omittedSources, "persist_companion_failed");
-   const drop = new Set(
-      Object.entries(parts.tables)
-         .filter(([id, t]) => t.kind === "persist" && failed(id))
-         .map(([id]) => id),
-   );
-   if (drop.size === 0) return parts;
-   const keep = (id: string) => !drop.has(id);
-   return {
-      ...parts,
-      builds: parts.builds
-         .map((build) => ({
-            ...build,
-            order: build.order.filter(keep),
-            dependsOn: Object.fromEntries(
-               Object.entries(build.dependsOn).filter(([id]) => keep(id)),
-            ),
-         }))
-         .filter((build) => build.order.length > 0),
-      tables: Object.fromEntries(
-         Object.entries(parts.tables).filter(([id]) => keep(id)),
-      ),
    };
 }
 

@@ -96,11 +96,10 @@ export function reachedUpstreams(
       const owner = def
          ? tableOwnerOf(def, contentsOf(modelDef))
          : ("none" as const);
-      // Only a table some leg plans is an upstream: an own `#@ persist` on a
-      // query-shaped source (a query or `.sql()` source), or an own
-      // `#(materialize)`. A source that only inherits either is a chain over
-      // its base's table, which the walk reaches on its own.
-      if (owner !== "persist" && owner !== "materialize") continue;
+      // Only a table some leg plans is an upstream: an own `#(materialize)`
+      // or its `#@ persist` synonym. A source that only inherits either is a
+      // chain over its base's table, which the walk reaches on its own.
+      if (owner !== "materialize") continue;
       out.push({ sourceID, name: node?.name ?? sourceID });
    }
    return out;

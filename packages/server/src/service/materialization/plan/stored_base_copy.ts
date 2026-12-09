@@ -12,9 +12,8 @@
 
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { routeOfNote } from "../../annotation_reader";
 import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
-import type { SourceMap } from "../text/source_map";
+import { SourceMap } from "../text/source_map";
 import { reachedSourceIDsOf } from "./downstream_upstreams";
 import { overlayKey } from "../../overlay_key";
 import { type MaterializePlan, splitSourceID } from "../domain/table_plans";
@@ -25,7 +24,7 @@ import {
    levelFileName,
    MATERIALIZE_COMPANION_SUFFIX,
 } from "./build_file_generator";
-import { placementOf, readNotesIfAny } from "./declaration";
+import { materializeNotes, placementOf, readNotesIfAny } from "./declaration";
 import { storedSourceCopyText } from "./materialize_build_copy";
 import { declarationOf } from "./materialize_read_time";
 
@@ -67,7 +66,7 @@ function storedMaterializeBase(
    pairs: boolean,
 ): StoredMaterializeBase | string {
    if (!materialized) return "no #(materialize) table is planned in its model";
-   const own = notes.filter((n) => routeOfNote(n.text) === "materialize");
+   const own = materializeNotes(def ?? {}, notes);
    if (own.length === 0) return "it declares no #(materialize) of its own";
    const tag = readNotesIfAny(own, "materialize");
    const placed = tag ? placementOf(tag) : undefined;
@@ -163,13 +162,16 @@ export function storedMaterializeUpstream(
       (id) =>
          planned.has(id) ||
          (!materialized &&
-            ownLevelNotes(
-               (
-                  map.node(id)?.def as
-                     | { annotations?: AnnotationsDef }
-                     | undefined
-               )?.annotations,
-            ).some((n) => routeOfNote(n.text) === "materialize")),
+            materializeNotes(
+               (map.node(id)?.def ?? {}) as { annotations?: unknown },
+               ownLevelNotes(
+                  (
+                     map.node(id)?.def as
+                        | { annotations?: AnnotationsDef }
+                        | undefined
+                  )?.annotations,
+               ),
+            ).length > 0),
    );
    if (ids.length === 0) return undefined;
    // The root's own table when it has one (an extension table chains on
@@ -242,4 +244,41 @@ function timezonesIn(def: unknown): Set<string> {
    };
    walk(def, 0);
    return out;
+}
+
+/**
+ * The build source of `base` among `sources`, the planned sources a compile
+ * over its stored copy returned (`modelDef`, that compile's): its generated
+ * build source in the materialize companion, or else the copy's own
+ * declaration of the base when that is a rename of the build source
+ * (`source: a is a__mat`), which Malloy names in its place, at the same
+ * build. Undefined when the compile holds neither.
+ */
+export function storedBaseBuildSource<
+   S extends { name: string; sourceID: string },
+>(
+   sources: readonly S[],
+   base: StoredMaterializeBase,
+   modelFile: string,
+   modelDef: unknown,
+): S | undefined {
+   const declaring = overlayKey(
+      pathToFileURL(path.join(path.dirname(modelFile), base.importFrom)).href,
+   );
+   const isBuildSource = (sourceID: string | undefined) => {
+      const at = sourceID === undefined ? undefined : splitSourceID(sourceID);
+      return (
+         at !== undefined &&
+         at.name === base.plan.buildSourceName &&
+         overlayKey(at.url) === declaring
+      );
+   };
+   const generated = sources.find((s) => isBuildSource(s.sourceID));
+   if (generated) return generated;
+   const map = SourceMap.of(modelDef);
+   return sources.find((s) => {
+      if (s.name !== base.plan.sourceName) return false;
+      const edge = map.node(s.sourceID)?.base;
+      return edge?.hop === "rename" && isBuildSource(edge.sourceID);
+   });
 }

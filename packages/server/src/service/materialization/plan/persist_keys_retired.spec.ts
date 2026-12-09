@@ -44,7 +44,7 @@ const retired = (c: Awaited<ReturnType<typeof compiled>>) =>
       .map((f) => [f.subject, f.outcome, f.rewrite ?? f.message]);
 
 describe("#@ persist with a Publisher key", () => {
-   it("warns on a source, with the #(materialize) line carrying every key, and still plans it as written", async () => {
+   it("warns on a source, with the #(materialize) line carrying every key, and plans it as that line", async () => {
       const c =
          await compiled(`${RAW}#@ persist name="x" freshness.window="1d" query_metadata.team="ops"
 source: s is raw -> { group_by: id, c }
@@ -57,12 +57,12 @@ source: s is raw -> { group_by: id, c }
          ["s", "deprecated"],
       ]);
       expect(warned[0]?.rewrite).toStartWith(
-         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. The source then rebuilds once',
+         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. Nothing rebuilds',
       );
-      // Built and keyed exactly as before: a #@ persist source named x.
+      // Built as the `#(materialize)` line it is read as, named x.
       const plan = derivePackagePlan(c, null).plan;
       const [entry] = Object.values(plan?.sources ?? {});
-      expect(entry?.origin).toBe("persist");
+      expect(entry?.origin).toBe("materialize");
       expect(entry?.annotationFields).toMatchObject({ name: "x" });
       expect(
          loadVerdictOfPlan(derivePackagePlan(c, null), {

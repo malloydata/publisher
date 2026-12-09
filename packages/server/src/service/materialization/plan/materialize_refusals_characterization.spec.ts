@@ -23,7 +23,7 @@ import { MaterializationEligibilityError } from "../../../errors";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import * as gatePolicy from "../domain/gate_policy";
-import { attachBuildTarget, plannedSources } from "./addressing";
+import { forceUnkeyableForTests, plannedSources } from "./addressing";
 import { derivePackagePlan } from "./build_plan";
 import {
    assertKeyable,
@@ -185,7 +185,7 @@ source: over is ignores_x(x is 2) extend { dimension: kk is 1 }
  * be read. Driven over Malloy's own build targets, which list the
  * `#@ persist` spelling: the source's shape, not its annotation, decides.
  * Malloy keys both `free` and `bound` here, so each is marked unkeyable the
- * way the planner's companion compile reports one (`attachBuildTarget`).
+ * way a compile Malloy could not key reports one (`forceUnkeyableForTests`).
  */
 describe("the fail-closed keying and parameter branches", () => {
    async function compiledSources(
@@ -208,11 +208,14 @@ describe("the fail-closed keying and parameter branches", () => {
          })
          .getModel();
       const byName: Record<string, PersistSource> = {};
-      for (const s of plannedSources(await runtime.getBuildTargets(model))) {
-         byName[s.name] = s;
-      }
-      for (const name of ["free", "bound"]) {
-         attachBuildTarget(byName[name], { unkeyable: "not keyed" });
+      const targets = await runtime.getBuildTargets(model);
+      forceUnkeyableForTests((source) =>
+         ["free", "bound"].includes(source.name) ? "not keyed" : undefined,
+      );
+      try {
+         for (const s of plannedSources(targets)) byName[s.name] = s;
+      } finally {
+         forceUnkeyableForTests(undefined);
       }
       return byName;
    }

@@ -50,6 +50,20 @@ export interface UpgradeReport {
  */
 export const RELEASE_VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 
+/** Whether release `v` (x.y.z, a prerelease suffix ignored) comes before `than`. */
+export function releaseBefore(v: string, than: string): boolean {
+   const parts = (x: string) =>
+      x
+         .split("-")[0]
+         .split(".")
+         .map((n) => Number(n));
+   const [a, b] = [parts(v), parts(than)];
+   for (let i = 0; i < 3; i++) {
+      if (a[i] !== b[i]) return a[i] < b[i];
+   }
+   return false;
+}
+
 export function isReleaseVersion(v: string): boolean {
    return RELEASE_VERSION.test(v);
 }

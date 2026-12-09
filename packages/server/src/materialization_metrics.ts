@@ -74,7 +74,6 @@ export const ANNOTATION_FINDING_CODES = [
    "persist-unparseable",
    "persist-unknown-key",
    "persist-retired-key",
-   "persist-not-materializable",
    "persist-view-invalid",
    "persist-view-unparseable",
    "persist-query-invalid",

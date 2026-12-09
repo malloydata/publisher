@@ -2,73 +2,42 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Planning a declaring file's `#@ persist` sources, before anything is
- * compiled: which sources the persist leg owns (the one ownership rule,
- * `tableOwnerOf`), the findings that follow from that alone, and the `#@`
- * lines that do not parse. A source is planned only in the file that
- * declares it. The companion that gives each its `BuildTarget` is
- * `persist_compile.ts`'s; the build plan records the rest, read off the
- * author's source.
+ * A declaring file's own `#@` lines on its sources, before anything is
+ * compiled. `#@ persist` on a source is a synonym of `#(materialize)`
+ * (`materializeNotes`, declaration.ts), which plans its table; what is left
+ * here is what only the `#@` route says: a line that does not parse, a
+ * source whose `#@ persist` cannot be attributed to its own statement
+ * (refused alone), and the `#@ persist` keys that warn
+ * `deprecated-persist-keys` (or fail on that route's closed key set).
  *
  * Pure: it reads a compiled model's contents.
  */
 
+import { Annotations } from "@malloydata/malloy";
 import {
    PERSIST_NOT_BUILT_CODE,
+   persistAnnotationFindings,
    persistUnparseableFinding,
+   routeOfNote,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { routeOfNote } from "../../annotation_reader";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import { refusalKey } from "./refusal_key";
-import { readNotes, tableOwnerOf } from "./declaration";
+import { readNotes, readRouteIfAny, tableOwnerOf } from "./declaration";
 import { splitSourceID } from "../domain/table_plans";
-import { reachPersisted, SourceMap } from "../text/source_map";
-import { authorModelReachContext } from "../text/author_model";
-
-/** The message `persist-not-materializable` carries for `name`. */
-function notMaterializableMessage(name: string): string {
-   return (
-      `#@ persist source "${name}" is not a source Malloy can ` +
-      `materialize: only a query or aggregate source builds, and a ` +
-      `filtered pass-through, a table with only added fields, or an ` +
-      `unbound parameterized source does not. ` +
-      // `#(materialize)` stores a table-shaped source too, but not an
-      // unbound parameterized one, which has no single relation.
-      `Mark a table-shaped source \`#(materialize)\` instead, ` +
-      `which stores a table-shaped source as well as a ` +
-      `query-shaped one; or persist a query source over it, ` +
-      `invoke a parameterized source with a bound argument, or ` +
-      `remove the annotation`
-   );
-}
-
-/** One source the persist leg owns, declared in the file planned. */
-interface SelectedPersistSource {
-   sourceID: string;
-   sourceName: string;
-   def: Record<string, unknown>;
-}
-
-/** What selection decided for one declaring file. */
-interface PersistSelection {
-   selected: SelectedPersistSource[];
-   /** Findings selection alone raises: malformed, unparseable, ambiguous. */
-   findings: PackageAnnotationFinding[];
-}
+import { SourceMap } from "../text/source_map";
 
 /**
- * The sources of one file the persist leg owns, and the findings selection
- * raises there, read in that file's compile (`contents`). `inFile` says
- * whether a declaring URL is that file; `modelPath` is the file's
- * package-relative path, which names findings.
+ * The findings of the `#@` lines on the sources one file declares, read in
+ * that file's compile (`contents`). `inFile` says whether a declaring URL is
+ * that file; `modelPath` is the file's package-relative path, which names
+ * findings.
  */
-export function selectPersistSources(
+export function persistLineFindings(
    contents: Readonly<Record<string, unknown>>,
    inFile: (url: string) => boolean,
    modelPath: string,
-): PersistSelection {
-   const selected: SelectedPersistSource[] = [];
+): PackageAnnotationFinding[] {
    const findings: PackageAnnotationFinding[] = [];
    const seen = new Set<string>();
    const entries = Object.entries(contents).sort(([a], [b]) =>
@@ -85,26 +54,27 @@ export function selectPersistSources(
       }
       seen.add(sourceID);
       const owner = tableOwnerOf(def, contents);
-      findings.push(
-         ...unparseableFindings(
-            def,
-            contents,
-            name,
-            modelPath,
-            owner === "persist",
-         ),
+      const own = declaredNotes(
+         def as Parameters<typeof declaredNotes>[0],
+         contents,
       );
-      if (owner === "persist") {
-         selected.push({ sourceID, sourceName: name, def });
-      } else if (owner === "not_materializable") {
-         findings.push({
-            route: "@",
-            outcome: "malformed",
-            code: "persist-not-materializable",
-            message: notMaterializableMessage(name),
-            subject: name,
-            model: modelPath,
-         });
+      const synonym =
+         owner === "materialize" &&
+         !own.some((note) => routeOfNote(note.text) === "materialize");
+      findings.push(...unparseableFindings(own, name, modelPath, synonym));
+      if (synonym) {
+         const annotations = new Annotations(
+            (def.annotations ?? {}) as ConstructorParameters<
+               typeof Annotations
+            >[0],
+         );
+         findings.push(
+            ...persistAnnotationFindings(annotations, name, modelPath, {
+               incremental:
+                  readRouteIfAny(annotations, "@")?.text("refresh") ===
+                  "incremental",
+            }),
+         );
       } else if (owner === "ambiguous") {
          findings.push({
             route: "@",
@@ -126,21 +96,17 @@ export function selectPersistSources(
          });
       }
    }
-   return { selected, findings };
+   return findings;
 }
 
 /** Each of a source's own `#@` lines that does not parse, as a finding. */
 function unparseableFindings(
-   def: Record<string, unknown>,
-   contents: Readonly<Record<string, unknown>>,
+   notes: readonly { text: string; at?: unknown }[],
    name: string,
    modelPath: string,
    planned: boolean,
 ): PackageAnnotationFinding[] {
-   const own = declaredNotes(
-      def as Parameters<typeof declaredNotes>[0],
-      contents,
-   ).filter((note) => routeOfNote(note.text) === "@");
+   const own = notes.filter((note) => routeOfNote(note.text) === "@");
    const out: PackageAnnotationFinding[] = [];
    for (const note of own) {
       const { log } = readNotes([note], "@");
@@ -165,78 +131,15 @@ function unparseableFindings(
 }
 
 /**
- * The stored upstreams `sourceID`'s build reads, in the compile of
- * `modelDef`: each nearest stored source on a path out of its build that
- * the persist leg owns. `owns` says which leg owns a source, if any: a
- * source the materialize leg owns stops a path without being one.
- *
- * Its build is its query: a source that extends or renames another builds
- * that one's query, so the walk starts at the source whose query it is and
- * never stops at a base it only extends. A path stops at the first stored
- * source: one a leg owns, or one with no table of its own that extends or
- * renames one (an extension that only inherits `#@ persist`), which stands
- * for the source it is a chain over, at the same address; what such an
- * extension adds (its own joins) is still followed.
- */
-export function nearestPersistUpstreams(
-   modelDef: unknown,
-   sourceID: string,
-   owns: (sourceID: string) => "persist" | "materialize" | undefined,
-): string[] {
-   const map = SourceMap.of(modelDef);
-   /** The stored source `id` stands for, if any: itself, or what it is a chain over. */
-   const storedOf = (id: string): string | undefined =>
-      map.refinementChain(id).find((at) => owns(at) !== undefined);
-   const start = map.refinementChain(sourceID).at(-1)!;
-   const ctx = authorModelReachContext(modelDef);
-   const name =
-      ctx.sourceNameById.get(start) ?? ctx.sourceNameById.get(sourceID);
-   if (name === undefined) return [];
-   const reached = reachPersisted(
-      ctx,
-      name,
-      (_n, id) => storedOf(id) !== undefined,
-   );
-   const out = new Set<string>();
-   for (const p of reached.persisted) {
-      const stored = storedOf(p.sourceID);
-      if (stored === undefined || stored === sourceID) continue;
-      if (owns(stored) === "persist") out.add(stored);
-   }
-   return [...out].sort();
-}
-
-/**
- * The source whose `#@ persist` table `sourceID` reads as its own, in the
- * compile of `modelDef`: itself when the persist leg owns it, or, for an
- * extension or rename that only inherits `#@ persist`, the source it is a
- * chain over that the persist leg owns, at the same address. Undefined when
- * no such source is reached, or another leg (or an invalid declaration)
+ * The source whose `#(materialize)` table `sourceID` reads as its own, in
+ * the compile of `modelDef`: itself when it owns one, or, for an extension
+ * or rename that owns no table, the source it is a chain over that does.
+ * Undefined when no such source is reached, or an invalid declaration
  * claims a source on the way.
- */
-export function persistOwnerAlongChain(
-   modelDef: unknown,
-   sourceID: string,
-): string | undefined {
-   return ownerAlongChain(modelDef, sourceID, "persist");
-}
-
-/**
- * {@link persistOwnerAlongChain}, for a `#(materialize)` table: the source
- * an extension or rename that owns no table is a chain over, when the
- * materialize leg owns it.
  */
 export function materializeOwnerAlongChain(
    modelDef: unknown,
    sourceID: string,
-): string | undefined {
-   return ownerAlongChain(modelDef, sourceID, "materialize");
-}
-
-function ownerAlongChain(
-   modelDef: unknown,
-   sourceID: string,
-   leg: ReturnType<typeof tableOwnerOf>,
 ): string | undefined {
    const map = SourceMap.of(modelDef);
    const contents = ((modelDef as { contents?: unknown } | undefined)
@@ -247,7 +150,7 @@ function ownerAlongChain(
          | undefined;
       if (!def) return undefined;
       const owner = tableOwnerOf(def, contents);
-      if (owner === leg) return at;
+      if (owner === "materialize") return at;
       if (owner !== "none") return undefined;
    }
    return undefined;

@@ -78,7 +78,7 @@ source: bad is reads_x(x is 5) extend {
 query: bad_query is bad -> { group_by: cat; aggregate: c is count() }
 
 // Normal, but forced unkeyable at run through the addressing seam.
-#@ persist name="forced"
+#(materialize) name="forced"
 source: forced is raw -> { group_by: cat; aggregate: n is count() }
 `;
 
@@ -193,8 +193,9 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
          live.set(q, (await ask(q)).rows);
       }
       // The seam: the run's compile keys `forced` as Malloy could not.
+      // The seam sees the generated build source the run compiles for it.
       addressing.forceUnkeyableForTests((source) =>
-         source.name === "forced"
+         source.name === "forced__mat"
             ? "Parameter 'x' has no value supplied."
             : undefined,
       );

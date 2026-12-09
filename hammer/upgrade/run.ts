@@ -45,6 +45,7 @@ import { Rest } from "../lib/rest";
 import { buildServerIfNeeded, startServer } from "../lib/server";
 import {
    isReleaseVersion,
+   releaseBefore,
    type ProbeRecord,
    type UpgradeCheck,
    type UpgradeReport,
@@ -119,6 +120,12 @@ interface Probe {
    route: string;
    /** The tier it must be answered from, in today's spelling. */
    tier: "database";
+   /**
+    * The release whose plan first addresses this route's table differently:
+    * from a release before it, the table rebuilds once, so the upgraded
+    * server answers the probe live until its first build.
+    */
+   rebuildsFrom?: string;
    query: string;
    /** The same answer computed live, from the unannotated source. */
    live: string;
@@ -129,6 +136,8 @@ const PROBES: Probe[] = [
       id: "persist-database-postgres",
       route: "#@ persist on Postgres (database tier)",
       tier: "database",
+      // 0.23.0 reads `#@ persist` on a source as `#(materialize)`.
+      rebuildsFrom: "0.23.0",
       query: "run: daily_persist -> { select: order_date, total_amount; order_by: order_date asc }",
       live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
    },
@@ -157,6 +166,7 @@ const PROBES: Probe[] = [
       id: "persist-database-duckdb",
       route: "#@ persist on DuckDB (database tier)",
       tier: "database",
+      rebuildsFrom: "0.23.0",
       query: "run: duck_daily -> { select: order_date, total_amount; order_by: order_date asc }",
       live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
    },
@@ -515,6 +525,21 @@ async function main(): Promise<void> {
          );
          probes[p.id].after = rec;
          const before = probes[p.id].before!;
+         if (
+            p.rebuildsFrom !== undefined &&
+            releaseBefore(fromVersion, p.rebuildsFrom)
+         ) {
+            // Its table moved address: answered live until the build below.
+            check(
+               phase2,
+               `${p.id}: answered live until it rebuilds (${p.rebuildsFrom} moved its address)`,
+               !rec.error && rec.servedFrom === null,
+               rec.error
+                  ? `query failed: ${rec.error}`
+                  : `servedFrom ${rec.servedFrom}`,
+            );
+            continue;
+         }
          check(
             phase2,
             `${p.id}: still served from ${p.tier}`,

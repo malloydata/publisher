@@ -59,7 +59,7 @@ describe("rollups of same-named bases in two models", () => {
 
 describe("collidingMaterialize", () => {
    it(
-      "refuses a #(materialize) source and its #@ persist partner on one table, each as invalid, naming the other",
+      "refuses a #(materialize) source and a #@ persist source on one table, each as invalid, naming the other",
       async () => {
          const { c } = await packages.plan(`##! experimental.persistence
 ${BASE}
@@ -94,10 +94,11 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
                }),
             },
             {
-               route: "@",
+               // `#@ persist` on a source is `#(materialize)`'s synonym.
+               route: "materialize",
                outcome: "malformed",
                code: "materialization-table-collision",
-               message: `#@ persist source "placed" is invalid: ${reason("orders")}`,
+               message: `#(materialize) on source "placed" is invalid: ${reason("orders")}`,
                subject: "placed",
                model: "m.malloy",
                // The refusal record the finding carries.
@@ -116,7 +117,7 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
    );
 
    it(
-      "leaves a group of #@ persist sources alone to the persistence check",
+      "refuses a group of #@ persist sources on one table as #(materialize) sources",
       async () => {
          const { c } = await packages.plan(`##! experimental.persistence
 ${BASE}
@@ -127,12 +128,13 @@ source: one is orders_raw -> { select: * }
 source: two is orders_raw -> { select: id }
 `);
          expect(
-            (c.annotationFindings ?? []).filter(
-               (f) =>
-                  f.code === "materialization-table-collision" &&
-                  f.message.includes("is invalid: its name="),
-            ),
-         ).toEqual([]);
+            (c.annotationFindings ?? [])
+               .filter((f) => f.code === "materialization-table-collision")
+               .map((f) => [f.route, f.subject]),
+         ).toEqual([
+            ["materialize", "one"],
+            ["materialize", "two"],
+         ]);
       },
       { timeout: 30000 },
    );

@@ -1273,7 +1273,7 @@ source: by_region is orders_raw -> { group_by: region }
 #(materialize)
 source: orders is orders_raw extend { dimension: big is amount > 10 }
 `);
-         const [p] = generatedPlans(c);
+         const p = generatedPlans(c).find((x) => x.sourceName === "orders")!;
          // Keyed by the author's declaration, never by the generated name.
          const source = sourcesIn(c)[p.sourceID];
          expect(source.name).toBe("orders");

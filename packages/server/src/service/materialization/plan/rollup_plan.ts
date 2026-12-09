@@ -761,10 +761,7 @@ function rollupDeclarationsOf(
    // One placement rule for both spellings: a grain with no container of its
    // own is created beside its base's database `name=`,
    // and a deprecated `namespace=` is read with a warning naming `name=`.
-   const inherited = basePersistNamespace(
-      { annotations: def.annotations },
-      { materialize: true },
-   );
+   const inherited = basePersistNamespace({ annotations: def.annotations });
    const deprecationWarned = new Set<string>();
    const placed = (decl: Declaration): Declaration => {
       if (decl.deprecatedNamespace && decl.namespace !== undefined) {

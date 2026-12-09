@@ -61,7 +61,7 @@ describe("a package's materialization summary", () => {
          (summary?.items ?? []).map((item) => [item.name, item]),
       );
       expect(byName.orders).toMatchObject({
-         kind: "persist",
+         kind: "materialize",
          // Package-relative: no place the server keeps files.
          sourceID: "orders@orders.malloy",
          tier: "database",

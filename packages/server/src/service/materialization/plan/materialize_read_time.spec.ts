@@ -396,7 +396,7 @@ source: b is raw -> { select: id, org_id } extend {
       );
 
       it(
-         "refuses a source whose build reads a #@ persist source, rather than plan that source twice",
+         "leaves the term out of a source whose build reads a #@ persist source, as over a #(materialize) source",
          async () => {
             const { c } =
                await packages.plan(`##! experimental { givens persistence }
@@ -407,15 +407,14 @@ source: base is raw -> { select: org_id, s }
 #(materialize)
 source: orders is base -> { select: org_id, s } extend { where: org_id = $ORG_ID }
 `);
-            expect(Object.keys(materializePlansIn(c) ?? {})).toEqual([]);
-            const nodes = c.builds.flatMap((b) => b.order);
+            // `#@ persist` on base is `#(materialize)`'s synonym, which the
+            // build copy never declares a second time.
             expect(
-               nodes.every((id) => !id.includes(".materialize-build.")),
-            ).toBe(true);
-            expect(nodes.every((id) => sourcesIn(c)[id] !== undefined)).toBe(
-               true,
-            );
-            expect(notBuilt(c, "orders")).toContain("#@ persist source (base)");
+               Object.values(materializePlansIn(c) ?? {})
+                  .map((p) => p.sourceName)
+                  .sort(),
+            ).toEqual(["base", "orders"]);
+            expect(notBuilt(c, "orders")).toBeUndefined();
          },
          { timeout: 30000 },
       );

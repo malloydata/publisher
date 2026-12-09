@@ -7575,10 +7575,9 @@ components:
             `watermark=`, `merge_key=`, `lookback=` and `queryMetadata`,
             whose rewrite is the `#(materialize)` line carrying them; on a
             `#@ persist` source those keys warn `deprecated-persist-keys`
-            for one release instead); `persist-unparseable`,
+            instead); `persist-unparseable`,
             `materialize-unparseable`, `rollup-unparseable`,
-            `persist-view-unparseable` and `persist-query-unparseable`; `persist-not-materializable` (a
-            `#@ persist` on a shape Malloy does not plan);
+            `persist-view-unparseable` and `persist-query-unparseable`;
             `rollup-not-a-measure`, `rollup-unknown-grain` and
             `rollup-not-mergeable` (a rollup line on a field that is not
             a measure, a grain naming no dimension, a measure no rollup
@@ -7603,7 +7602,9 @@ components:
             `#(agent-hidden)`, `##(filters)`) reports these codes as
             warnings instead;
             docs/annotation-reference.md lists where each route attaches.
-            `preaggregate-malformed` is retained and no
+            `persist-not-materializable` is retained, no longer produced:
+            `#@ persist` on a source is read as `#(materialize)`, which
+            stores a table-shaped source too. `preaggregate-malformed` is retained and no
             longer produced: it is `rollup-invalid` or
             `rollup-unparseable` now. Retained, no longer produced:
             `preaggregate-invalid`, `preaggregate-unknown-key`,
@@ -7620,9 +7621,10 @@ components:
             severity `warn`, never `error`. Every one is a
             `BuildPlan.refusedSources` entry with a bounded `reason`,
             and its warning's code names the mechanism:
-            `persist-not-built` (a `#@ persist` source; `subject` the
-            source), `materialize-not-built` (a `#(materialize)` source;
-            `subject` the source), `persist-view-not-built` and
+            `persist-not-built` (a source whose `#@ persist` cannot be
+            told apart from the one it inherits; `subject` the source),
+            `materialize-not-built` (a `#(materialize)` source, or a
+            `#@ persist` one, its synonym; `subject` the source), `persist-view-not-built` and
             `persist-query-not-built` (a persisted view or named query;
             `subject` the view or query), and `rollup-not-built`
             (a `#(rollup)` or `#@ preaggregate` rollup; `subject`
@@ -7732,8 +7734,8 @@ components:
             `persist-incremental-no-merge-key`: an incremental source
             with no `merge_key=`, so each refresh replaces its watermark
             range (`subject` the source; `warn`).
-            `persist-reads-current-time`: a `#@ persist` source,
-            or a view or named query persisted with `#@ persist`, whose stored
+            `persist-reads-current-time`: a view or named query
+            persisted with `#@ persist`, whose stored
             relation reads the current time (`now`, or a relative time
             filter string such as `f'last 7 days'`), so its answers are
             as of its last build and it is rebuilt on every run; the
@@ -13661,8 +13663,10 @@ components:
           default: persist
           description: >-
             Which authoring annotation produced this plan entry. `persist` — the
-            modeler wrote `#@ persist` on the source, and the meaning of an
-            absent value. `materialize` — `#(materialize)` on the source.
+            meaning of an absent value, and a query-shaped source's extract
+            (below); since 0.23.0 `#@ persist` on a source is read as
+            `#(materialize)` and reported `materialize`. `materialize` —
+            `#(materialize)` on the source, or `#@ persist`, its synonym.
             `view` and `query` — `#@ persist` on a view or a named `query:`,
             whose generated build source this entry is. `rollup` — the
             modeler wrote `#(rollup)` (or its deprecated alias

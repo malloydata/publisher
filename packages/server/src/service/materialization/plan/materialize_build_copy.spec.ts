@@ -259,9 +259,9 @@ source: orders is raw include { private: org_id; public: * } extend {
 
    describe("a source whose build reads a #@ persist source", () => {
       it(
-         "is built from the author's file, storing its public fields only",
+         "is built through its build copy, storing its hidden fields too, as over a #(materialize) source",
          async () => {
-            const { c, plans } =
+            const { plans } =
                await planOf(`##! experimental { access_modifiers persistence }
 source: raw is duckdb.sql("select 1 as id, 'acme' as org_id")
 
@@ -273,12 +273,10 @@ source: orders is raw_p -> { select: id, org_id } extend {
   private dimension: secret is id * 2
 }
 `);
-            // Its copy would declare raw_p a second time, so no copy is made.
-            expect(stored(plans[0])).toEqual(["id", "org_id"]);
-            const nodes = c.builds.flatMap((b) => b.order);
-            expect(
-               nodes.every((id) => !id.includes(".materialize-build.")),
-            ).toBe(true);
+            // `#@ persist` on raw_p is `#(materialize)`'s synonym, which the
+            // copy never declares to Malloy, so the copy is made.
+            const orders = plans.find((p) => p.sourceName === "orders")!;
+            expect(stored(orders)).toEqual(["id", "org_id", "secret:private"]);
          },
          { timeout: 30000 },
       );

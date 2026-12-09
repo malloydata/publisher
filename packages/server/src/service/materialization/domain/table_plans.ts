@@ -585,29 +585,6 @@ export interface StoredParent {
    pair?: { leafKeys: string[] };
 }
 
-/**
- * A `#@ persist` parent as a stored chain re-roots it: the name its stored
- * table is declared under in the extension's destination build, and the
- * columns its table holds, which are its query's output. Its `extend`
- * blocks compute their fields at read, so none of its columns is computed.
- */
-export interface PersistRerootParent {
-   buildSourceName: string;
-   columns: MaterializeColumn[];
-   /** Each column's Malloy type, as the parent's source declares it. */
-   columnTypes: { name: string; type: string }[];
-}
-
-/** The parent a re-root reads: a `#(materialize)` plan, or a `#@ persist` parent. */
-export type RerootParent = MaterializePlan | PersistRerootParent;
-
-/** The `#(materialize)` plan `parent` is, or undefined for a `#@ persist` parent. */
-export function materializeParentPlan(
-   parent: RerootParent,
-): MaterializePlan | undefined {
-   return "persist" in parent ? parent : undefined;
-}
-
 /** The parent an extension table builds over. */
 interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */
@@ -624,13 +601,6 @@ interface MaterializeParent {
     * parent's file, a file between or the extension's.
     */
    path: TermUse[];
-   /**
-    * Set when the parent is a `#@ persist` source, which the persist leg
-    * plans. No build copy is written for such an extension: a build in the
-    * parent's warehouse reads the parent's table through Malloy's build
-    * manifest, as any build over a `#@ persist` source does.
-    */
-   persistParent?: PersistRerootParent;
    /**
     * Declarations of the same file, off the chain, that the build copy
     * replaces with an empty source over the parent's build source: each read
@@ -652,11 +622,7 @@ interface MaterializeParent {
    crossFile?: {
       /** The parent's model file, as an absolute path. */
       modelFile: string;
-      /**
-       * The URL of the generated file declaring the parent's build source.
-       * Absent for a `#@ persist` parent (`persistParent`), which the
-       * persist leg plans: no build copy imports a build source for it.
-       */
+      /** The URL of the generated file declaring the parent's build source. */
       buildSourceURL?: string;
       /**
        * The model files the chain passes through between the extension's

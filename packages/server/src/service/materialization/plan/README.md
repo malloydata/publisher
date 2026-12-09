@@ -1,7 +1,8 @@
 # `materialization/plan/`
 
-Turns a compiled package's declarations (`#@ persist`, `#(materialize)`,
-`#(rollup)` and its synonym `#@ preaggregate`, a persisted view) into the tables a
+Turns a compiled package's declarations (`#(materialize)` and its synonym
+`#@ persist` on a source, `#(rollup)` and its synonym `#@ preaggregate`, a
+persisted view) into the tables a
 run should build, or a refusal or omission for each. It compiles and never
 runs: on the package-load worker its connection refuses SQL.
 
@@ -14,8 +15,7 @@ check, and its kind, fixed by the planner that made it:
 
 | Kind          | Planned by                                                                                        | Carries               |
 | ------------- | ------------------------------------------------------------------------------------------------- | --------------------- |
-| `persist`     | the persist leg (`persist_plan.ts`, `persist_compile.ts`)                                         | nothing more          |
-| `materialize` | `materialize_plan.ts`, compiled by `materialize_compile.ts`                                       | its `MaterializePlan` |
+| `materialize` | `materialize_plan.ts` (`#(materialize)` and `#@ persist` on a source alike), compiled by `materialize_compile.ts` | its `MaterializePlan` |
 | `pair`        | the same, for an inlined join_many                                                                | its `MaterializePlan` |
 | `rollup`      | `rollup_plan.ts` (`#(rollup)` and `#@ preaggregate` lines alike), compiled by `rollup_compile.ts` | its rollup plan       |
 | `view`        | `persisted_view.ts`, compiled by `persisted_view_compile.ts`                                      | nothing more          |
@@ -39,12 +39,12 @@ as a load does; only a run's plan compiles the key checks its builds run
 
 ## The build path
 
-1. Each model's declarations are read (`declaration.ts`) and each generated
-   companion is planned and compiled: `#(materialize)`, persisted views and
-   rollups, then the persist leg, through each declaring file's own
-   `#@ persist` companion. One leg owns each source (`tableOwnerOf`, in
-   `declaration.ts`), and a source that only inherits `#@ persist` has no
-   table of its own.
+1. Each model's declarations are read (`declaration.ts`, where `#@ persist`
+   on a source is read as the `#(materialize)` line it means,
+   `materializeNotes`) and each generated companion is planned and compiled:
+   `#(materialize)`, persisted views and rollups. One rule decides whether a
+   source owns a table (`tableOwnerOf`, in `declaration.ts`), and a source
+   that only inherits a declaration has no table of its own.
 2. Each planned table's gate is classified where the model compiled.
 3. Per package: rollup key checks, stored-table key checks, connection
    digests, and the refusal of `#(materialize)` tables that would share a
@@ -82,8 +82,7 @@ as a load does; only a run's plan compiles the key checks its builds run
 | `load_gate_text.ts`                    | The one text invalid annotations fail with (`loadGateText`, with the raw-text `name=` merge), read off a `PackagePlan` by the load, a run's guard, a re-derivation and a package compile                                          | the facade, `package.ts`, the run service, `compile_source.ts`                                                               |
 | `rolling_window.ts`                    | Rolling windows on a `#(materialize)` source                                                                                                                                                                                      | the generator, incremental declaration, incremental apply                                                                    |
 | `build_file_generator.ts`              | The `#(materialize)` build companion's text: the generated build sources, pair and key-check queries, level files and generated names                                                                                             | the companion compiler, the build plan, the run (the inline checks, run support)                                             |
-| `persist_plan.ts`                      | Planning a declaring file's `#@ persist` sources before any compile: which the persist leg owns (`tableOwnerOf`), the findings that follow from that alone, unparseable `#@` lines, and each source's nearest persisted upstreams | the build plan                                                                                                               |
-| `persist_compile.ts`                   | The `#@ persist` companion's compile, for each persist-leg source's `BuildTarget` only: per-source leave-out, the two-way target invariant, the route check, and the second compile over persisted upstreams                      | the build plan                                                                                                               |
+| `persist_plan.ts`                      | A declaring file's own `#@` lines on its sources: unparseable lines, a `#@ persist` that cannot be attributed (refused alone), the `deprecated-persist-keys` warnings of the `#(materialize)` synonym; and the source whose `#(materialize)` table a chain reads as its own | the build plan |
 | `materialize_plan.ts`                  | Planning a model's `#(materialize)` sources: declarations read, refusals, stored columns, pair layout, key checks, extension chains                                                                                               | the companion compiler, the build plan, eligibility                                                                          |
 | `materialize_read_time.ts`             | A `#(materialize)` source's read-time terms, their declaration and givens, and where each is written                                                                                                                              | the planner, the build copy                                                                                                  |
 | `materialize_build_copy.ts`            | A `#(materialize)` source's build copy: terms taken out, access modifiers lifted, the parent re-rooted                                                                                                                            | the companion compiler, the stored chain                                                                                     |

@@ -74,7 +74,7 @@ describe("planSnapshot", () => {
                '#@ persist name="ps_rollup"',
                "source: rollup is orders -> { group_by: region; aggregate: total is amount.sum() }",
                '#@ persist name="ps_by_region"',
-               "source: by_region is rollup -> { group_by: region; aggregate: t is total.sum() }",
+               "source: by_region is rollup extend { where: region = 'west' }",
                "",
             ].join("\n"),
          );

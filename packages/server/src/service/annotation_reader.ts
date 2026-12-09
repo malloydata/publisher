@@ -918,7 +918,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          preaggregate: ["measure"],
       },
       grammar:
-         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`), or the `preaggregate` directive and its keys, as on `#(rollup)`.",
+         "MOTLY tag properties: Malloy's `persist` directive, or the `preaggregate` directive and its keys, as on `#(rollup)`. On a source, `#@ persist` is a synonym of `#(materialize)`: its own `#@` lines are read as the `#(materialize)` line they mean, under that route's rules, codes and messages. Publisher's keys on it (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) warn `deprecated-persist-keys` on a source, and fail the load as `persist-retired-key` on a view or a named query; write them on `#(materialize)`.",
       keys: new Set([...PERSIST_KEYS, ...PREAGGREGATE_KEYS]),
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1413,8 +1413,9 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
  * `freshness.*`, the incremental keys, `query_metadata`) as one finding whose
  * rewrite is the `#(materialize)` line carrying the same keys. On a view or a
  * named query it is `persist-retired-key`, which fails the load. On a source
- * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source builds and
- * serves as before, and rebuilds once when moved to `#(materialize)`. A bare
+ * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source is read as
+ * the `#(materialize)` line it means (`materializeNotes`, declaration.ts), so
+ * moving it to `#(materialize)` rebuilds nothing. A bare
  * `#@ persist` stays valid, and so does every `#@ persist` line Publisher
  * generates itself: only an author's notes are read here. `storage=` on a
  * view or a named query is `persist-retired-key` too, its rewrite an
@@ -1485,8 +1486,8 @@ export function persistKeysRetiredFindings(
             route: "@",
             outcome: "deprecated",
             code: PERSIST_KEYS_DEPRECATED_CODE,
-            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. The source still builds and serves as written. This will fail the load in a future release`,
-            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
+            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. The source builds and serves as written, read as that \`#(materialize)\` line. This will fail the load in a future release`,
+            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. Nothing rebuilds: it is the line this one is already read as`,
             key: keys[0],
          },
       ];

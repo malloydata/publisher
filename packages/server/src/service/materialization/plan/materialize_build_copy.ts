@@ -13,11 +13,7 @@
  * Pure: text in, text out.
  */
 
-import {
-   materializeParentPlan,
-   type MaterializePlan,
-   type RerootParent,
-} from "../domain/table_plans";
+import { type MaterializePlan } from "../domain/table_plans";
 import {
    applyEdits,
    afterModelHeader,
@@ -245,7 +241,7 @@ const ACCESS_NOT_LIFTED =
 function copyEdits(
    text: string,
    plan: MaterializePlan,
-   parent?: RerootParent,
+   parent?: MaterializePlan,
    liftAccess = false,
 ): { edits: TextEdit[] } | { reason: string } {
    const found = ownAndParentEdits(text, plan, parent, liftAccess);
@@ -258,7 +254,7 @@ function copyEdits(
 function ownAndParentEdits(
    text: string,
    plan: MaterializePlan,
-   parent?: RerootParent,
+   parent?: MaterializePlan,
    liftAccess = false,
 ): { edits: TextEdit[] } | { reason: string } {
    const edits: TextEdit[] = [];
@@ -329,7 +325,7 @@ function ownAndParentEdits(
 function parentRerootEdit(
    text: string,
    plan: MaterializePlan,
-   parent: RerootParent,
+   parent: MaterializePlan,
 ): TextEdit | undefined {
    const over = plan.buildsOver;
    const range = over?.declaration.range;
@@ -354,18 +350,15 @@ function parentRerootEdit(
    if (declaration === undefined) return undefined;
    // A pair parent is re-rooted on its join put back, so the extension
    // reads one row per parent (case 3), as a view over it does.
-   const parentPlan = materializeParentPlan(parent);
-   const pair =
-      parentPlan !== undefined &&
-      (parentPlan.pair !== undefined || parentPlan.pairBlocks !== undefined);
-   const pairBase = pair && parentPlan ? pairRerootBase(parentPlan) : undefined;
+   const pair = parent.pair !== undefined || parent.pairBlocks !== undefined;
+   const pairBase = pair ? pairRerootBase(parent) : undefined;
    if (pair && pairBase === undefined) return undefined;
    const rerooted = rerootOnBuildSource(
       declaration,
       parent,
-      pairBase === undefined || parentPlan === undefined
+      pairBase === undefined
          ? {}
-         : { base: pairBase, dropJoinManys: pairRerootJoins(parentPlan) },
+         : { base: pairBase, dropJoinManys: pairRerootJoins(parent) },
    );
    return rerooted === undefined
       ? undefined
@@ -530,7 +523,7 @@ export function storedSourceCopyText(
  */
 function rerootOnBuildSource(
    declaration: string,
-   parent: RerootParent,
+   parent: MaterializePlan,
    options: {
       /** The source expression to re-root on, in place of the build source. */
       base?: string;

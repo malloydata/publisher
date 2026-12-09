@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A database persisted view or named query over a database `#@ persist`
- * source is compiled a second time with that source's own `#@ persist`
- * kept, so its build reads the source's table. Its content address is
- * unchanged by the kept line (Malloy keys a target on its fully inlined
- * SQL), and its build SQL reads the upstream's table once the manifest
- * holds it.
+ * A database persisted view or named query over a database `#(materialize)`
+ * source (or its `#@ persist` synonym) is compiled a second time over a copy
+ * of the model that re-roots that source on its build source, so its build
+ * reads the source's table.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -28,10 +26,15 @@ source: raw is duckdb.sql("""
 const packages = planPackages();
 
 describe("a persisted view or query compiled over its upstream's table", () => {
-   it("keeps its planned address, and reads the upstream's table", async () => {
-      const { c } = await packages.plan({
-         "m.malloy": `${RAW}
-#@ persist name="os_a"
+   // `a` is query-shaped: its stored copy renames its build source
+   // (`source: a is a__mat`), which Malloy names in the build source's
+   // place. `#@ persist` on it is `#(materialize)`'s synonym, and the two
+   // spellings plan alike.
+   for (const spelling of ["#@ persist", "#(materialize)"]) {
+      it(`re-roots a query-shaped ${spelling} source for a view and a query over it`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${RAW}
+${spelling} name="os_a"
 source: a is raw -> { select: cat, amt }
 
 source: s is a extend {
@@ -42,47 +45,26 @@ source: s is a extend {
 #(materialize) name="os_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
-      });
-      const a = Object.values(c.tables).find((t) => t.source.name === "a")!;
-      const aAddress = computeSourceEntityId(a.source, c.connectionDigests);
-      for (const name of ["s__by_cat__view", "q__query"]) {
-         const table = Object.values(c.tables).find(
-            (t) => t.source.name === name,
-         )!;
-         expect(table.kind).toBe("view");
-         // Decided and recorded at plan time.
-         const variant = (
-            table as {
-               overStoredBase?: {
-                  source: Parameters<typeof computeSourceEntityId>[0];
-               };
-            }
-         ).overStoredBase!;
-         expect(variant).toBeDefined();
-         // The address-unchanged pin: kept or blanked, the same address.
-         expect(
-            computeSourceEntityId(variant.source, c.connectionDigests),
-         ).toBe(
-            computeSourceEntityId(
-               table.source,
-               c.connectionDigests,
-               table.target,
-            ),
-         );
-         const manifest = new Manifest();
-         manifest.update(aAddress, { tableName: "os_a_table" });
-         manifest.update(compilerBuildId(a.source), {
-            tableName: "os_a_table",
          });
-         expect(buildSQLOf(variant.source, manifest.buildManifest)).toContain(
-            "os_a_table",
-         );
-         // The planned (blanked) source never reads it.
-         expect(
-            buildSQLOf(table.source, manifest.buildManifest, table.target),
-         ).not.toContain("os_a_table");
-      }
-   });
+         const a = Object.values(c.tables).find((t) => t.source.name === "a")!;
+         for (const name of ["s__by_cat__view", "q__query"]) {
+            const table = Object.values(c.tables).find(
+               (t) => t.source.name === name,
+            )!;
+            expect(table.kind).toBe("view");
+            const variant = (
+               table as {
+                  overStoredBase?: {
+                     baseBuildSource?: unknown;
+                     upstreamSourceIDs: string[];
+                  };
+               }
+            ).overStoredBase!;
+            expect(variant.baseBuildSource).toBeDefined();
+            expect(variant.upstreamSourceIDs).toEqual([a.source.sourceID]);
+         }
+      });
+   }
 
    it("re-roots a database #(materialize) source, and refuses one read in another zone", async () => {
       const { c } = await packages.plan({

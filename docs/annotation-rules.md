@@ -200,7 +200,7 @@ in [materialization.md](materialization.md#fails-the-load-or-refused-alone) list
 
 The rule runs one way. A code with one of these suffixes always has its outcome, but a code without
 one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-incomplete`,
-`materialization-near-miss`, `materialization-table-collision`, `persist-not-materializable`,
+`materialization-near-miss`, `materialization-table-collision`,
 `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable` and `extract-and-stored` fail
 the load too. A `-near-miss` code has both outcomes: `materialization-near-miss` fails the load and
 `annotation-near-miss` warns.

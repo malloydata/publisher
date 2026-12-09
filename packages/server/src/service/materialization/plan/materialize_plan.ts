@@ -32,8 +32,8 @@ import {
 import { bareFieldPath } from "../reads/gate_reads";
 import {
    readNotes,
+   materializeNotes,
    placementOf,
-   persistAnnotationFields,
    tableOwnerOf,
    EMPTY_STORAGE_REASON,
    type RouteTag,
@@ -60,7 +60,6 @@ import {
    nearestKey,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
 import {
    describeKeyType,
@@ -73,7 +72,6 @@ import {
    argumentsOtherThanDefaults,
    keyColumnsOf,
 } from "../../governance/ir/source_graph";
-import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
    type FieldJoinReads,
@@ -94,7 +92,6 @@ import {
    type KeyTypeProbe,
    type ChainMode,
    type StoredParent,
-   type PersistRerootParent,
 } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 import {
@@ -115,7 +112,7 @@ import type { MalloyRange, TermUse } from "../domain/read_time_terms";
 import { capabilitiesOf, describeDialects } from "../domain/dialect";
 import { bigintKeySides } from "../domain/key_type_probe";
 import { dialectReadsCollations } from "../domain/column_contract";
-import { mergeKeyColumns, type RefusedReason } from "../domain/types";
+import type { RefusedReason } from "../domain/types";
 import {
    PLAIN_PROPERTY,
    readQueryMetadataGroup,
@@ -256,11 +253,15 @@ function readMaterializeDeclaration(
         errors: string[];
         /** A line read `@env.`, which the reader dropped. */
         readsEnv: boolean;
+        /**
+         * Read off its `#@ persist`, the synonym: that route's own closed
+         * key set has already judged its keys (`persistAnnotationFindings`).
+         */
+        persistSynonym: boolean;
      }
    | undefined {
-   const notes = declaredNotes(def, contents).filter(
-      (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
-   );
+   const own = declaredNotes(def, contents);
+   const notes = materializeNotes(def, own);
    if (notes.length === 0) return undefined;
    const { tag, log } = readNotes(notes, MATERIALIZE_ROUTE);
    return {
@@ -270,6 +271,9 @@ function readMaterializeDeclaration(
          .filter((entry) => entry.severity === "error")
          .map((entry) => entry.message),
       readsEnv: log.some((entry) => entry.code === "env-reference-dropped"),
+      persistSynonym: !own.some(
+         (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
+      ),
    };
 }
 
@@ -1844,7 +1848,7 @@ export function planModelMaterialize(
             : [[r.sourceID, { name: r.sourceName, why }] as const];
       }),
    );
-   const chained = chainExtensionTables(plans, map, ctx.contents, unbuilt);
+   const chained = chainExtensionTables(plans, map, unbuilt);
    refused.push(...chained.refused);
    return { plans: chained.plans, refused };
 }
@@ -2092,12 +2096,16 @@ function materializeDeclarationOf(
    // Before any other refusal: a retired key, or one outside the closed
    // set, is malformed (it fails the load), whatever else the source would
    // be refused for.
-   const retiredKey = retiredKeyRefusal(declaration);
+   const retiredKey = declaration.persistSynonym
+      ? undefined
+      : retiredKeyRefusal(declaration);
    if (retiredKey)
       return new Declined(retiredKey, {
          malformed: MATERIALIZE_RETIRED_KEY_CODE,
       });
-   const unknownKey = unknownKeyRefusal(declaration);
+   const unknownKey = declaration.persistSynonym
+      ? undefined
+      : unknownKeyRefusal(declaration);
    if (unknownKey)
       return new Declined(unknownKey, {
          malformed: MATERIALIZE_UNKNOWN_KEY_CODE,
@@ -2751,7 +2759,6 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
-   contents: Readonly<Record<string, unknown>>,
    /**
     * The `#(materialize)` sources refused for an unbound parameter or an
     * unkeyable build, by sourceID, with why: no table is built for one, so
@@ -2766,7 +2773,6 @@ function chainExtensionTables(
    for (const plan of plans) {
       const chain = map.refinementChain(plan.sourceID);
       let parent: StoredParent | undefined;
-      let persistParent: PersistRerootParent | undefined;
       let unbuiltParent: { name: string; why: string } | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
@@ -2776,11 +2782,7 @@ function chainExtensionTables(
          unbuiltParent = unbuilt.get(baseID);
          if (unbuiltParent !== undefined) break;
          const planned = byID.get(baseID);
-         const persisted = planned
-            ? undefined
-            : persistParentOf(map.node(baseID)?.def, contents);
-         parent = planned ? storedParentOf(planned) : persisted?.stored;
-         persistParent = persisted?.reroot;
+         parent = planned ? storedParentOf(planned) : undefined;
       }
       if (unbuiltParent !== undefined) {
          refused.push(
@@ -2810,7 +2812,6 @@ function chainExtensionTables(
          declaration,
          mode: verdict.link,
          path: path as TermUse[],
-         ...(persistParent ? { persistParent } : {}),
       };
    }
    // A given-reading term inherited by a source with no materialized parent
@@ -2926,83 +2927,6 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
       givenTerms: givenReadTerms(plan).map((t) => t.code),
       leftOutTerms: leftOutWindowTerms(plan.readTimeTerms),
       ...(pairParent ? { pair: { leafKeys: pairLeafContractKeys(plan) } } : {}),
-   };
-}
-
-/**
- * The {@link StoredParent} a `#@ persist` parent gives the chain rules, and
- * how a stored chain re-roots it, when `def` is a source the persist leg
- * owns (the one ownership rule); undefined otherwise. Its table holds its
- * query's output: the fields its `extend` blocks add are computed at read,
- * so they are no column of it. It builds its query whole, so it leaves no
- * term out and reads no given at build, and it is never a pair table.
- */
-export function persistParentOf(
-   def: unknown,
-   contents: Readonly<Record<string, unknown>>,
-): { stored: StoredParent; reroot: PersistRerootParent } | undefined {
-   const source = def as
-      | (SourceDefLike & {
-           name?: unknown;
-           sourceID?: unknown;
-           type?: unknown;
-           fields?: unknown;
-        })
-      | undefined;
-   if (!source || typeof source.sourceID !== "string") return undefined;
-   if (tableOwnerOf(source, contents) !== "persist") return undefined;
-   const at = splitSourceID(source.sourceID);
-   if (!at) return undefined;
-   const fields = new Annotations(
-      (source.annotations ?? {}) as ConstructorParameters<
-         typeof Annotations
-      >[0],
-   );
-   const declared = persistAnnotationFields(fields);
-   const columnTypes = (
-      Array.isArray(source.fields) ? source.fields : []
-   ).flatMap((f: unknown) => {
-      const field = f as {
-         name?: unknown;
-         as?: unknown;
-         e?: unknown;
-         type?: unknown;
-      };
-      const name = typeof field.as === "string" ? field.as : field.name;
-      if (typeof name !== "string" || field.e !== undefined) return [];
-      if (!isAtomic(f as Parameters<typeof isAtomic>[0])) return [];
-      return [{ name, type: String(field.type) }];
-   });
-   const columns: MaterializeColumn[] = columnTypes.map(({ name }) => ({
-      dimension: name,
-      column: name,
-      computed: false,
-   }));
-   const incremental = INCREMENTAL_KEYS.some((k) => k in declared);
-   const mergeKeys = mergeKeyColumns(declared.merge_key);
-   return {
-      stored: {
-         sourceID: source.sourceID,
-         sourceName: at.name,
-         columns,
-         ...(incremental
-            ? {
-                 incremental: {
-                    ...(typeof declared.watermark === "string"
-                       ? { watermark: declared.watermark }
-                       : {}),
-                    ...(mergeKeys !== undefined ? { mergeKeys } : {}),
-                 },
-              }
-            : {}),
-         givenTerms: [],
-         leftOutTerms: [],
-      },
-      reroot: {
-         buildSourceName: persistBuildSourceName(at.name),
-         columns,
-         columnTypes,
-      },
    };
 }
 
@@ -3266,12 +3190,7 @@ export function chainReachesPersisted(
    for (const sourceID of chain) {
       const def = map.node(sourceID)?.def as PlannedDef | undefined;
       if (!def) return false;
-      if (
-         declaresMaterialize(map, contents, sourceID) ||
-         tableOwnerOf(def, contents) === "persist"
-      ) {
-         return true;
-      }
+      if (declaresMaterialize(map, contents, sourceID)) return true;
    }
    // Fails closed: a refinement the walk did not follow (past the hop limit,
    // or around a cycle) may reach one.

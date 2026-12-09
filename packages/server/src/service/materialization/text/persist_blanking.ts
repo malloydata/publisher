@@ -160,3 +160,21 @@ export async function persistBlankedFiles(
    }
    return out;
 }
+
+/**
+ * `text`, the file at `url` that `modelDef` reads, with its source-level
+ * `#@` notes blanked, as a `#(materialize)` build copy reads it: a
+ * `#@ persist` on a source is `#(materialize)`'s synonym, which no copy
+ * declares to Malloy. `text` as it is when the file writes none, or when a
+ * note cannot be blanked safely (the copy's leak check then refuses what it
+ * would plan twice).
+ */
+export function persistBlankedText(
+   modelDef: unknown,
+   url: string,
+   text: string,
+): string {
+   const notes = persistNoteSpans(modelDef)?.get(url);
+   if (!notes?.length) return text;
+   return blankNoteSpans(text, notes) ?? text;
+}
