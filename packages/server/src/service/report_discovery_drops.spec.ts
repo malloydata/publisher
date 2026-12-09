@@ -9,6 +9,7 @@
  * report could vanish with nothing said, which is what these lock out.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { expectRefused } from "../test_helpers/expect_refused";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -111,9 +112,10 @@ describe("report discovery: what it does with a report it cannot read", () => {
          ["story.malloy", "linear"],
       ]);
       expect(await pkg.getReport("broken.malloy")).toBeUndefined();
-      await expect(
+      await expectRefused(
          env.getPackage(parsePackageName("drops"), true),
-      ).rejects.toThrow(/nowhere/);
+         /nowhere/,
+      );
    });
 
    it("drops a grid report whose manifest cannot be built, and says so", async () => {

@@ -13,6 +13,7 @@
  * tests/component/upstream_table_dropped_rebind.component.spec.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { expectRefused } from "../test_helpers/expect_refused";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -264,9 +265,10 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
          pkg.getModel("user.malloy")!.getCompilationError(),
       ).toBeUndefined();
       expect(recompileWarnings()).toEqual([]);
-      await expect(
+      await expectRefused(
          env.getPackage(parsePackageName("pkg"), true),
-      ).rejects.toThrow(/nope\.csv/);
+         /nope\.csv/,
+      );
       expect(env.getStaleCompileErrors().get("pkg")?.message).toContain(
          "nope.csv",
       );

@@ -21,6 +21,7 @@
  */
 import { unrecordedAudit } from "../../src/service/access_record";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -788,9 +789,10 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
          expect(await pkg.reloadAllModels({})).toBe(false);
          expect(pkg.brokenSurfaceWarnings()).toEqual([]);
          expect(await listedModelPaths(pkg)).toEqual(listed);
-         await expect(
+         await expectRefused(
             Package.create("env", "pkg", tempDir, malloyConfig),
-         ).rejects.toThrow(/ordrs/);
+            /ordrs/,
+         );
       } finally {
          await duckdb.close();
       }

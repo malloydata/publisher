@@ -6,7 +6,9 @@
  * with a model-level `## artifact` note), driven through `Package.create` on
  * the package-load worker pool, the way a real load and reload run.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { PackageLoadPool } from "../../src/package_load/package_load_pool";
+import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -392,7 +394,7 @@ describe("served notebooks (worker path)", () => {
          expect(gridReports(pkg).map((d) => d.path)).toEqual([
             "dashboards/x.malloy",
          ]);
-         await expect(reload(cfg)).rejects.toThrow();
+         await expectRefused(reload(cfg), /x\.malloy/);
       });
    });
 
@@ -538,7 +540,34 @@ describe("served notebooks (worker path)", () => {
       await withPackage(async (pkg) => {
          const before = pkg.getModel("notebooks/nb.malloy");
          fs.rmSync(path.join(tempDir, "notebooks/t.csv"));
-         expect(await pkg.reloadAllModels({})).toBe(true);
+         // This process still holds the table's schema, so the recompile's
+         // failure is the pool's outcome, as a worker that rereads it gives.
+         const original = PackageLoadPool.prototype.loadPackage;
+         const loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockImplementation(async function (this: PackageLoadPool, request) {
+            const outcome = await original.call(this, request);
+            return {
+               ...outcome,
+               models: outcome.models.map((m) =>
+                  m.modelPath === "notebooks/nb.malloy"
+                     ? {
+                          ...m,
+                          compilationError: {
+                             name: "Error",
+                             message: "Not found: Table notebooks/t.csv",
+                          },
+                       }
+                     : m,
+               ),
+            };
+         });
+         try {
+            expect(await pkg.reloadAllModels({})).toBe(true);
+         } finally {
+            loads.mockRestore();
+         }
          expect(pkg.getModel("notebooks/nb.malloy")).toBe(before);
          const listed = linearReports(pkg);
          expect(listed.map((n) => n.path)).toEqual(["notebooks/nb.malloy"]);
