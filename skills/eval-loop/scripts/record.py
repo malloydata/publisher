@@ -5086,6 +5086,13 @@ def cmd_flush(a) -> int:
         auto = None
     if auto and auto["kind"] == "manual":
         auto = None
+    if auto and auto["kind"] == "command" and auto.get("create") and not auto.get("exists"):
+        # Once a flush, not once a table. Without it a create retried after
+        # a load that did land fails on "already exists" every flush after.
+        print("# warning: [storage] create is set without exists, so a create retried after a "
+              "load that did land fails because the table is already there, and R flush keeps "
+              "retrying it. Fix: add the exact text your loader prints for a table that already "
+              "exists, for example: exists = \"already exists\"", file=sys.stderr)
     earlier = [json.loads(l) for l in printed_path.read_text().splitlines()] if printed_path.is_file() else []
     retry = [l for l in {e["table"]: e for e in earlier}.values() if l["table"] not in loaded]
     if auto:

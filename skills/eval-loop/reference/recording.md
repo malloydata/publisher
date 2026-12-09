@@ -37,7 +37,8 @@ Write the answer into `eval.toml` and go on:
     exists   = "<the exact text create prints when the table is already there>"
 
 `exists` is optional. With it, a create that fails with that text counts as
-loaded by an earlier push; without it, every failed create is a failure.
+loaded by an earlier push; without it, every failed create is a failure, and
+`R flush` warns once each flush that `create` is set without `exists`.
 `R flush` exits 1 while a table it loads itself still fails, and loads it
 again at the next flush.
 

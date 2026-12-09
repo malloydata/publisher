@@ -2972,6 +2972,19 @@ class PushTest(Base):
         self.create_fails = None
         self.assertEqual(self.R("flush")[0], 0)
 
+    def test_flush_warns_once_when_create_has_no_exists_text(self):
+        only_create = '[storage]\nkind = "command"\ndatabase = "d"\ncreate = "fake-create {database} {name} {csv}"\n'
+        self.storage(only_create)
+        self.create_fails = "no such database"
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("flush")
+        # Once for the flush, though more than one table was loaded and retried.
+        self.assertEqual(self.err.count("[storage] create is set without exists"), 1)
+        self.assertIn('exists = "already exists"', self.err)
+        self.storage(only_create + 'exists = "TABLE_ALREADY_THERE"\n')
+        self.R("flush")
+        self.assertNotIn("without exists", self.err)
+
     def test_per_batch_never_appends_and_database_can_be_named(self):
         self.storage(self.COMMAND)
         self.assertEqual(self.push("--per-batch", "--database", "other"), 0)
