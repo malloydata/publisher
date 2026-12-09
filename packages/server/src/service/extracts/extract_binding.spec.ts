@@ -1175,6 +1175,33 @@ query: down_v is viewed -> by_name -> { select: name }
       }
    });
 
+   it("plans a named query's run-target source as its compiled query reads it, through a view call too, and none for a source or view target, which name theirs", async () => {
+      const binder = binderFor(
+         "runtarget",
+         writePackage("runtarget", {
+            "m.malloy": `source: s is pg.table('main.src_orders') extend {
+  view: v is { group_by: name }
+}
+source: e is s extend { dimension: twice is id * 2 }
+#(extract) into="credible.q"
+query: q is s -> { select: id }
+#(extract) into="credible.q2"
+query: q2 is e -> v
+source: t is s extend {
+  #(extract) into="credible.tv"
+  view: tv is { group_by: name }
+}
+`,
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      expect(of("credible.q").runTargetSource).toBe("s");
+      expect(of("credible.q2").runTargetSource).toBe("e");
+      expect(of("credible.tv").sourceName).toBe("t");
+      expect(of("credible.tv").runTargetSource).toBeUndefined();
+   });
+
    it("chains a view call only to the view target its file's scope names, never to another file's view of the same name", async () => {
       const binder = binderFor(
          "viewscope",

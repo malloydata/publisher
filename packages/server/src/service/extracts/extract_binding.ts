@@ -200,7 +200,10 @@ import {
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
 import { viewReadsOf } from "../governance/ir/extract_view_reads";
-import { readPreparedQuery } from "../governance/ir/prepared_query";
+import {
+   readPreparedQuery,
+   runTargetSourceOf,
+} from "../governance/ir/prepared_query";
 import { modelDefOf } from "../governance/ir/compiled_model";
 import { readQueryFieldReads } from "../classification";
 import {
@@ -4926,6 +4929,9 @@ export class ExtractBinder {
             targetKind: d.targetKind,
             ...(d.sourceName ? { sourceName: d.sourceName } : {}),
             ...(d.viewName ? { viewName: d.viewName } : {}),
+            ...(!d.sourceName && compiled?.runTargetSource
+               ? { runTargetSource: compiled.runTargetSource }
+               : {}),
             label: targetLabel(d),
             modelPath: d.modelPath,
             line: d.at.line,
@@ -5052,10 +5058,11 @@ export class ExtractBinder {
          },
          connections: this.connectionsFor(scan),
       });
-      const prepared = await runtime
+      const query = runtime
          .loadModel(d.compileText)
-         .loadQueryByName(d.compileQueryName)
-         .getPreparedResult();
+         .loadQueryByName(d.compileQueryName);
+      const prepared = await query.getPreparedResult();
+      const runTargetSource = await runTargetSourceOf(query);
       const structDef = prepared.resultExplore.structDef as {
          fields: readonly FieldDef[];
          queryTimezone?: string;
@@ -5073,6 +5080,7 @@ export class ExtractBinder {
          ...(structDef.queryTimezone !== undefined
             ? { queryTimezone: structDef.queryTimezone }
             : {}),
+         ...(runTargetSource ? { runTargetSource } : {}),
       };
    }
 

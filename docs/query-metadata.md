@@ -25,7 +25,15 @@ On the comment-carrying backends the bag is part of the statement text, so it sh
 
 Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postgres `application_name`) are deliberately not used: a pooled session serves many queries, so a session-level tag would attribute all of them to whichever one set it last.
 
-**An extract's build carries it on every origin read.** A read through DuckDB's native query-passthrough is tagged as a stored build's is (BigQuery labels, a Snowflake `QUERY_TAG`, the leading comment elsewhere), and a staged read passes the bag to its connector. The bag is the origin connection's default and enforced layers, the package's declared `queryMetadata`, and the run's context with `source` naming the extract's query. An extract rewritten from a retired `storage=` declaration also carries that declaration's own `query_metadata`, over the package's property by property, as a source's does ([extracts.md](extracts.md#rewritten-storage-declarations)); a hand-written `#(extract)` takes none.
+**An extract's build labels its origin reads where the origin can carry a label.** How depends on the origin:
+
+- **BigQuery and Snowflake** (read through DuckDB's native query-passthrough): tagged as a stored build's statements are, as per-job `labels` and a per-statement `QUERY_TAG`.
+- **Postgres** (also read through the passthrough): not labelled. The passthrough sends the statement without the leading comment, so the read shows up in the origin's history untagged.
+- **DuckDB and SQL Server** (read through their Malloy connection and staged): the bag is handed to that connection, which attaches it as it does to any query it runs.
+
+The bag is layered as a query against the extract's source is: the origin connection's default, then the package's declared `queryMetadata`, then the `## query_metadata` of the model file that declares the extract, then the `#@ query_metadata` of the source it reads (a query-shaped source, a view's source, or the source a named query runs against, as a `queryName` run names it), then the connection's enforced layer, then the run's context with `source` naming the extract's query. An extract rewritten from a retired `storage=` declaration also carries that declaration's own `query_metadata`, over its source's property by property ([extracts.md](extracts.md#rewritten-storage-declarations)). A hand-written `#(extract)` takes no `query_metadata` of its own, so label one with its source's `#@` line, its file's `##` line or the package's `queryMetadata`.
+
+The file and source layers are those of the **declaring** file, never a reader's. One origin read builds the extract's copy, and every model that reads the copy shares that read, so the read is labelled for the declaration rather than for any one reader. A reader's own query against the copy carries the reader's layers as usual.
 
 ## What Publisher adds by itself
 

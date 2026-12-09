@@ -296,6 +296,7 @@ export {
 export { deriveAnnotationFields, deriveColumns } from "./persist_source_fields";
 export {
    composeDeclaredQueryMetadata,
+   layerDeclaredQueryMetadata,
    resolveQueryMetadata,
    type ReadableTag,
    type WirePackageMaterialization,

@@ -39,6 +39,12 @@ export interface CompiledExtractQuery {
    orderBy?: readonly { field: string | number; dir?: "asc" | "desc" }[];
    /** The time zone it computes in, when one is set (its own or its head's). */
    queryTimezone?: string;
+   /**
+    * The source its compiled query reads (its `structRef`), named as the
+    * query path names a run target's source; absent when it reads none by
+    * name.
+    */
+   runTargetSource?: string;
 }
 
 /**
