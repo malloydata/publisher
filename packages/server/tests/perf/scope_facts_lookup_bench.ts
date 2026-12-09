@@ -132,6 +132,8 @@ const facts = scopeFactsOf(runtime, snapshot)!;
 
 const names = ["hub", "stored", "accounts"];
 let sink = 0;
+/** Lookups answered from the recording, and those that read unrecorded. */
+const lookups = { hits: 0, misses: 0 };
 /** Microseconds per call of `fn` over every pair, for source `name`. */
 function perCall(
    name: string,
@@ -156,9 +158,12 @@ const bySource = Object.fromEntries(
    names.map((name) => [
       name,
       {
-         lookupUs: perCall(name, ROUNDS, (n, s, r) =>
-            recordedReads(facts, n, s, r),
-         ),
+         lookupUs: perCall(name, ROUNDS, (n, s, r) => {
+            const found = recordedReads(facts, n, s, r);
+            if (found === "unrecorded") lookups.misses++;
+            else lookups.hits++;
+            return found;
+         }),
          walkUs: perCall(
             name,
             Math.max(1, Math.floor(ROUNDS / 100)),
@@ -178,7 +183,9 @@ console.log(
          walksTaken: walked,
          walksReused: reused,
          bySource,
-         answered: sink > 0,
+         lookupHits: lookups.hits,
+         lookupMisses: lookups.misses,
+         walked: sink > 0,
       },
       null,
       2,

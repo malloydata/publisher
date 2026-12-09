@@ -95,11 +95,17 @@ function model(joins: number) {
             {
                type: "project",
                filterList: [REGION_US],
-               queryFields: [{ type: "fieldref", path: ["amount"] }],
+               queryFields: [
+                  { type: "fieldref", path: ["region"] },
+                  { type: "fieldref", path: ["amount"] },
+               ],
             },
          ],
       },
-      fields: [{ type: "number", name: "amount" }],
+      fields: [
+         { type: "string", name: "region" },
+         { type: "number", name: "amount" },
+      ],
    };
    const hub = {
       ...table("hub"),
@@ -107,6 +113,9 @@ function model(joins: number) {
       fields: [
          { type: "string", name: "region" },
          ...others.map((o) => ({ ...o, join: "one", filterList: [REGION_US] })),
+         // A joined query-shaped source: re-rooting it changes what the
+         // hub's scope reads, so a lookup under the wrong re-rooted set shows.
+         { ...stored, join: "one", filterList: [REGION_US] },
       ],
    };
    const contents: Record<string, unknown> = {
@@ -173,21 +182,6 @@ function shapes(joins: number) {
 }
 
 const COLUMNS = ["storage-1set", "tablename-nsets", "lane"] as const;
-
-/**
- * Behaviours that do not hold yet, by `row/column`: their specs run as
- * `it.failing`, which fails the moment one starts to hold, so the entry is
- * removed with the change that makes it hold.
- */
-const KNOWN_GAPS = new Set([
-   // Taken once per path: its walks never meet on a question to disagree.
-   "nondeterministic-walk/storage-1set",
-]);
-
-/** `it`, or `it.failing` for a known gap. */
-function pin(id: string): typeof it {
-   return (KNOWN_GAPS.has(id) ? it.failing : it) as typeof it;
-}
 
 async function record(
    modelDef: ModelDef,
@@ -339,61 +333,66 @@ describe("scope facts behaviour", () => {
    });
 
    for (const col of COLUMNS) {
-      pin(`nondeterministic-walk/${col}`)(
-         `[nondeterministic-walk/${col}] a source whose walk reads state outside the model is never answered from the recording`,
-         async () => {
-            // A join whose source ID is drawn from a seeded sequence on every
-            // read: the walk is not a function of the model and its answers,
-            // so no recorded walk can stand for a live one.
-            const s = shapes(3);
-            let seed = 7;
-            const flip = {
-               ...table("flip"),
-               join: "one",
-               filterList: [REGION_US],
-            } as Record<string, unknown>;
-            const [a, b] = s.m.others;
-            Object.defineProperty(flip, "sourceID", {
-               get: () => {
-                  seed = (seed * 1103515245 + 12345) % 2147483648;
-                  return (seed >> 16) & 1 ? a.sourceID : b.sourceID;
-               },
-               enumerable: true,
-            });
-            const hub = {
-               ...table("hub"),
-               filterList: [REGION_US],
-               fields: [{ type: "string", name: "region" }, flip],
-            };
-            (s.m.modelDef.contents as Record<string, unknown>).hub = hub;
-            const shape = s[col];
-            takeScopeFactWalksForTesting();
-            const facts = await record(
-               s.m.modelDef,
-               shape.snapshot,
-               shape.lane,
+      it(`[nondeterministic-walk/${col}] a source whose walk reads state outside the model is never answered from the recording`, async () => {
+         // A join whose source ID is drawn from a seeded sequence on every
+         // read: the walk is not a function of the model and its answers,
+         // so no recorded walk can stand for a live one.
+         const s = shapes(3);
+         let seed = 7;
+         const flip = {
+            ...table("flip"),
+            join: "one",
+            filterList: [REGION_US],
+         } as Record<string, unknown>;
+         const [a, b] = s.m.others;
+         Object.defineProperty(flip, "sourceID", {
+            get: () => {
+               seed = (seed * 1103515245 + 12345) % 2147483648;
+               return (seed >> 16) & 1 ? a.sourceID : b.sourceID;
+            },
+            enumerable: true,
+         });
+         const hub = {
+            ...table("hub"),
+            filterList: [REGION_US],
+            fields: [{ type: "string", name: "region" }, flip],
+         };
+         (s.m.modelDef.contents as Record<string, unknown>).hub = hub;
+         const shape = s[col];
+         takeScopeFactWalksForTesting();
+         const facts = await record(s.m.modelDef, shape.snapshot, shape.lane);
+         const { undecided } = takeScopeFactWalksForTesting();
+         // The case this guards: two live walks over one pair disagree.
+         const one = new Set([a.sourceID]);
+         const live = new Set(
+            Array.from({ length: 4 }, () =>
+               show(gateReadsOfSource(hub, s.m.modelDef, one, new Set())),
+            ),
+         );
+         expect(live.size).toBeGreaterThan(1);
+         if (col === "storage-1set") {
+            // A known gap: over one bound set the source is walked once
+            // per path, so its walks never meet on a question to
+            // disagree, and the recording still answers it. A guard that
+            // catches it fails these two lines: update them with it.
+            expect(undecided).toBe(0);
+            expect(recordedReads(facts, "hub", new Set(), new Set())).not.toBe(
+               "unrecorded",
             );
+         } else {
             // The recording dropped that one source.
-            expect(takeScopeFactWalksForTesting().undecided).toBe(1);
-            // The case this guards: two live walks over one pair disagree.
-            const one = new Set([a.sourceID]);
-            const live = new Set(
-               Array.from({ length: 4 }, () =>
-                  show(gateReadsOfSource(hub, s.m.modelDef, one, new Set())),
-               ),
-            );
-            expect(live.size).toBeGreaterThan(1);
+            expect(undecided).toBe(1);
             for (const [stored, rerooted] of shape.pairs) {
                expect(recordedReads(facts, "hub", stored, rerooted)).toBe(
                   "unrecorded",
                );
             }
-            // Other sources are unaffected.
-            expect(
-               recordedReads(facts, "stored", new Set(), new Set()),
-            ).not.toBe("unrecorded");
-         },
-      );
+         }
+         // Other sources are unaffected.
+         expect(recordedReads(facts, "stored", new Set(), new Set())).not.toBe(
+            "unrecorded",
+         );
+      });
    }
 
    it("[lookup-steps/lane] a lookup asks the query's sets only the questions on one walk's path", async () => {
@@ -463,6 +462,37 @@ describe("scope facts behaviour", () => {
       );
    });
 
+   it("[recording-throws/tablename-nsets] an error whose own accessors throw still leaves only its source unrecorded", async () => {
+      const s = shapes(2);
+      const bad = { ...table("bad") } as Record<string, unknown>;
+      Object.defineProperty(bad, "blockNotes", {
+         get: () => {
+            const err = new Error("unreadable IR");
+            for (const key of ["code", "reason", "name"]) {
+               Object.defineProperty(err, key, {
+                  get: () => {
+                     throw new Error("an accessor that throws");
+                  },
+               });
+            }
+            throw err;
+         },
+         enumerable: true,
+      });
+      (s.m.modelDef.contents as Record<string, unknown>).bad = bad;
+      const shape = s["tablename-nsets"];
+      const runtime = {};
+      const out = await recordScopeFacts(runtime, {
+         modelDef: s.m.modelDef,
+         snapshot: shape.snapshot,
+      });
+      expect(out.failed).toEqual([{ source: "bad", code: "Error" }]);
+      const facts = scopeFactsOf(runtime, shape.snapshot)!;
+      expect(recordedReads(facts, "hub", new Set(), new Set())).not.toBe(
+         "unrecorded",
+      );
+   });
+
    it("[guard-dropped-source/tablename-nsets] the recording names the sources it dropped", async () => {
       const s = shapes(3);
       let seed = 11;
@@ -516,7 +546,7 @@ describe("scope facts behaviour", () => {
    // (package_materialization_lifecycle.spec.ts pins that order).
 
    for (const col of COLUMNS) {
-      it(`[scope-fallback-walks/${col}] admission walks no scope for any recorded pair after a bind`, async () => {
+      it(`[scope-fallback-walks/${col}] admission answers every recorded pair as the walk over its own sets, walking no scope`, async () => {
          const s = shapes(4);
          const shape = s[col];
          const runtime = {};
@@ -549,9 +579,22 @@ describe("scope facts behaviour", () => {
                   ) => Promise<unknown>;
                }
             ).gateReadsFor.bind(admission);
-            await gateReadsFor(
+            const read = await gateReadsFor(
                stored.size ? [{ tier: "storage", sourceIDs: [...stored] }] : [],
                rerooted,
+            );
+            // Looked up under the answer's own stored and re-rooted sets:
+            // the hub joins a query-shaped source the lane re-roots, so a
+            // lookup under another re-rooted set reads otherwise.
+            expect(show(read as GateReads | undefined)).toBe(
+               show(
+                  gateReadsOfSource(
+                     s.m.modelDef.contents.hub,
+                     s.m.modelDef,
+                     stored,
+                     rerooted,
+                  ),
+               ),
             );
          }
          expect(queryWalks().get("scope") ?? 0).toBe(0);

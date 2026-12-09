@@ -3341,6 +3341,7 @@ export class Model {
                "Some sources' scope facts were not recorded: their IR could not be read",
                {
                   modelPath: this.modelPath,
+                  packageName: this.packageName,
                   sources: out.failed.map((f) => f.source),
                   codes: out.failed.map((f) => f.code),
                },
@@ -3349,7 +3350,11 @@ export class Model {
          if (out?.undecided?.length) {
             logger.warn(
                "Some sources' scope facts were not recorded: a walk was not decided by its answers",
-               { modelPath: this.modelPath, sources: out.undecided },
+               {
+                  modelPath: this.modelPath,
+                  packageName: this.packageName,
+                  sources: out.undecided,
+               },
             );
          }
       } catch (err) {

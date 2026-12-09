@@ -550,5 +550,12 @@ describe("recorded scope facts", () => {
       if (looked !== "unrecorded") {
          expect(showReads(looked)).toBe(showReads(walked));
       }
+      // The recorded side: the two-ID set the binding stores still answers
+      // as its own walk.
+      const recordedBoth = recordedReads(facts, "hub", both, none);
+      expect(recordedBoth).not.toBe("unrecorded");
+      expect(showReads(recordedBoth as never)).toBe(
+         showReads(gateReadsOfSource(hub, model, both, none)),
+      );
    });
 });

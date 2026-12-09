@@ -249,9 +249,10 @@ function sameReads(a: unknown, b: unknown): boolean {
 
 /**
  * A cheap key two reads {@link sameReads} holds equal always share: the
- * sizes of their lists and sets, their flags, and each column's stored
- * upstream (what single-table sets most often read differently). Never a
- * set's order.
+ * sizes of their lists and sets, their flags, each column's path, and each
+ * column's stored upstream (what single-table sets most often read
+ * differently). Arrays in their order, as `sameReads` compares them; never
+ * a set's order.
  */
 function fingerprint(r: GateReads | undefined): string {
    if (r === undefined) return "";
@@ -262,6 +263,7 @@ function fingerprint(r: GateReads | undefined): string {
       r.unresolved,
       r.scoped,
       r.gated,
+      r.columns,
       r.columnUpstreams,
    ]);
 }
@@ -407,7 +409,14 @@ export async function recordScopeFacts(
       } catch (err) {
          flags.delete(name);
          reads.delete(name);
-         failed.push({ source: name, code: errorCodeOf(err) });
+         let code = "Error";
+         try {
+            code = errorCodeOf(err);
+         } catch {
+            // An error whose own accessors throw: keep the generic code, so
+            // it cannot stop the other sources' recording.
+         }
+         failed.push({ source: name, code });
       }
    }
    recorded.set(runtime, {
