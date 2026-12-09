@@ -263,11 +263,6 @@ chat:
 knowledge_base:
   web_search:
     enabled: true
-  # Anyone can reply to CodeRabbit on this public repository, and a reply can become a
-  # learning applied to every later review. A new learning waits seven days, in which a
-  # CodeRabbit admin can reject it, before it applies.
-  learnings:
-    approval_delay: 7
   # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
   # documentation; the `**` path instruction above says so); these add to them. Each
   # design doc applies only to the code it governs, and only docs that describe what
