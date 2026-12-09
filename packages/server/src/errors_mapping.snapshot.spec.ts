@@ -416,10 +416,11 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "StoredDataMissingError",
       () =>
-         new StoredDataMissingError(
-            'IO Error: Cannot open file "/data/lake/extracts/t/ducklake-1.parquet": No such file or directory',
-            "orders",
-         ),
+         new StoredDataMissingError("orders", {
+            cause: new Error(
+               'IO Error: Cannot open file "/data/lake/extracts/t/ducklake-1.parquet": No such file or directory',
+            ),
+         }),
    ],
    [
       "UnsupportedCatalogFormatError",

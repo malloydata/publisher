@@ -413,10 +413,7 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    const storageFailure = storageAccessFailure(err, ctx.subject);
    if (storageFailure) throw storageFailure;
    if (ctx.readsStoredData && isMissingFile(err)) {
-      ctx.logFailure(errorMessage, err);
-      throw new StoredDataMissingError(errorMessage, ctx.subject, {
-         cause: err,
-      });
+      throw new StoredDataMissingError(ctx.subject, { cause: err });
    }
 
    ctx.logFailure(errorMessage, err);

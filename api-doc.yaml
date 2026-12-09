@@ -4921,6 +4921,11 @@ components:
       description: |
         The request conflicts with the package's current state. `reason` says
         which conflict:
+          * STORED_DATA_MISSING: a data file of a stored table or an extract
+            the query read is gone from its database's storage (deleted under
+            it). The query and the model are fine; a retry on any replica
+            fails the same way, and it answers once the table is rebuilt. The
+            body names the source read and no storage path.
           * VERSION_CONFLICT: the version is already published with different
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
@@ -5024,12 +5029,6 @@ components:
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
           * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
             in-flight queries are already running on this pod.
-          * A stored table or an extract the query read is missing a data
-            file in its database's storage (deleted under it), with
-            `reason: STORED_DATA_MISSING`. The query and the model are fine;
-            it answers once the table is rebuilt, and retrying unchanged
-            fails the same way until then. The body names the source read
-            and no storage path.
           * A DuckDB instance invalidated by a fatal error. With
             `reason: CONNECTION_REPLACING` and `Retry-After: 5` the
             connection's instance is being replaced, or died under this

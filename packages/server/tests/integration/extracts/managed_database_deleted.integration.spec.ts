@@ -6,7 +6,7 @@
  * built: an extract and a `#(materialize)` table, both on a managed DuckLake
  * with a local data path, served through the real package path
  * (extract_runner.ts). Each query that reads a deleted data file is refused
- * cleanly, 503 `STORED_DATA_MISSING` naming the source and no path: never a
+ * cleanly, 409 `STORED_DATA_MISSING` naming the source and no path: never a
  * crash, never a 400 that blames the query, and never answered live.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL, for the managed catalog.
@@ -84,17 +84,17 @@ describe.skipIf(!URL)("a managed database deleted on disk", () => {
       ).toEqual([{ total: 30 }]);
    });
 
-   it("refuses each read of a deleted data file with 503 STORED_DATA_MISSING, naming no path", async () => {
+   it("refuses each read of a deleted data file with 409 STORED_DATA_MISSING, naming no path", async () => {
       fs.rmSync(x.dataPath, { recursive: true, force: true });
       for (const [pkg, query] of READS) {
          const answer = await x.httpError(pkg, "m.malloy", query);
          expect([query, answer?.status, answer?.json.reason]).toEqual([
             query,
-            503,
+            409,
             "STORED_DATA_MISSING",
          ]);
          expect(answer?.json.message).toContain(
-            "is missing from its database's storage, so it cannot answer",
+            "is missing from its database's storage, so it cannot answer until the table is rebuilt",
          );
          expect(answer?.json.message).not.toContain(x.dataPath);
          expect(answer?.json.message).not.toContain(".parquet");

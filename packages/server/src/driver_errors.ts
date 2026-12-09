@@ -304,16 +304,25 @@ export function isCredentialRejection(error: unknown): boolean {
 }
 
 /**
- * A file DuckDB could not open because it is not there: `IO Error: Cannot
- * open file "<path>": No such file or directory`, as a table whose data file
- * was deleted under it raises.
+ * A file DuckDB could not open because it is not there, as a table whose
+ * data file was deleted under it raises: a local file (`IO Error: Cannot
+ * open file "<path>": No such file or directory`), or an object-store or
+ * HTTP object that answered 404, in the forms httpfs and the Azure
+ * extension report it (`HTTP GET error on '<url>' (HTTP 404 …)`, `Unable to
+ * connect to URL "<url>": 404 (Not Found)`, `BlobNotFound`).
  */
-const MISSING_FILE =
-   /IO Error: Cannot open file "[^"]*": No such file or directory/;
+const MISSING_FILE = [
+   /IO Error: Cannot open file "[^"]*": No such file or directory/,
+   /HTTP (?:[A-Z]+ )?error (?:on|reading) '(?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|https?):\/\/[^']*'[^\n(]*\(HTTP 404\b/i,
+   /Unable to connect to URL "(?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|https?):\/\/[^"]*":\s*404\b/i,
+   /'(?:az|azure|abfss):\/\/[^']*'[^\n]*?\b(?:404\b|BlobNotFound|PathNotFound)/i,
+];
 
-/** Whether `error` is DuckDB failing to open a file that is not there. */
+/** Whether `error` is DuckDB failing to open a file or object that is not there. */
 export function isMissingFile(error: unknown): boolean {
-   return [...causeChain(error)].some((e) => MISSING_FILE.test(e.message));
+   return [...causeChain(error)].some((e) =>
+      MISSING_FILE.some((pattern) => pattern.test(e.message)),
+   );
 }
 
 /**

@@ -2,22 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { BadRequestError, StoredDataMissingError } from "../errors";
+import {
+   BadRequestError,
+   internalErrorToHttpError,
+   StoredDataMissingError,
+} from "../errors";
 import { mapRunError } from "./query_execution";
 
 /**
  * A data file deleted under a stored table or an extract is the table's
- * fault, never the query's: 503 STORED_DATA_MISSING, not the generic 400.
+ * fault, never the query's: 409 STORED_DATA_MISSING, not the generic 400.
  * The integration form is
  * tests/integration/extracts/managed_database_deleted.integration.spec.ts.
  */
 describe("a missing data file under a query's read", () => {
-   const missing = new Error(
-      'IO Error: Cannot open file "/data/lake/extracts/t/ducklake-1.parquet": No such file or directory',
-   );
-   const map = (readsStoredData: boolean) => {
+   const map = (error: Error, readsStoredData: boolean) => {
       try {
-         mapRunError(missing, {
+         mapRunError(error, {
             packageName: "p",
             modelPath: "m.malloy",
             failurePrefix: "Query execution failed",
@@ -26,20 +27,51 @@ describe("a missing data file under a query's read", () => {
             passThrough: [],
             logFailure: () => undefined,
          });
-      } catch (error) {
-         return error;
+      } catch (thrown) {
+         return thrown;
       }
    };
+   const MISSING = [
+      'IO Error: Cannot open file "/data/lake/extracts/t/ducklake-1.parquet": No such file or directory',
+      "HTTP Error: HTTP GET error on 's3://lake/extracts/t/ducklake-1.parquet' (HTTP 404 Not Found)",
+      "HTTP Error: HTTP GET error reading 'gs://lake/extracts/t/ducklake-1.parquet' in region '' (HTTP 404 Not Found)",
+      'IO Error: Unable to connect to URL "https://lake.example.com/t/ducklake-1.parquet": 404 (Not Found)',
+      "IO Error: AzureBlobStorageFileSystem could not open file 'az://lake/t/ducklake-1.parquet', BlobNotFound",
+   ];
 
-   it("is StoredDataMissingError when the query read a stored table or an extract", () => {
-      const error = map(true);
-      expect(error).toBeInstanceOf(StoredDataMissingError);
-      expect((error as StoredDataMissingError).callerMessage).toBe(
-         `A data file of the stored table source "orders" reads is missing from its database's storage, so it cannot answer. The query and the model are fine; the table answers once it is rebuilt.`,
+   it("is a 409 STORED_DATA_MISSING when the query read a stored table or an extract, on disk or in an object store", () => {
+      for (const text of MISSING) {
+         const error = map(new Error(text), true);
+         expect([text, error]).toEqual([
+            text,
+            expect.any(StoredDataMissingError),
+         ]);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect([answer.status, answer.json.reason]).toEqual([
+            409,
+            "STORED_DATA_MISSING",
+         ]);
+      }
+   });
+
+   it("names the source and never the file, in its message, which is what is logged", () => {
+      const error = map(new Error(MISSING[0]), true) as StoredDataMissingError;
+      expect(error.message).toBe(
+         `A data file of the stored table source "orders" reads is missing from its database's storage, so it cannot answer until the table is rebuilt. The query and the model are fine.`,
       );
+      expect((error.cause as Error).message).toBe(MISSING[0]);
    });
 
    it("stays the query's 400 when it read none: a path the query names itself", () => {
-      expect(map(false)).toBeInstanceOf(BadRequestError);
+      expect(map(new Error(MISSING[0]), false)).toBeInstanceOf(BadRequestError);
+   });
+
+   it("is not a 404 that is not an object's: a refused access stays a 403", () => {
+      const refused = new Error(
+         "HTTP Error: HTTP GET error on 's3://lake/t/ducklake-1.parquet' (HTTP 403 Forbidden)",
+      );
+      expect(map(refused, true)).not.toBeInstanceOf(StoredDataMissingError);
    });
 });

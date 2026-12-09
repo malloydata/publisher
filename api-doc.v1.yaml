@@ -1722,7 +1722,10 @@ paths:
           description: "An extract the query reads cannot answer. `reason`:
             `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
             `EXTRACT_REFUSED`: the extract was refused when the version loaded.
-            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
+            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`.
+            `STORED_DATA_MISSING`: a data file of a stored table or an extract the query read is gone from its database's
+            storage; the query is fine, a retry fails the same way, and it answers once the table is rebuilt. The body
+            names the source read and no storage path."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
@@ -6034,6 +6037,9 @@ components:
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
+        STORED_DATA_MISSING (409) means a data file of a stored table or an extract the query read is gone from its
+        database's storage (deleted under it): the query and the model are fine, a retry on any replica fails the same
+        way, and the same query succeeds once the table is rebuilt. The message names the source read, never a path.
         A call of an extract's target (a named query, `<source> -> <view>`, or a query on a query-shaped source) is
         answered from its stored copy, never live. EXTRACT_REFINEMENT_REFUSED (400) means a
         refinement of the call that the copy cannot answer: it does not compile against the copy, its `where:` reads an
@@ -6063,6 +6069,7 @@ components:
         - EXTRACT_DESCRIBE_ORIGIN_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
+        - STORED_DATA_MISSING
         - READ_ONLY
         - NOT_FOUND
         - CONFLICT
