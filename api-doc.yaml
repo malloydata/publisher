@@ -10227,12 +10227,10 @@ components:
             exactly that many rows is a complete answer.
         servedFrom:
           type: ["string", "null"]
-          enum: [storage, database, extract, live_fallback, null]
+          enum: [database, extract, live_fallback, null]
           description: >-
             Which tier answered this query, when a materialized table or an
             extract did.
-
-            `storage` is retained, no longer produced.
 
             `extract` — an extract answered this query, or part of it: the
             query's run read an extract's generation (a table in a managed
