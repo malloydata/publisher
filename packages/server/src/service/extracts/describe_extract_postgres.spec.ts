@@ -388,7 +388,8 @@ describe.skipIf(!POSTGRES_URL)(
          expect(typesOf(d).entered_epoch).toBe("DECIMAL(20,6)");
          const [left] = findingsAt(d, "left_epoch");
          expect(left.message).toContain("the window function lead()'s result");
-         const expression = left.fix[0].edits[0].expression as string;
+         const expression = (left.fix[0].edits[0] as { expression: string })
+            .expression;
          expect(expression).toBe(
             '(lead(entered_epoch) { partition_by: item_id order_by: entered_epoch asc })::"numeric(38,9)"',
          );
@@ -402,7 +403,8 @@ describe.skipIf(!POSTGRES_URL)(
             "next_amt is a calculation containing the window function lead(),",
          );
          expect(next.message).not.toContain("round()");
-         const expression = next.fix[0].edits[0].expression as string;
+         const expression = (next.fix[0].edits[0] as { expression: string })
+            .expression;
          expect(expression).toBe(
             '(round(lead(amt) { partition_by: account_id; order_by: id asc }, 2))::"numeric(38,9)"',
          );
