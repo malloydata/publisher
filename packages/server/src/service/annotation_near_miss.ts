@@ -59,6 +59,7 @@ import {
    foldRouteName,
    governanceRouteOf,
    isIndexFamilyNote,
+   marksAgentHidden,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
    payloadOfNote,
@@ -78,7 +79,6 @@ import {
    invalidCode,
    misplacedRouteFindings,
    ownedTagFindings,
-   readsAsAgentHidden,
    statementRouteFindings,
    unparseableRouteFindings,
    type NoteStatement,
@@ -493,7 +493,7 @@ export function annotationNearMisses(
          findings.push(deprecated);
          continue;
       }
-      if (readsAsAgentHidden(note.text)) {
+      if (marksAgentHidden(note.text)) {
          const misplaced = agentHiddenPlacementFinding(note, placement);
          if (misplaced) findings.push({ ...misplaced, ...where });
          continue;

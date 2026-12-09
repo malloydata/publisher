@@ -123,10 +123,10 @@ which spelling the Console's given control renders today.
   are checked: a bad fallback or window fails the load (`materialize-invalid`), and
   `## queryMetadata.*` is an old key form.
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
-- `#(agent-hidden)` is deprecated and warns. It hides a source from agent retrieval and the agent
-  catalog and leaves it queryable by name. `index.malloy` curation replaces it only where answering
-  404 by name is acceptable: a curated-out source is not queryable by name, and on a curated package
-  a source a notebook declares answers 404 too. It is not the same control.
+- `#(agent-hidden)` is deprecated, warns, and has no effect: nothing reads it, so a marked source
+  appears in agent retrieval and the agent catalog like any other (`ignored` in its registry entry).
+  The way to keep a source from agents is `index.malloy` curation, which also makes it unqueryable
+  by name.
 - The unknown-key findings on the `#` route's owned tags warn: failing the load on them is a later
   decision, after a scan of deployed packages. The artifact tag's keys are the report lint's
   (`does nothing in Publisher`), read from the registry, with no code yet.

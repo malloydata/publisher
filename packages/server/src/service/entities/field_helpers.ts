@@ -321,9 +321,8 @@ const ownNoteTest = (
  *     onto the extending source verbatim, so the base's `blockNotes`
  *     appear as top-level notes on the extending source. Reading
  *     `blockNotes` blindly would therefore wrongly treat the base's
- *     `#(agent-hidden)` as if it were declared on the extending source
- *     (e.g. `source: a is hidden_base extend {}` or `source: a is
- *     hidden_base`).
+ *     `#(doc)` as if it were declared on the extending source
+ *     (e.g. `source: a is base extend {}` or `source: a is base`).
  *
  * The only reliable local signal is *location*: a note genuinely declared
  * on this source sits within the source's declaration or immediately above
