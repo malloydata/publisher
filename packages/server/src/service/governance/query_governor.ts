@@ -1312,11 +1312,35 @@ export class QueryGovernor {
       return structs;
    }
 
-   /** Whether an `#(authorize)` entry-point gate applies to `sourceName`. */
-   public locksSource(sourceName: string): boolean {
-      return (this.entryPointGatesBySource.get(sourceName) ?? []).some(
-         (entry) => entry.route === AUTHORIZE_ROUTE,
-      );
+   /** Whether this model compiled a source or query named `name`. */
+   private declaresSource(name: string): boolean {
+      const contents = (
+         this.modelDef as { contents?: Record<string, unknown> } | undefined
+      )?.contents;
+      return contents !== undefined && Object.hasOwn(contents, name);
+   }
+
+   /**
+    * The gates on `sourceName` as an entry point, or undefined when the model
+    * declares no such source: whether an `#(authorize)` locks it, and the
+    * givens its `#(access_filter)`s read.
+    */
+   public gatesOfSource(
+      sourceName: string,
+   ): { lock: boolean; givens: Set<string> } | undefined {
+      if (!this.declaresSource(sourceName)) return undefined;
+      const entries = this.entryPointGatesBySource.get(sourceName) ?? [];
+      const givens = new Set<string>();
+      for (const entry of entries) {
+         if (entry.route === AUTHORIZE_ROUTE) continue;
+         for (const given of referencedGivenNames(entry.exprs.join(" and "))) {
+            givens.add(given);
+         }
+      }
+      return {
+         lock: entries.some((entry) => entry.route === AUTHORIZE_ROUTE),
+         givens,
+      };
    }
 
    /**

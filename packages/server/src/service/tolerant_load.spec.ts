@@ -862,23 +862,107 @@ describe("a refused source's lock, wherever the compiler reads it", () => {
       const answer = await unauthorized(drifted, "a.malloy", "child");
       expect(answer.status).toBe(403);
       expect(answer).toEqual(await unauthorized(healthy, "a.malloy", "child"));
+      // The refused base itself, reached by name through the importing file.
+      const base = await unauthorized(drifted, "a.malloy", "base");
+      expect(base.status).toBe(403);
+      expect(base).toEqual(await unauthorized(healthy, "a.malloy", "base"));
    });
+});
 
-   it("answers the refusal (409) for a source only an #(access_filter) gates, which hides nothing", async () => {
-      const model = (table: string) =>
-         [
-            ...GIVENS,
-            "#(access_filter) region = $ROLE",
-            `source: filtered is duckdb.table('${table}') extend {}`,
-            `source: ok is ${T}`,
-            "",
-         ].join("\n");
+describe("a refused source answers each caller as the healthy one would deny it", () => {
+   const GIVENS = ["##! experimental.givens", "given: ROLE :: string"];
+   const model = (table: string) =>
+      [
+         ...GIVENS,
+         "#(authorize) $ROLE = 'admin'",
+         `source: locked is duckdb.table('${table}') extend {}`,
+         "#(access_filter) region = $ROLE",
+         `source: filtered is duckdb.table('${table}') extend {}`,
+         "source: child is filtered extend {",
+         `  join_one: z is ${T} on id = z.id`,
+         "}",
+         "source: locked_child is locked extend {}",
+         "query: q is locked -> { aggregate: c is count() }",
+         `source: ok is ${T}`,
+         "",
+      ].join("\n");
+
+   async function answer(
+      pkg: Package,
+      request: { source?: string; queryName?: string },
+      givens?: Record<string, string>,
+   ) {
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(unrecordedAudit(), {
+            ...(request.queryName
+               ? { queryName: request.queryName }
+               : {
+                    query: `run: ${request.source} -> { aggregate: c is count() }`,
+                 }),
+            ...(givens ? { givens } : {}),
+         })
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      if (result === undefined) return { status: 200 };
+      const http = internalErrorToHttpError(result as Error, { log: false });
+      return {
+         status: http.status,
+         reason: http.json.reason,
+         message: http.json.message,
+      };
+   }
+
+   const cases: [
+      string,
+      { source?: string; queryName?: string },
+      Record<string, string> | undefined,
+   ][] = [
+      ["locked, no givens", { source: "locked" }, undefined],
+      ["locked, wrong givens", { source: "locked" }, { ROLE: "other" }],
+      ["filtered, no givens", { source: "filtered" }, undefined],
+      ["inherited filter, no givens", { source: "child" }, undefined],
+      ["derived from a locked source", { source: "locked_child" }, undefined],
+      ["a named query over a locked source", { queryName: "q" }, undefined],
+   ];
+
+   it.each(cases)(
+      "denies a caller the healthy source denies, exactly as it does: %s",
+      async (_case, request, givens) => {
+         const healthy = await load({ "m.malloy": model("data/t.csv") });
+         const drifted = await load({ "m.malloy": model("data/gone.csv") });
+         const expected = await answer(healthy, request, givens);
+         expect(expected.status).toBe(403);
+         expect(await answer(drifted, request, givens)).toEqual(expected);
+      },
+   );
+
+   it("tells a caller the healthy source serves that it is refused; a lock it cannot decide denies (fail closed)", async () => {
+      const healthy = await load({ "m.malloy": model("data/t.csv") });
       const drifted = await load({ "m.malloy": model("data/gone.csv") });
-      const answer = await unauthorized(drifted, "m.malloy", "filtered");
-      expect([answer.status, answer.reason]).toEqual([
-         409,
-         "SOURCE_UNAVAILABLE",
-      ]);
+      for (const [source, givens] of [
+         ["filtered", { ROLE: "x" }],
+         ["filtered", { ROLE: "nobody" }],
+         ["child", { ROLE: "x" }],
+      ] as const) {
+         expect((await answer(healthy, { source }, givens)).status).toBe(200);
+         const refused = await answer(drifted, { source }, givens);
+         expect([refused.status, refused.reason]).toEqual([
+            409,
+            "SOURCE_UNAVAILABLE",
+         ]);
+      }
+      // An #(authorize) on a source that did not compile cannot be decided.
+      expect(
+         (await answer(healthy, { source: "locked" }, { ROLE: "admin" }))
+            .status,
+      ).toBe(200);
+      expect(
+         (await answer(drifted, { source: "locked" }, { ROLE: "admin" }))
+            .status,
+      ).toBe(403);
    });
 });
 

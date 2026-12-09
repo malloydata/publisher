@@ -13,6 +13,7 @@
  * text, which the load's files serve in place of the file's own.
  */
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
+import { ModelCompilationError } from "../errors";
 import { performance } from "perf_hooks";
 import {
    offsetAt,
@@ -55,23 +56,32 @@ function errorProblems(error: unknown): LogMessage[] | undefined {
 function gateFailure(
    error: unknown,
 ): { sourceName: string; typeChanged: boolean; message: string } | undefined {
-   if (!(error instanceof Error) || error instanceof MalloyError)
+   if (
+      !(error instanceof ModelCompilationError) ||
+      error.gateSource === undefined
+   ) {
       return undefined;
-   const match = error.message.match(
-      /^Invalid #\((?:access_filter|authorize)\) annotation on source "([^"]+)"/,
-   );
-   return match
-      ? {
-           sourceName: match[1],
-           typeChanged: /\btype\b/.test(error.message),
-           message: error.message,
-        }
-      : undefined;
+   }
+   return {
+      sourceName: error.gateSource,
+      typeChanged: /\btype\b/.test(error.message),
+      message: error.message,
+   };
 }
 
 function sameUrl(a: string | undefined, b: string): boolean {
    return a !== undefined && (a === b || urlKey(a) === urlKey(b));
 }
+
+/** What a database says when the connection's role may not read a table. */
+const UNREADABLE_PHRASES = [
+   "permission denied",
+   "access denied",
+   "not authorized",
+   "insufficient privilege",
+   "42501",
+   "does not have privilege",
+];
 
 /** What a compiler error says of a table read, as a `load-*` code. */
 function tableCode(problem: LogMessage): string {
@@ -79,11 +89,8 @@ function tableCode(problem: LogMessage): string {
       return "load-connection-unavailable";
    }
    const text = problem.message;
-   if (
-      /permission denied|access denied|not authorized|insufficient privilege|42501|does not have privilege/i.test(
-         text,
-      )
-   ) {
+   const lower = text.toLowerCase();
+   if (UNREADABLE_PHRASES.some((phrase) => lower.includes(phrase))) {
       return "load-table-unreadable";
    }
    if (

@@ -209,6 +209,22 @@ const queryScannedBytesCounter = lazyCounter(
 );
 
 /** What {@link Model.runQuery} answers. */
+/** What a refused part's answer depends on: whether the caller is past the gates, and its givens. */
+export interface RefusalAccess {
+   bypassAuthorize?: boolean;
+   givens?: Record<string, unknown>;
+}
+
+function refusalAccess(ctx: {
+   request: { givens?: Record<string, unknown> };
+   privileges: { bypassAuthorize?: boolean };
+}): RefusalAccess {
+   return {
+      bypassAuthorize: ctx.privileges.bypassAuthorize,
+      givens: ctx.request.givens,
+   };
+}
+
 export interface ModelQueryResults {
    result: Malloy.Result;
    /**
@@ -356,7 +372,7 @@ export interface ModelServingHost {
     */
    refusedPartError(
       name: string,
-      privileges?: { bypassAuthorize?: boolean },
+      access?: RefusalAccess,
    ): RefusedPartError | AccessDeniedError | undefined;
    /** The names of the model's refused sources and named queries. */
    refusedPartNames(): string[];
@@ -708,20 +724,16 @@ export class ModelServing {
       const { bypassAuthorize, includeHiddenFilesAndSources } = ctx.privileges;
       const boundary = includeHiddenFilesAndSources
          ? "cleared"
-         : this.boundaryOrRefusal(
-              sourceName,
-              queryName,
-              query,
+         : this.boundaryOrRefusal(sourceName, queryName, query, {
               bypassAuthorize,
-           );
+              givens,
+           });
       // A refused source's gate cannot be read, so it is refused, not
       // admitted: after the boundary, before any gate is asked of it.
-      const refused = this.refusedPartReached(
-         sourceName,
-         queryName,
-         query,
+      const refused = this.refusedPartReached(sourceName, queryName, query, {
          bypassAuthorize,
-      );
+         givens,
+      });
       if (refused) throw refused;
       // Text carrying an annotation is left to the forgery rejecter below.
       const callerRegion: CallerRegion | undefined =
@@ -751,7 +763,7 @@ export class ModelServing {
       sourceName: string | undefined,
       queryName: string | undefined,
       query: string | undefined,
-      bypassAuthorize: boolean,
+      access: RefusalAccess,
    ): "cleared" | "deferred" {
       try {
          return this.host.assertQueryBoundaryEarly(
@@ -765,7 +777,7 @@ export class ModelServing {
             sourceName,
             queryName,
             query,
-            bypassAuthorize,
+            access,
          );
          throw refused ?? error;
       }
@@ -779,7 +791,7 @@ export class ModelServing {
       sourceName: string | undefined,
       queryName: string | undefined,
       query: string | undefined,
-      bypassAuthorize = false,
+      access: RefusalAccess = {},
    ): RefusedPartError | AccessDeniedError | undefined {
       const names = [
          ...(sourceName !== undefined ? [sourceName] : []),
@@ -789,7 +801,7 @@ export class ModelServing {
          ...extractRunTargetSourceNames(query),
       ];
       for (const name of names) {
-         const refused = this.host.refusedPartError(name, { bypassAuthorize });
+         const refused = this.host.refusedPartError(name, access);
          if (refused) return refused;
       }
       return undefined;
@@ -801,7 +813,7 @@ export class ModelServing {
     */
    private refusedPartInText(
       query: string | undefined,
-      bypassAuthorize = false,
+      access: RefusalAccess = {},
    ): RefusedPartError | AccessDeniedError | undefined {
       if (query === undefined) return undefined;
       const refusedNames = this.host.refusedPartNames();
@@ -809,7 +821,7 @@ export class ModelServing {
       const named = collectIdentifierNames(query);
       for (const name of refusedNames) {
          if (named.has(name)) {
-            return this.host.refusedPartError(name, { bypassAuthorize });
+            return this.host.refusedPartError(name, access);
          }
       }
       return undefined;
@@ -980,7 +992,7 @@ export class ModelServing {
       // Re-throw MalloyError as-is (maps to 400), unless the text failed
       // because it reads a part the load refused.
       if (error instanceof MalloyError) {
-         return this.refusedPartInText(query) ?? error;
+         return this.refusedPartInText(query, refusalAccess(ctx)) ?? error;
       }
       // For other query parsing errors, wrap as BadRequestError
       const errorMessage =
@@ -1313,7 +1325,9 @@ export class ModelServing {
          );
          // Text that fails because it reads a part the load refused answers
          // that refusal, not the compiler's problems.
-         throw this.refusedPartInText(query) ?? settled.refusal;
+         throw (
+            this.refusedPartInText(query, refusalAccess(ctx)) ?? settled.refusal
+         );
       }
    }
 

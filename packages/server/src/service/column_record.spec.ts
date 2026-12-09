@@ -10,6 +10,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    collationDrift,
+   gateComparedColumns,
    columnKey,
    combineRecords,
    completeBaseline,
@@ -117,5 +118,38 @@ describe("a placement's record keys", () => {
       expect(placedColumnRecord({ types: { [T]: { a: "string" } } })).toEqual({
          types: { [T]: { a: "string" } },
       });
+   });
+});
+
+describe("gateComparedColumns", () => {
+   const source = (notes: string[], blockNotes: string[] = []) => ({
+      type: "table",
+      connection: "duckdb",
+      tablePath: "t",
+      fields: [
+         { name: "region", type: "string" },
+         { name: "id", type: "number" },
+      ],
+      annotation: {
+         notes: notes.map((text) => ({ text })),
+         blockNotes: blockNotes.map((text) => ({ text })),
+      },
+   });
+   const region = (s: unknown) =>
+      [...gateComparedColumns(s as never, "", "")].map(
+         (k) => k.split("\u0000")[1],
+      );
+
+   it.each([
+      ["on the definition itself", source(["#(authorize) region = 'x'\n"])],
+      ["on the statement", source([], ["#(access_filter) region = 'x'\n"])],
+      ["in brackets", source(["#[access_filter] region = 'x'\n"])],
+      ["as a block", source(["#|(authorize)\nregion = 'x'\n|#\n"])],
+   ])("reads a gate written %s as the compiler attaches it", (_how, s) => {
+      expect(region(s)).toEqual(["region"]);
+   });
+
+   it("reads no gate from a note on another route", () => {
+      expect(region(source(["#(doc) region = 'x'\n"]))).toEqual([]);
    });
 });

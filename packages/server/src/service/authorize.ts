@@ -1068,11 +1068,13 @@ export async function validateAuthorizeProbes(
                options.onRowLevelGateUnexpressible?.(sourceName, detail);
                continue;
             }
-            throw new ModelCompilationError({
+            const invalid = new ModelCompilationError({
                message:
                   `Invalid #(${route}) annotation on source "${sourceName}" ` +
                   `[${exprs.join(" and ")}]: ${detail}`,
             });
+            invalid.gateSource = sourceName;
+            throw invalid;
          }
          // Deliberately OUTSIDE the try: a G4/W1/W2 refusal of a gate that
          // DID compile must abort the load regardless of who wrote it (this

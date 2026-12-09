@@ -2669,12 +2669,35 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       outcome: Pick<LoadPackageOutcome, "models">,
    ): void {
       this.loadFindings = [...refusals.values()].flat();
-      // A refused part's lock may be declared in another file it imports.
+      // A refused part's gate, or the part itself, may be in another file
+      // it imports: asked of whichever file declares the name.
       for (const model of this.models.values()) {
-         model.setSiblingLocks((name, seen, asker) =>
-            [...this.models.values()].some(
-               (other) => other !== asker && other.locksName(name, seen),
-            ),
+         const others = (asker: Model) =>
+            [...this.models.values()].filter((other) => other !== asker);
+         model.setSiblings(
+            (name, seen, asker) => {
+               const declaring = others(asker).filter((o) =>
+                  o.declaresName(name),
+               );
+               if (declaring.length === 0) return undefined;
+               // Fail closed: two files declaring it merge their gates.
+               const merged = { lock: false, givens: new Set<string>() };
+               for (const other of declaring) {
+                  const gates = other.gatesOf(name, seen);
+                  if (gates === "unreadable") return gates;
+                  merged.lock ||= gates.lock;
+                  for (const g of gates.givens) merged.givens.add(g);
+               }
+               return merged;
+            },
+            (name, privileges, asker) => {
+               for (const other of others(asker)) {
+                  const answer = other.ownRefusedPartError(name, privileges);
+                  if (answer) return answer;
+               }
+               return undefined;
+            },
+            (asker) => others(asker).flatMap((o) => o.ownRefusedPartNames()),
          );
       }
       // Its curation refused for drift: nothing may be served uncurated, so

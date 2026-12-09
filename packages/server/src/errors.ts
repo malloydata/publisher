@@ -1586,6 +1586,13 @@ export class ModelCompilationError extends Error {
     */
    reason?: "COLUMN_RECORD_REFUSED";
 
+   /**
+    * Set when a source's own gate (`#(access_filter)`, `#(authorize)`) did not
+    * compile against it at load: the source's name, so a tolerant load
+    * refuses that source alone.
+    */
+   gateSource?: string;
+
    // Any message-bearing object, so callers can add context and keep the 424.
    constructor(error: { message: string }) {
       super(error.message);

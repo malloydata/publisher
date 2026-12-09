@@ -14,6 +14,9 @@
  * (an `INT` widened to `BIGINT`) is the same Malloy type, so it is no
  * change. A dropped column is not here: text that reads it stops compiling.
  */
+import { isOnRoute, payloadOfNote } from "./annotation_reader";
+import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
+import { annotationNotesIn, lexAll } from "./malloy_lexer_core";
 import { boundedRows } from "./bounded_sql";
 import { buildDerivationBaseMap, malloyPaths } from "./query_text";
 import { topLevelStatements } from "./refusal_text";
@@ -232,11 +235,40 @@ export function columnChanges(
    return changes;
 }
 
-/** The gate notes (`#(access_filter)`, `#(authorize)`) among a statement's annotations. */
-function gateNotes(notes: string): string[] {
-   return notes
-      .split("\n")
-      .filter((line) => /^\s*#\((access_filter|authorize)\)/.test(line));
+/**
+ * The payloads of the gate notes (`#(access_filter)`, `#(authorize)`) a
+ * source carries, as the compiler attached them: its statement's notes and
+ * its own definition's (`source:\n  #(authorize) …\n  s is …`), in any
+ * spelling the registry routes there (a bracket, a block). Read from the
+ * compiled source's annotation; `notes` (the statement's notes as text) only
+ * when it carries none.
+ */
+function gatePayloads(source: FieldLike, notes: string): string[] {
+   const annotation = (
+      source as {
+         annotation?: {
+            notes?: { text?: unknown }[];
+            blockNotes?: { text?: unknown }[];
+         };
+      }
+   ).annotation;
+   const compiled = [
+      ...(annotation?.blockNotes ?? []),
+      ...(annotation?.notes ?? []),
+   ].flatMap((note) => (typeof note.text === "string" ? [note.text] : []));
+   const texts =
+      compiled.length > 0
+         ? compiled
+         : annotationNotesIn(notes, lexAll(notes) ?? [], 0, notes.length).map(
+              (n) => n.text,
+           );
+   return texts
+      .filter(
+         (text) =>
+            isOnRoute(text, AUTHORIZE_ROUTE) ||
+            isOnRoute(text, ACCESS_FILTER_ROUTE),
+      )
+      .map((text) => payloadOfNote(text));
 }
 
 function escapeRegExp(text: string): string {
@@ -263,15 +295,14 @@ export function gateComparedColumns(
    notes: string,
    body: string,
 ): Set<string> {
-   const notesOnGates = gateNotes(notes);
-   if (notesOnGates.length === 0) return new Set();
+   const expressions = gatePayloads(source, notes);
+   if (expressions.length === 0) return new Set();
    const keys = new Set<string>();
    let complete =
       source.type === "table" &&
       // A `where:` reading a given scopes rows as a gate does.
       !/\$[A-Za-z_]/.test(stripNotes(body));
-   for (const note of notesOnGates) {
-      const expression = note.replace(/^\s*#\((access_filter|authorize)\)/, "");
+   for (const expression of expressions) {
       for (const path of malloyPaths(expression)) {
          const reached = columnsReached(source, path, new Set());
          if (reached === undefined) complete = false;
