@@ -110,6 +110,7 @@ import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
+   ROLLUP_RETIRED_KEY_CODE,
    routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
@@ -530,6 +531,9 @@ function readDeclaration(
             : (tag.text(namespaceKey) ?? ""),
       grain: grain as string[],
    });
+   if ("retiredKey" in placedIn) {
+      return refuse(ROLLUP_RETIRED_KEY_CODE, placedIn.retiredKey);
+   }
    if ("invalid" in placedIn) {
       return refuse(ROLLUP_INVALID_CODE, placedIn.invalid);
    }

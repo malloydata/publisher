@@ -236,7 +236,8 @@ describe("a staged build's check columns", () => {
          ),
       );
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          reason: "chk holds 2",
       });
    });
@@ -488,7 +489,8 @@ describe("a staged build of a DuckDB origin, with its exact read", () => {
          originReads: undefined,
       });
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          reason:
             "days.d holds infinity on duck, a DATE that is infinite; the extract stores finite dates and timestamps",
          retryable: false,

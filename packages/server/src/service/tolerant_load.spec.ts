@@ -231,15 +231,15 @@ describe("a tolerant load refuses only what no longer compiles", () => {
       expect(await count(pkg, "a.malloy", "ok")).toBe(2);
       const answer = await refusal(count(pkg, "a.malloy", "orders"));
       expect(answer.status).toBe(409);
-      expect(answer.json.reason).toBe("SOURCE_UNAVAILABLE");
+      expect(answer.json.reason).toBe("SOURCE_REFUSED");
       expect(answer.json.message).toStartWith(
-         "SOURCE_UNAVAILABLE: source orders in a.malloy cannot answer: it was refused when the package loaded (load-compile-failed, origin): ",
+         "SOURCE_REFUSED: source orders in a.malloy cannot answer: it was refused when the package loaded (load-compile-failed, origin): ",
       );
       // The caller's copy carries no operator detail.
-      expect(answer.json.finding).toEqual({ ...orders, detail: undefined });
-      expect(answer.json.finding).not.toHaveProperty("detail");
+      expect(answer.json.loadFinding).toEqual({ ...orders, detail: undefined });
+      expect(answer.json.loadFinding).not.toHaveProperty("detail");
       expect((await refusal(count(pkg, "a.malloy", "dep"))).json.reason).toBe(
-         "SOURCE_UNAVAILABLE",
+         "SOURCE_REFUSED",
       );
       // Text that joins a refused source answers as the healthy version
       // would while the plan never reads it, and is refused once it does;
@@ -277,7 +277,7 @@ describe("a tolerant load refuses only what no longer compiles", () => {
                   queryName: "q",
                }),
             )
-         ).json.finding?.location?.queryName,
+         ).json.loadFinding?.location?.queryName,
       ).toBe("q");
    });
 
@@ -469,9 +469,9 @@ describe("model-file refusal", () => {
       expect(await count(pkg, "fine.malloy", "f")).toBe(2);
       const answer = await refusal(count(pkg, "reader.malloy", "r"));
       expect(answer.status).toBe(409);
-      expect(answer.json.reason).toBe("MODEL_UNAVAILABLE");
+      expect(answer.json.reason).toBe("MODEL_REFUSED");
       expect(answer.json.message).toStartWith(
-         "MODEL_UNAVAILABLE: reader.malloy in env/pkg cannot answer: it was refused when the package loaded (load-import-refused, origin): ",
+         "MODEL_REFUSED: reader.malloy in env/pkg cannot answer: it was refused when the package loaded (load-import-refused, origin): ",
       );
    });
 
@@ -485,7 +485,7 @@ describe("model-file refusal", () => {
       ]);
       expect(pkg.getLoadFindings()[0].location).toBeUndefined();
       expect((await refusal(count(pkg, "a.malloy", "x"))).json.reason).toBe(
-         "MODEL_UNAVAILABLE",
+         "MODEL_REFUSED",
       );
    });
 });
@@ -560,7 +560,7 @@ describe("imports and curation", () => {
       expect(await count(pkg, "index.malloy", "users")).toBe(2);
       expect(
          (await refusal(count(pkg, "index.malloy", "orders"))).json.reason,
-      ).toBe("SOURCE_UNAVAILABLE");
+      ).toBe("SOURCE_REFUSED");
       // A file off the surface still answers 404, refused or not.
       const offSurface = await count(pkg, "orders.malloy", "users").catch(
          (e: unknown) => e,
@@ -598,7 +598,7 @@ describe("imports and curation", () => {
          const answer = internalErrorToHttpError(error as Error, {
             log: false,
          });
-         expect(answer.json.message).not.toContain("SOURCE_UNAVAILABLE");
+         expect(answer.json.message).not.toContain("SOURCE_REFUSED");
          expect(answer.json).not.toHaveProperty("finding");
       }
    });
@@ -1081,7 +1081,7 @@ describe("a refused source a gate locks", () => {
       const bypassed = await answer(drifted, "locked", { bypass: true });
       expect([bypassed.status, bypassed.reason]).toEqual([
          409,
-         "SOURCE_UNAVAILABLE",
+         "SOURCE_REFUSED",
       ]);
    });
 });
@@ -1254,7 +1254,7 @@ describe("a refused source answers each caller as the healthy one would deny it"
          const refused = await answer(drifted, { source }, givens);
          expect([refused.status, refused.reason]).toEqual([
             409,
-            "SOURCE_UNAVAILABLE",
+            "SOURCE_REFUSED",
          ]);
       }
       // The stand-in decides the lock as the healthy version does: an
@@ -1396,10 +1396,7 @@ describe("a refused name resolves as the compiler resolves it for the file queri
       ]);
       for (const source of ["unreadable", "ok"]) {
          const answer = await ask(drifted, "m.malloy", source);
-         expect([answer.status, answer.reason]).toEqual([
-            409,
-            "MODEL_UNAVAILABLE",
-         ]);
+         expect([answer.status, answer.reason]).toEqual([409, "MODEL_REFUSED"]);
       }
    });
 
@@ -1629,6 +1626,6 @@ describe("a published version's manifest bind", () => {
       expect(await count(pkg, "b.malloy", "ok")).toBe(2);
       expect(
          (await refusal(count(pkg, "a.malloy", "orders"))).json.reason,
-      ).toBe("MODEL_UNAVAILABLE");
+      ).toBe("MODEL_REFUSED");
    });
 });

@@ -189,10 +189,10 @@ function registerWatchModeRoutes(
       }
 
       if (sseConnectionCount >= MAX_SSE_CONNECTIONS) {
-         res.status(503).json({
-            code: 503,
-            message: "Too many live-reload connections; try again shortly.",
-         });
+         const full = new ServiceUnavailableError(
+            "Too many live-reload connections; try again shortly.",
+         );
+         sendRouteError(res, full, logRefusal(req, full));
          return;
       }
       sseConnectionCount++;
@@ -1030,9 +1030,9 @@ function registerMaterializationRoutes(
       materialization,
       apiRoute((req) => {
          const action = req.query.action;
-         if (action !== "stop") {
+         if (action !== "cancel") {
             throw new BadRequestError(
-               `Unsupported action '${String(action ?? "")}'. Expected 'stop'.`,
+               `Unsupported action '${String(action ?? "")}'. Expected 'cancel'.`,
             );
          }
          return materializationController.stopMaterialization(

@@ -451,7 +451,7 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    packageInlineFields: [
-      { name: "unset", expect: value(true) },
+      { name: "unset", expect: value(false) },
       {
          name: "PUBLISHER_PACKAGE_INLINE_FIELDS off",
          env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" },
@@ -470,7 +470,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "blank",
          env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "" },
-         expect: value(true),
+         expect: value(false),
       },
       {
          name: "a boolean spelling is not one of its two values, and fails",

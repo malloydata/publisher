@@ -41,7 +41,7 @@ export type VersionRegistry = Pick<
    | "commitPublish"
    | "hasRunRecordsClearedByPublish"
    | "setLatestVersion"
-   | "setVersionArchiveStatus"
+   | "setVersionArchived"
    | "setVersionManifestPath"
    | "markVersionHostOwned"
    | "setVersionRestoreStatus"
@@ -409,7 +409,7 @@ export class VersionService<P = unknown> {
                `Package ${packageName} has no version ${requested}.`,
             );
          }
-         if (row.archiveStatus === "archive") {
+         if (row.archived) {
             throw new PackageVersionError(
                "VERSION_ARCHIVED",
                `Version ${requested} of package ${packageName} is archived. Unarchive it to serve it again.`,
@@ -876,7 +876,7 @@ export class VersionService<P = unknown> {
             `Version ${versionId} of package ${packageName} is already published with different content. Bump the "version" in publisher.json and publish again.`,
          );
       }
-      if (existing.archiveStatus === "archive") {
+      if (existing.archived) {
          throw new PackageVersionError(
             "VERSION_ARCHIVED",
             `Version ${versionId} of package ${packageName} is archived. Unarchive it instead of publishing it again.`,
@@ -1048,7 +1048,7 @@ export class VersionService<P = unknown> {
    async activeVersions(): Promise<Version[]> {
       return (
          await this.registry.listVersionsByEnvironment(this.environmentId)
-      ).filter((v) => v.archiveStatus !== "archive");
+      ).filter((v) => !v.archived);
    }
 
    /**
@@ -1127,14 +1127,14 @@ export class VersionService<P = unknown> {
     * files stay. Unarchiving puts it back in service; it loads on its next
     * read. The state it is already in changes nothing.
     */
-   async setArchiveStatus(
+   async setArchived(
       packageName: string,
       rawVersion: unknown,
-      status: "archive" | "unarchive",
+      archived: boolean,
    ): Promise<Version> {
       // An archive hands the version's tables to the reclaimer, which a
       // simulating server skips, so its debt would be orphaned.
-      if (status === "archive") refuseUnderSimulation("archiving a version");
+      if (archived) refuseUnderSimulation("archiving a version");
       const versionId = requiredVersionId(rawVersion);
       const host = this.requireHost();
       // Looked up before the lock, so a request naming a version that does
@@ -1142,19 +1142,16 @@ export class VersionService<P = unknown> {
       await this.getVersion(packageName, versionId);
       return this.withVersionWrite(packageName, versionId, async () => {
          const current = await this.getVersion(packageName, versionId);
-         if (current.archiveStatus === status) {
+         if (current.archived === archived) {
             // An archived version is never served: if anything of it is
             // loaded, it goes, whatever let it in.
-            if (status === "archive") this.cache.evict(packageName, versionId);
+            if (archived) this.cache.evict(packageName, versionId);
             return current;
          }
          // A version being built is never archived: the archive would reclaim
          // the tables the run is writing. Refused whichever version it is; the
          // reason says why the archive cannot happen now.
-         if (
-            status === "archive" &&
-            host.isVersionBuilding?.(packageName, versionId)
-         ) {
+         if (archived && host.isVersionBuilding?.(packageName, versionId)) {
             if ((await this.latestOf(packageName)) === versionId) {
                throw new PackageVersionError(
                   "VERSION_IS_LATEST",
@@ -1166,13 +1163,13 @@ export class VersionService<P = unknown> {
                `A materialization of version ${versionId} of package ${packageName} is running, and archiving would reclaim the tables it is writing. Wait for it, or stop it.`,
             );
          }
-         const updated = await this.registry.setVersionArchiveStatus(
+         const updated = await this.registry.setVersionArchived(
             this.environmentId,
             packageName,
             versionId,
-            status,
+            archived,
          );
-         if (status === "archive") {
+         if (archived) {
             this.cache.evict(packageName, versionId);
             // Out of the scheduler's sweep, so its publisher.json is no longer
             // asked for; an unarchive reads it again.
@@ -1235,14 +1232,14 @@ export class VersionService<P = unknown> {
                refuseVersionDelete(
                   packageName,
                   versionId,
-                  current.archiveStatus === "unarchive",
+                  !current.archived,
                   (
                      await this.registry.getPackageByName(
                         this.environmentId,
                         packageName,
                      )
                   )?.latestVersion ?? null,
-                  all.filter((v) => v.archiveStatus === "unarchive").length,
+                  all.filter((v) => !v.archived).length,
                );
             }
             this.cache.evict(packageName, versionId);
@@ -1487,7 +1484,7 @@ export class VersionService<P = unknown> {
    ): Promise<P> {
       const host = this.requireHost();
       const current = await this.getVersion(packageName, versionId);
-      if (current.archiveStatus === "archive") {
+      if (current.archived) {
          throw versionArchived(packageName, versionId);
       }
       await this.registry.setVersionManifestPath(
@@ -1572,7 +1569,7 @@ export class VersionService<P = unknown> {
          } catch (error) {
             if (!(error instanceof VersionEvictedDuringLoadError)) throw error;
             const row = await this.getVersion(packageName, versionId);
-            if (row.archiveStatus === "archive") {
+            if (row.archived) {
                throw versionArchived(packageName, versionId);
             }
             if (attempt >= 2) throw error;
@@ -1588,7 +1585,7 @@ export class VersionService<P = unknown> {
    async setLatest(packageName: string, rawVersion: unknown): Promise<Version> {
       const versionId = requiredVersionId(rawVersion);
       const target = await this.getVersion(packageName, versionId);
-      if (target.archiveStatus === "archive") {
+      if (target.archived) {
          throw versionArchived(packageName, versionId);
       }
       const loaded = await this.loadOrRefuse(packageName, versionId);
@@ -1756,7 +1753,7 @@ export class VersionService<P = unknown> {
       );
       if (!row) throw versionNotFound(packageName, versionId);
       // An archived version is never loaded, whatever a caller checked before.
-      if (row.archiveStatus === "archive") {
+      if (row.archived) {
          throw versionArchived(packageName, versionId);
       }
       host.admit(packageName, "load a package version");

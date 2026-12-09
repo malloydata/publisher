@@ -10,7 +10,7 @@
   "versionPromotion": "on-publish",
   "strictPublish": true,
   "refuseOnDrift": true,
-  "packageInlineFields": "on",
+  "packageInlineFields": "off",
   "modelPage": "explorer",
   "theme": null,
   "environments": null,

@@ -15,7 +15,7 @@
  *    error (the version loaded, with a part refused), /status lists it under
  *    `degraded` with the refused source's finding, and readiness is 200.
  *  - drift-query: a query on the source that read the dropped column answers
- *    409 SOURCE_UNAVAILABLE naming the source and its file, with the caller's
+ *    409 SOURCE_REFUSED naming the source and its file, with the caller's
  *    finding and never its operator detail.
  *  - drift-siblings: models that never read the column keep serving.
  *
@@ -198,16 +198,16 @@ describe("drift: a column a model uses is dropped from the data", () => {
       expect((await get(server!, "/health/readiness")).status).toBe(200);
    });
 
-   it("drift-query: a query on the source that read the dropped column answers 409 SOURCE_UNAVAILABLE, without operator detail", async () => {
+   it("drift-query: a query on the source that read the dropped column answers 409 SOURCE_REFUSED, without operator detail", async () => {
       for (const which of ["droppedColumn", "sameModelOtherField"] as const) {
          const res = await run(server!, which);
          expect(res.status).toBe(409);
-         expect(res.body.reason).toBe("SOURCE_UNAVAILABLE");
+         expect(res.body.reason).toBe("SOURCE_REFUSED");
          expect(res.body.message).toContain(
             "source orders in orders.malloy cannot answer",
          );
-         expect(res.body.finding.code).toBe("load-compile-failed");
-         expect(res.body.finding.detail).toBeUndefined();
+         expect(res.body.loadFinding.code).toBe("load-compile-failed");
+         expect(res.body.loadFinding.detail).toBeUndefined();
       }
    });
 

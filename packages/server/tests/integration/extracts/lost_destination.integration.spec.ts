@@ -273,7 +273,7 @@ describe.skipIf(!url)(
          const refused = await query("mixed", "run: copy -> { aggregate: n }");
          expect([refused.status, refused.body.reason]).toEqual([
             409,
-            "SOURCE_UNAVAILABLE",
+            "SOURCE_REFUSED",
          ]);
       });
 

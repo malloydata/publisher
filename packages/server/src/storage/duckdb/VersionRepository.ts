@@ -10,7 +10,6 @@ import {
    NewVersion,
    PromoteRule,
    Version,
-   VersionArchiveStatus,
    VersionRestoreStatus,
 } from "../DatabaseInterface";
 import {
@@ -247,11 +246,11 @@ export class VersionRepository {
       });
    }
 
-   async setArchiveStatus(
+   async setArchived(
       environmentId: string,
       packageName: string,
       versionId: string,
-      status: VersionArchiveStatus,
+      archived: boolean,
    ): Promise<Version> {
       return this.db.transaction(async (tx) => {
          const target = await tx.get<Row>(
@@ -259,8 +258,10 @@ export class VersionRepository {
             [environmentId, packageName, versionId],
          );
          if (!target) throw versionNotFound(packageName, versionId);
-         if (target.archive_status === status) return mapRow(target);
-         if (status === "archive") {
+         if ((target.archive_status === "archive") === archived) {
+            return mapRow(target);
+         }
+         if (archived) {
             const current = await readLatest(tx, environmentId, packageName);
             if (current === versionId) {
                throw new PackageVersionError(
@@ -283,8 +284,8 @@ export class VersionRepository {
          const row = await tx.get<Row>(
             `UPDATE versions SET archive_status = ?, archived_at = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
             [
-               status,
-               status === "archive" ? now : null,
+               archived ? "archive" : "unarchive",
+               archived ? now : null,
                now,
                environmentId,
                packageName,
@@ -593,7 +594,8 @@ function mapRow(row: Row): Version {
          (row.host_owned == null && row.manifest_path != null),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       columnRecord: text(row.column_record),
-      archiveStatus: row.archive_status as VersionArchiveStatus,
+      // The column holds `archive` or `unarchive`.
+      archived: row.archive_status === "archive",
       archivedAt: date(row.archived_at),
       promotedAt: date(row.promoted_at),
       demotedAt: date(row.demoted_at),

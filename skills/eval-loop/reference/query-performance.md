@@ -75,7 +75,7 @@ the only size, and a table built beside its source in local DuckDB reports no
 rows either: measured, such a build reported its 4 ms and nothing else.
 
 Which table answered a query is in its path report, not in `servedFrom`:
-`servedFrom` names only the tier (`storage`, `database`, `live_fallback`), and
+`servedFrom` names only the tier (`database`, `extract`, `live_fallback`), and
 cannot tell a rollup's answer from another table's. `run.json` also records
 each table's serve verdict (`serveVerdicts`: `serves`, `awaiting_build`, or
 `live` with a reason), which covers v2 tables; the package-wide binding status

@@ -289,7 +289,7 @@ describe("get_status", () => {
 
    it("carries each materializing package's counts, and how many items are not served", async () => {
       const counts = {
-         built: 1,
+         bound: 1,
          awaiting_build: 0,
          not_buildable: 1,
          refused: 0,

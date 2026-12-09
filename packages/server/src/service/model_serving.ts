@@ -68,6 +68,7 @@ import { getMaxQueryRows, getMaxResponseBytes } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
+   ExtractCatalogUnreadableError,
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
@@ -271,6 +272,24 @@ function servedFromAttributes(args: {
       ...(args.servedFrom && args.mode
          ? { "malloy.materialization.mode": args.mode }
          : {}),
+   };
+}
+
+/**
+ * The query's name and source as the caller made the call (a view target's
+ * call re-rooted on its copy keeps its own), for the query's span only:
+ * author-chosen names stay off the query metrics' labels.
+ */
+export function queryNameAttributes(
+   request: Pick<QueryRequest, "queryName" | "sourceName">,
+   viewCall?: ViewCall,
+): Record<string, string> {
+   const called = viewCall && "view" in viewCall ? viewCall : undefined;
+   const name = called?.view ?? request.queryName;
+   const source = called?.source ?? request.sourceName;
+   return {
+      ...(name ? { "malloy.model.query.name": name } : {}),
+      ...(source ? { "malloy.model.query.source": source } : {}),
    };
 }
 
@@ -548,6 +567,9 @@ export class ModelServing {
       privileges: QueryPrivileges,
       viewCall?: ViewCall,
    ): Promise<ModelQueryResults> {
+      trace
+         .getActiveSpan()
+         ?.setAttributes(queryNameAttributes(request, viewCall));
       try {
          return await this.runQuery(audit, request, privileges, viewCall);
       } catch (error) {
@@ -683,7 +705,7 @@ export class ModelServing {
 
    /**
     * The compile failure every query on this model answers with. A file its
-    * package's load refused answers 409 `MODEL_UNAVAILABLE`, once the
+    * package's load refused answers 409 `MODEL_REFUSED`, once the
     * file-level boundary has admitted it (a file off the surface answers 404
     * as it always does).
     */
@@ -830,8 +852,6 @@ export class ModelServing {
          executionTime,
          this.queryMetricAttributes({
             environment: queryMetadataInput?.environment,
-            queryName,
-            sourceName,
             status: "rejected",
          }),
       );
@@ -1168,8 +1188,6 @@ export class ModelServing {
             performance.now() - ctx.startTime,
             this.queryMetricAttributes({
                environment: ctx.request.queryMetadataInput?.environment,
-               queryName,
-               sourceName,
                status: "error",
                servedFrom: servedFromOf(answer),
                mode: ctx.mode,
@@ -1235,8 +1253,6 @@ export class ModelServing {
             performance.now() - ctx.startTime,
             this.queryMetricAttributes({
                environment: ctx.request.queryMetadataInput?.environment,
-               queryName,
-               sourceName,
                status: "error",
                servedFrom: servedFromOf(answer),
                mode: ctx.mode,
@@ -1319,8 +1335,6 @@ export class ModelServing {
          performance.now() - ctx.startTime,
          this.queryMetricAttributes({
             environment: request.queryMetadataInput?.environment,
-            queryName: request.queryName,
-            sourceName: request.sourceName,
             status: "rejected",
          }),
       );
@@ -1656,8 +1670,6 @@ export class ModelServing {
          errorExecutionTime,
          this.queryMetricAttributes({
             environment: queryMetadataInput?.environment,
-            queryName,
-            sourceName,
             status: "error",
             servedFrom: servedFromOf(answer),
             mode: ctx.mode,
@@ -1774,8 +1786,6 @@ export class ModelServing {
       const servedFrom = servedFromOf(answer, readExtracts);
       const metricAttributes = this.queryMetricAttributes({
          environment: queryMetadataInput?.environment,
-         queryName: called?.view ?? queryName,
-         sourceName: called?.source ?? sourceName,
          status: "success",
          connection: queryResults.connectionName,
          servedFrom,
@@ -1914,10 +1924,13 @@ export class ModelServing {
       };
    }
 
+   /**
+    * The query histogram's labels. No query or view name and no source name:
+    * they are author-chosen, so they would carry tenant names into shared
+    * metrics and grow a series per name; the query's span carries them.
+    */
    private queryMetricAttributes(args: {
       environment?: string;
-      queryName?: string;
-      sourceName?: string;
       /** `rejected`: a request malformed before anything compiled, kept out of `error` so the error rate means failed queries. */
       status: "success" | "error" | "rejected";
       connection?: string;
@@ -1928,8 +1941,6 @@ export class ModelServing {
       return {
          "malloy.model.path": this.host.modelPath,
          "malloy.package": this.host.packageName,
-         "malloy.model.query.name": args.queryName,
-         "malloy.model.query.source": args.sourceName,
          "malloy.model.query.status": args.status,
          ...(args.environment
             ? { "malloy.environment": args.environment }
@@ -1992,6 +2003,9 @@ function extractRefusalReasonOf(
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
+   if (error instanceof ExtractCatalogUnreadableError) {
+      return "catalog_unreadable";
+   }
    return undefined;
 }
 

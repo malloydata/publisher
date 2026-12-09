@@ -1095,7 +1095,7 @@ describe("step 2: the derived names", () => {
       // No secrets, but the design gives them no flag: the flag their key
       // would derive is unknown, and the setting keeps its default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageInlineFields", "--package-inline-fields", "off", "on"],
+         ["packageInlineFields", "--package-inline-fields", "on", "off"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];
       for (const [key, flag, given, unchanged] of noFlag) {

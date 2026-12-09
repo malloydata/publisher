@@ -612,7 +612,8 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                1,
             );
             expect(failed.failure).toMatchObject({
-               code: "extract-precision-lost",
+               code: "extract_finding",
+               extractFinding: { code: "extract-precision-lost" },
                retryable: false,
                reason:
                   "sub_us.NTZ holds 2026-01-01 00:00:00.000000001 on sf, a TIMESTAMP_NTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
@@ -641,7 +642,8 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
             ]);
             const failed = await build(p, 1);
             expect(failed.failure).toMatchObject({
-               code: "extract-precision-lost",
+               code: "extract_finding",
+               extractFinding: { code: "extract-precision-lost" },
                retryable: false,
                reason:
                   "big_over.BIG holds 9223372036854775808 on sf, a NUMBER(38,0) past the signed 64-bit range; the extract stores it as a BIGINT",

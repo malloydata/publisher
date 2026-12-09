@@ -79,15 +79,14 @@ export class VersionController {
       body: unknown,
    ): Promise<ApiPackageVersion> {
       this.assertWritable();
-      const status = (body as { archiveStatus?: unknown } | null)
-         ?.archiveStatus;
-      if (status !== "archive" && status !== "unarchive") {
+      const archived = (body as { archived?: unknown } | null)?.archived;
+      if (typeof archived !== "boolean") {
          throw new BadRequestError(
-            '`archiveStatus` must be "archive" or "unarchive".',
+            "`archived` must be true (archive the version) or false (put it back in service).",
          );
       }
       const { versions } = await this.service(environmentName);
-      const row = await versions.setArchiveStatus(packageName, version, status);
+      const row = await versions.setArchived(packageName, version, archived);
       return toApiVersion(
          environmentName,
          row,
@@ -228,7 +227,7 @@ function toApiVersion(
       packageName: v.packageName,
       id: v.versionId,
       latest: v.versionId === latest,
-      archiveStatus: v.archiveStatus,
+      archived: v.archived,
       archivedAt: v.archivedAt?.toISOString() ?? null,
       promotedAt: v.promotedAt?.toISOString() ?? null,
       demotedAt: v.demotedAt?.toISOString() ?? null,

@@ -109,18 +109,8 @@ export function createDuckDBRepository(
          ),
       setLatestVersion: (environmentId, packageName, versionId, onlyIf) =>
          versions.setLatest(environmentId, packageName, versionId, onlyIf),
-      setVersionArchiveStatus: (
-         environmentId,
-         packageName,
-         versionId,
-         status,
-      ) =>
-         versions.setArchiveStatus(
-            environmentId,
-            packageName,
-            versionId,
-            status,
-         ),
+      setVersionArchived: (environmentId, packageName, versionId, archived) =>
+         versions.setArchived(environmentId, packageName, versionId, archived),
       setVersionManifestPath: (
          environmentId,
          packageName,

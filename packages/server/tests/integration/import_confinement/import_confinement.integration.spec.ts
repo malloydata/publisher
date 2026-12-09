@@ -546,12 +546,12 @@ describe("generated companions", () => {
             }),
          ),
       ).toBe(200);
-      const pkg = (await (await fetch(api("/built"))).json()) as {
-         buildPlan?: { sources?: Record<string, { name?: string }> };
+      const plan = (await (await fetch(api("/built/build-plan"))).json()) as {
+         sources?: Record<string, { name?: string }>;
       };
-      expect(
-         Object.values(pkg.buildPlan?.sources ?? {}).map((s) => s.name),
-      ).toEqual(["orders"]);
+      expect(Object.values(plan.sources ?? {}).map((s) => s.name)).toEqual([
+         "orders",
+      ]);
 
       const created = (await (
          await fetch(api("/built/materializations"), {

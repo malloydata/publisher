@@ -366,7 +366,6 @@ interface Entry {
    sourceName?: string;
    physicalTableName: string;
    upstreamReuse?: string;
-   upstreamRecomputeReason?: string;
    builtAt?: string;
    builtFrom?: {
       sourceEntityId: string;

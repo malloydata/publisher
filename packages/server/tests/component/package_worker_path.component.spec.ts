@@ -1246,8 +1246,8 @@ source: orders is duckdb.sql("""
                );
             }
             // The package serves the worker's plan rather than compiling its own.
-            expect(pkg.getPackageMetadata().buildPlan).toEqual(
-               workerPlan.packagePlan.plan ?? undefined,
+            expect(pkg.getBuildPlan()).toEqual(
+               workerPlan.packagePlan.plan ?? null,
             );
 
             const { computePackageBuildPlan } = await import(
@@ -1295,8 +1295,8 @@ source: orders is duckdb.sql("""
                   tempDir,
                   malloyConfig,
                );
-               expect(derivedHere.getPackageMetadata().buildPlan).toEqual(
-                  workerPlan.packagePlan.plan ?? undefined,
+               expect(derivedHere.getBuildPlan()).toEqual(
+                  workerPlan.packagePlan.plan ?? null,
                );
                expect(durations.mock.calls.map((call) => call[1])).toEqual([
                   "main_thread",

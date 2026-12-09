@@ -142,14 +142,16 @@ describe("restoring an unversioned package's bindings from the local store", () 
          } as never);
 
       const first = await install();
-      expect(first.getPackageMetadata().manifestBindingStatus).toBe("unbound");
+      expect(first.getOperationalFields().manifestBindingStatus).toBe(
+         "unbound",
+      );
 
       await commitLocalRun(current);
 
       // The host installs the same package again, still with no manifest:
       // nothing it sanctioned names that run, so nothing is bound to it.
       const again = await install();
-      const metadata = again.getPackageMetadata();
+      const metadata = again.getOperationalFields();
       expect(metadata.manifestBindingStatus).toBe("unbound");
       expect(metadata.manifestEntryCount ?? 0).toBe(0);
    });
@@ -174,7 +176,7 @@ describe("restoring an unversioned package's bindings from the local store", () 
       const pkg = await restarted
          .getEnvironment(parseEnvironmentName(ENV))
          .then((e) => e.getPackage(parsePackageName(PKG)));
-      const metadata = pkg.getPackageMetadata();
+      const metadata = pkg.getOperationalFields();
       expect(metadata.manifestBindingStatus).toBe("bound");
       expect(metadata.manifestEntryCount).toBe(1);
    });

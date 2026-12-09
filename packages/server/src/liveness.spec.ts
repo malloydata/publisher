@@ -47,7 +47,7 @@ describe("store liveness fault", () => {
       markStoreUnrecoverable();
       expect(errors).toEqual([
          {
-            code: "duckdb_instance_unrecoverable",
+            code: "store_unrecoverable",
             source: "store",
             scope: "process",
          },

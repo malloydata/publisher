@@ -1108,7 +1108,7 @@ function holdDown(
          ? "A DuckDB connection is refused until the instance draining on its file closes"
          : "A DuckDB connection is down until the server restarts; an edit that opens it under a new file or share key frees it, a refused one stays refused",
       {
-         code: "duckdb_connection_unrecoverable",
+         code: "duckdb_instance_unrecoverable",
          source,
          ...describeScope(scope),
          instance: duckDBInstanceId(undefined, dead.instance),
