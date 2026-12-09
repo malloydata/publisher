@@ -184,7 +184,7 @@ describe("persistRefusalWarnings", () => {
          {
             graphs: [],
             sources: {},
-            refusedSources: record(id, { tier: "preaggregate" }),
+            refusedSources: record(id, { origin: "rollup" }),
          },
          {},
          {},

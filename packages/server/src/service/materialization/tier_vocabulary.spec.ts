@@ -52,12 +52,8 @@ describe("the tier vocabulary", () => {
       expect([...GATE_TIERS]).toEqual(["database"]);
    });
 
-   it("lists database and extract on RefusedSource.tier, with preaggregate retained and colocated deleted", () => {
-      expect(enumOf("RefusedSource", "tier")).toEqual([
-         "database",
-         "extract",
-         "preaggregate",
-      ]);
+   it("lists database and extract on RefusedSource.tier", () => {
+      expect(enumOf("RefusedSource", "tier")).toEqual(["database", "extract"]);
    });
 
    it("documents colocated as retained on ServeVerdict.tier", () => {
@@ -68,7 +64,7 @@ describe("the tier vocabulary", () => {
 });
 
 describe("the rollup vocabulary", () => {
-   it("produces rollup as a rollup's origin, and reads preaggregate as one", () => {
+   it("produces rollup as a rollup's origin, and reads an input-only preaggregate as one", () => {
       expect(originOfTable("rollup", "r@file:///m.malloy")).toBe("rollup");
       expect(originOf("preaggregate")).toBe("rollup");
       expect(originOf(undefined)).toBe("persist");
@@ -88,18 +84,17 @@ describe("the rollup vocabulary", () => {
       );
    });
 
-   it("keeps preaggregate an accepted origin where releases wrote it, and produces none on new fields", () => {
-      for (const schema of ["PersistSourcePlan", "ManifestEntry"]) {
-         expect(enumOf(schema, "origin")).toEqual([
-            "persist",
-            "materialize",
-            "view",
-            "query",
-            "rollup",
-            "preaggregate",
-         ]);
-      }
+   it("accepts preaggregate only on ManifestEntry.origin, as input, and lists it on no other origin", () => {
+      expect(enumOf("ManifestEntry", "origin")).toEqual([
+         "persist",
+         "materialize",
+         "view",
+         "query",
+         "rollup",
+         "preaggregate",
+      ]);
       for (const schema of [
+         "PersistSourcePlan",
          "RefusedSource",
          "QueryPathServer",
          "QueryPathCandidate",

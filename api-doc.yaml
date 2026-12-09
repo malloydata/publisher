@@ -6216,8 +6216,6 @@ components:
             `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
             synthesized (`#(rollup)`, or v1's `#@ preaggregate`). A string,
             not an enum, so a new kind of variant needs no client change.
-            `preaggregate` is retained, no longer produced: releases before
-            this one said it for `rollup`.
         tier:
           type: string
           description: >-
@@ -13315,9 +13313,7 @@ components:
           description: >-
             The mechanism that declared it, as `PersistSourcePlan.origin` names
             it: `persist`, `materialize`, `view`, `query`, or `rollup`. Read
-            this, not `tier`, to tell a rollup's refusal. Absent on a record a
-            release before this one wrote, where `tier: preaggregate` marked a
-            rollup.
+            this, not `tier`, to tell a rollup's refusal.
         name:
           type: string
           description: >-
@@ -13337,7 +13333,7 @@ components:
             model path could not be resolved.
         tier:
           type: string
-          enum: [database, extract, preaggregate]
+          enum: [database, extract]
           description: >-
             Which build path this declaration was evaluated against: `database`
             for a table built in its own connection's database (a `#@ persist`
@@ -13345,9 +13341,8 @@ components:
             proven row-level, fully-attributed gate), a rollup's included;
             `extract` for an extract's refusal (`reason` `extract_finding` or
             `extract_reader_stored`'s extract), whose table would be built in
-            the storage destination over its `into=` catalog. `preaggregate` is retained, no longer
-            produced: releases before this one said it for a rollup, whatever
-            its placement; read `origin` for the mechanism.
+            the storage destination over its `into=` catalog. Read `origin`
+            for the mechanism.
         reason:
           type: string
           enum:
@@ -13696,7 +13691,7 @@ components:
           type: string
         origin:
           type: string
-          enum: [persist, materialize, view, query, rollup, preaggregate]
+          enum: [persist, materialize, view, query, rollup]
           default: persist
           description: >-
             Which authoring annotation produced this plan entry. `persist` — the
@@ -13707,11 +13702,8 @@ components:
             modeler wrote `#(rollup)` (or its deprecated alias
             `#(preaggregate)`) or v1's `#@ preaggregate` on measures of
             `preaggregate.baseSourceName`, and the publisher SYNTHESIZED this
-            rollup source to serve them. Releases before this one said
-            `persist` for every entry that was not a rollup, and
-            `preaggregate` for a rollup: `preaggregate` is retained, no longer
-            produced. A client must accept a value it does not know as an
-            entry that is not a rollup. An extract's entry reports its
+            rollup source to serve them. A client must accept a value it
+            does not know as an entry that is not a rollup. An extract's entry reports its
             target's kind: `query` for a named query, `view` for a view, and
             `persist` for a query-shaped source, so `persist` also marks a
             query-shaped-source extract (`extract` says which entry is an
@@ -13722,7 +13714,7 @@ components:
             reach this plan, because synthesis emits one (see `annotationFields`).
             So this reports which surface the AUTHOR used, not which annotation
             sits on the source — which is the question worth answering, since a
-            `preaggregate` entry's `name` appears in no model file and without
+            `rollup` entry's `name` appears in no model file and without
             this field an operator or orchestrator sees a source nobody wrote with
             no way to tell it from one they did.
 
@@ -15083,9 +15075,9 @@ components:
             from: `persist` for a source the modeler wrote `#@ persist` on, which
             is the meaning of an absent value, and `rollup` for a rollup
             synthesized from `#(rollup)` or `#@ preaggregate` measures.
-            `preaggregate`, what releases before this one wrote for a rollup, is
-            retained, no longer produced, and still read as a rollup, since a
-            host echoes the entries it stored. The
+            `preaggregate` is input-only: Publisher never writes it, and reads
+            it as `rollup` on an entry a host stored from an older release and
+            echoes back. The
             plan's other values (`materialize`, `view`, `query`) are accepted;
             `persist` or an absent value stays valid for every entry that is not
             a rollup, since a host echoes the entries it stored, and Publisher

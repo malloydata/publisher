@@ -3656,9 +3656,8 @@ const ORIGIN_OF_NOT_BUILT_CODE: Readonly<Record<string, TableOrigin>> = {
 
 /**
  * The plan with each refusal record's `origin`, the mechanism that declared
- * it, read off the plan and never off a name: a rollup's record (`tier`
- * `preaggregate`), a persisted view's or query's generated build source, the
- * planned table's kind, and, for a declaration refused before it was
+ * it, read off the plan and never off a name: a persisted view's or query's
+ * generated build source, the planned table's kind, and, for a declaration refused before it was
  * planned, the mechanism its `*-not-built` warning names.
  */
 function withRefusalOrigins(
@@ -3668,9 +3667,7 @@ function withRefusalOrigins(
 ): BuildPlan | null {
    const refused = plan?.refusedSources;
    if (!plan || !refused || Object.keys(refused).length === 0) return plan;
-   const originOf = (sourceID: string, tier: string): TableOrigin => {
-      // How a record before this release said rollup.
-      if (tier === "preaggregate") return "rollup";
+   const originOf = (sourceID: string): TableOrigin => {
       if (isPersistedResultSourceID(sourceID)) {
          return originOfTable("view", sourceID);
       }
@@ -3687,7 +3684,7 @@ function withRefusalOrigins(
       refusedSources: Object.fromEntries(
          Object.entries(refused).map(([sourceID, r]) => [
             sourceID,
-            { ...r, origin: originOf(sourceID, r.tier) },
+            { ...r, origin: originOf(sourceID) },
          ]),
       ),
    };

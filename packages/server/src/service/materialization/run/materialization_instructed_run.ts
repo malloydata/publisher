@@ -679,16 +679,13 @@ export function refusalRecord(
    kind?: Parameters<typeof originOfTable>[0],
 ): RefusedSource {
    return {
-      origin:
-         tier === "preaggregate"
-            ? "rollup"
-            : originOfTable(
-                 kind ??
-                    (isPersistedResultSourceID(persistSource.sourceID)
-                       ? "view"
-                       : "persist"),
-                 persistSource.sourceID,
-              ),
+      origin: originOfTable(
+         kind ??
+            (isPersistedResultSourceID(persistSource.sourceID)
+               ? "view"
+               : "persist"),
+         persistSource.sourceID,
+      ),
       name: persistSource.name,
       sourceID: persistSource.sourceID,
       ...(modelPath ? { modelPath } : {}),

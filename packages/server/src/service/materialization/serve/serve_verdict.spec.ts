@@ -291,7 +291,7 @@ describe("computeServeVerdicts", () => {
       expect(verdict.message).not.toContain("answered live");
    });
 
-   it("gives a refused rollup the database tier, and reads a record before this release as a rollup", () => {
+   it("gives a refused rollup the database tier", () => {
       const refused = (name: string, tier: string, origin?: string) => ({
          name,
          sourceID: `${name}@file:///pkg/m.preaggregate.malloy`,
@@ -307,17 +307,15 @@ describe("computeServeVerdicts", () => {
             graphs: [],
             sources: {},
             refusedSources: Object.fromEntries(
-               [
-                  refused("in_db", "database", "rollup"),
-                  // As a release before this one wrote it.
-                  refused("legacy", "preaggregate"),
-               ].map((r) => [r.sourceID, r]),
+               [refused("in_db", "database", "rollup")].map((r) => [
+                  r.sourceID,
+                  r,
+               ]),
             ),
          } as unknown as components["schemas"]["BuildPlan"],
       });
       expect(verdicts.map((v) => [v.sourceName, v.origin, v.tier])).toEqual([
          ["in_db", "rollup", "database"],
-         ["legacy", "rollup", "database"],
       ]);
    });
 

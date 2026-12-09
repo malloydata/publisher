@@ -562,8 +562,7 @@ export function persistRefusalWarnings(
             },
          ];
       }
-      const preaggregate =
-         isRollupOrigin(source.origin) || source.tier === "preaggregate";
+      const preaggregate = isRollupOrigin(source.origin);
       const rollup = preaggregate
          ? (refusedRollups[sourceID] ?? plan?.sources?.[sourceID]?.preaggregate)
          : undefined;

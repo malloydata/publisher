@@ -1052,8 +1052,8 @@ it:
   from the warning text;
 - the bump-PR plan-diff on the two service fixtures allows only E9.
 
-The service already treats `origin: preaggregate` as "retained, no longer produced"
-(`PersistSourcePlan.origin` in `api-doc.yaml`), and a synonym rollup's entry stays `origin: rollup`.
+`PersistSourcePlan.origin` (in `api-doc.yaml`) no longer lists `preaggregate`, and a synonym
+rollup's entry stays `origin: rollup`.
 
 ## 6. Sequencing with X1
 

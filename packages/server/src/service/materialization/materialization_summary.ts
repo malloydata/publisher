@@ -315,9 +315,7 @@ function refusedItem(
    const identity = identityOf(
       sourceID,
       refusal.name,
-      isRollupOrigin(refusal.origin) || refusal.tier === "preaggregate"
-         ? "rollup"
-         : refusal.origin,
+      isRollupOrigin(refusal.origin) ? "rollup" : refusal.origin,
       input,
       rollup,
    );
