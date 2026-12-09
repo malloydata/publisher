@@ -215,9 +215,11 @@ function classify(line: string, lines: string[], idx: number): string {
       l.startsWith("--")
     )
       continue;
-    const k = /(?:^|[\s{])(source|query|view|dimension|measure)\s*:\s*$/.exec(
-      l,
-    );
+    // The keyword ends its line, or its list's first definition follows it.
+    const k =
+      /(?:^|[\s{])(source|query|view|dimension|measure)\s*:\s*(?:$|[A-Za-z_`][\w`]*\s+is\b)/.exec(
+        l,
+      );
     if (k) return positionOf(k[1]);
     if (/^[A-Za-z_`][\w`]*\s+is\b/.test(l) || l.startsWith("}")) continue;
     break;

@@ -63,4 +63,4 @@ A rollup takes `name=` too, as a prefix: `name="analytics.orders_rollup"` create
 
 Scope and schedule are declared once for the package, never per source (`reference/policy.md`).
 
-**Legacy.** v1 wrote `#@ persist` on a source. A bare one still loads; one with a key (`name=` and the rest) warns `deprecated-persist-keys`, with the `#(materialize)` rewrite, and will fail the load in a future release. See the main skill's note on legacy v1 chains.
+**Legacy.** v1 wrote `#@ persist` on a source. A bare one still loads; one with a key (`name=` and the rest) warns `deprecated-persist-keys`, with the `#(materialize)` rewrite, and will fail the load in a future release. `sharing=` and `schedule=` are retired and fail the load now, on a source too (`persist-retired-key`): set them in `publisher.json`. See the main skill's note on legacy v1 chains.

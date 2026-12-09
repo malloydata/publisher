@@ -40,3 +40,8 @@ source: i is a extend {
   #@ persist storage="lake"
   view: vps is { select: * }
 }
+source: j is a extend {
+  view: v1 is { select: * },
+  #@ persist storage="lake"
+  v2 is { select: * }
+}

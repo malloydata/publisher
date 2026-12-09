@@ -36,6 +36,7 @@ FAILS org/env/persist-keys
   org/env/persist-keys/rules.malloy:34 storage-rewritten
   org/env/persist-keys/rules.malloy:37 persist-retired-key
   org/env/persist-keys/rules.malloy:40 persist-retired-key
+  org/env/persist-keys/rules.malloy:45 persist-retired-key
 FAILS org/env/statement-notes
   org/env/statement-notes/statements.malloy:7 classification-invalid
   org/env/statement-notes/statements.malloy:11 doc-invalid
