@@ -18,5 +18,5 @@ The server's readers that act on an annotation now decide which route a note is 
 
 - A `#(carries)` or `#(classification)` in a spaced or cased spelling is now enforced: a source whose `#(carries)` list is written `#( carries )`, or that exposes a field classified `#( classification )` or `#(Classification)` off its list, now fails the load with the leak, as the exact spelling does.
 - An `#(extract)` (or a retired `storage=`) built on a source whose field is classified in a bracket, block or near-miss spelling (`#[classification]`, `#|(classification) … |#`, `#( classification )`) now fails the load, as it does for `#(classification)`.
-- A block-form `#|(rollup)` or `#|@ preaggregate` inside a definition that declares `#(extract)` now fails the load (`extract-and-stored`), as the line form does.
+- A block-form `#|(rollup)` inside a definition that declares `#(extract)` now fails the load (`extract-and-stored`), as the line form does.
 - **A source with `#@ name="t" -persist` or `#|@ -persist |#` now opts out of `#@ persist` and is served live, not from the stored table**, because Malloy deletes `persist` wherever on the `@` route it is written. The glued `#@-persist`, which Malloy routes nowhere, no longer opts out: that source is served from its stored table, and the load keeps warning that the prefix is malformed. Write `#@ -persist`.

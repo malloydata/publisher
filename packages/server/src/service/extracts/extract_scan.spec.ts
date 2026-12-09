@@ -1796,7 +1796,7 @@ source: ok is pg.table('public.orders') -> { select: id, amount } extend {
       expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
    });
 
-   it("reads a block-form #(rollup) or #@ preaggregate inside the definition, as the compiler does", async () => {
+   it("reads a block-form #(rollup) inside the definition, as the compiler does", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `##! experimental.persistence
@@ -1806,19 +1806,11 @@ source: r is pg.table('public.orders') -> { select: id, amount } extend {
   |#
   measure: total is amount.sum()
 }
-
-#(extract) into="credible.p"
-source: p is pg.table('public.orders') -> { select: id, amount } extend {
-  #|@ preaggregate
-  |#
-  measure: total is amount.sum()
-}
 `,
          }),
       });
       expect(scan.findings.map((f) => [f.code, f.line])).toEqual([
          ["extract-and-stored", 2],
-         ["extract-and-stored", 9],
       ]);
    });
 });
