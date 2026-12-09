@@ -4,7 +4,7 @@
 
 `##(text)` is retired, and more annotations are read through the route registry, with warnings
 
-**[breaking] `##(text)` and `#(text)`, the older spelling of `##(markdown)`, fail the load as `text-retired`, wherever they are written.** Line and block notes both (`##(text) …`, `##|(text) name … |##`). The finding carries the exact rewrite: the same note spelled `##(markdown)`. **What to do:** replace `(text)` with `(markdown)` in each such note. Nothing else about the prose changes.
+**[breaking] `##(text)` and `#(text)`, the older spelling of `##(markdown)`, fail the load as `text-retired`, wherever they are written.** Line and block notes both (`##(text) …`, `##|(text) name … |##`). The finding carries the exact rewrite: where `#(markdown)` is read (the model, a source, a named query, a given), the same note spelled with `(markdown)` at the same level, `##(markdown)` on the model; anywhere else, such as a field, where `#(markdown)` is not read either, removing the note. **What to do:** replace `(text)` with `(markdown)` in each such note, and remove one written on a field. Nothing else about the prose changes.
 
 **[new] Deprecation warnings, each still read.** None of these fails a load that loads today; each can be moved to failing later with a one-line change to its route:
 

@@ -256,9 +256,9 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
 
 ### `#(text)`
 
-Deprecated, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `##(markdown)` with the same text.
+Deprecated, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else.
 
-- **Attaches to:** The model file (`##`). Anywhere else: `markdown-invalid`, which fails the load.
+- **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells `#(markdown)` where it attaches (the model file (`##`), a source, a named query or a given), and removes the note anywhere else.
 - **Payload:** Free text for a person. Markdown, shown as a report's prose.
 
 ### `#` (a MOTLY tag)

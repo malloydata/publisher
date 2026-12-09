@@ -264,20 +264,25 @@ export function deprecatedRouteFinding(
       message: warns
          ? `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``
          : `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`,
-      rewrite:
-         aliasRewrite(note.text, route) ?? spec?.replacedBy ?? "remove it",
+      rewrite: aliasRewrite(note, route) ?? spec?.replacedBy ?? "remove it",
       ...whereOf(note),
    };
 }
 
 /**
- * The exact rewrite of a note on a deprecated alias: its first line with the
- * route it aliases spelled in place (`##(text) "…"` to `##(markdown) "…"`).
+ * The exact rewrite of a note on a deprecated alias: where the route it
+ * aliases attaches, its first line with that route spelled in place (`##(text)
+ * "…"` to `##(markdown) "…"`); anywhere else, where that route is not read
+ * either, removing it.
  */
-function aliasRewrite(text: string, route: string): string | undefined {
+function aliasRewrite(note: PlacedNote, route: string): string | undefined {
    const target = PUBLISHER_ROUTES[route]?.aliasOf;
    if (target === undefined) return undefined;
-   const line = text.trim().split(/\r?\n/, 1)[0] ?? "";
+   const attaches = PUBLISHER_ROUTES[target]?.attachesTo ?? [];
+   if (note.placement !== undefined && !attaches.includes(note.placement)) {
+      return `remove it (${target === "markdown" ? "prose" : "it"} belongs on ${listed(attaches)}, as \`${routeSpelling(target)}\`)`;
+   }
+   const line = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
    const at = line.indexOf(route);
    if (at < 0) return undefined;
    return `write \`${line.slice(0, at)}${target}${line.slice(at + route.length)}\``;

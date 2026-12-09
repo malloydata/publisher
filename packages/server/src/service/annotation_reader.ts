@@ -892,7 +892,8 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["model"],
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
       aliasOf: "markdown",
-      replacedBy: "write `##(markdown)` with the same text",
+      replacedBy:
+         "write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else",
       deprecation: "fail",
    },
    "@": {

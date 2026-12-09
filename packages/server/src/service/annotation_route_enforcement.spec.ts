@@ -266,6 +266,19 @@ describe("##(text), retired", () => {
    });
 });
 
+describe("#(text) on a field", () => {
+   it("is told to remove it, since #(markdown) is not read there either", async () => {
+      const out = await findings(
+         `${RAW} extend {\n  #(text) prose\n  dimension: c is a\n}\n`,
+      );
+      expect(out).toEqual([
+         expect.objectContaining({ code: "text-retired", severity: "error" }),
+      ]);
+      expect(out[0]?.rewrite).toStartWith("remove it (prose belongs on");
+      expect(out[0]?.rewrite).toContain("`#(markdown)`");
+   });
+});
+
 describe("#(filter), on the registry, warning", () => {
    it("reads a valid note on a source with no finding", async () => {
       expect(

@@ -170,7 +170,7 @@ function routeSection(route: string, spec: RouteSpec): string {
       lines.push(
          `Deprecated${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
          "",
-         `- **Attaches to:** ${attachesLine(route, spec)}`,
+         `- **Attaches to:** ${spec.deprecation === "fail" ? `Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells ${spec.aliasOf ? `\`#(${spec.aliasOf})\` where it attaches (${listed(PUBLISHER_ROUTES[spec.aliasOf]?.attachesTo ?? [])}), and removes the note anywhere else` : "what to write instead"}.` : attachesLine(route, spec)}`,
          `- **Payload:** ${spec.grammar}`,
       );
       return lines.join("\n");
