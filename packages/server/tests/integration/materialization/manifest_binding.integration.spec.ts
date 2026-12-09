@@ -86,7 +86,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
 
    // These tests share one package and run serially, so a failed assertion would
    // otherwise leak its binding into the next one and fail it for the wrong
-   // reason — the failed-rebind case deliberately ends in `live_fallback`. Revert
+   // reason — the failed-rebind case deliberately ends in `bind_failed`. Revert
    // to live after every test, unconditionally, and without assertions of its own
    // so a cleanup failure cannot mask the real one.
    afterEach(async () => {
@@ -362,7 +362,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
          expect((await getPackage()).manifestBindingStatus).toBe("unbound");
 
          // The successful bind reports itself: otherwise the package stays
-         // live_fallback while healthily bound, which reads as degraded to a
+         // bind_failed while healthily bound, which reads as degraded to a
          // caller that alerts on it.
          const manifestFile = await writeManifest();
          const bound = await withServingState(

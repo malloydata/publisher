@@ -6559,16 +6559,13 @@ components:
             - unbound
             - bound
             - bind_failed
-            - live_fallback
           description: >-
             Server-computed, read-only: whether the CONFIGURED build manifest is
             currently bound to this package's served models. `unbound` = no
             manifest configured, so the package serves live. `bound` = the
             configured manifest was fetched and applied. `bind_failed` = a
             `manifestLocation` is configured but its fetch/bind failed or timed
-            out, so the configured manifest is NOT applied. `live_fallback` is
-            retained, no longer produced: releases before this one said it for
-            `bind_failed`, so a client should read both the same. Lets the caller
+            out, so the configured manifest is NOT applied. Lets the caller
             confirm the publisher actually bound the configured manifest rather
             than inferring it from logs.
 
@@ -6761,7 +6758,6 @@ components:
             - unbound
             - bound
             - bind_failed
-            - live_fallback
           description: >-
             Whether the configured build manifest is bound to the served models.
             See `PackageServingState.manifestBindingStatus`, including the
@@ -7269,7 +7265,6 @@ components:
             - unbound
             - bound
             - bind_failed
-            - live_fallback
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestBindingStatus`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         manifestEntryCount:
@@ -10277,8 +10272,7 @@ components:
 
             `live_fallback` here means the store failed at run time for this
             query. A configured `manifestLocation` whose fetch or bind failed is
-            `manifestBindingStatus: bind_failed` (releases before this one
-            spelled that `live_fallback` too).
+            `manifestBindingStatus: bind_failed`.
         executionTimeMs:
           type: integer
           description: >-
