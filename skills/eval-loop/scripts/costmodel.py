@@ -452,16 +452,24 @@ def measured_reads(replay_rows: list[dict[str, Any]], run: str | None = None) ->
 BUDGET_STEPS = (1.0, 1.1, 1.5)
 
 
+UNPRICED = "unpriced"
+
+
 def within_budget(usd: float | None, obj: dict[str, Any], baseline_usd: float | None) -> str | None:
     """Why `usd` a day breaks the budget, or None. The budget is a share of
     today's all-live cost (`max_cost_vs_baseline`, 1.1 is 110%) and/or a
-    dollar cap (`max_usd_per_day`)."""
-    if usd is None:
-        return None
+    dollar cap (`max_usd_per_day`). With either set and `usd` unknown, the
+    option is unpriced: a budget it cannot be checked against is not met."""
     cap = obj.get("max_usd_per_day")
+    share = obj.get("max_cost_vs_baseline")
+    if usd is None:
+        if cap or share:
+            return (f"{UNPRICED}: its cost a day is unknown, so "
+                    f"{'max_usd_per_day' if cap else 'max_cost_vs_baseline'} cannot be checked; "
+                    f"set the prices it needs ([performance] usd_*, lake_usd_*)")
+        return None
     if cap and usd > cap:
         return f"costs ${usd:.4g} a day, over max_usd_per_day ${cap:g}"
-    share = obj.get("max_cost_vs_baseline")
     if share and baseline_usd is not None and usd > baseline_usd * share + 1e-9:
         return (f"costs ${usd:.4g} a day, over {share:.0%} of today's ${baseline_usd:.4g} "
                 f"(max_cost_vs_baseline)")

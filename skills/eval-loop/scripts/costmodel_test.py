@@ -197,6 +197,10 @@ class Budget(unittest.TestCase):
         self.assertIsNone(cm.within_budget(3.3, {"max_cost_vs_baseline": 1.1}, 3.0))
         self.assertIn("over 110%", cm.within_budget(3.4, {"max_cost_vs_baseline": 1.1}, 3.0))
         self.assertIn("max_usd_per_day", cm.within_budget(3.4, {"max_usd_per_day": 3.0}, None))
+        # A cap set and the cost unknown: unpriced, not within budget.
+        self.assertTrue(cm.within_budget(None, {"max_usd_per_day": 3.0}, None).startswith("unpriced: "))
+        self.assertTrue(cm.within_budget(None, {"max_cost_vs_baseline": 1.1}, 3.0).startswith("unpriced: "))
+        self.assertIsNone(cm.within_budget(None, {}, None))
 
     def test_with_no_budget_the_options_show_what_each_step_buys_and_the_cheapest(self):
         rows = [{"qid": "a", "source": "s", "median_ms": 900.0, "count": 10, "tags": ["dashboard"],

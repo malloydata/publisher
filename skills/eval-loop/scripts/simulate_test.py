@@ -1526,6 +1526,10 @@ class LocalRunBugs(unittest.TestCase):
                            "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
                            "packageErrors": []})
         self.assertIn("lake unknown: lake_usd_per_compute_hour is unset", text)
+        # Under a dollar cap the same option is unpriced: listed, never feasible.
+        capped, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy], {**lake, "max_usd_per_day": 5.0}, "o")
+        self.assertEqual((capped["feasible"], capped["unpriced"]), (False, True))
+        self.assertIn("unpriced: its cost a day is unknown", capped["why_not"])
         # Set to 0 on purpose, it stays $0.
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
                            {**lake, "lake_usd_per_compute_hour": 0.0}, "o")

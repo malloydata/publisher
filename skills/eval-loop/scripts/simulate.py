@@ -1623,6 +1623,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "lake_usd_per_day": None if cr_compute is None else round(cr_compute, 4),
         "cost_method": wh_how,
         "feasible": not why_not,
+        # Listed for the conductor to see, never picked: a dollar budget is
+        # set and this option's cost is unknown.
+        "unpriced": bool(tables and over_budget and over_budget.startswith(costmodel.UNPRICED)),
         "why_not": "; ".join(why_not) or None,
         # What no further table can fix (a budget, a conflict, a missing base);
         # a query still over max_query_ms may be fixed by adding one.
