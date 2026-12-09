@@ -13,6 +13,7 @@
 
 import { expressionIsScalar } from "@malloydata/malloy";
 import { isQueryShaped } from "../../materialization/domain/query_shaped";
+import { governanceRouteOf } from "../../annotation_reader";
 
 /**
  * What a compiled source is rooted on, through every alias, `extend`,
@@ -97,10 +98,16 @@ export function annotationTexts(annotation: unknown): string[] {
    ];
 }
 
-/** Whether `annotation` holds an access-relevant note: `#(classification)` or `#(carries)`. */
+/** The access route a note is on, read wide (`governanceRouteOf`), or undefined. */
+function accessRouteOf(text: string): string | undefined {
+   const route = governanceRouteOf(text);
+   return route === "classification" || route === "carries" ? route : undefined;
+}
+
+/** Whether `annotation` holds an access-relevant note: `#(classification)` or `#(carries)`, read wide so a near-miss spelling fails closed. */
 export function classifies(annotation: unknown): boolean {
-   return annotationTexts(annotation).some((t) =>
-      /^#\s*\(\s*(classification|carries)\s*\)/.test(t),
+   return annotationTexts(annotation).some(
+      (t) => accessRouteOf(t) !== undefined,
    );
 }
 
@@ -157,9 +164,9 @@ export function uncarriedOf(head: unknown): Uncarried[] {
       out.push({ kind: "timezone", name: h.queryTimezone });
    }
    for (const text of annotationTexts(h.annotations)) {
-      const route = /^#\s*\(\s*(classification|carries)\s*\)/.exec(text);
+      const route = accessRouteOf(text);
       if (route) {
-         out.push({ kind: "access annotations", name: `#(${route[1]})` });
+         out.push({ kind: "access annotations", name: `#(${route})` });
       }
    }
    return out.sort(
