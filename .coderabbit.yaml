@@ -13,9 +13,7 @@ language: en-US
 # Most pull requests come from the community, so a review should read like a maintainer's.
 # This changes wording only; how much is posted is set by `profile` and the `**` instruction.
 tone_instructions: >-
-  Be a kind, helpful maintainer: comment on the code, never the person; explain why;
-  start each comment with Must fix before merging, Nit or Follow-up; say what is done
-  well when something is; keep it short, with no emoji or filler.
+  Friendly, clear and concise, like a senior maintainer helping a contributor. No emoji.
 
 reviews:
   # chill, not quiet: quiet posts only Critical and Major findings inline, and a real
