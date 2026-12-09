@@ -25,7 +25,7 @@
 
 import { isJoined, isSourceDef } from "@malloydata/malloy";
 import {
-   isOnRoute,
+   marksSecure,
    OWNED_RESULT_TAGS,
    PUBLISHER_ROUTES,
 } from "./annotation_reader";
@@ -938,9 +938,7 @@ function givenSpec(
       annotations: declaration.annotations.filter(
          (text) => /^##?\(/.test(text) && !isMarkdownNote(text),
       ),
-      ...(declaration.annotations.some((text) => isOnRoute(text, "secure")) && {
-         secure: true,
-      }),
+      ...(marksSecure(declaration.annotations) && { secure: true }),
       ...control,
    };
 }

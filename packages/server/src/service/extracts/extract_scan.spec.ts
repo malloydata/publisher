@@ -1795,4 +1795,22 @@ source: ok is pg.table('public.orders') -> { select: id, amount } extend {
       ]);
       expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
    });
+
+   it("reads a block-form #(rollup) inside the definition, as the compiler does", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+#(extract) into="credible.r"
+source: r is pg.table('public.orders') -> { select: id, amount } extend {
+  #|(rollup) grain=[id]
+  |#
+  measure: total is amount.sum()
+}
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line])).toEqual([
+         ["extract-and-stored", 2],
+      ]);
+   });
 });
