@@ -15,6 +15,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { PackageController } from "../controller/package.controller";
 import { VersionController } from "../controller/version.controller";
+import { registerReloadPackageTool } from "../mcp/tools/reload_package_tool";
 import {
    internalErrorToHttpError,
    ModelCompilationError,
@@ -155,6 +156,39 @@ describe("a reload's strict", () => {
       drift(degraded, STRINGS);
       const healed = await packages.getPackage("testEnv", PKG, true);
       expect(healed.findings).toBeUndefined();
+   });
+});
+
+describe("MCP reload_package's strict", () => {
+   it("re-checks a published version as the REST reload's strict does", async () => {
+      const { env, root } = await newEnvironment();
+      const { loaded } = await publish(env, source(root, STRINGS));
+      drift(loaded, "id,name\n1,a\n2,b\n");
+      let handler:
+         | ((params: Record<string, unknown>) => Promise<unknown>)
+         | undefined;
+      registerReloadPackageTool(
+         {
+            registerTool: (
+               _name: string,
+               _config: unknown,
+               h: typeof handler,
+            ) => {
+               handler = h;
+            },
+         } as never,
+         controllers(env).packages,
+      );
+      await handler!({
+         environmentName: "testEnv",
+         packageName: PKG,
+         strict: false,
+      });
+      expect(
+         (await env.getPackage(parsePackageName(PKG), false))
+            .getLoadFindings()
+            .map((f) => f.code),
+      ).toEqual(["load-compile-failed"]);
    });
 });
 

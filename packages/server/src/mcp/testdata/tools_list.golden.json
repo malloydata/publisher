@@ -399,6 +399,10 @@
           "packageName": {
             "type": "string",
             "description": "Package to reload, as list_packages returns it."
+          },
+          "strict": {
+            "type": "boolean",
+            "description": "A published version only: re-check it this strictly (false refuses what drifted; true fails on any finding). Omit for the default."
           }
         },
         "required": [

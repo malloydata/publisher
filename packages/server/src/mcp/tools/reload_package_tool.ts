@@ -16,6 +16,12 @@ const reloadShape = {
    packageName: z
       .string()
       .describe("Package to reload, as list_packages returns it."),
+   strict: z
+      .boolean()
+      .optional()
+      .describe(
+         "A published version only: re-check it this strictly (false refuses what drifted; true fails on any finding). Omit for the default.",
+      ),
 };
 
 /**
@@ -86,7 +92,7 @@ export function registerReloadPackageTool(
          environmentName,
          packageName,
       }),
-      run: async ({ environmentName, packageName }, uri) => {
+      run: async ({ environmentName, packageName, strict }, uri) => {
          logger.debug("[MCP Tool reloadPackage] Reloading package", {
             environmentName,
             packageName,
@@ -100,6 +106,8 @@ export function registerReloadPackageTool(
             environmentName,
             packageName,
             "mcp",
+            undefined,
+            strict,
          );
 
          const payload = {
