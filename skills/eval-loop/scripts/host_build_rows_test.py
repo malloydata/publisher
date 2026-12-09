@@ -29,6 +29,11 @@ class Rows(unittest.TestCase):
         text = "Using env, pinned in config.\nTotal runs available: 2\n" + json.dumps(RUNS)
         self.assertEqual([r["id"] for r in host_build_rows.parse(text)], ["b2", "b1"])
         self.assertEqual(host_build_rows.parse("no runs"), [])
+        # A banner that holds a bracket is not where the JSON starts.
+        text = "Using env [dev], pinned.\n" + json.dumps(RUNS)
+        self.assertEqual([r["id"] for r in host_build_rows.parse(text)], ["b2", "b1"])
+        with self.assertRaises(ValueError):
+            host_build_rows.parse("Runs:\n[not json\n")
 
     def test_each_run_counts_what_it_did_and_says_whether_it_ran_during_the_replay(self):
         builds, units = host_build_rows.rows(RUNS, "2026-12-04T08:00:00Z", "2026-12-04T08:05:00Z")

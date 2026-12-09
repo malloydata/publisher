@@ -34,6 +34,7 @@ from __future__ import annotations
 import datetime
 import json
 import pathlib
+import sys
 from typing import Any
 
 FILE = "host_builds.json"
@@ -43,13 +44,30 @@ OUTCOMES = ("built", "reused", "failed", "refused", "skipped", "unsupported")
 
 def parse(text: str) -> list[dict[str, Any]]:
     """The build runs in `text`: a JSON list, or an object with a `runs` or
-    `items` list, after any lines before it. [] when there is none."""
-    starts = [i for i in (text.find("["), text.find("{")) if i >= 0]
-    if not starts:
-        return []
-    try:
-        got = json.loads(text[min(starts):])
-    except ValueError:
+    `items` list, after any lines before it. [] when the text holds no JSON.
+
+    The JSON starts at the first line that begins with `[` or `{` and parses;
+    a banner line that merely contains a bracket is skipped. Text that has
+    such a line but none of them parses raises ValueError, never [] read as
+    "no builds"."""
+    dec = json.JSONDecoder()
+    starts, at = [], 0
+    for line in text.splitlines(keepends=True):
+        lead = len(line) - len(line.lstrip())
+        if line.lstrip()[:1] in ("[", "{"):
+            starts.append(at + lead)
+        at += len(line)
+    got: Any = None
+    for i in starts:
+        try:
+            got = dec.raw_decode(text, i)[0]
+            break
+        except ValueError:
+            continue
+    else:
+        if starts:
+            raise ValueError("the host's output has a line that starts like JSON, and none of them "
+                             "parses as a list of build runs")
         return []
     if isinstance(got, dict):
         got = got.get("runs") or got.get("items") or []
@@ -136,5 +154,9 @@ def run_rows(run: pathlib.Path, started: Any, ended: Any) -> tuple[list[dict], l
     try:
         runs = parse((run / FILE).read_text())
     except (OSError, UnicodeDecodeError):
+        return [], []
+    except ValueError as e:
+        print(f"! {run / FILE}: {e}. Its builds are not recorded. Fix: save the host's JSON output "
+              f"to that file again", file=sys.stderr)
         return [], []
     return rows(runs, started, ended)
