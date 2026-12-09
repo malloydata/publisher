@@ -45,7 +45,7 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
  *  - fresh (or un-gated)      → routes to the materialized table
  *  - stale + fallback live    → serves live SQL (entry dropped)
  *  - stale + fallback stale_ok→ serves the stale table
- *  - fallback fail (retired)  → the manifest is refused (422 MANIFEST_INVALID)
+ *  - fallback fail (retired)  → the manifest is refused (422 MANIFEST_UNAVAILABLE)
  *  - a fresh entry that crosses its window → serves live on the NEXT query,
  *    with no rebind (proves per-query re-evaluation, not bind-time filtering)
  *
@@ -321,7 +321,7 @@ describe("Per-query freshness gate (E2E)", () => {
             reason?: string;
             message?: string;
          };
-         expect(body.reason).toBe("MANIFEST_INVALID");
+         expect(body.reason).toBe("MANIFEST_UNAVAILABLE");
          expect(body.message).toContain('freshnessFallback is "fail"');
          // Nothing of it was applied: the query still answers live.
          expect(await executedSql()).toContain("data/orders.csv");

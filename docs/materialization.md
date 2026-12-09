@@ -814,7 +814,7 @@ in the background with the same backoff and window as other transient work (a ne
 different manifest, not a retry, starts a window of its own), and once the window passes `/status` reports it with `stale: true`,
 `transient: true`, `attempts` and `lastError`; the previous binding serves until a bind succeeds. A
 refusable bind (a version's `PUT …/manifest`, or a `PATCH` naming a `manifestLocation`) answers 503
-`MANIFEST_BIND_FAILED` with `Retry-After`, and applies nothing. The manifest bound now, named again,
+`MANIFEST_UNAVAILABLE` with `Retry-After`, and applies nothing. The manifest bound now, named again,
 stays `bound`, serving its tables as last read. A table at an address served live now (nothing bound
 yet, a new source, a table unread before), and a read that fails for any other reason, bind as
 before: that table answers live and is read again.
@@ -1359,7 +1359,7 @@ from its own tag.
   `#@ persist`, `#(materialize)` or `#(rollup)` line, the model file's `##`, or `publisher.json`)
   fails to load with "`freshness.fallback="fail"` is no longer supported: remove it, or use "live"
   or "stale_ok"", and a build manifest at a `manifestLocation` whose entry carries
-  `freshnessFallback: "fail"` is refused with 422 `MANIFEST_INVALID`. Any other value outside
+  `freshnessFallback: "fail"` is refused with 422 `MANIFEST_UNAVAILABLE`. Any other value outside
   `live` and `stale_ok` fails the same way (see "One grammar, checked at load" below).
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
   DuckDB instance) answers live whatever the fallback says, and the path report names it
@@ -1449,7 +1449,7 @@ and a publish answers 400, as for the same mistake on an annotation (every other
 `publisher.json` key answers 424);
 and a build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback`, or a
 `freshnessWindowSeconds` that is not a whole number greater than zero, is refused with 422
-`MANIFEST_INVALID`. An invalid value is never dropped or read as another one.
+`MANIFEST_UNAVAILABLE`. An invalid value is never dropped or read as another one.
 
 ## The persistence policy (the publish gate)
 

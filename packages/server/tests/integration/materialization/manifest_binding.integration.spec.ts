@@ -357,7 +357,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
          const failedRes = await patchPackage({ manifestLocation: missing });
          expect(failedRes.status).toBe(400);
          expect(((await failedRes.json()) as { reason?: string }).reason).toBe(
-            "MANIFEST_NOT_FOUND",
+            "MANIFEST_UNAVAILABLE",
          );
          expect((await getPackage()).manifestBindingStatus).toBe("unbound");
 
@@ -404,7 +404,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
          const failedRes = await patchPackage({ manifestLocation: missing });
          expect(failedRes.status).toBe(400);
          expect(((await failedRes.json()) as { reason?: string }).reason).toBe(
-            "MANIFEST_NOT_FOUND",
+            "MANIFEST_UNAVAILABLE",
          );
          const failed = await getPackage();
          expect(failed.manifestLocation).toBe(manifestFile);
@@ -470,7 +470,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
       expect(patchRes.status).toBe(400);
       expect(await patchRes.json()).toMatchObject({
          code: 400,
-         reason: "MANIFEST_NOT_FOUND",
+         reason: "MANIFEST_UNAVAILABLE",
       });
       // Nothing of the PATCH applied: not the location, not publisher.json.
       const patched = await getPackage();

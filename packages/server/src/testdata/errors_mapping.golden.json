@@ -4123,7 +4123,7 @@
       "json": {
         "code": 500,
         "message": "The build manifest s3://bucket/manifest.json could not be bound (fetch failed), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_BIND_FAILED"
+        "reason": "MANIFEST_UNAVAILABLE"
       },
       "logged": false,
       "logs": []
@@ -4134,7 +4134,7 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "reason": "MANIFEST_BIND_FAILED",
+      "reason": "MANIFEST_UNAVAILABLE",
       "logs": []
     },
     "mcpSetup": {
@@ -4158,7 +4158,7 @@
       "json": {
         "code": 400,
         "message": "The build manifest s3://bucket/manifest.json could not be bound (No build manifest at s3://bucket/manifest.json), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_NOT_FOUND"
+        "reason": "MANIFEST_UNAVAILABLE"
       },
       "logged": false,
       "logs": []
@@ -4169,7 +4169,7 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "reason": "MANIFEST_NOT_FOUND",
+      "reason": "MANIFEST_UNAVAILABLE",
       "logs": []
     },
     "mcpSetup": {
@@ -4193,7 +4193,7 @@
       "json": {
         "code": 503,
         "message": "The build manifest s3://bucket/manifest.json could not be bound (sorry, too many clients already), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_BIND_FAILED"
+        "reason": "MANIFEST_UNAVAILABLE"
       },
       "headers": {
         "Retry-After": "5"
@@ -4207,7 +4207,7 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "reason": "MANIFEST_BIND_FAILED",
+      "reason": "MANIFEST_UNAVAILABLE",
       "logs": []
     },
     "mcpSetup": {
@@ -4231,7 +4231,7 @@
       "json": {
         "code": 422,
         "message": "The build manifest s3://bucket/manifest.json could not be bound (not a JSON object), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_INVALID"
+        "reason": "MANIFEST_UNAVAILABLE"
       },
       "logged": false,
       "logs": []
@@ -4242,7 +4242,7 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "reason": "MANIFEST_INVALID",
+      "reason": "MANIFEST_UNAVAILABLE",
       "logs": []
     },
     "mcpSetup": {

@@ -34,7 +34,7 @@
 //                                        package's own tree as its location (the author-in-the-loop
 //                                        publish gate); `refused` asserts a 4xx
 //   ## Bind [<pkg>] [(empty|clear|bad|lost|from=<publisher>)]  -> orchestrator manifestLocation PATCH;
-//                                        `bad` asserts the PATCH is refused (400 MANIFEST_NOT_FOUND)
+//                                        `bad` asserts the PATCH is refused (400 MANIFEST_UNAVAILABLE)
 //                                        and applied nothing; `lost` deletes the bound manifest file
 //   ## Binding [<pkg>]                   + `status: <manifestBindingStatus>` -> the package's /status entry
 //   ## Query <label> [(again|refused)]   + ```malloy (or reuse last) + Expect: GFM table
@@ -2935,7 +2935,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   await rest.clearManifest(step.pkg);
                } else if (step.variant === "bad") {
                   // PATCH an unreachable manifestLocation (a file:// URI that does
-                  // not exist). The PATCH is refused with 400 MANIFEST_NOT_FOUND
+                  // not exist). The PATCH is refused with 400 MANIFEST_UNAVAILABLE
                   // and applies nothing: the package keeps its manifestLocation and
                   // binding, and serves what it served. (A publish naming such a
                   // manifest still answers 200 with bind_failed, and a load degrades
@@ -2949,7 +2949,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   assert.eq(
                      `${label}: refusal reason`,
                      res.body.reason,
-                     "MANIFEST_NOT_FOUND",
+                     "MANIFEST_UNAVAILABLE",
                   );
                   const after = await bindingState(rest, step.pkg);
                   assert.eq(

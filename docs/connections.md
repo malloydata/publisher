@@ -715,7 +715,7 @@ or a managed database's failover.
   the bind applies nothing, so the tables bound before keep serving rather than answering live,
   and the whole bind is tried again (a new bind of a different manifest, not a retry, starts a window of its own). A
   refusable bind (`PUT …/versions/{version}/manifest`, or a `PATCH` naming a `manifestLocation`)
-  answers 503 `MANIFEST_BIND_FAILED` with `Retry-After` instead, with nothing applied, and is the
+  answers 503 `MANIFEST_UNAVAILABLE` with `Retry-After` instead, with nothing applied, and is the
   caller's to send again. A table served live now binds as before, answering live until a read
   of it succeeds.
 - A configured package's **boot publish** (the first load outside watch mode), from a local

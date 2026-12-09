@@ -471,10 +471,10 @@ follow from how an install is recorded:
   recompiled beyond what a new `manifestLocation` requires. A `PATCH` with a different `location`
   is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
   fetch the same location again, reload the package.
-- A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused, with 400
-  `MANIFEST_NOT_FOUND` when nothing is at it, 422 `MANIFEST_INVALID` when what is there is not a
-  build manifest, 503 `MANIFEST_BIND_FAILED` when it failed on a transient database error (send it
-  again shortly), and otherwise 500 `MANIFEST_BIND_FAILED`; nothing of that `PATCH` is applied: `publisher.json` and the
+- A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused with `reason`
+  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what is there is not a build
+  manifest, 503 when it failed on a transient database error (send it again shortly), and
+  otherwise 500; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.
 - A `PATCH` that arrives while a load of the package is in progress waits for it, and is applied

@@ -873,7 +873,7 @@ describe("a local run of a host-bound package or version", () => {
       expect(refused).toBeInstanceOf(ManifestBindFailedError);
       expect(internalErrorToHttpError(refused as Error).json).toMatchObject({
          code: 400,
-         reason: "MANIFEST_NOT_FOUND",
+         reason: "MANIFEST_UNAVAILABLE",
       });
       expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(false);
       expect(await rowOf("1.0.0")).toBeNull();

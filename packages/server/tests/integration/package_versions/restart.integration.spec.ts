@@ -338,7 +338,7 @@ describe("published versions across a restart", () => {
       });
       expect(bound.status).toBe(400);
       expect(((await bound.json()) as { reason?: string }).reason).toBe(
-         "MANIFEST_NOT_FOUND",
+         "MANIFEST_UNAVAILABLE",
       );
 
       expect(await publish("owned", "1.0.0", 1, "version")).toEqual({

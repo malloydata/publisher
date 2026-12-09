@@ -217,16 +217,12 @@ export type ErrorReason =
    // package loaded, or older than its freshness.max=. The same query
    // succeeds once the extract's state changes.
    | ExtractUnavailableReason
-   // 500: a version's build manifest was fetched or bound and failed; the
-   // version keeps serving what it served before (ManifestBindFailedError).
-   // 503 when it failed on a transient database error: retry the same call.
-   | "MANIFEST_BIND_FAILED"
-   // 400: nothing is at the manifest location a request named; nothing of
-   // it was applied, as with MANIFEST_BIND_FAILED.
-   | "MANIFEST_NOT_FOUND"
-   // 422: the manifest a request named does not parse, or is not a build
-   // manifest; nothing of it was applied, as with MANIFEST_BIND_FAILED.
-   | "MANIFEST_INVALID"
+   // A build manifest a request named could not be fetched or bound, and
+   // nothing of it was applied (ManifestBindFailedError). The status says
+   // whose it is: 400 nothing is at the location, 422 what is there does not
+   // parse or is not a build manifest, 503 (with Retry-After) a transient
+   // database error a retry may clear, 500 any other server-side failure.
+   | "MANIFEST_UNAVAILABLE"
    // 503: the package's build plan is being re-derived after a connection
    // change; retry after the Retry-After seconds.
    | "BUILD_PLAN_REFRESHING"
@@ -2337,10 +2333,10 @@ export class WriteRolledBackError extends Error {
  * A build manifest set on a version (`PUT …/versions/{version}/manifest`) or
  * a package (`PATCH …/packages/{package}`) that could not be fetched or
  * bound. The caller's own input when `problem` says so: nothing at the
- * location (400 `MANIFEST_NOT_FOUND`), or what is there does not parse or is
- * not a manifest (422 `MANIFEST_INVALID`). Otherwise the server's (a fetch
- * that timed out or was refused, or a bind that threw on a manifest that
- * read): 500 `MANIFEST_BIND_FAILED`. Nothing of it is applied:
+ * location (400), or what is there does not parse or is not a manifest
+ * (422). Otherwise the server's (a fetch that timed out or was refused, or a
+ * bind that threw on a manifest that read): 500. Every one answers `reason`
+ * `MANIFEST_UNAVAILABLE`. Nothing of it is applied:
  * the `manifestLocation` stays what it was (a PATCH is undone whole), and
  * the package serves what it served before, the manifest it had bound or,
  * with none, live (or this server's own store, where it would restore from
@@ -3785,12 +3781,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
               : error.transient
                 ? 503
                 : 500,
-      reason: (error) =>
-         error.problem === "not_found"
-            ? "MANIFEST_NOT_FOUND"
-            : error.problem === "invalid"
-              ? "MANIFEST_INVALID"
-              : "MANIFEST_BIND_FAILED",
+      reason: "MANIFEST_UNAVAILABLE",
       // A transient failure's 503 says when to send it again: the database
       // retries back off from 2 s, so sooner only meets it still busy.
       headers: (error) =>
