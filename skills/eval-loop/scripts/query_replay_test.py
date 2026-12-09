@@ -1239,6 +1239,18 @@ class CompareWhatWasNotMeasured(unittest.TestCase):
         (d / "run.json").write_text("{}")   # a replay that never recorded either
         self.assertIsNone(qr.unlike_baseline(argparse.Namespace(baseline=d, cold=False, as_of="x")))
 
+    def test_an_aborted_baseline_is_refused(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "run.json").write_text(json.dumps({"status": "aborted"}))
+        self.assertIn("status is 'aborted'", qr.unlike_baseline(argparse.Namespace(baseline=d, cold=False,
+                                                                                   as_of=None)))
+
+    def test_a_compare_of_no_query_blocks(self):
+        c = qr.compare([result("q1", 100)], [result("q2", 50)], 0.2, expected={"q2"})
+        self.assertEqual((c["compared"], c["blocked"]), (0, True))
+        self.assertTrue(any("no answer was checked" in l for l in qr.fmt_compare(c, "b", "n")))
+
 
 class AnsweringVersion(unittest.TestCase):
     """Which release ran the queries: the host's behind a proxy, never the local one."""

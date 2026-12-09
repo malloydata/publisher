@@ -1096,8 +1096,9 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     out["total_before_ms"] = round(tot_a, 1)
     out["total_after_ms"] = round(tot_b, 1)
     out["total_ratio"] = round(tot_b / tot_a, 3) if tot_a else None
+    # Nothing compared is no evidence that the answers held.
     out["blocked"] = bool(out["rows_changed"] or out["broke"] or out["missing"]
-                          or out["rows_unverifiable"])
+                          or out["rows_unverifiable"] or not out["compared"])
     return out
 
 
@@ -1141,6 +1142,10 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
         lines.append(f"  BLOCKED: {before} hashed its rows at another precision and kept too few rows to "
                      f"hash again, so these answers cannot be checked: {', '.join(hashed[:12])}. "
                      f"Fix: replay the baseline again")
+    if not c["compared"]:
+        lines.append(f"  BLOCKED: no query ran without error in both {before} and this replay with the "
+                     f"same text, so no answer was checked. Fix: replay the same queries (--from "
+                     f"{before}) against a server that answers them")
     if c.get("added"):
         lines.append(f"  not compared, new in this replay: {', '.join(c['added'][:12])}")
     for q in c["unstable"]:
@@ -1301,7 +1306,8 @@ def unauthorized(publisher: str) -> str:
 
 
 def unlike_baseline(a: argparse.Namespace) -> str | None:
-    """Why this replay cannot be compared with `--baseline`, or None.
+    """Why this replay cannot be compared with `--baseline`, or None. A
+    baseline that did not finish (aborted, incomplete) cannot.
 
     A cold replay times the warehouse and a warm one may time its cache; two
     replays cut off at different `--as-of` times read different rows. Either
@@ -1311,6 +1317,10 @@ def unlike_baseline(a: argparse.Namespace) -> str | None:
         was = json.loads((a.baseline / "run.json").read_text())
     except (OSError, ValueError):
         return None
+    if was.get("status") not in (None, "complete"):
+        return (f"Invalid --baseline {a.baseline.name}: its status is {was.get('status')!r}, not "
+                f"complete, so some of its queries were never timed or checked. Fix: name a "
+                f"complete replay, or replay the baseline again")
     now = {"cold": getattr(a, "cold", False) is True, "asOf": getattr(a, "as_of", None)}
     flags = {"cold": "--cold", "asOf": "--as-of"}
     moved = [f"{flags[k]} {was[k]!r} there and {v!r} here" for k, v in now.items()
