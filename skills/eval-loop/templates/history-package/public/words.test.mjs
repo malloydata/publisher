@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, changeMark, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, changeMark, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -456,4 +456,17 @@ test('the Latency page leads with the newest confirmed change, and a refused one
   assert.equal(refusedShort(0), null)
   assert.equal(refusedShort(1), 'Refused: one query broke once its tables existed. Open it for the error.')
   assert.equal(refusedShort(2), 'Refused: 2 queries broke once its tables existed. Open it for the error.')
+})
+
+test('a kept or confirmed change leads the headline only when it came after the newest measurement', () => {
+  const q = { kind: 'quality', candidate_id: 'w_c2', title: 'Candidate 2', status: 'kept', last_event_at: '2026-12-09T19:46:36Z', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, out_of: 40 }
+  const rejected = { ...q, candidate_id: 'w_c1', status: 'rejected', last_event_at: '2026-12-09T19:50:00Z' }
+  assert.equal(keptAfter([q, rejected], 'quality', '2026-12-09T19:16:03Z'), q)
+  assert.equal(keptAfter([q], 'quality', '2026-12-09T20:00:00Z'), null)
+  assert.equal(keptQualityLine(q), 'Kept Candidate 2: 33 to 35 of 40 answers right before it, 37 of 40 with it (two tries each).')
+  assert.equal(keptQualityLine({ ...q, cand_a: null }), null)
+  const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'confirmed', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400 }
+  assert.equal(keptAfter([l], 'latency', '2026-12-09T19:05:00Z'), l)
+  assert.equal(keptLatencyLine(l), 'Confirmed Candidate 1: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s, each against a replay without it on the same server.')
+  assert.equal(keptLatencyLine({ ...l, confirm_p50_ms: null }), null)
 })

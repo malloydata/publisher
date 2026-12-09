@@ -1769,6 +1769,8 @@ source: retrieval_points is duckdb.sql("""
             max(m.candidate_id) as candidate_id, max(m.base_version) as base_version,
             bool_and(coalesce(m.role, '') <> 'candidate' and m.rerun is null and m.selection = 'all' and coalesce(nullif(m.status, ''), 'complete') = 'complete')
               as in_use,
+            bool_and(m.role = 'candidate' and m.rerun is null and m.selection = 'all' and coalesce(nullif(m.status, ''), 'complete') = 'complete')
+              as full_candidate,
             count(*) as answers,
             count(*) filter (where a.outcome = 'pass') as passed,
             count(*) filter (where a.outcome in ('pass', 'fail', 'near')) as scored,
@@ -1792,10 +1794,12 @@ source: retrieval_points is duckdb.sql("""
   primary_key: point_key
   // Every try of a model people use, oldest first: retrieval over time,
   // beside the pass rate, so an edit's effect on each shows apart.
+  // A candidate's check of every question rides along (`full_candidate`), so the app can plot a kept edit's
+  // score after the baseline it beat; every other reader keeps to `in_use`.
   view: trend is {
-    where: in_use = true
+    where: in_use = true or full_candidate = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
-      base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
+      base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
     order_by: started_at

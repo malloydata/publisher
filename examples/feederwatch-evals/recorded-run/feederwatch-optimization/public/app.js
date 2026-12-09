@@ -34,7 +34,7 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, changeMark, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, changeMark, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines } from './words.js'
 
 const MODEL = 'history.malloy'
@@ -401,14 +401,29 @@ const trafficOf = (src, win) => ({ queries: total(src, 'queries'), runs: total(s
 // The changes on a trend: each candidate of the kind, at its last event.
 const changesOf = (cands, kind) => arr(cands).filter((c) => c.kind === kind && c.candidate_id).map((c) => ({ at: c.last_event_at, text: changeMark(c) }))
 // Kept, or further along. A `predicted` candidate is only proposed: a person has not published it yet.
-const isKept = (c) => ['kept', 'pr_opened', 'merged', 'published', 'confirmed'].includes(c.status)
+const isKept = (c) => KEPT_STATUSES.includes(c.status)
 const RECENT_DAYS = 7  // history_model.RECENT_DAYS: the window the recently_asked view reads
 // The recently-asked rows of the checks a quality number counts from: valid, of a model people use.
 const recentPoints = (rows) => arr(rows).filter((r) => r.verdict === 'VALID' && r.role !== 'candidate')
-const scoredPoints = (rows) => arr(rows).filter((r) => r.scored > 0)
+const scoredPoints = (rows) => arr(rows).filter((r) => r.scored > 0 && r.in_use !== false)
+// The trend's points: every scored try of the model in use, and a kept edit's check of every question after it.
+const trendPoints = (rows, cands) => {
+  const kept = new Set(arr(cands).filter((c) => c.kind === 'quality' && isKept(c)).map((c) => c.candidate_id))
+  return arr(rows).filter((r) => r.scored > 0 && (r.in_use !== false || (r.full_candidate && kept.has(r.candidate_id))))
+}
+// A quality headline: the newest kept edit, when it came after the newest measurement; else that measurement.
+const qualityLead = (rows, cands) => { const p = scoredPoints(rows).at(-1); return keptQualityLine(keptAfter(cands, 'quality', p?.started_at)) || qualityNow(p) }
+// A latency headline: the newest confirmed change, unless a replay that is not one of its own (its confirm and the
+// same-server replay without it) came after it; else the newest replay.
+const latencyLead = (rows, cands) => {
+  const own = new Set(arr(cands).flatMap((c) => [c.confirm_run_id, c.side_baseline_run_id]).filter(Boolean))
+  const usableRows = arr(rows).filter(usable)
+  const other = usableRows.filter((m) => !own.has(m.run_id)).at(-1)
+  return keptLatencyLine(keptAfter(cands, 'latency', other?.started_at)) || latencyNow(usableRows.at(-1))
+}
 // Quality over time: answers right and search found, at each try of the model in use, with each edit marked.
 function qualityTrend(body, rows, cands) {
-  const pts = scoredPoints(rows)
+  const pts = trendPoints(rows, cands)
   if (!pts.length) return put(body, state(NO_QUALITY))
   trendChart(body, pts, { label: (x) => when(x.started_at), value: (x) => x.pass_rate, name: 'Answers right', also: { name: 'Search found', value: (x) => (x.entities_needed ? x.entities_found / x.entities_needed : null) },
     format: pct, page: (x) => ['measurement', x.run_id], what: 'measurement', marks: marksOn(pts.map((x) => x.started_at), changesOf(cands, 'quality')) })
@@ -439,13 +454,13 @@ function overview() {
     block({
       kicker: '2. Quality over time', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.search, Q.candidates],
       what: 'Each point is one measurement of the model people use. Answers right is the share the judge marked right. Search found is the share of what the answers needed that the search tool returned to the agent. A marked point is where an edit to the model was tried.',
-      headline: ([rows]) => qualityNow(scoredPoints(rows).at(-1)) || NO_QUALITY,
+      headline: ([rows, cands]) => qualityLead(rows, cands) || NO_QUALITY,
       draw: ([rows, cands], body) => { qualityTrend(body, rows, cands); put(body, more2('quality', 'See every question, measurement and edit on the Quality page')) },
     }),
     block({
       kicker: '3. Latency over time', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.latency, Q.candidates],
       what: 'Each point is one replay of the workload. The typical query is the time half the queries finish within. The slowest 5% is the time one query in twenty takes or exceeds. A marked point is where a set of tables was tried.',
-      headline: ([rows]) => latencyNow(arr(rows).filter(usable).at(-1)) || NO_REPLAY,
+      headline: ([rows, cands]) => latencyLead(rows, cands) || NO_REPLAY,
       draw: ([rows, cands], body) => { latencyTrend(body, rows, cands); put(body, more2('latency', 'See every replay and change on the Latency page')) },
     }),
     block({
@@ -496,7 +511,7 @@ function qualityPage() {
       block({
         kicker: 'Quality over time', span: 12, period: false, allowEmpty: true, reserve: 380, queries: () => [Q.search, Q.candidates, Q.story],
         what: 'Each point is one measurement of the model people use: answers right, and the share of what they needed that search returned. Each edit tried is marked on the chart and listed below in time order, with whether it was kept and why.',
-        headline: ([rows]) => qualityNow(scoredPoints(rows).at(-1)) || NO_QUALITY,
+        headline: ([rows, cands]) => qualityLead(rows, cands) || NO_QUALITY,
         draw: ([rows, cands, story], body) => {
           qualityTrend(body, rows, cands)
           const items = [...scoredPoints(rows).map((p) => ({ at: p.started_at, p })), ...arr(cands).filter((c) => c.kind === 'quality' && c.candidate_id).map((c) => ({ at: c.last_event_at, c }))]
@@ -575,7 +590,7 @@ function latencyPage() {
       block({
         kicker: 'Latency over time', span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.latency, Q.candidates],
         what: 'Each point is one replay of the workload. A query the workload runs ten times counts ten times. Each set of tables tried is marked on the chart and listed below in time order.',
-        headline: ([rows]) => latencyNow(arr(rows).filter(usable).at(-1)) || NO_REPLAY,
+        headline: ([rows, cands]) => latencyLead(rows, cands) || NO_REPLAY,
         draw: ([rows, cands], body) => {
           latencyTrend(body, rows, cands)
           const reps = arr(rows)
