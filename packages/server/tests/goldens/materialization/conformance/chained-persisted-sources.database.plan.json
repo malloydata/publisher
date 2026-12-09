@@ -37,7 +37,9 @@
         "connectionName": "duckdb",
         "dependsOn": {
           "orders_base@<pkg>/base.malloy": [],
-          "orders_rollup@<pkg>/base.malloy": []
+          "orders_rollup@<pkg>/base.malloy": [
+            "orders_base@<pkg>/base.malloy"
+          ]
         },
         "order": [
           "orders_base@<pkg>/base.malloy",
@@ -47,9 +49,13 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
-          "orders_rollup_x@<pkg>/rollup.malloy": []
+          "orders_base@<pkg>/base.malloy": [],
+          "orders_rollup_x@<pkg>/rollup.malloy": [
+            "orders_base@<pkg>/base.malloy"
+          ]
         },
         "order": [
+          "orders_base@<pkg>/base.malloy",
           "orders_rollup_x@<pkg>/rollup.malloy"
         ]
       }
@@ -103,6 +109,25 @@
       },
       "orders_rollup@<pkg>/base.malloy": {
         "buildSourceName": "orders_rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 4
+              }
+            },
+            "url": "<pkg>/base.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "orders_base@<pkg>/base.malloy",
+          "sourceName": "orders_base"
+        },
         "columns": [
           {
             "column": "status",
@@ -144,6 +169,29 @@
       },
       "orders_rollup_x@<pkg>/rollup.malloy": {
         "buildSourceName": "orders_rollup_x__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<pkg>/base.malloy.0.materialize-level.malloy",
+            "modelFile": "<pkg>/base.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 4
+              }
+            },
+            "url": "<pkg>/base.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "orders_base@<pkg>/base.malloy",
+          "sourceName": "orders_base"
+        },
         "columns": [
           {
             "column": "region",
@@ -239,7 +287,9 @@
               "sourceID": "orders_base@<pkg>/base.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "orders_base@<pkg>/base.malloy"
+              ],
               "sourceID": "orders_rollup@<pkg>/base.malloy"
             }
           ]
@@ -251,6 +301,12 @@
           [
             {
               "dependsOn": [],
+              "sourceID": "orders_base@<pkg>/base.malloy"
+            },
+            {
+              "dependsOn": [
+                "orders_base@<pkg>/base.malloy"
+              ],
               "sourceID": "orders_rollup_x@<pkg>/rollup.malloy"
             }
           ]

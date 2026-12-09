@@ -18,8 +18,8 @@
  *   over the rebuilt table (`upstreamReuse: reused`, `builtFrom` naming its
  *   new build), served equal to live as text.
  *
- * A `#(materialize)` extension of a `#@ persist` parent, a
- * `#(materialize)` extension of a `#(materialize)` parent, and a `#(rollup)` over a `#@ persist`. DuckDB,
+ * `#@ persist` over `#@ persist`, a `#(materialize)` extension of a
+ * `#(materialize)` parent, and a `#(rollup)` over a `#@ persist`. DuckDB,
  * and Postgres when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
@@ -74,15 +74,12 @@ const LIVE = `run: b_live ${AS_TEXT}`;
 /** Each downstream of \`a\`, one package each, and its query. */
 const MECHANISMS = [
    {
-      // A `#(materialize)` extension builds over its `#@ persist` parent's
-      // table. A `#@ persist` one is its own build from the warehouse, as
-      // it always was.
-      label: "#(materialize) extension of a #@ persist parent",
+      label: "#@ persist",
       model: `${RAW}
-#(materialize) name="cd_b"
-source: b is a extend { dimension: big is amt > 5 }
+#@ persist name="cd_b"
+source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
-      query: `run: b -> { group_by: cat; aggregate: total is amt.sum() } ${AS_TEXT}`,
+      query: `run: b ${AS_TEXT}`,
       servedBy: "materialized",
       downstream: /^b$/,
    },

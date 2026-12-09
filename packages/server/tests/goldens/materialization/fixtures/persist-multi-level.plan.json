@@ -27,7 +27,9 @@
         "connectionName": "duckdb",
         "dependsOn": {
           "orders_base@<pkg>/multi_level.malloy": [],
-          "orders_rollup@<pkg>/multi_level.malloy": []
+          "orders_rollup@<pkg>/multi_level.malloy": [
+            "orders_base@<pkg>/multi_level.malloy"
+          ]
         },
         "order": [
           "orders_base@<pkg>/multi_level.malloy",
@@ -74,6 +76,25 @@
       },
       "orders_rollup@<pkg>/multi_level.malloy": {
         "buildSourceName": "orders_rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 9
+              },
+              "start": {
+                "character": 8,
+                "line": 6
+              }
+            },
+            "url": "<pkg>/multi_level.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "orders_base@<pkg>/multi_level.malloy",
+          "sourceName": "orders_base"
+        },
         "columns": [
           {
             "column": "category_count",
@@ -139,7 +160,9 @@
               "sourceID": "orders_base@<pkg>/multi_level.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "orders_base@<pkg>/multi_level.malloy"
+              ],
               "sourceID": "orders_rollup@<pkg>/multi_level.malloy"
             }
           ]

@@ -21,11 +21,17 @@ Unchanged:
 - **Nothing rebuilds on upgrade, and nothing is stricter.** A query-shaped `#@ persist` source stores its query's output, as its table always held it, and is served with its own `extend` run (renames, filters, dimensions) applied at read, as before. Each `#@ persist` source of a chain is built from the warehouse, as its table always was. Its table keeps its content address, so a bound table keeps serving and an incremental source does not seed again. Moving its line to `#(materialize)` rebuilds it once, since `#(materialize)` also stores the `extend` dimensions.
 - **Looser: a table-shaped `#@ persist` source builds.** That is a filtered pass-through, a table with added fields, or an inline join. It used to fail the load as `persist-not-materializable`, which is no longer produced.
 - **Looser: a rollup on a gated extension of a stored source is planned** over the base's table, with its gate applied at read. This matches a `#(materialize)` base.
-- **Different: a stored source whose query reads another** (`monthly is daily -> { … }`) is built from the warehouse, as `#(materialize)` builds it, not over `daily`'s table. The rows and the address are the same.
+- **Stricter, as `#(materialize)` always was: two `#@ persist` sources writing one `name=`** on a connection are refused at load (`materialization-table-collision`). Such a package was already refused at publish.
 
 **[fix] A persisted view, named query or rollup over a query-shaped `#(materialize)` source is built over its table.** It was refused as `upstream_table_unusable` ("does not compile") and answered live.
 
 **[fix] A persisted view, named query or rollup over a source that joins two or more stored sources, or over a stored base in another file, is built over those tables.** This holds for both spellings. Under `#(materialize)` it was refused and answered live. Every upstream the query reads is read from its table; none is recomputed from the warehouse.
+
+**[fix] A query over a `#@ persist` source reads its table, whichever annotation the query carries** (`monthly is daily -> { … }`), in its file or another, as Malloy's own persistence read it: its upstream is never recomputed from the warehouse, at the address the table had.
+
+**[fix] A `#(materialize)` source in a file under a dot-directory that a model imports is planned**, as a `#@ persist` one always was.
+
+**[fix] A host reference that names no connection, where another connection shares its digest, fails a chained build with `upstream_connection_unproven`**, not an uncoded refusal.
 
 **[fix] A list or record column that a `#(materialize)` table holds in another type is answered live.** For example, a BigQuery list held as JSON. The answer names the type the table holds, as `#@ persist` did. Read from the table, it could come back as that type.
 

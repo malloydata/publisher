@@ -10,6 +10,7 @@
  * against the author's edits.
  */
 
+import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
 import type { RefusedReason } from "../domain/types";
 import {
@@ -224,12 +225,14 @@ export async function tryCompileMaterializeCompanion(args: {
             args.contents,
             modelContextOf(args),
          )
-            .filter(({ entry }) =>
-               chainReachesPersisted(
-                  args.contents,
-                  entry.sourceID,
-                  modelContextOf(args),
-               ),
+            .filter(
+               ({ entry, queryHop }) =>
+                  !queryHop &&
+                  chainReachesPersisted(
+                     args.contents,
+                     entry.sourceID,
+                     modelContextOf(args),
+                  ),
             )
             .map(({ plan }) =>
                extensionRefusal(
@@ -1990,7 +1993,7 @@ async function crossFileParents(
    const parents = new Map<string, CrossFileParent>();
    const chained = new Map<string, MaterializePlan>();
    const refused: MaterializeRefusal[] = [];
-   for (const { plan, entry, path: below } of candidates) {
+   for (const { plan, entry, path: below, queryHop } of candidates) {
       // The chain enters `file` at `entryID`. A file that plans no parent on
       // it and declares no `#(materialize)` there is passed through: the
       // walk goes on into the file it is built on, each companion compiled
@@ -2003,7 +2006,12 @@ async function crossFileParents(
       let entryID = entry.sourceID;
       let pathBelow = below;
       const via: CrossFileParent["via"] = [];
+      // A query over another file's `#@ persist` source reads its table when
+      // that table is the source's own output, as Malloy's own persistence
+      // read it; otherwise it is built from the warehouse, never refused.
+      const synonym = queryHop === true;
       const refuse = (at: string | undefined, why: string) => {
+         if (synonym) return;
          refused.push(
             extensionRefusal(
                plan,
@@ -2028,7 +2036,17 @@ async function crossFileParents(
          }
          const found = chainOver(plan, companion, entryID, pathBelow, via);
          if (found && "refuse" in found) {
-            refused.push(found.refuse);
+            if (!synonym) refused.push(found.refuse);
+            break;
+         }
+         if (
+            found &&
+            synonym &&
+            !(
+               found.parent.plan.persistSynonym &&
+               storesOwnOutput(found.parent.plan)
+            )
+         ) {
             break;
          }
          if (found) {

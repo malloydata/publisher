@@ -18,6 +18,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source weekly
 -- sourceID: weekly@<hammer>/tim/b.malloy
 -- connection: orders_pg
+-- reads: daily@<hammer>/tim/a.malloy
 -- sourceEntityId: 5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53
 -- compiler key: 5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53 (the sourceEntityId)
 -- build SQL:
@@ -35,11 +36,18 @@ SELECT
 FROM __stage0 as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+-- build SQL with every other planned source built:
+SELECT 
+   base."order_date" as "order_date",
+   COALESCE(SUM(base."total_amount"),0) as "weekly_total"
+FROM built.daily as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source monthly
 -- sourceID: monthly@<hammer>/tim/c.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/tim/a.malloy
+-- reads: weekly@<hammer>/tim/b.malloy
 -- sourceEntityId: 19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390
 -- compiler key: 19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390 (the sourceEntityId)
 -- build SQL:
@@ -63,14 +71,6 @@ SELECT
    COALESCE(SUM(base."weekly_total"),0) as "grand_total"
 FROM __stage1 as base
 -- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."total_amount"),0) as "weekly_total"
-  FROM built.daily as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    COALESCE(SUM(base."weekly_total"),0) as "grand_total"
-FROM __stage0 as base
+FROM built.weekly as base

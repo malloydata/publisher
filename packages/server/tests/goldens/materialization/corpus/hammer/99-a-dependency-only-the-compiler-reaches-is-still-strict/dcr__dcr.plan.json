@@ -38,7 +38,9 @@
         "dependsOn": {
           "counts@<hammer>/dcr/dcr.malloy": [],
           "daily@<hammer>/dcr/dcr.malloy": [],
-          "rollup@<hammer>/dcr/dcr.malloy": []
+          "rollup@<hammer>/dcr/dcr.malloy": [
+            "daily@<hammer>/dcr/dcr.malloy"
+          ]
         },
         "order": [
           "counts@<hammer>/dcr/dcr.malloy",
@@ -119,6 +121,25 @@
       },
       "rollup@<hammer>/dcr/dcr.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 16
+              },
+              "start": {
+                "character": 8,
+                "line": 11
+              }
+            },
+            "url": "<hammer>/dcr/dcr.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/dcr/dcr.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -187,7 +208,9 @@
               "sourceID": "daily@<hammer>/dcr/dcr.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/dcr/dcr.malloy"
+              ],
               "sourceID": "rollup@<hammer>/dcr/dcr.malloy"
             }
           ]

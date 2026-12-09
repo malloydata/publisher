@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/sim/orders.malloy": [],
-          "weekly@<hammer>/sim/orders.malloy": []
+          "weekly@<hammer>/sim/orders.malloy": [
+            "daily@<hammer>/sim/orders.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/sim/orders.malloy",
@@ -74,6 +76,25 @@
       },
       "weekly@<hammer>/sim/orders.malloy": {
         "buildSourceName": "weekly__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/sim/orders.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/sim/orders.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -124,7 +145,9 @@
               "sourceID": "daily@<hammer>/sim/orders.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/sim/orders.malloy"
+              ],
               "sourceID": "weekly@<hammer>/sim/orders.malloy"
             }
           ]

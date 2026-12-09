@@ -15,6 +15,7 @@
  * answers, and returns plans and refusals.
  */
 
+import { storesOwnOutput } from "../domain/identity_build";
 import { refusalKey } from "./refusal_key";
 import { isQueryShaped } from "../domain/query_shaped";
 import { FRESHNESS_KEYS, freshnessValueProblem } from "../domain/freshness";
@@ -2806,8 +2807,31 @@ function chainExtensionTables(
       declarationOf(map.node(sourceID)?.def as SourceDefLike);
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
-      // A `#@ persist` source stores its own output, built from the
-      // warehouse as its table always was: never over a parent's table.
+      // A query over a `#@ persist` source whose table is its own output
+      // (`b is a -> { … }`) reads that table, as Malloy's own persistence
+      // read it; the bare re-root keeps its build's SQL, so its address.
+      const over = queryOverSynonym(plan, map, byID);
+      if (over) {
+         const declaration = declarationOfID(over.sourceID);
+         const own = declarationOfID(plan.sourceID);
+         const verdict = chainVerdict(plan, storedParentOf(over));
+         if (
+            declaration &&
+            own?.url === declaration.url &&
+            !("refuse" in verdict)
+         ) {
+            plan.buildsOver = {
+               sourceID: over.sourceID,
+               sourceName: over.sourceName,
+               declaration,
+               mode: verdict.link,
+               path: [],
+            };
+         }
+         continue;
+      }
+      // A `#@ persist` extension is its own build from the warehouse, as its
+      // `#@ persist` table always was.
       if (plan.persistSynonym) continue;
       const chain = map.refinementChain(plan.sourceID);
       let parent: StoredParent | undefined;
@@ -2966,6 +2990,31 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
       leftOutTerms: leftOutWindowTerms(plan.readTimeTerms),
       ...(pairParent ? { pair: { leafKeys: pairLeafContractKeys(plan) } } : {}),
    };
+}
+
+/**
+ * The planned `#@ persist` source a `#@ persist` source's query reads
+ * (`b is a -> { … }`, or a query over an extension of `a`), when that source
+ * stores its own output: its table is what Malloy's own persistence read in
+ * `b`'s build. Undefined for any other declaration.
+ */
+function queryOverSynonym(
+   plan: MaterializePlan,
+   map: SourceMap,
+   byID: ReadonlyMap<string, MaterializePlan>,
+): MaterializePlan | undefined {
+   const base = map.node(plan.sourceID)?.base;
+   if (!base || base.hop !== "query" || base.sourceID === undefined) {
+      return undefined;
+   }
+   for (const id of map.refinementChain(base.sourceID)) {
+      const planned = byID.get(id);
+      if (!planned) continue;
+      return planned.persistSynonym && storesOwnOutput(planned)
+         ? planned
+         : undefined;
+   }
+   return undefined;
 }
 
 /**
@@ -3168,6 +3217,8 @@ export function crossFileEntries(
    plan: MaterializePlan;
    entry: { sourceID: string; url: string };
    path: TermUse[];
+   /** A query's base, chained only over a table of its own output. */
+   queryHop?: true;
 }[] {
    const map = SourceMap.of({ ...model, contents });
    const declarationOfID = (sourceID: string) => {
@@ -3178,10 +3229,33 @@ export function crossFileEntries(
       declaresMaterialize(map, contents, sourceID);
    const out: ReturnType<typeof crossFileEntries> = [];
    for (const plan of plans) {
-      // A `#@ persist` source is built from the warehouse, never over a parent.
-      if (plan.buildsOver || plan.persistSynonym) continue;
+      if (plan.buildsOver) continue;
       const own = declarationOfID(plan.sourceID);
       if (!own) continue;
+      // A `#@ persist` source is its own build (see chainExtensionTables): it
+      // reads another file's source's table only through its query.
+      // A query's base in another file: chained only over a `#@ persist`
+      // source whose table is its own output (crossFileParents), never
+      // refused for it.
+      const base = map.node(plan.sourceID)?.base;
+      if (base?.hop === "query" && base.sourceID !== undefined) {
+         for (const id of map.refinementChain(base.sourceID)) {
+            const url = splitSourceID(id)?.url;
+            if (url === undefined) break;
+            if (url !== own.url) {
+               out.push({
+                  plan,
+                  entry: { sourceID: id, url },
+                  path: [],
+                  queryHop: true,
+               });
+               break;
+            }
+            if (declares(id)) break;
+         }
+         continue;
+      }
+      if (plan.persistSynonym) continue;
       const chain = map.refinementChain(plan.sourceID);
       const below: string[] = [];
       for (let i = 1; i < chain.length; i++) {

@@ -438,8 +438,13 @@ export function strictMissReason(
    const miss = strictMissSourceId(err);
    if (miss === undefined) return undefined;
    const prefix = `Failed to materialize source '${sourceName}': `;
+   // A generated build file (`<model>.….materialize-<kind>.malloy`) is
+   // named as the author's model it was made from.
    const label = miss.sourceID
-      ? modelLabelOf(miss.sourceID, options.packagePath)
+      ? modelLabelOf(miss.sourceID, options.packagePath)?.replace(
+           /^(.*?\.malloy)\..*\.materialize-[a-z]+\.malloy$/,
+           "$1",
+        )
       : undefined;
    const named = (name: string) =>
       `its persisted upstream '${name}'${label ? ` (${label})` : ""}`;
@@ -504,7 +509,14 @@ export function failedUpstreamsOf(
       err instanceof ChainedUpstreamMissingError ? err.missing : [],
    );
    let ids: Set<string>;
-   if (missedId) {
+   if (missedId && missedId.includes("@") && !declared.includes(missedId)) {
+      // A miss inside a generated build file (a query read through a build
+      // copy of its upstream's file) names the upstream by that copy's id:
+      // the declared upstream of its name.
+      const name = missedId.split("@")[0];
+      const named = declared.filter((id) => id.split("@")[0] === name);
+      ids = new Set(named.length > 0 ? named : [missedId]);
+   } else if (missedId) {
       ids = new Set([missedId]);
    } else if (missedNames.size > 0) {
       ids = new Set(

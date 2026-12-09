@@ -24,7 +24,6 @@ import type { MaterializePlan } from "./table_plans";
 export function storesOwnOutput(plan: MaterializePlan): boolean {
    return (
       plan.persistSynonym === true &&
-      !plan.buildsOver &&
       !plan.pair &&
       !plan.pairBlocks &&
       !(plan.readTimeTerms ?? []).some(

@@ -53,6 +53,11 @@ since `#(materialize)` also stores the `extend` block's dimensions.
 **Nothing is answered live that was served from its table.** A stored source whose trailing
 `extend` writes `rename:` is served from its table, as before.
 
+**What is now refused at load:** two `#@ persist` sources that write the same `name=` on one
+connection (`materialization-table-collision`), as two `#(materialize)` sources always were: each
+build would overwrite the other's table. Such a package was already refused at publish; give each
+source its own `name=`.
+
 **What now loads or builds that did not:**
 
 - **A table-shaped source** (a filtered pass-through, a table with added fields, an inline join):
@@ -61,16 +66,18 @@ since `#(materialize)` also stores the `extend` block's dimensions.
 - **A `#(materialize)` source over a `#@ persist` source with a given-reading `where:` of its own,
   or one that needs its hidden fields:** a build copy no longer declares the upstream a second time,
   so the term is left out of the build and applied at read, as over a `#(materialize)` upstream. A
-  `#@ persist` source over another is its own build from the warehouse, as before.
+  `#@ persist` extension of another is its own build from the warehouse, as before.
+- **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
+  imports now plans, as a `#@ persist` one always did.
+- **A `#(materialize)` query over a `#@ persist` source** reads that source's table.
 - **A rollup on an extension of a stored source that declares its own gate** is planned over the
   base's table with its gate applied at read, as over a `#(materialize)` base.
 
-**What builds differently:** a stored source whose query reads another stored source
-(`monthly is daily -> { … }`) is built from the warehouse, as `#(materialize)` builds it, rather
-than over `daily`'s table: the same rows and address, at the cost of recomputing `daily`'s query.
-A persisted view, named query or rollup over stored sources, joined or in another file, reads their
-tables. An extension that writes its own `#@` line (`#@ name="t2"`) inherits its base's
-`refresh=`, `watermark=`, `merge_key=`, `lookback=` and `freshness.*`, as before.
+**What builds the same:** a query over a `#@ persist` source (`monthly is daily -> { … }`) reads
+`daily`'s table, as before, whichever annotation `monthly` carries: `daily`'s table is its own
+query output, so its build is the source itself and its address does not move. A persisted view,
+named query or rollup over stored sources, joined or in another file, reads their tables. An
+extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when
 

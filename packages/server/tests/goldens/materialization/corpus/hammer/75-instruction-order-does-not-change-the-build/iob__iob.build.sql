@@ -18,6 +18,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/iob/iob.malloy
 -- connection: orders_pg
+-- reads: daily@<hammer>/iob/iob.malloy
 -- sourceEntityId: f2fb2227eff44a9017d6606a3f354fd44ea476f4aba3bc952a9cf144acaa30cc
 -- compiler key: f2fb2227eff44a9017d6606a3f354fd44ea476f4aba3bc952a9cf144acaa30cc (the sourceEntityId)
 -- build SQL:
@@ -32,6 +33,10 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage0 as base
+-- build SQL with every other planned source built:
+SELECT 
+   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+FROM built.daily as base
 
 -- generated files
 
@@ -51,13 +56,35 @@ source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
--- ==== <hammer>/iob/iob.malloy.materialize.malloy
+-- ==== <hammer>/iob/iob.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'iob.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.iob_orders')
+
+                           
+source: daily is daily__mat
+
+                            
+source: rollup is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/iob/iob.malloy.0.materialize-level.malloy
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'iob.malloy'
-import { rollup__mat__base is rollup } from 'iob.malloy'
 
 #@ persist name="iob_daily"
 source: daily__mat is daily__mat__base
 
+-- ==== <hammer>/iob/iob.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'iob.malloy.0.materialize-build.malloy'
+
 #@ persist name="iob_rollup"
 source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/iob/iob.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'iob.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'iob.malloy.1.materialize-level.malloy'

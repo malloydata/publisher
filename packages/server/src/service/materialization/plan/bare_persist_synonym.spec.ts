@@ -136,7 +136,11 @@ async function plan(text: string) {
          gate: runLoadGateText(packagePlan, { versionScoped: false })
             .split(dir)
             .join("<DIR>"),
-         sources: local(Object.values(wire?.sources ?? {})),
+         sources: local(
+            Object.values(wire?.sources ?? {}).sort((x, y) =>
+               x.name.localeCompare(y.name),
+            ),
+         ),
          refused: local(Object.values(wire?.refusedSources ?? {})),
          omitted: local(wire?.omittedSources ?? []),
       };
@@ -604,6 +608,79 @@ source: west_spend is customers_hidden extend {
          ).toEqual(addresses);
       });
    }
+});
+
+/**
+ * A query over a stored source whose table is its own output (a `#@ persist`
+ * source's identity build) reads that table, as Malloy's own persistence
+ * read it on main: the build depends on it, at main's address. The query's
+ * own spelling does not matter. A query over a `#(materialize)` source is
+ * built from the warehouse, as on main.
+ */
+describe("a query over a stored source", () => {
+   const packages = planPackages();
+   const RAW = `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+`;
+   const dependsOf = (c: Parameters<typeof derivePackagePlan>[0]) =>
+      Object.fromEntries(
+         (c.builds ?? []).flatMap((b) =>
+            Object.entries(b.dependsOn).map(([id, deps]) => [
+               id.split("@")[0],
+               deps.map((d) => d.split("@")[0]),
+            ]),
+         ),
+      );
+   for (const [parent, child, reads] of [
+      ["#@ persist", "#@ persist", true],
+      ["#@ persist", "#(materialize)", true],
+      ["#(materialize)", "#(materialize)", false],
+      ["#(materialize)", "#@ persist", false],
+   ] as const) {
+      it(`${child} over ${parent}: ${reads ? "reads its table" : "built from the warehouse"}`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${RAW}${parent} name="rt_a"
+source: a is raw -> { select: cat, amt }
+${child} name="rt_b"
+source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
+`,
+         });
+         expect(dependsOf(c).b).toEqual(reads ? ["a"] : []);
+      });
+   }
+
+   it("reads a #@ persist source's table in another file", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": `${RAW}#@ persist name="rt_a"
+source: a is raw -> { select: cat, amt }
+`,
+         "m.malloy": `##! experimental { persistence }
+import { a } from "a.malloy"
+#@ persist name="rt_b"
+source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
+`,
+      });
+      expect(dependsOf(c).b).toEqual(["a"]);
+   });
+
+   it("keeps main's address for #@ persist over #@ persist", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${RAW}#@ persist name="rt_a"
+source: a is raw -> { select: cat, amt }
+#@ persist name="rt_b"
+source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
+`,
+      });
+      const plan = derivePackagePlan(c, null).plan;
+      expect(
+         Object.values(plan?.sources ?? {})
+            .map((s) => [s.name, s.sourceEntityId.slice(0, 12)])
+            .sort(),
+      ).toEqual([
+         ["a", "f31a16560d1f"],
+         ["b", "9cc3d45d0f94"],
+      ]);
+   });
 });
 
 describe("an extension's own #@ line under a #@ persist base", () => {

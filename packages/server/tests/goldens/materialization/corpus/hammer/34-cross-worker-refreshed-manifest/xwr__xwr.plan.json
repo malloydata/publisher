@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/xwr/xwr.malloy": [],
-          "monthly@<hammer>/xwr/xwr.malloy": []
+          "monthly@<hammer>/xwr/xwr.malloy": [
+            "daily@<hammer>/xwr/xwr.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/xwr/xwr.malloy",
@@ -74,6 +76,25 @@
       },
       "monthly@<hammer>/xwr/xwr.malloy": {
         "buildSourceName": "monthly__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/xwr/xwr.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/xwr/xwr.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -124,7 +145,9 @@
               "sourceID": "daily@<hammer>/xwr/xwr.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/xwr/xwr.malloy"
+              ],
               "sourceID": "monthly@<hammer>/xwr/xwr.malloy"
             }
           ]

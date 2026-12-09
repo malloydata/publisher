@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/chv/chv.malloy": [],
-          "rollup@<hammer>/chv/chv.malloy": []
+          "rollup@<hammer>/chv/chv.malloy": [
+            "daily@<hammer>/chv/chv.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/chv/chv.malloy",
@@ -83,6 +85,25 @@
       },
       "rollup@<hammer>/chv/chv.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/chv/chv.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/chv/chv.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "order_date",
@@ -142,7 +163,9 @@
               "sourceID": "daily@<hammer>/chv/chv.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/chv/chv.malloy"
+              ],
               "sourceID": "rollup@<hammer>/chv/chv.malloy"
             }
           ]

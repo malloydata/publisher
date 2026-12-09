@@ -1792,6 +1792,39 @@ function foldSharedAddressFreshness(
 }
 
 /**
+ * The files under a dot-directory of the package that declare a stored
+ * source this model reaches (`#(materialize)` or its `#@ persist` synonym),
+ * not yet planned: `listPackageTree` lists no such file, so no model's own
+ * compile plans them.
+ */
+function dotDirectoryFiles(
+   args: Pick<CollectArgs, "malloyModel" | "packagePath">,
+   parts: BuildPlanParts,
+): { href: string; modelPath: string }[] {
+   const authorDef = modelDefOf(args.malloyModel);
+   const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
+   const files = new Map<string, string>();
+   for (const node of SourceMap.of(authorDef).nodes()) {
+      const at = splitSourceID(node.sourceID);
+      if (!at || !at.url.startsWith("file:") || files.has(at.url)) continue;
+      if (parts.tables[node.sourceID] !== undefined) continue;
+      let relative: string;
+      try {
+         relative = path.relative(args.packagePath, fileURLToPath(at.url));
+      } catch {
+         continue;
+      }
+      if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+      const segments = relative.split(path.sep);
+      if (!segments.slice(0, -1).some((s) => s.startsWith("."))) continue;
+      const def = node.def as Parameters<typeof tableOwnerOf>[0];
+      if (tableOwnerOf(def, contents) !== "materialize") continue;
+      files.set(at.url, segments.join("/"));
+   }
+   return [...files].map(([href, modelPath]) => ({ href, modelPath }));
+}
+
+/**
  * The tables a model's generated companions plan: `#(materialize)` sources,
  * `#@ persist` views and named queries, and rollups. Before the v1
  * walk's early returns: the author's model needs no persistence flag, since
@@ -1887,6 +1920,26 @@ async function collectGeneratedTables(
             crossFileCompanions,
          });
          return;
+      }
+      // A file under a dot-directory is in no model list (`listPackageTree`):
+      // the sources it declares that this model reaches are planned in that
+      // file's own compile, as a model's are.
+      for (const file of dotDirectoryFiles(args, parts)) {
+         const dotMat = await leg("materialize", file.href, async () => {
+            const compiled = await GeneratedFiles.over(getRuntime).compile(
+               new URL(file.href),
+            );
+            await collectGeneratedMaterialize(parts, {
+               modelPath: file.modelPath,
+               packagePath,
+               getRuntime,
+               malloyModel: compiled.model,
+               materializer: compiled.materializer,
+               keyCheckCompilers,
+               crossFileCompanions,
+            });
+         });
+         recordLegOutcome(parts, dotMat, file.modelPath);
       }
       materialized = await withOtherFileBases(mat.value, args);
       // `#@ persist` on a view, under the same switch.

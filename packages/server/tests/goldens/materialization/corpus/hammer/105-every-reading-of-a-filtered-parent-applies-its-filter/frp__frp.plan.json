@@ -58,9 +58,13 @@
         "dependsOn": {
           "deals@<hammer>/frp/frp.malloy": [],
           "w@<hammer>/frp/frp.malloy": [],
-          "x@<hammer>/frp/frp.malloy": [],
+          "x@<hammer>/frp/frp.malloy": [
+            "deals@<hammer>/frp/frp.malloy"
+          ],
           "y@<hammer>/frp/frp.malloy": [],
-          "z@<hammer>/frp/frp.malloy": []
+          "z@<hammer>/frp/frp.malloy": [
+            "deals@<hammer>/frp/frp.malloy"
+          ]
         },
         "order": [
           "deals@<hammer>/frp/frp.malloy",
@@ -154,6 +158,25 @@
       },
       "x@<hammer>/frp/frp.malloy": {
         "buildSourceName": "x__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/frp/frp.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "deals@<hammer>/frp/frp.malloy",
+          "sourceName": "deals"
+        },
         "columns": [
           {
             "column": "total",
@@ -177,6 +200,25 @@
       },
       "y@<hammer>/frp/frp.malloy": {
         "buildSourceName": "y__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/frp/frp.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "deals@<hammer>/frp/frp.malloy",
+          "sourceName": "deals"
+        },
         "columns": [
           {
             "column": "total",
@@ -200,6 +242,25 @@
       },
       "z@<hammer>/frp/frp.malloy": {
         "buildSourceName": "z__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/frp/frp.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "deals@<hammer>/frp/frp.malloy",
+          "sourceName": "deals"
+        },
         "columns": [
           {
             "column": "total",
@@ -278,7 +339,9 @@
               "sourceID": "w@<hammer>/frp/frp.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "deals@<hammer>/frp/frp.malloy"
+              ],
               "sourceID": "x@<hammer>/frp/frp.malloy"
             },
             {
@@ -286,7 +349,9 @@
               "sourceID": "y@<hammer>/frp/frp.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "deals@<hammer>/frp/frp.malloy"
+              ],
               "sourceID": "z@<hammer>/frp/frp.malloy"
             }
           ]

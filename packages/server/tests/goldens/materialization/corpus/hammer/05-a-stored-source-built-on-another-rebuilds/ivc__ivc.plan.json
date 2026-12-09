@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "batch_totals@<hammer>/ivc/ivc.malloy": [],
-          "doubled@<hammer>/ivc/ivc.malloy": []
+          "doubled@<hammer>/ivc/ivc.malloy": [
+            "batch_totals@<hammer>/ivc/ivc.malloy"
+          ]
         },
         "order": [
           "batch_totals@<hammer>/ivc/ivc.malloy",
@@ -76,6 +78,30 @@
       },
       "doubled@<hammer>/ivc/ivc.malloy": {
         "buildSourceName": "doubled__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/ivc/ivc.malloy"
+          },
+          "mode": {
+            "incremental": {
+              "coordinate": "delta",
+              "parentWatermark": "batch"
+            }
+          },
+          "path": [],
+          "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy",
+          "sourceName": "batch_totals"
+        },
         "columns": [
           {
             "column": "batch",
@@ -137,7 +163,9 @@
               "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "batch_totals@<hammer>/ivc/ivc.malloy"
+              ],
               "sourceID": "doubled@<hammer>/ivc/ivc.malloy"
             }
           ]

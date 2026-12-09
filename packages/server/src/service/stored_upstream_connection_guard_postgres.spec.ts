@@ -49,8 +49,6 @@ function urlWithSearchPath(schema: string): string {
    return url.toString();
 }
 
-// `#@ persist` on a source is `#(materialize)`'s synonym: each downstream is
-// an extension with its own line, so it builds over its parent's table.
 const MODEL = `##! experimental.persistence
 #@ persist
 source: s_alpha is ${ALPHA}.sql("SELECT tenant FROM orders") -> { select: tenant }
@@ -64,10 +62,16 @@ source: o_alpha is ${ALPHA}.sql("SELECT tenant, 1 AS one FROM orders") -> {
 }
 
 #@ persist name="${ALPHA}.q_built"
-source: q_alpha is o_alpha extend { dimension: two is one + 1 }
+source: q_alpha is o_alpha -> {
+  group_by: tenant
+  aggregate: n is count()
+}
 
 #@ persist name="${ZETA}.d_zeta_built"
-source: d_zeta is s_zeta extend { dimension: tenant2 is tenant }
+source: d_zeta is s_zeta -> {
+  group_by: tenant
+  aggregate: n is count()
+}
 `;
 
 /** Zeta's own rows: three of them. Alpha has two. */
@@ -123,20 +127,20 @@ describe.skipIf(!POSTGRES_URL)(
          );
          if (!exists.rows[0].t) return undefined;
          const res = await admin.query(
-            `SELECT tenant, count(*)::int AS n FROM ${ZETA}.d_zeta_built GROUP BY 1 ORDER BY 1`,
+            `SELECT tenant, n::int AS n FROM ${ZETA}.d_zeta_built ORDER BY 1`,
          );
          return res.rows;
       };
 
       /** What `d_zeta` answers, and from where. */
       const answered = async () => {
-         const res = await pkg.getModel("m.malloy")!.runQuery(
-            unrecordedAudit(),
-            {
-               query: "run: d_zeta -> { group_by: tenant; aggregate: n is count() }",
-            },
-            QueryPrivileges.of({ bypassFilters: true }),
-         );
+         const res = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: "run: d_zeta -> { group_by: tenant, n }" },
+               QueryPrivileges.of({ bypassFilters: true }),
+            );
          return {
             rows: res.compactResult as unknown as {
                tenant: string;
@@ -263,12 +267,10 @@ describe.skipIf(!POSTGRES_URL)(
                // Alpha and zeta share a digest, so an unnamed reference
                // does not prove which connection built its table.
                expect(run.status).toBe("FAILED");
-               // An extension's build over its parent's table refuses it
-               // with the reason alone: no failure code names this case yet.
-               expect(failures.map((f) => f.retryable)).toEqual([false]);
-               expect(failures[0].reason).toContain(
-                  "'o_alpha''s manifest entry names no connection",
-               );
+               expect(failures.map((f) => [f.code, f.retryable])).toEqual([
+                  ["upstream_connection_unproven", false],
+               ]);
+               expect(failures[0].reason).toContain("connectionName");
                const exists = await admin.query(
                   `SELECT to_regclass('${ALPHA}.q_built') AS t`,
                );

@@ -38,7 +38,9 @@
         "dependsOn": {
           "daily@<hammer>/ctp/ctp.malloy": [],
           "daily_counts@<hammer>/ctp/ctp.malloy": [],
-          "rollup@<hammer>/ctp/ctp.malloy": []
+          "rollup@<hammer>/ctp/ctp.malloy": [
+            "daily@<hammer>/ctp/ctp.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/ctp/ctp.malloy",
@@ -119,6 +121,25 @@
       },
       "rollup@<hammer>/ctp/ctp.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/ctp/ctp.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/ctp/ctp.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -187,7 +208,9 @@
               "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/ctp/ctp.malloy"
+              ],
               "sourceID": "rollup@<hammer>/ctp/ctp.malloy"
             }
           ]

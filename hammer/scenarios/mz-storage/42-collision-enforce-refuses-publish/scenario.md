@@ -50,6 +50,7 @@ source: beta is orders -> {
 
 ## Republish refused coe
 
-Publishing the colliding package is rejected.
+Publishing the colliding package is rejected, with the `#(materialize)`
+collision a `#@ persist` source is read as since 0.23.0.
 
-cites: resolve to the same materialized table
+cites: also writes, so each build would overwrite the other

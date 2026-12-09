@@ -45,22 +45,28 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "weekly@<hammer>/tim/b.malloy": []
+          "daily@<hammer>/tim/a.malloy": [],
+          "weekly@<hammer>/tim/b.malloy": [
+            "daily@<hammer>/tim/a.malloy"
+          ]
         },
         "order": [
+          "daily@<hammer>/tim/a.malloy",
           "weekly@<hammer>/tim/b.malloy"
         ]
       },
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "daily@<hammer>/tim/a.malloy": [],
           "monthly@<hammer>/tim/c.malloy": [
+            "weekly@<hammer>/tim/b.malloy"
+          ],
+          "weekly@<hammer>/tim/b.malloy": [
             "daily@<hammer>/tim/a.malloy"
           ]
         },
         "order": [
-          "daily@<hammer>/tim/a.malloy",
+          "weekly@<hammer>/tim/b.malloy",
           "monthly@<hammer>/tim/c.malloy"
         ]
       }
@@ -105,6 +111,29 @@
       },
       "monthly@<hammer>/tim/c.malloy": {
         "buildSourceName": "monthly__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/tim/b.malloy.materialize.malloy",
+            "modelFile": "<hammer>/tim/b.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/tim/b.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "weekly@<hammer>/tim/b.malloy",
+          "sourceName": "weekly"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -128,6 +157,29 @@
       },
       "weekly@<hammer>/tim/b.malloy": {
         "buildSourceName": "weekly__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/tim/a.malloy.materialize.malloy",
+            "modelFile": "<hammer>/tim/a.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/tim/a.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/tim/a.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "order_date",
@@ -200,6 +252,12 @@
           [
             {
               "dependsOn": [],
+              "sourceID": "daily@<hammer>/tim/a.malloy"
+            },
+            {
+              "dependsOn": [
+                "daily@<hammer>/tim/a.malloy"
+              ],
               "sourceID": "weekly@<hammer>/tim/b.malloy"
             }
           ]
@@ -210,12 +268,14 @@
         "nodes": [
           [
             {
-              "dependsOn": [],
-              "sourceID": "daily@<hammer>/tim/a.malloy"
+              "dependsOn": [
+                "daily@<hammer>/tim/a.malloy"
+              ],
+              "sourceID": "weekly@<hammer>/tim/b.malloy"
             },
             {
               "dependsOn": [
-                "daily@<hammer>/tim/a.malloy"
+                "weekly@<hammer>/tim/b.malloy"
               ],
               "sourceID": "monthly@<hammer>/tim/c.malloy"
             }

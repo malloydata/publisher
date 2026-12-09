@@ -37,13 +37,15 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/pow/pow.malloy": [],
-          "rollup@<hammer>/pow/pow.malloy": [],
+          "rollup@<hammer>/pow/pow.malloy": [
+            "daily@<hammer>/pow/pow.malloy"
+          ],
           "rollup_wide@<hammer>/pow/pow.malloy": []
         },
         "order": [
           "daily@<hammer>/pow/pow.malloy",
-          "rollup@<hammer>/pow/pow.malloy",
-          "rollup_wide@<hammer>/pow/pow.malloy"
+          "rollup_wide@<hammer>/pow/pow.malloy",
+          "rollup@<hammer>/pow/pow.malloy"
         ]
       }
     ],
@@ -87,6 +89,25 @@
       },
       "rollup@<hammer>/pow/pow.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 10
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/pow/pow.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/pow/pow.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -166,11 +187,13 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "rollup@<hammer>/pow/pow.malloy"
+              "sourceID": "rollup_wide@<hammer>/pow/pow.malloy"
             },
             {
-              "dependsOn": [],
-              "sourceID": "rollup_wide@<hammer>/pow/pow.malloy"
+              "dependsOn": [
+                "daily@<hammer>/pow/pow.malloy"
+              ],
+              "sourceID": "rollup@<hammer>/pow/pow.malloy"
             }
           ]
         ]

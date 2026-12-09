@@ -19,6 +19,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/chv/chv.malloy
 -- connection: orders_pg
+-- reads: daily@<hammer>/chv/chv.malloy
 -- sourceEntityId: 916655bef3e5990a7592e3ee3b894aa63bafa69315263fd5dda140675acf7581
 -- compiler key: 916655bef3e5990a7592e3ee3b894aa63bafa69315263fd5dda140675acf7581 (the sourceEntityId)
 -- build SQL:
@@ -36,6 +37,14 @@ SELECT
    base."region" as "region",
    COALESCE(SUM(base."total_amount"),0) as "t"
 FROM __stage0 as base
+GROUP BY 1,2
+ORDER BY 1 desc NULLS LAST
+-- build SQL with every other planned source built:
+SELECT 
+   base."order_date" as "order_date",
+   base."region" as "region",
+   COALESCE(SUM(base."total_amount"),0) as "t"
+FROM built.daily as base
 GROUP BY 1,2
 ORDER BY 1 desc NULLS LAST
 
@@ -60,13 +69,38 @@ source: rollup is daily -> {
   except: region
 }
 
--- ==== <hammer>/chv/chv.malloy.materialize.malloy
+-- ==== <hammer>/chv/chv.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'chv.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.chv_orders')
+
+                           
+source: daily is daily__mat
+
+                            
+source: rollup is daily -> {
+  group_by: order_date, region
+  aggregate: t is total_amount.sum()
+} extend {
+  except: region
+}
+
+-- ==== <hammer>/chv/chv.malloy.0.materialize-level.malloy
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'chv.malloy'
-import { rollup__mat__base is rollup } from 'chv.malloy'
 
 #@ persist name="chv_daily"
 source: daily__mat is daily__mat__base
 
+-- ==== <hammer>/chv/chv.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'chv.malloy.0.materialize-build.malloy'
+
 #@ persist name="chv_rollup"
 source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/chv/chv.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'chv.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'chv.malloy.1.materialize-level.malloy'

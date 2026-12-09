@@ -18,6 +18,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/ch/ch.malloy
 -- connection: orders_pg
+-- reads: daily@<hammer>/ch/ch.malloy
 -- sourceEntityId: a6f1bad4b1a4839527f57b80ea34f6b764d9a3d108df4a0c963f38e8a08d7c46
 -- compiler key: a6f1bad4b1a4839527f57b80ea34f6b764d9a3d108df4a0c963f38e8a08d7c46 (the sourceEntityId)
 -- build SQL:
@@ -32,6 +33,10 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage0 as base
+-- build SQL with every other planned source built:
+SELECT 
+   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+FROM built.daily as base
 
 -- generated files
 
@@ -51,13 +56,35 @@ source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
--- ==== <hammer>/ch/ch.malloy.materialize.malloy
+-- ==== <hammer>/ch/ch.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'ch.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.ch_orders')
+
+                          
+source: daily is daily__mat
+
+                           
+source: rollup is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/ch/ch.malloy.0.materialize-level.malloy
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'ch.malloy'
-import { rollup__mat__base is rollup } from 'ch.malloy'
 
 #@ persist name="ch_daily"
 source: daily__mat is daily__mat__base
 
+-- ==== <hammer>/ch/ch.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'ch.malloy.0.materialize-build.malloy'
+
 #@ persist name="ch_rollup"
 source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/ch/ch.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'ch.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'ch.malloy.1.materialize-level.malloy'
