@@ -22,7 +22,7 @@ import { randomBytes } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { Client } from "pg";
-import { RefusedPartError } from "../errors";
+import { AccessDeniedError, RefusedPartError } from "../errors";
 import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import {
@@ -276,7 +276,8 @@ describe.skipIf(!POSTGRES_URL)(
                query: "run: gated -> { aggregate: c is count() }",
                givens: { REGIONS: ["a"] },
             }),
-         ).rejects.toBeInstanceOf(RefusedPartError);
+            // Gated: every caller hears the gate's 403, never the refusal.
+         ).rejects.toBeInstanceOf(AccessDeniedError);
          expect(await count(pkg, "plain")).toBe(2);
       });
 
@@ -329,7 +330,8 @@ describe.skipIf(!POSTGRES_URL)(
                   query: "run: gated -> { aggregate: c is count() }",
                   givens: { REGIONS: ["a"] },
                }),
-            ).rejects.toBeInstanceOf(RefusedPartError);
+               // Gated: every caller hears the gate's 403, never the refusal.
+            ).rejects.toBeInstanceOf(AccessDeniedError);
             expect(await count(pkg, "plain")).toBe(2);
          },
       );
