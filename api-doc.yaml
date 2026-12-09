@@ -8915,20 +8915,13 @@ components:
           description: >-
             The report's layout (see list-reports). A `linear` report is laid
             out as one column: `dashboardColumns` is 1 whatever the file says.
-        kind:
-          type: string
-          enum: [dashboard, notebook]
-          deprecated: true
-          description: >-
-            DEPRECATED: read `layout`. The same thing in the old vocabulary:
-            `dashboard` for a grid report, `notebook` for a linear one.
         tiles:
           type: array
           description: >-
             The dashboard's tiles, each run as its own query and combined into one
             grid. Absent on a dashboard listed with its compile `error`.
           items:
-            $ref: "#/components/schemas/DashboardTile"
+            $ref: "#/components/schemas/ReportTile"
         dashboardColumns:
           type: integer
           description: >-
@@ -8958,7 +8951,7 @@ components:
             can bind. The row widens to
             every given the entry file surfaces when any tile is one discovery
             cannot resolve, because that tile's givens are otherwise absent from
-            the row it filters by; see `DashboardTile.givenNames`. So an entry
+            the row it filters by; see `ReportTile.givenNames`. So an entry
             here is always bindable, but on a widened row it is not necessarily
             referenced by any tile. A given reachable only
             through an import chain the entry file does not import itself
@@ -8980,14 +8973,6 @@ components:
             untouched. `startingGivens` uses the same shape for the same reason.
           items:
             $ref: "#/components/schemas/Given"
-
-    DashboardTile:
-      deprecated: true
-      description: >-
-        DEPRECATED: `ReportTile`, under the name the removed dashboard
-        routes gave it.
-      allOf:
-        - $ref: "#/components/schemas/ReportTile"
 
     CompiledModel:
       type: object
@@ -12566,13 +12551,6 @@ components:
             The report's layout, by the one rule every report follows: the
             tag's `layout=`, else grid when it lists `tiles` or carries a
             `dashboard { … }` grid tag, else linear.
-        kind:
-          type: string
-          enum: [dashboard, notebook]
-          deprecated: true
-          description: >-
-            DEPRECATED: read `layout`. The same thing in the old vocabulary:
-            `dashboard` for grid, `notebook` for linear.
         manifest:
           allOf:
             - $ref: "#/components/schemas/DashboardManifest"

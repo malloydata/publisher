@@ -15,10 +15,6 @@ import {
 import type { CompiledDocument } from "../service/compile_document";
 import type { CompileScope, TaggedLogMessage } from "../service/environment";
 import { parseOverlayFiles } from "../service/request_overlay";
-import {
-   withLegacyDocumentKind,
-   type LegacyKind,
-} from "../service/legacy_report_views";
 import { parseEnvironmentName, VersionRef } from "../service/identity";
 
 const compiles = lazyCounter(
@@ -53,7 +49,7 @@ export class CompileController {
       status: string;
       problems: TaggedLogMessage[];
       sql?: string;
-      document?: CompiledDocument & { kind: LegacyKind };
+      document?: CompiledDocument;
       materializationSummary?: components["schemas"]["MaterializationSummary"];
    }> {
       const start = performance.now();
@@ -104,7 +100,7 @@ export class CompileController {
       status: string;
       problems: TaggedLogMessage[];
       sql?: string;
-      document?: CompiledDocument & { kind: LegacyKind };
+      document?: CompiledDocument;
       materializationSummary?: components["schemas"]["MaterializationSummary"];
    }> {
       // A JSON object with its own `length` would make the text readers loop to it.
@@ -141,11 +137,7 @@ export class CompileController {
                : p,
          ),
          ...(sql !== undefined && { sql }),
-         // DEPRECATED: `document.kind`, the layout in the old vocabulary, which
-         // existing callers of this route read.
-         ...(document !== undefined && {
-            document: withLegacyDocumentKind(document),
-         }),
+         ...(document !== undefined && { document }),
          ...(materializationSummary !== undefined && {
             materializationSummary,
          }),
