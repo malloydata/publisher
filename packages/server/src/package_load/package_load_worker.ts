@@ -82,7 +82,7 @@ import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
    queryBoundaryActive,
-   queryMetadataParseWarnings,
+   assertQueryMetadataStrings,
    resolveExplores,
    resolvePackageQueryMetadata,
    resolvePackageScope,
@@ -984,15 +984,12 @@ async function readPackageMetadata(
          modelPaths,
       ),
    });
+   // A value of the winning home that is not a string fails the load.
+   assertQueryMetadataStrings(queryMetadata.queryMetadata, queryMetadata.home);
    const manifestWarnings = [
       ...scope.warnings,
       ...queryMetadata.warnings,
       ...explores.warnings,
-      // Warn about what the WINNING home could not keep, which may be the root.
-      ...queryMetadataParseWarnings(
-         queryMetadata.queryMetadata,
-         queryMetadata.home,
-      ),
       // `retrieval` keys an earlier release read: the package loads, they do nothing.
       ...ignoredRetrievalWarnings(parsed.retrieval),
    ];

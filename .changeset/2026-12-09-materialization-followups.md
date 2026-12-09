@@ -8,11 +8,9 @@ Stricter `#(extract)` keys, and follow-up fixes to extracts and stored tables
 
 **What to do.** Remove the key the message names. A package that loaded before and now fails has such a key; nothing it did changes when it is removed.
 
-**[change] A `query_metadata` value must be a string.** On `#(materialize)` and `#(extract)`, `query_metadata.cost_center=42`, `query_metadata.billable=@true` or a date was carried as text with no warning. Query metadata is a bag of string properties, so a number, a boolean or a date now fails the load as `materialize-invalid` or `extract-invalid`: ``query_metadata.cost_center` must be a plain name with a string value``. A quoted value or a bare word is read as before. A retired `storage=` declaration rewritten to `#(extract)` carries such a value as the string it reads as (`query_metadata.cost_center="42"`), with a `storage-rewritten-key` warning.
+**[change] A `query_metadata` value must be a string, on every layer, and fails as `query-metadata-invalid`.** A number, a boolean or a date (`query_metadata.cost_center=42`, `=@true`, `=@2024-01-01`) on `#(materialize)`, `#(extract)`, a model file's `## query_metadata`, a source's `#@ query_metadata`, or in publisher.json's `queryMetadata`, was carried as text with no warning, or dropped with one. Query metadata is a bag of string properties, so each now fails the load with one code, `query-metadata-invalid`, and one message: `` `query_metadata.<name>` must be a plain name with a string value ``. A property name that is not plain uses the same code on `#(materialize)` and `#(extract)`, where it was `materialize-invalid` or `extract-invalid`. A `storage=` declaration rewritten to an extract is refused the same way. A quoted value or a bare word reads as before.
 
-The same holds on a model file's `## query_metadata` and a source's `#@ query_metadata`: a number or a boolean there fails the load as `annotation-old-key-form`, with the quoted rewrite.
-
-**What to do.** Quote the value: `query_metadata.cost_center="42"`.
+**What to do.** Quote the value exactly as written: `query_metadata.cost_center="0042"`; on a `##` or `#@` line the failure's rewrite says so. A client that keyed on `materialize-invalid` or `extract-invalid` for a `query_metadata` property reads `query-metadata-invalid`.
 
 **[fix] A nested deletion on a retired `storage=` declaration is honoured.** A later note's `#@ -freshness.window` (or `freshness { -window }`, or `-query_metadata.team`) now removes that key from the `#(extract)` the declaration is rewritten to, as the tag parser removes it from the declaration. It was carried before.
 

@@ -4,8 +4,8 @@
 /**
  * `query_metadata` holds string properties only (docs/query-metadata.md): a
  * number, a boolean or a date fails the load on `#(materialize)` and on
- * `#(extract)` alike, and a `storage=` rewrite carries one as the string it
- * reads as.
+ * `#(extract)` alike, as `query-metadata-invalid`, and a `storage=`
+ * declaration rewritten to an extract is refused the same way.
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
@@ -13,7 +13,6 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { scanExtracts } from "./extract_scan";
-import { generatedTableName } from "./storage_rewrite";
 import { planModelMaterialize } from "../materialization/plan/materialize_plan";
 import { testFileURL, testSourceID } from "../../test_helpers/test_file_url";
 
@@ -41,7 +40,9 @@ async function scan(note: string) {
    });
 }
 
-function materializeReason(keys: string): string | undefined {
+function materializeRefusal(
+   keys: string,
+): { reason?: string; code?: string } | undefined {
    const text = `#(materialize) ${keys}`;
    return planModelMaterialize({
       orders: {
@@ -62,7 +63,10 @@ function materializeReason(keys: string): string | undefined {
          },
          fields: [{ name: "id", type: "number" }],
       } as never,
-   }).refused[0]?.reason;
+   }).refused.map((r) => ({
+      reason: r.reason,
+      code: (r.outcome as { malformed?: string }).malformed,
+   }))[0];
 }
 
 const TYPED = [
@@ -75,22 +79,25 @@ describe("a query_metadata value that is not a string", () => {
    it("fails #(materialize) and #(extract) alike, naming the property", async () => {
       for (const [keys, property] of TYPED) {
          const problem = `\`query_metadata.${property}\` must be a plain name with a string value`;
-         expect([keys, materializeReason(keys)]).toEqual([
+         expect([keys, materializeRefusal(keys)]).toEqual([
             keys,
-            `#(materialize) ${problem}`,
+            {
+               reason: `#(materialize) ${problem}`,
+               code: "query-metadata-invalid",
+            },
          ]);
          const s = await scan(`#(extract) into="credible.orders" ${keys}`);
          expect(s.declarations).toEqual([]);
          expect([keys, s.findings.map((f) => [f.code, f.message])]).toEqual([
             keys,
-            [["extract-invalid", `#(extract) on orders: ${problem}`]],
+            [["query-metadata-invalid", `#(extract) on orders: ${problem}`]],
          ]);
       }
    });
 
    it("still reads a quoted or bare-word value as the string it is", async () => {
       expect(
-         materializeReason(
+         materializeRefusal(
             'query_metadata.cost_center="42" query_metadata.tier=gold',
          ),
       ).toBeUndefined();
@@ -104,25 +111,24 @@ describe("a query_metadata value that is not a string", () => {
       });
    });
 
-   it("is carried by a storage= rewrite as the string it reads as, with a warning", async () => {
-      const s = await scan(
-         '#@ persist storage="lake" query_metadata.cost_center=42 query_metadata.billable=@true',
-      );
-      expect(s.findings).toEqual([]);
-      const into = generatedTableName("m.malloy", { name: "orders" });
-      expect(s.texts?.get("m.malloy")?.split("\n")[0]).toBe(
-         `#(extract) into="credible.${into}" query_metadata.cost_center="42" query_metadata.billable="true"`,
-      );
-      expect(s.declarations[0].queryMetadata).toEqual({
-         cost_center: "42",
-         billable: "true",
-      });
-      const warned = (s.storageWarnings ?? []).map((w) => w.message).join("\n");
-      expect(warned).toContain(
-         'query_metadata.cost_center, a number, is carried onto its extract as query_metadata.cost_center="42", the string query metadata holds: write it so',
-      );
-      expect(warned).toContain(
-         'query_metadata.billable, a boolean, is carried onto its extract as query_metadata.billable="true", the string query metadata holds: write it so',
-      );
+   it("refuses a storage= declaration rewritten to an extract the same way", async () => {
+      for (const note of [
+         '#(materialize) storage="lake" query_metadata.cost_center=42',
+         '#(materialize) storage="lake" query_metadata.since=@2024-01-01',
+      ]) {
+         const s = await scan(note);
+         expect(s.declarations).toEqual([]);
+         expect([note, s.findings.map((f) => [f.code, f.message])]).toEqual([
+            note,
+            [
+               [
+                  "query-metadata-invalid",
+                  expect.stringContaining(
+                     "must be a plain name with a string value",
+                  ),
+               ],
+            ],
+         ]);
+      }
    });
 });

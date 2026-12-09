@@ -18,6 +18,10 @@
  * `query_metadata.<name>` property are the author's, not Publisher's keys.
  */
 
+import {
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "./materialization/domain/query_metadata_group";
 // A deep import: the statement parser, which keeps whether a value was
 // quoted, is not on the package's public index. package.json pins the
 // version exactly, so an upgrade that moves the file is a deliberate change
@@ -42,13 +46,20 @@ interface OldKeyForm {
    rewrite: string;
    /** The 0-based line within the note's payload. */
    line: number;
+   /**
+    * The code and message it fails the load with, when not an old form's
+    * own: a value the key's grammar refuses (`query-metadata-invalid`).
+    */
+   code?: string;
+   message?: string;
 }
 
 /** A value as written: whether a string was quoted is the point. */
 type Written =
    | { kind: "string"; text: string; quoted: boolean }
-   | { kind: "number"; text: string }
-   | { kind: "boolean"; value: boolean }
+   | { kind: "number"; text: string; raw: string }
+   | { kind: "boolean"; value: boolean; raw: string }
+   | { kind: "date"; raw: string }
    | { kind: "list"; items: Written[] }
    | { kind: "other" };
 
@@ -96,6 +107,11 @@ function valueOffset(text: string, offset: number): number {
    return at;
 }
 
+/** A scalar's text exactly as written, from `offset` to the end of its token. */
+function rawAt(text: string, offset: number): string {
+   return /^[^\s{}[\],]*/.exec(text.slice(offset))![0];
+}
+
 function readValue(value: TagValue, text: string, offset: number): Written {
    if (value.kind === "array") {
       return {
@@ -116,9 +132,19 @@ function readValue(value: TagValue, text: string, offset: number): Written {
             quoted: quotedAt(text, offset),
          };
       case "number":
-         return { kind: "number", text: String(scalar.value) };
+         return {
+            kind: "number",
+            text: String(scalar.value),
+            raw: rawAt(text, offset),
+         };
       case "boolean":
-         return { kind: "boolean", value: scalar.value };
+         return {
+            kind: "boolean",
+            value: scalar.value,
+            raw: rawAt(text, offset),
+         };
+      case "date":
+         return { kind: "date", raw: rawAt(text, offset) };
       default:
          return { kind: "other" };
    }
@@ -190,6 +216,8 @@ function shown(value: Written): string {
          return value.text;
       case "boolean":
          return value.value ? "@true" : "@false";
+      case "date":
+         return value.raw;
       case "list":
          return `[${value.items.map(shown).join(", ")}]`;
       default:
@@ -291,17 +319,19 @@ function queryMetadataForm(a: Assignment, at: number): OldKeyForm | undefined {
  */
 function typedQueryMetadata(a: Assignment): OldKeyForm | undefined {
    if (a.path[0] !== "query_metadata" || a.path.length !== 2) return undefined;
-   const text =
-      a.value.kind === "number"
-         ? a.value.text
-         : a.value.kind === "boolean"
-           ? String(a.value.value)
-           : undefined;
-   if (text === undefined) return undefined;
+   const v = a.value;
+   if (v.kind !== "number" && v.kind !== "boolean" && v.kind !== "date") {
+      return undefined;
+   }
+   // Quoted exactly as written: `0042` stays `"0042"`, and a long id keeps
+   // every digit a number would round away.
+   const path = a.path.join(".");
    return {
-      written: written(a),
-      rewrite: `write \`${a.path.join(".")}=${JSON.stringify(text)}\``,
+      written: `${path}=${v.raw}`,
+      rewrite: `write \`${path}=${JSON.stringify(v.raw)}\``,
       line: a.line,
+      code: QUERY_METADATA_INVALID_CODE,
+      message: queryMetadataValueProblem(a.path[1]),
    };
 }
 

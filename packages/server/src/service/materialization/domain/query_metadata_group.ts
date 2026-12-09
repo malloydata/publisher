@@ -11,6 +11,19 @@
 import type { QueryMetadata } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 
+/**
+ * The one code a `query_metadata` property fails the load with, on every
+ * route that declares one (`#(materialize)`, `#(extract)`, `##`, `#@`) and
+ * in publisher.json: a name that is not plain, or a value that is not a
+ * string.
+ */
+export const QUERY_METADATA_INVALID_CODE = "query-metadata-invalid";
+
+/** The problem with `query_metadata.<property>`, on every route. */
+export function queryMetadataValueProblem(property: string): string {
+   return `\`query_metadata.${property}\` must be a plain name with a string value`;
+}
+
 /** A property name a `query_metadata.<name>=` annotation key holds bare. */
 export const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -22,7 +35,7 @@ export const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 export function readQueryMetadataGroup(
    group: Tag | undefined,
-): { queryMetadata: QueryMetadata } | { problem: string } {
+): { queryMetadata: QueryMetadata } | { problem: string; code?: string } {
    const properties = [...(group?.entries() ?? [])];
    if (properties.length === 0) {
       return {
@@ -37,7 +50,8 @@ export function readQueryMetadataGroup(
       const text = value.scalarType() === "string" ? value.text() : undefined;
       if (!PLAIN_PROPERTY.test(property) || text === undefined) {
          return {
-            problem: `\`query_metadata.${property}\` must be a plain name with a string value`,
+            problem: queryMetadataValueProblem(property),
+            code: QUERY_METADATA_INVALID_CODE,
          };
       }
       queryMetadata[property] = text;

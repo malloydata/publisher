@@ -365,8 +365,8 @@ These properties are the most specific declared layer: over the source's own `#@
 the file's `## query_metadata` and the package's `queryMetadata`, property by property, with the
 connection's enforced layer and the run's context still winning
 ([query-metadata.md](query-metadata.md)). They label the declaring package's own build only. A
-`query_metadata` with no properties, a value on `query_metadata` itself, a nested property, a list,
-a value that is not a string or a name that is not plain fails the load (`extract-invalid`), with the problem `#(materialize)`
+`query_metadata` with no properties or a value on `query_metadata` itself fails the load as `extract-invalid`; a nested property, a list,
+a value that is not a string or a name that is not plain fails it as `query-metadata-invalid` (`extract-invalid`), with the problem `#(materialize)`
 reports for it.
 
 ## Origins
@@ -707,9 +707,8 @@ its place. On a view or a named query `storage=` already fails the load, as
   `#(extract)` note as `query_metadata.<name>="…"`, and ride its extract's origin reads as a
   hand-written one's do ([Labelling its origin reads](#labelling-its-origin-reads)). The camelCase
   `queryMetadata` is read as `query_metadata`, with a `storage-rewritten-key` warning; a declaration
-  that writes both fails the load (`extract-invalid`). A number, a boolean or a date is carried as
-  the string it reads as (`query_metadata.cost_center="42"`), with a `storage-rewritten-key`
-  warning. What `#(extract)` cannot read (a value on
+  that writes both fails the load (`extract-invalid`). A number, a boolean or a date fails the load as
+  `query-metadata-invalid`, as on `#(extract)`. What `#(extract)` cannot read (a value on
   `query_metadata` itself, a nested property, a list, a name that is not plain) is dropped with a
   `storage-rewritten-key` warning.
 - **Naming the declaration.** A finding the extract's own rules raise on a rewritten declaration
@@ -1224,7 +1223,7 @@ and `s` for a query-shaped source; `<target>` is the `into=` value.
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
 | `extract-unparseable` | declaration | `#(extract) on <q>: the payload does not parse (<the parser's message>), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`, on the note's own line; its other keys are not checked |
-| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` `` and ``#(extract) on <q>: `query_metadata.<name>` must be a plain name with a string value``, the problems `#(materialize)` reports; `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` ``, the problem `#(materialize)` reports (a property that is not a plain name with a string value is `query-metadata-invalid`); `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`; `#(extract) on <q>: <key>.<k>= is not read on #(extract): <key>= takes one value, not keys of its own`, for a key written under `into=`, `refresh=`, `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` or `freshness.max=` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`: a connection that is not a managed database, or a name that is not two identifiers |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |

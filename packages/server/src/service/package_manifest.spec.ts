@@ -8,7 +8,6 @@ import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
    parsePackageScope,
-   queryMetadataParseWarnings,
    resolveExplores,
    resolvePackageQueryMetadata,
    resolvePackageScope,
@@ -451,19 +450,12 @@ describe("service/package_manifest", () => {
          });
       });
 
-      it("drops non-string values and empties to null", () => {
-         expect(
+      it("refuses a non-string value, and reads a non-object as none", () => {
+         expect(() =>
             parsePackageMaterialization({
                queryMetadata: { team: "finance", retries: 3 },
             }),
-         ).toEqual({
-            schedule: null,
-            freshness: null,
-            queryMetadata: { team: "finance" },
-         });
-         expect(
-            parsePackageMaterialization({ queryMetadata: { retries: 3 } }),
-         ).toEqual({ schedule: null, freshness: null, queryMetadata: null });
+         ).toThrow("[query-metadata-invalid]");
          expect(
             parsePackageMaterialization({ queryMetadata: "team=finance" }),
          ).toEqual({ schedule: null, freshness: null, queryMetadata: null });
@@ -562,19 +554,6 @@ describe("service/package_manifest", () => {
          expect(
             resolvePackageQueryMetadata(undefined, { schedule: "0 6 * * *" }),
          ).toEqual({ queryMetadata: undefined, home: "root", warnings: [] });
-      });
-   });
-
-   describe("queryMetadataParseWarnings", () => {
-      it("names the home the author actually wrote", () => {
-         // Hardcoding the enveloped spelling pointed the author of a root-only
-         // manifest at a `materialization` block their file does not have.
-         expect(queryMetadataParseWarnings({ team: 3 }, "root")[0]).toContain(
-            "queryMetadata: property 'team'",
-         );
-         expect(
-            queryMetadataParseWarnings({ team: 3 }, "envelope")[0],
-         ).toContain("materialization.queryMetadata: property 'team'");
       });
    });
 

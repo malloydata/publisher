@@ -912,14 +912,7 @@ ${rows}
                warned: ["queryMetadata"],
             },
          ],
-         [
-            "query_metadata.n=5",
-            {
-               note: 'query_metadata.n="5"',
-               queryMetadata: { n: "5" },
-               warned: ["query_metadata.n, a number,"],
-            },
-         ],
+         ["query_metadata.n=5", { fails: "query-metadata-invalid" }],
          ['query_metadata.`a-b`="x"', { warned: ['query_metadata.a-b="x"'] }],
          ['query_metadata="x"', { warned: ['query_metadata="x"'] }],
          [
@@ -1076,24 +1069,27 @@ ${rows}
             } as never,
          }).refused[0]?.reason;
       };
-      for (const [keys, problem] of [
+      for (const [keys, problem, code] of [
          [
             'query_metadata="x"',
             '`query_metadata` takes properties, as `query_metadata.<name>="…"`',
+            "extract-invalid",
          ],
          [
             'query_metadata.deep.leaf="b"',
             "`query_metadata.deep` must be a plain name with a string value",
+            "query-metadata-invalid",
          ],
          [
             'query_metadata.`a-b`="x"',
             "`query_metadata.a-b` must be a plain name with a string value",
+            "query-metadata-invalid",
          ],
       ]) {
          const r = await rewrite(`#(extract) into="credible.orders" ${keys}`);
          expect([keys, r.findings.map((f) => [f[0], f[2]])]).toEqual([
             keys,
-            [["extract-invalid", `#(extract) on orders: ${problem}`]],
+            [[code, `#(extract) on orders: ${problem}`]],
          ]);
          expect([keys, materializeReason(keys)]).toEqual([
             keys,

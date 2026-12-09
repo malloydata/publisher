@@ -3612,7 +3612,7 @@ function readDeclaration(
       ? readQueryMetadataGroup(tag.tag("query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
-      fail("extract-invalid", metadata.problem);
+      fail(metadata.code ?? "extract-invalid", metadata.problem);
    }
    if (!ok || into === undefined) return undefined;
    return {

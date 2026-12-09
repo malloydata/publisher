@@ -62,7 +62,11 @@ import {
    type Uncarried,
 } from "../governance/ir/source_root";
 import { readRoute, storageOf } from "../materialization/plan/declaration";
-import { PLAIN_PROPERTY } from "../materialization/domain/query_metadata_group";
+import {
+   PLAIN_PROPERTY,
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "../materialization/domain/query_metadata_group";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -711,7 +715,7 @@ function extractNote(
         note: string;
         keyChanges: KeyChange[];
      }
-   | { problem: string; line?: number } {
+   | { problem: string; line?: number; code?: string } {
    if (keys.some((k) => k.key === "inline")) {
       return {
          problem:
@@ -777,10 +781,13 @@ function extractNote(
                drop(w, [key, k], child, DROPPED.metadataName);
             } else {
                if (child.scalarType() !== "string") {
-                  keyChanges.push({
+                  // Query metadata holds strings, on every route: a number,
+                  // a boolean or a date fails the load, never carried.
+                  return {
                      line: w.line,
-                     text: `${w.inPersist ? "persist." : ""}${key}.${k}, a ${child.scalarType()}, is carried onto its extract as query_metadata.${k}=${quoted(text)}, the string query metadata holds: write it so`,
-                  });
+                     code: QUERY_METADATA_INVALID_CODE,
+                     problem: queryMetadataValueProblem(k),
+                  };
                }
                carry(w, `query_metadata.${k}`, child);
             }
@@ -1054,7 +1061,7 @@ export function rewriteStorage(
                fail("extract-invalid", `${retired}, and ${note.problem}`);
             } else {
                result.findings.push({
-                  code: "extract-invalid",
+                  code: note.code ?? "extract-invalid",
                   modelPath: file.modelPath,
                   line: note.line,
                   message: `${authored} on ${subject} (${file.modelPath}:${note.line + 1}): ${note.problem}`,
