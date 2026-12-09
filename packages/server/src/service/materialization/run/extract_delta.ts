@@ -421,9 +421,10 @@ async function reachedAt(
 }
 
 /**
- * The refusal (`extract-merge-key-invalid`) of a delta whose merge's guard
- * found a NULL or repeated key: replacing by such a key would drop or double
- * rows. Undefined for any other failure.
+ * The refusal of a delta whose merge's guard found a NULL key
+ * (`extract-merge-key-null`) or a repeated one
+ * (`extract-merge-key-not-unique`): replacing by such a key would drop or
+ * double rows. Undefined for any other failure.
  */
 function mergeKeyRefusal(
    error: unknown,
@@ -435,6 +436,6 @@ function mergeKeyRefusal(
    return new ExtractReseedError(
       `${planned.label ?? planned.queryName}'s merge_key="${planned.incremental!.mergeKey}" is ${nullKey ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
       "merge_key_invalid",
-      "extract-merge-key-invalid",
+      nullKey ? "extract-merge-key-null" : "extract-merge-key-not-unique",
    );
 }

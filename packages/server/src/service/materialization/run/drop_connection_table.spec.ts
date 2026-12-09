@@ -423,7 +423,7 @@ describe("what the warehouse refuses", () => {
       Object.assign(new Error(message), { code });
    const failures = () =>
       metrics.collectCounter("publisher_materialization_drop_tables_total", {
-         outcome: "failure",
+         outcome: "failed",
          tier: "database",
          occasion: "caller",
       });

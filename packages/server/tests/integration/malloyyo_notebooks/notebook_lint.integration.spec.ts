@@ -139,8 +139,8 @@ describe("notebook lint through the real server (E2E)", () => {
                p.at?.range.start.line,
             ]),
          ).toEqual([
-            ["notebook-markdown-opener", 3],
-            ["notebook-layout-run", 8],
+            ["report-markdown-opener", 3],
+            ["report-layout-run", 8],
          ]);
       });
 
@@ -157,11 +157,11 @@ describe("notebook lint through the real server (E2E)", () => {
             [CELLS, "report-cells-removed"],
             ["notebooks/linty.malloy", "render-tag"],
             // Once, from the dashboard lint, as a reload reports it.
-            ["dashboards/artifact_unparsed.malloy", "dashboard-lint"],
+            ["dashboards/artifact_unparsed.malloy", "report-artifact-unparsed"],
          ]);
          expect(lintOf(problems, LINTY).map((p) => p.code)).toEqual([
-            "notebook-markdown-opener",
-            "notebook-layout-run",
+            "report-markdown-opener",
+            "report-layout-run",
          ]);
          expect(
             problems
@@ -198,7 +198,7 @@ describe("notebook lint through the real server (E2E)", () => {
                   "notebooks/tiles_run.malloy",
                   `## artifact { layout="linear" tiles=["intro" { kind="text" }, "a -> v"] }\n${SOURCE_LINE}${BLOCK}\nrun: a -> v\n`,
                ),
-            ).toEqual([["notebook-layout-run", 6]]);
+            ).toEqual([["report-layout-run", 6]]);
          });
 
          it("warns that a grid width other than one is ignored", async () => {
@@ -207,7 +207,7 @@ describe("notebook lint through the real server (E2E)", () => {
                   "notebooks/tiles_columns.malloy",
                   `## artifact { layout="linear" tiles=["intro" { kind="text" }, "a -> v"] } dashboard { columns=12 }\n${SOURCE_LINE}${BLOCK}`,
                ),
-            ).toEqual([["notebook-columns-ignored", 0]]);
+            ).toEqual([["report-columns-ignored", 0]]);
          });
 
          it("warns that colspan and break on a tile entry are ignored", async () => {
@@ -216,7 +216,7 @@ describe("notebook lint through the real server (E2E)", () => {
                   "notebooks/tiles_layout.malloy",
                   `## artifact { layout="linear" tiles=["intro" { kind="text" colspan=2 break }, "a -> v"] }\n${SOURCE_LINE}${BLOCK}`,
                ),
-            ).toEqual([["notebook-tile-layout-ignored", 0]]);
+            ).toEqual([["report-tile-layout-ignored", 0]]);
          });
 
          it("says nothing about a grid report in notebooks/: no folder is a kind's home", async () => {
@@ -238,16 +238,16 @@ describe("notebook lint through the real server (E2E)", () => {
       it("does not return them at append scope, where positions are in the concatenated file", async () => {
          const file = await compile(LINTY, "file");
          expect(
-            file.problems.filter((p) => /^notebook-/.test(p.code ?? "")),
+            file.problems.filter((p) => /^report-/.test(p.code ?? "")),
          ).not.toEqual([]);
          const { problems } = await compile(
             LINTY,
             "append",
             "run: a -> { select: x }",
          );
-         expect(
-            problems.filter((p) => /^notebook-/.test(p.code ?? "")),
-         ).toEqual([]);
+         expect(problems.filter((p) => /^report-/.test(p.code ?? ""))).toEqual(
+            [],
+         );
       });
 
       it("puts the fix-its beside the compile error of a broken file", async () => {
@@ -267,8 +267,8 @@ describe("notebook lint through the real server (E2E)", () => {
                   p.at?.range.start.line,
                ]),
             ).toEqual([
-               ["notebook-givens-not-enabled", 1],
-               ["notebook-unterminated-block", 2],
+               ["report-givens-not-enabled", 1],
+               ["report-unterminated-block", 2],
             ]);
          }
       });

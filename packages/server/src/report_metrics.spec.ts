@@ -50,8 +50,7 @@ describe("report_metrics", () => {
                { code: "report-kind-removed", severity: "error" },
                { code: "report-cells-removed", severity: "error" },
                { code: "report-cells-removed", severity: "error" },
-               // The manifest lint's findings carry no code of their own.
-               { severity: "error" },
+               { code: "report-tile-unresolved", severity: "error" },
             ],
          );
 
@@ -62,7 +61,7 @@ describe("report_metrics", () => {
             findings: {
                "report-kind-removed": { error: 1 },
                "report-cells-removed": { error: 2 },
-               "dashboard-lint": { error: 1 },
+               "report-tile-unresolved": { error: 1 },
             },
          });
       });
@@ -91,7 +90,7 @@ describe("report_metrics", () => {
             });
          expect(await findings("report-cells-removed", "error")).toBe(2);
          expect(await findings("report-kind-removed", "error")).toBe(1);
-         expect(await findings("dashboard-lint", "error")).toBe(1);
+         expect(await findings("report-tile-unresolved", "error")).toBe(1);
       });
 
       it("counts a second pass again, since each load or reload is one", async () => {

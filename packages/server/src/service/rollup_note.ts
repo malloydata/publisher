@@ -5,7 +5,7 @@
  * The `#(rollup)` route's key check on a note the rollup planner never
  * reads: one in a `.malloynb` cell, which plans no rollup. A key the route
  * does not read fails the load as `rollup-unknown-key`, and the retired
- * `namespace=`, in any case, as `rollup-invalid` with the `name=` to write,
+ * `namespace=`, in any case, as `rollup-retired-key` with the `name=` to write,
  * as the planner refuses both in a `.malloy` file (plan/rollup_plan.ts). A
  * payload that does not parse is the placement check's (annotation_placement.ts).
  */
@@ -13,7 +13,7 @@
 import type { DocumentLocation } from "@malloydata/malloy";
 import {
    payloadsOnRoute,
-   ROLLUP_INVALID_CODE,
+   ROLLUP_RETIRED_KEY_CODE,
    unreadRouteKeys,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -44,19 +44,23 @@ export function rollupNoteFindings(
       .map((item) => item.text())
       .filter((g): g is string => g !== undefined);
    const findings: AnnotationFinding[] = [];
+   // A `-namespace` deletion declares nothing, as on every route.
+   const namespaceKey = [...tag.entries()]
+      .map(([key]) => key)
+      .find((key) => key.toLowerCase() === "namespace" && tag.has(key));
+   if (namespaceKey !== undefined) {
+      findings.push(
+         finding(
+            ROLLUP_RETIRED_KEY_CODE,
+            `${namespaceKey}= is retired`,
+            namespaceRewrite(tag.text(namespaceKey) ?? "", grain),
+         ),
+      );
+   }
    for (const { path, group, near } of unreadRouteKeys(tag, "rollup", {
       countOldForms: true,
    })) {
-      if (!group && path.toLowerCase() === "namespace") {
-         findings.push(
-            finding(
-               ROLLUP_INVALID_CODE,
-               `${path}= is retired`,
-               namespaceRewrite(tag.text(path) ?? "", grain),
-            ),
-         );
-         continue;
-      }
+      if (!group && path === namespaceKey) continue;
       findings.push(
          finding(
             ROLLUP_UNKNOWN_KEY_CODE,

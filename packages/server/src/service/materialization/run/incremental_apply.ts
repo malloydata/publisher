@@ -789,14 +789,18 @@ export function lineageMatchColumns(lineage: {
    return [...new Set([...lineage.mergeKeys, ...(lineage.scopeColumns ?? [])])];
 }
 
-/** The text a merge's key guard fails with; {@link isMergeKeyGuardFailure} reads it. */
-export const MERGE_KEY_GUARD_MESSAGE = "incremental-merge-key-not-unique";
+/**
+ * The text a merge's key guard fails with; {@link isMergeKeyGuardFailure}
+ * reads it. Never a code: the warning a repeated key raises is
+ * `incremental-merge-key-not-unique`.
+ */
+export const MERGE_KEY_GUARD_MESSAGE = "__merge_key_guard";
 
 /**
- * The text a merge's key guard fails with for a NULL merge key, and the
- * code of the build failure it becomes ({@link MergeKeyNullError}).
+ * The text a merge's key guard fails with for a NULL merge key, which
+ * becomes a {@link MergeKeyNullError}. Never a code.
  */
-export const MERGE_KEY_NULL_MESSAGE = "incremental-merge-key-null";
+export const MERGE_KEY_NULL_MESSAGE = "__merge_key_null";
 
 /** Whether an error is a merge's key guard failing on a NULL merge key. */
 export function isMergeKeyNullFailure(err: unknown): boolean {
@@ -806,13 +810,13 @@ export function isMergeKeyNullFailure(err: unknown): boolean {
 /**
  * A merge's delta holds a NULL merge key: a NULL key has no identity, so no
  * merge can say which stored row it replaces. The delta rolled back and the
- * build fails, as an extract's does (`extract-merge-key-invalid`); it is
+ * build fails, as an extract's does; it is
  * never rebuilt in full, which would copy the NULL keys a next delta cannot
  * merge.
  */
 export class MergeKeyNullError extends Error {
    /** The SourceFailure `code`. */
-   readonly code = MERGE_KEY_NULL_MESSAGE;
+   readonly code = "incremental_merge_key_null";
 
    constructor(sourceName: string, mergeKeys: readonly string[]) {
       super(

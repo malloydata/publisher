@@ -345,9 +345,7 @@ describe("reclaiming an archived version's tables", () => {
    }
 
    async function archive(version: string, packageName = PKG) {
-      await env
-         .getVersionService()!
-         .setArchiveStatus(packageName, version, "archive");
+      await env.getVersionService()!.setArchived(packageName, version, true);
       await Promise.all(reclaims);
    }
 
@@ -604,9 +602,7 @@ describe("reclaiming an archived version's tables", () => {
       expect(await statusOf(shared.id)).toBe("MANIFEST_FILE_READY");
       expect(await statusOf(owned.id)).toBe("MANIFEST_FILE_READY");
       // Back in service, 1.0.0 still reads the shared table its run built.
-      await env
-         .getVersionService()!
-         .setArchiveStatus(PKG, "1.0.0", "unarchive");
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", false);
       await tamper("summary", 101);
       expect(await answerOf("1.0.0")).toBe(101);
    });
@@ -714,8 +710,8 @@ describe("reclaiming an archived version's tables", () => {
          started.push([packageName, versionId]);
       });
       const versions = env.getVersionService()!;
-      await versions.setArchiveStatus(PKG, "1.0.0", "archive");
-      await versions.setArchiveStatus(PKG, "1.0.0", "unarchive");
+      await versions.setArchived(PKG, "1.0.0", true);
+      await versions.setArchived(PKG, "1.0.0", false);
       expect(started).toEqual([[PKG, "1.0.0"]]);
       await service.reclaimer.reclaimVersionTables(ENV, PKG, "1.0.0");
 
@@ -1540,9 +1536,9 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          ENV,
          PKG,
          version,
-         { archiveStatus: "archive" },
+         { archived: true },
       );
-      expect(answered.archiveStatus).toBe("archive");
+      expect(answered.archived).toBe(true);
    }
 
    async function tables(server: Server): Promise<string[]> {
@@ -1777,7 +1773,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          PKG,
          "1.0.0",
       );
-      expect(again.archiveStatus).toBe("unarchive");
+      expect(again.archived).toBe(false);
    });
 
    /** Wait for the cleanups a delete or archive started to be called and settle. */
@@ -1938,7 +1934,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
                switch (action) {
                   case "archive a version":
                      await versions.updateVersion(ENV, PKG, "1.0.0", {
-                        archiveStatus: "archive",
+                        archived: true,
                      });
                      break;
                   case "delete a version":
@@ -2071,7 +2067,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(await answerOf(server, "2.0.0")).toBe(202);
 
       await versions.updateVersion(ENV, PKG, "1.0.0", {
-         archiveStatus: "archive",
+         archived: true,
       });
       await cleanupsSettled(server, 1);
       expect(await tables(server)).toEqual([HOST_V1, HOST_V2]);

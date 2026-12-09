@@ -44,7 +44,7 @@ source: category_tiles is order_items extend {
 ```
 
 - **`layout="linear"` is required** when the tag lists tiles; without it the file is read as a grid.
-- `dashboard { columns }` has no effect, and a `colspan` or `break` on a tile entry is ignored with a warning (`notebook-tile-layout-ignored`).
+- `dashboard { columns }` has no effect, and a `colspan` or `break` on a tile entry is ignored with a warning (`report-tile-layout-ignored`).
 - **Tiles run through the model query endpoint**, against the report's own path, like a grid's.
 - **A tile grows to fit what it holds, except a table.** KPI cards and lists show in full and a chart draws at its default height. A table stops at 700px and scrolls inside its tile with its header row pinned. No tag changes that for a table tile.
 
@@ -95,13 +95,13 @@ A `.malloynb` (cells delimited by `>>>markdown` and `>>>malloy`) is a deprecated
 | A tile list without `layout="linear"`                                        | Read as a grid. Write `layout="linear"`.                                                          |
 | A linear tag with no `tiles=[…]`                                           | The retired cell format: no report (`report-cells-removed`). List the tiles.                    |
 | `view_name { limit: 10 }`                                                  | Use `+`: `view_name + { limit: 10 }`                                                            |
-| Floating `##(markdown)` prose in a tiled report                            | Never shown (`notebook-markdown-block-unnamed`). Make it a named text tile and list it.         |
+| Floating `##(markdown)` prose in a tiled report                            | Never shown (`report-markdown-block-unnamed`). Make it a named text tile and list it.         |
 | `## Heading` for a section title                                           | That line is model tags, not prose. Write the heading inside a `##\|(markdown) name` text tile. |
 | `##\| markdown` or `##\|markdown` (no parentheses)                         | Write `##\|(markdown) name`.                                                                    |
 | Text on the opener line after `##\|(markdown)`                             | Only the tile's name may follow it. Put the text on the next line.                              |
 | `run:` in a report that lists `tiles=[…]`                                  | Never shown. Define a `view:`, list `"source -> view"` in `tiles`, delete the `run:`.           |
 | `tiles=["intro" { kind="text" }, orders_tiles -> headline]` (entry not quoted) | Every `source -> view` entry is a quoted string. Unquoted, the tag does not parse.              |
 | A bare `intro` in `tiles` for a `##\|(markdown) intro` block               | A bare name is the query-tile form for a `query:`. Write `"intro" { kind="text" }`.                 |
-| `colspan` or `break` on a linear report's tile entry                       | Ignored and reported (`notebook-tile-layout-ignored`). Remove them, or switch to `layout="grid"`. |
+| `colspan` or `break` on a linear report's tile entry                       | Ignored and reported (`report-tile-layout-ignored`). Remove them, or switch to `layout="grid"`. |
 | `#(filter)` in any form                                                    | Deprecated. Declare a `given:` on the model's source instead.                                   |
 | Data-specific insights in a text tile                                      | Frame questions instead.                                                                        |

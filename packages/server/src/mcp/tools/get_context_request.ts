@@ -28,7 +28,7 @@ export const MAX_EXAMPLE_VALUES = 5;
 
 /**
  * Which indexed entity kinds a target selects. `view` covers named queries, as
- * the published shape defines it. `dimensional_value` selects nothing: with
+ * the published shape defines it; `query` selects named queries alone. `dimensional_value` selects nothing: with
  * value search on, resolveRequest routes it to the values stage before this
  * table is read; the empty list is what remains when it is turned off.
  */
@@ -37,6 +37,7 @@ const KINDS_BY_TARGET: Record<SearchTargetType, string[]> = {
    dimension: ["dimension"],
    measure: ["measure"],
    view: ["view", "query"],
+   query: ["query"],
    join: ["join"],
    dimensional_value: [],
 };
@@ -48,7 +49,7 @@ export const convergedContextShape = {
             target_type: z
                .enum(SEARCH_TARGET_TYPES)
                .describe(
-                  "What to look for. `dimension`/`measure`/`view` match fields and the response groups them by source; `source` matches or lists sources by what they hold (at most one `source` target per call); `join` matches a declared relationship; `dimensional_value` matches one literal value against the values stored in `#(index)` dimensions.",
+                  "What to look for. `dimension`/`measure`/`view` match fields and the response groups them by source (`view` includes named queries; `query` matches named queries alone); `source` matches or lists sources by what they hold (at most one `source` target per call); `join` matches a declared relationship; `dimensional_value` matches one literal value against the values stored in `#(index)` dimensions.",
                ),
             search_text: z
                .string()
