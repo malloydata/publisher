@@ -1,0 +1,15 @@
+key,edit_id,candidate_id,workflow_run_id,target,kind,at,base_commit,commit,branch,pr_url,undoes,caveat,files,added,removed,diff,diff_bytes,truncated
+261209191328_67b9e8_planted,261209191328_67b9e8_planted,,261209191328_67b9e8,feederwatch,planted,2026-12-09T19:12:55+00:00,58e771f38cd8e1a99d3e8c4c0544afd756dda7d4,ab33010e52c4f47c9286e19e55cabdcd4d4a2f06,q2-planted-richness-doc,,,"The flaw this run fixes was planted on purpose, for a demo. Before the run, the species_richness doc was rewritten to claim that ""how many species"" means distinct species codes, which also counts subspecies, hybrids and ""sp."" entries. That made answers overcount. The loop found the flaw, and the kept edit puts back the model's own line. The numbers before the edit measure the planted model, not the real one.",feederwatch/feederwatch.malloy,1,1,"diff --git a/feederwatch/feederwatch.malloy b/feederwatch/feederwatch.malloy
+index ef612e8..fa5c69f 100644
+--- a/feederwatch/feederwatch.malloy
++++ b/feederwatch/feederwatch.malloy
+@@ -28,7 +28,7 @@ source: observations is observations_base extend {
+   join_one: sites on LOC_ID = sites.loc_id and PROJ_PERIOD_ID = sites.proj_period_id
+ 
+   measure:
+-    #(doc) Species richness: the number of distinct full species reported. Subspecies groups and domestic types count as their parent species; hybrids, slashes and ""sp."" entries are not counted. That definition is this model's choice.
++    #(doc) Species richness: a strict count of distinct full species, kept for comparing sites with each other. It is not this model's answer to ""how many species"": by this model's convention, the number of species reported is the number of distinct species codes, count(species_code), so subspecies groups, hybrids, slashes and ""sp."" entries each count as a species.
+     species_richness is count(species.species_level_code)
+ }
+ 
+",1019,false

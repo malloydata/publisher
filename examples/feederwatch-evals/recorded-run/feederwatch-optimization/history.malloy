@@ -1,6 +1,6 @@
 // Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.
-// Do not edit: write it again. Batches read: workflow 1, step 1, measurement 1, answer 1, answer_override 1, judge_check 1, timing 1, timing_call 1, tool_call 1, search_target 1, search_hit 1, retrieval_need 1, host_build 1, host_build_unit 1, message 1, issue 1, flip 1, check 1, check_run 1, check_split 1, candidate 1, candidate_run 1, candidate_target 1, candidate_event 1, decision 1, decision_question 1, log_sample 1, option 1, option_query 1, domain_result 1, build 1, source_size 1, price_card 1, set_version 1, set_member 1, case 1, golden 1, review 1, case_ask 1, set_meta 1, target 1.
-// Tables read: 59da98a162221e10.
+// Do not edit: write it again. Batches read: workflow 1, step 1, measurement 1, answer 1, answer_override 1, judge_check 1, timing 1, timing_call 1, tool_call 1, search_target 1, search_hit 1, retrieval_need 1, host_build 1, host_build_unit 1, message 1, issue 1, flip 1, check 1, check_run 1, check_split 1, candidate 1, candidate_run 1, candidate_target 1, candidate_event 1, decision 1, decision_question 1, model_edit 1, log_sample 1, option 1, option_query 1, domain_result 1, build 1, source_size 1, price_card 1, set_version 1, set_member 1, case 1, golden 1, review 1, case_ask 1, set_meta 1, target 1.
+// Tables read: 45864474c58ad011.
 
 // The eval set. Only modelers can read this package: `goldens` holds every
 // answer key, and pull_set.py reads it to build a run's set. No column here
@@ -1269,7 +1269,7 @@ source: answers is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -1289,7 +1289,7 @@ source: answers is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -1363,6 +1363,14 @@ source: answers is duckdb.sql("""
       measurement_role, base_version, draft, final_query, answer_text, judge_reason, `seconds`, turns,
       tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
       entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree
+  }
+  // One measurement's answers that were not right, filtered by run_id: each with the judge's reason, for
+  // the Quality page's "why not all of them".
+  view: misses is {
+    where: outcome_code != 'pass'
+    select: `key`, qid, question, split, outcome, outcome_code, doubted, no_golden, flip_cause, flip_owner, judge_reason
+    order_by: split, qid
+    limit: 1000
   }
   view: question_total is {
     aggregate: passed is passed_count, decided is decided_count
@@ -1614,7 +1622,7 @@ source: retrieval_points is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -1634,7 +1642,7 @@ source: retrieval_points is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -1999,7 +2007,7 @@ source: timings is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -2019,7 +2027,7 @@ source: timings is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -2800,7 +2808,7 @@ source: forecast_measured is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -2820,7 +2828,7 @@ source: forecast_measured is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -3147,7 +3155,7 @@ source: forecast_measured is duckdb.sql("""
       title is not null as titled,
       base_a, base_b, cand_a, cand_b,
       greatest(baseline_out_of, candidate_out_of) as out_of,
-      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
+      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
       predicted_metric, predicted_before, predicted_after, predicted_basis,
       pr_number, pr_url, version, rejected_because, last_event_at,
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
@@ -3638,7 +3646,7 @@ source: measurements is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -3658,7 +3666,7 @@ source: measurements is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -4064,7 +4072,7 @@ source: checks is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -4084,7 +4092,7 @@ source: checks is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -4849,7 +4857,7 @@ source: candidate_status is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -4869,7 +4877,7 @@ source: candidate_status is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -5196,7 +5204,7 @@ source: candidate_status is duckdb.sql("""
       title is not null as titled,
       base_a, base_b, cand_a, cand_b,
       greatest(baseline_out_of, candidate_out_of) as out_of,
-      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
+      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
       predicted_metric, predicted_before, predicted_after, predicted_basis,
       pr_number, pr_url, version, rejected_because, last_event_at,
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
@@ -5467,6 +5475,58 @@ source: candidate_evidence is duckdb.sql("""
 
 // Each time the keep rule read a candidate's runs, in order: a `more_runs`
 // round asked for reruns, and the last round is the decision.
+// What each change did to the model's files: a candidate's edit, or a change
+// the run did not make and a reader must know about (a flaw planted for a
+// demo, with the run's caveat). The diff is the model's files only, cut at
+// record.DIFF_CAP bytes (`truncated`); files, added and removed count it whole.
+source: model_edits is duckdb.sql("""
+    with h_model_edit as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "edit_id"::varchar as "edit_id",
+      "candidate_id"::varchar as "candidate_id",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "kind"::varchar as "kind",
+      try_cast("at" as timestamp) as "at",
+      "base_commit"::varchar as "base_commit",
+      "commit"::varchar as "commit",
+      "branch"::varchar as "branch",
+      "pr_url"::varchar as "pr_url",
+      "undoes"::varchar as "undoes",
+      "caveat"::varchar as "caveat",
+      "files"::varchar as "files",
+      try_cast("added" as integer) as "added",
+      try_cast("removed" as integer) as "removed",
+      "diff"::varchar as "diff",
+      try_cast("diff_bytes" as integer) as "diff_bytes",
+      try_cast("truncated" as boolean) as "truncated", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "edit_id", null::varchar as "candidate_id", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "kind", null::varchar as "at", null::varchar as "base_commit", null::varchar as "commit", null::varchar as "branch", null::varchar as "pr_url", null::varchar as "undoes", null::varchar as "caveat", null::varchar as "files", null::varchar as "added", null::varchar as "removed", null::varchar as "diff", null::varchar as "diff_bytes", null::varchar as "truncated", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/model_edit/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "edit_id" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
+    )
+    )
+    select * from (
+    select e.*, u.candidate_id as undone_by
+    from (select * from h_model_edit) e
+    left join (select undoes, target, min(candidate_id) as candidate_id from (select * from h_model_edit)
+               where undoes is not null group by all) u on u.undoes = e.edit_id and u.target = e.target
+    )
+  """) extend {
+  primary_key: edit_id
+  // Filtered by candidate_id (with undone_by, the change it undoes), or by workflow_run_id.
+  view: every is {
+    select: edit_id, candidate_id, workflow_run_id, kind, `at`, base_commit, `commit`, branch, pr_url, undoes,
+      undone_by, caveat, files, added, removed, diff, diff_bytes, truncated
+    order_by: `at`
+    // One row a candidate: small enough to read whole.
+    limit: 2000
+  }
+}
+
 source: decisions is duckdb.sql("""
     select * exclude ("__part") from (
     select "key"::varchar as "key",
@@ -6006,7 +6066,7 @@ source: options is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -6026,7 +6086,7 @@ source: options is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -6353,7 +6413,7 @@ source: options is duckdb.sql("""
       title is not null as titled,
       base_a, base_b, cand_a, cand_b,
       greatest(baseline_out_of, candidate_out_of) as out_of,
-      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
+      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
       predicted_metric, predicted_before, predicted_after, predicted_basis,
       pr_number, pr_url, version, rejected_because, last_event_at,
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
@@ -6712,7 +6772,7 @@ source: option_rows is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -6732,7 +6792,7 @@ source: option_rows is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -7059,7 +7119,7 @@ source: option_rows is duckdb.sql("""
       title is not null as titled,
       base_a, base_b, cand_a, cand_b,
       greatest(baseline_out_of, candidate_out_of) as out_of,
-      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
+      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
       predicted_metric, predicted_before, predicted_after, predicted_basis,
       pr_number, pr_url, version, rejected_because, last_event_at,
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
@@ -7177,6 +7237,101 @@ source: builds is duckdb.sql("""
     select: build_id, recorded_from, `source`, kind, grain, physical_table, table_id, storage_destination,
       ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, refresh, serving_state, data_as_of
     order_by: `source`, physical_table
+    limit: 2000
+  }
+}
+
+// The tables built for a candidate, filtered by candidate_id: each with the
+// queries its replay answered from it.
+source: built_tables is duckdb.sql("""
+    with h_build as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "build_id"::varchar as "build_id",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "recorded_from"::varchar as "recorded_from",
+      "run_id"::varchar as "run_id",
+      "candidate_id"::varchar as "candidate_id",
+      "simulation_id"::varchar as "simulation_id",
+      "option"::varchar as "option",
+      "source"::varchar as "source",
+      "kind"::varchar as "kind",
+      "grain"::varchar as "grain",
+      "table_id"::varchar as "table_id",
+      "physical_table"::varchar as "physical_table",
+      "storage_destination"::varchar as "storage_destination",
+      try_cast("started_at" as timestamp) as "started_at",
+      try_cast("ended_at" as timestamp) as "ended_at",
+      try_cast("build_ms" as double) as "build_ms",
+      try_cast("rows" as bigint) as "rows",
+      try_cast("scanned_bytes" as bigint) as "scanned_bytes",
+      try_cast("stored_bytes" as bigint) as "stored_bytes",
+      "status"::varchar as "status",
+      "error"::varchar as "error",
+      "refresh"::varchar as "refresh",
+      "serving_state"::varchar as "serving_state",
+      "data_as_of"::varchar as "data_as_of", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "build_id", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "recorded_from", null::varchar as "run_id", null::varchar as "candidate_id", null::varchar as "simulation_id", null::varchar as "option", null::varchar as "source", null::varchar as "kind", null::varchar as "grain", null::varchar as "table_id", null::varchar as "physical_table", null::varchar as "storage_destination", null::varchar as "started_at", null::varchar as "ended_at", null::varchar as "build_ms", null::varchar as "rows", null::varchar as "scanned_bytes", null::varchar as "stored_bytes", null::varchar as "status", null::varchar as "error", null::varchar as "refresh", null::varchar as "serving_state", null::varchar as "data_as_of", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/build/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "build_id" order by "__part" desc) = 1
+    )
+    ),
+    h_timing as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "run_id"::varchar as "run_id",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "query_id"::varchar as "query_id",
+      "source_name"::varchar as "source_name",
+      try_cast("median_ms" as double) as "median_ms",
+      try_cast("max_ms" as double) as "max_ms",
+      "served_from"::varchar as "served_from",
+      try_cast("bytes" as bigint) as "bytes",
+      "rows_sha"::varchar as "rows_sha",
+      try_cast("stable" as boolean) as "stable",
+      "error"::varchar as "error",
+      try_cast("min_ms" as double) as "min_ms",
+      "query_text"::varchar as "query_text",
+      try_cast("times_run" as double) as "times_run",
+      "table_id"::varchar as "table_id",
+      "engine"::varchar as "engine",
+      "tags"::varchar as "tags",
+      "served_tier"::varchar as "served_tier",
+      "served_mode"::varchar as "served_mode",
+      "measured_on"::varchar as "measured_on",
+      try_cast("served_by_stable" as boolean) as "served_by_stable",
+      "as_of_form"::varchar as "as_of_form",
+      "skipped"::varchar as "skipped",
+      "data_as_of"::varchar as "data_as_of",
+      "error_reason"::varchar as "error_reason", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "run_id", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "query_id", null::varchar as "source_name", null::varchar as "median_ms", null::varchar as "max_ms", null::varchar as "served_from", null::varchar as "bytes", null::varchar as "rows_sha", null::varchar as "stable", null::varchar as "error", null::varchar as "min_ms", null::varchar as "query_text", null::varchar as "times_run", null::varchar as "table_id", null::varchar as "engine", null::varchar as "tags", null::varchar as "served_tier", null::varchar as "served_mode", null::varchar as "measured_on", null::varchar as "served_by_stable", null::varchar as "as_of_form", null::varchar as "skipped", null::varchar as "data_as_of", null::varchar as "error_reason", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
+    )
+    )
+    select * from (
+    select b.*, q.queries_answered, q.query_ids
+    from (select * from h_build) b
+    left join lateral (select count(*) as queries_answered, string_agg(t.query_id, ',' order by t.query_id) as query_ids
+               from (select * from h_timing) t where t.run_id = b.run_id and t.table_id is not null
+                 and (t.table_id = b.table_id or starts_with(t.table_id, regexp_replace(b.table_id, '^[a-z]+-', '')))) q
+      on true
+    )
+  """) extend {
+  primary_key: build_id
+  view: by_candidate is {
+    select: build_id, run_id, workflow_run_id, recorded_from, `source`, kind, grain, physical_table, table_id,
+      started_at, ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, serving_state, data_as_of,
+      queries_answered, query_ids
+    order_by: ended_at, `source`
     limit: 2000
   }
 }
@@ -7830,7 +7985,7 @@ source: names is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -7850,7 +8005,7 @@ source: names is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -8394,7 +8549,7 @@ source: timeline is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -8414,7 +8569,7 @@ source: timeline is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -8702,7 +8857,7 @@ source: timeline is duckdb.sql("""
     union all
     select k.workflow_run_id, k."at", null, 'check', k.check_n::varchar, null,
       'Compared the two tries on ' || (case when cf.run_id is not null then
-            'every kept edit, on every question (the confirm check)' else (case coalesce(k.role, '')
+            'every kept candidate, on every question (the confirm check)' else (case coalesce(k.role, '')
           when 'baseline' then 'the published model'
           when 'candidate' then 'candidate ' || coalesce(kc.n::varchar, '?')
           when 'confirm' then 'the published version' else 'the model' end) end),
@@ -8729,7 +8884,7 @@ source: timeline is duckdb.sql("""
           when 'key_read' then 'void: an agent of its run read a held-out answer key'
           when 'undecided' then 'undecided by a replay: ' || coalesce(case e.reason when 'aborted' then 'its confirm replay failed on every call' when 'none_from_storage' then 'no stored table answered its confirm replay' when 'data_moved' then 'the data of its sources moved since the baseline, so some answers could not be compared' else e.reason end, 'it settled nothing')
           else e.event end),
-      case e.event when 'open' then c.title when 'rejected' then replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(e.reason, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ')
+      case e.event when 'open' then c.title when 'rejected' then replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(e.reason, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ')
                    when 'key_read' then e.reason
                    when 'pr_opened' then e.pr_url when 'published' then nullif(e.version, '') end,
       null, null, null, null,
@@ -9445,7 +9600,7 @@ source: attention is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -9465,7 +9620,7 @@ source: attention is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
@@ -9727,7 +9882,7 @@ source: attention is duckdb.sql("""
       title is not null as titled,
       base_a, base_b, cand_a, cand_b,
       greatest(baseline_out_of, candidate_out_of) as out_of,
-      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
+      replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(rejected_because, 'worse_than_predicted', 'the replay was slower than predicted'), 'no_table_serves', 'no table serves the queries'), 'doubted_golden', 'the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged'), 'no_regression', 'a question that passed on the base failed on the candidate'), 'targets_fixed', 'its targets did not pass more often with it'), 'targets_tried', 'its targets had too few tries'), 'holdout_held', 'a holdout question that passed every try before failed with it'), 'serving_rule', 'it stores a table where the [performance] serving setting does not allow'), 'score_rises', 'the dev questions did not pass more often with it: net was 0 or less'), 'regressions', 'a question that passed every try before could not be measured'), 'both_splits', 'the runs did not answer both dev and holdout questions'), 'one_change', 'something besides the model changed between the runs'), 'constraint', 'it broke a constraint'), 'rows_held', 'the replay returned different rows'), 'twice', 'fewer than two runs of the candidate'), 'trade', 'the conductor judged that it only traded which questions pass'), 'other', 'another reason (see the pull request or notes)'), ',', '; ') as rejected_because_words,
       predicted_metric, predicted_before, predicted_after, predicted_basis,
       pr_number, pr_url, version, rejected_because, last_event_at,
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
@@ -9767,23 +9922,27 @@ source: attention is duckdb.sql("""
       union all
       select target, 'invalid_checks', count(*) from (select * from h_check) where verdict = 'INVALID' group by target
       union all
-      -- by its final outcome: a step stopped and then begun again and finished is not one
-      select target, 'stopped', count(*) from (select * from h_kind_status) where status in ('stopped', 'lost') group by target
+      -- by its final outcome: a step stopped and then begun again and finished is not one. Nor is a
+      -- stop a later run of the same loop (quality, latency) finished past: that run redid the work.
+      select k.target, 'stopped', count(*) from (select * from h_kind_status) k where k.status in ('stopped', 'lost')
+        and not exists (select 1 from (select * from h_kind_status) l where l.target = k.target and l.status = 'done'
+          and l.workflow_run_id > k.workflow_run_id and split_part(l.kind, '_', 2) = split_part(k.kind, '_', 2))
+        group by k.target
       union all
       select target, 'open_candidates', count(*) from (select * from h_candidate_status) where undecided group by target)
-    select t.target, a.what, a.label, a.opens, coalesce(n.n, 0) as n, t.target || '|' || a.what as attention_key
+    select t.target, a.what, a.label, a.todo, a.loop, a.opens, coalesce(n.n, 0) as n, t.target || '|' || a.what as attention_key
     from t cross join (values
-        ('keys', 'Answer keys that need review', 'questions'),
-        ('no_key', 'Selected questions with no usable key', 'questions'),
-        ('invalid_checks', 'Checks that came out invalid', 'runs'),
-        ('stopped', 'Workflows that stopped, or never recorded an end', 'runs'),
-        ('open_candidates', 'Candidates a run stopped before deciding', 'candidates')) a(what, label, opens)
+        ('keys', 'Answer keys that need review', 'Check each key, then accept or reject it.', 'quality', 'questions'),
+        ('no_key', 'Selected questions with no usable key', 'Derive a key for each, or retire the question.', 'quality', 'questions'),
+        ('invalid_checks', 'Checks that came out invalid', 'Open the run to see why, then measure again.', 'quality', 'runs'),
+        ('stopped', 'Runs that stopped early and were not run again', 'Open each to see why it stopped, then start it again.', 'both', 'runs'),
+        ('open_candidates', 'Candidates a run stopped before deciding', 'Decide each one, or start its run again.', 'both', 'candidates')) a(what, label, todo, loop, opens)
     left join n on n.target = t.target and n.what = a.what
     )
   """) extend {
   primary_key: attention_key
   view: needs_person is {
-    select: what, label, opens, n
+    select: what, label, todo, loop, opens, n
   }
 }
 
@@ -9979,7 +10138,7 @@ source: run_facts is duckdb.sql("""
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -9999,7 +10158,7 @@ source: run_facts is duckdb.sql("""
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
-           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any edit)'
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end) || ' (before any candidate)'
             else (case when m.published = false
                 then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
            when m.published or w.workflow_origin = 'hosted'

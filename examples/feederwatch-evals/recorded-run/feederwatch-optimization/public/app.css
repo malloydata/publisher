@@ -148,3 +148,31 @@
 .glossary dd { margin: 0; color: var(--body); line-height: 1.5; }
 @media (max-width: 560px) { .glossary div { grid-template-columns: 1fr; } .timeline li { grid-template-columns: 1fr; } .timeline__status { text-align: left; } }
 .asked--caveat { border-left-color: var(--accent); }
+
+/* What a change did to the model's files: a toggle per file, then its lines. Added lines are green, removed lines red,
+   unchanged lines and part headers muted. Tints are the kit's own good and bad colours, mixed thin. */
+.edit__count { margin: 6px 0 0; color: var(--body); font-size: 14px; }
+.edit .facts { margin-top: 8px; }
+.diff { margin: 10px 0 0; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+.diff > summary { cursor: pointer; padding: 7px 12px; background: var(--hover); font-size: 13px; color: var(--ink); }
+.diff__path { font: 13px var(--mono); }
+.diff__n { color: var(--muted); }
+.diff__body { margin: 0; padding: 6px 0; font: 12.5px/1.5 var(--mono); overflow-x: auto; max-height: 560px; overflow-y: auto; }
+.diff__line { display: block; padding: 0 12px; white-space: pre; color: var(--muted); }
+.diff__line--add { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
+.diff__line--del { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.diff__line--hunk { color: var(--faint); font-style: italic; }
+
+/* The key above a trend: one item per line or kind of dot, with what it means. */
+.trend-key { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 6px; font-size: 13px; color: var(--text-muted); }
+.trend-key__item { display: inline-flex; align-items: baseline; gap: 6px; }
+.trend-key__item strong { color: var(--text-strong); font-weight: 600; }
+.trend-key__swatch { display: inline-block; width: 14px; height: 3px; border-radius: 2px; align-self: center; }
+.trend-key__swatch--accent { background: var(--accent); }
+.trend-key__swatch--soft { background: var(--text-soft); }
+.trend-key__swatch--hollow { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--accent); background: var(--surface); }
+.trend-key__swatch--dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.fx-ref-hit:hover, .fx-ref-hit:focus { outline: none; }
+/* An Overview section: what it is measured on, now, and what was kept, as three short lines. */
+.loop-facts { margin: 0 0 10px; }
+.misses td { vertical-align: top; }
