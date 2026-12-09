@@ -31,14 +31,16 @@
  * Text only: nothing is compiled, and `node_modules`, `.git` and
  * `publisher_data` are skipped. It prints one line per finding
  * (`path:line: where: text`), or JSON with `--json`. It exits 1 when it finds
- * anything, 0 when it finds nothing, and 2 on a usage error.
+ * anything, 0 when it finds nothing, and 2 on a usage error or a crash.
  *
  * JSON is read as text, so recall comes before precision there.
  */
 
 import { readdirSync, readFileSync, statSync } from "fs";
 import { basename, extname, join } from "path";
-import { byTarget, openCheckout, type Checkout } from "./notes";
+import { byTarget, failLoudly, openCheckout, type Checkout } from "./notes";
+
+failLoudly();
 
 interface Finding {
   path: string;
@@ -86,31 +88,51 @@ function scanMalloy(path: string, text: string, out: Finding[]): void {
     failOnly
       ? group.text("fallback") === "fail"
       : freshness.freshnessValueProblem(group) !== undefined;
+  // Publisher builds no table from a `.malloynb` notebook: of these, a load
+  // reads only `#(index)` there.
+  const notebook = path.endsWith(".malloynb");
   for (const declaration of byTarget(notes.filter((n) => !n.output))) {
     const model = declaration[0].placement === "model";
     const routes = model ? { "": "model file ##" } : FRESHNESS_ROUTES;
     for (const [route, label] of Object.entries(routes)) {
-      const onRoute = declaration.filter(
+      if (notebook && route !== "index") continue;
+      const notesOnRoute = declaration.filter(
         (n) => reader.routeOfNote(n.text) === route,
       );
-      if (onRoute.length === 0) continue;
-      const tag = routeTag(onRoute, route);
-      const paths = model
-        ? [["freshness"], ["materialization", "freshness"]]
-        : [["freshness"]];
-      for (const p of paths) {
-        const group = tag?.tag(...p);
-        if (!group || !refused(group)) continue;
-        const note = noteSetting(onRoute, route, p);
-        out.push({
-          path,
-          line: note.line,
-          where:
-            route === "@" && tag?.has("preaggregate")
-              ? "#@ preaggregate"
-              : label,
-          text: note.text.replace(/\s+/g, " ").trim().slice(0, 200),
-        });
+      // Each `#(rollup)` note is its own rollup, read alone; a declaration's
+      // other notes on a route merge.
+      const readings =
+        route === "rollup" ? notesOnRoute.map((n) => [n]) : [notesOnRoute];
+      for (const onRoute of readings) {
+        if (onRoute.length === 0) continue;
+        const tag = routeTag(onRoute, route);
+        const paths = model
+          ? [["freshness"], ["materialization", "freshness"]]
+          : [["freshness"]];
+        for (const p of paths) {
+          const group = tag?.tag(...p);
+          if (!group || !refused(group)) continue;
+          // The key the server refuses first, as freshnessValueProblem reads them.
+          const key = (failOnly ? ["fallback"] : ["window", "fallback"]).find(
+            (k) =>
+              group.has(k) &&
+              freshness.freshnessKeyProblem(k, group.text(k)) !== undefined,
+          );
+          const note = noteSetting(
+            onRoute,
+            route,
+            key === undefined ? p : [...p, key],
+          );
+          out.push({
+            path,
+            line: note.line,
+            where:
+              route === "@" && tag?.has("preaggregate")
+                ? "#@ preaggregate"
+                : label,
+            text: note.text.replace(/\s+/g, " ").trim().slice(0, 200),
+          });
+        }
       }
     }
   }
