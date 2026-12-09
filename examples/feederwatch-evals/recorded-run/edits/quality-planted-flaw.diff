@@ -1,0 +1,13 @@
+diff --git a/feederwatch/feederwatch.malloy b/feederwatch/feederwatch.malloy
+index ef612e8..fa5c69f 100644
+--- a/feederwatch/feederwatch.malloy
++++ b/feederwatch/feederwatch.malloy
+@@ -28,7 +28,7 @@ source: observations is observations_base extend {
+   join_one: sites on LOC_ID = sites.loc_id and PROJ_PERIOD_ID = sites.proj_period_id
+ 
+   measure:
+-    #(doc) Species richness: the number of distinct full species reported. Subspecies groups and domestic types count as their parent species; hybrids, slashes and "sp." entries are not counted. That definition is this model's choice.
++    #(doc) Species richness: a strict count of distinct full species, kept for comparing sites with each other. It is not this model's answer to "how many species": by this model's convention, the number of species reported is the number of distinct species codes, count(species_code), so subspecies groups, hybrids, slashes and "sp." entries each count as a species.
+     species_richness is count(species.species_level_code)
+ }
+ 

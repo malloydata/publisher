@@ -218,6 +218,10 @@ and how a change is kept only when it helps.
   only when it gains more questions than it loses.
 - The agent walks you through the optimization app's Overview and Quality pages: the score, a
   question that was missed and why, and the edit it tried and what happened to it.
+- It shows you the code: the flaw planted for the demo
+  (`examples/feederwatch-evals/recorded-run/edits/quality-planted-flaw.diff`) and the edit the
+  loop kept (`edits/quality-candidate-c2-kept.diff`), each a one-line change to a field's
+  description. A better description is what made the agent answer correctly.
 
 Skills: eval-report. Look at: the optimization app, Quality.
 
@@ -228,7 +232,10 @@ Skills: eval-report. Look at: the optimization app, Quality.
 - The recorded traffic is the queries real use sent the example model. The loop read it, found the
   slow ones, and proposed tables to store; a second run checked the stored tables against live.
 - The agent walks you through the Latency page: which queries were slow, what it proposed to
-  store, and what the check found. It says plainly when something was refused or not kept, and
+  store, and what the check found.
+- It shows you the code that was kept (`edits/latency-candidate-c1-confirmed.diff`): two
+  annotations, `#(materialize)` on a source and `#(rollup)` on a measure, and one `import` line.
+  No query and no app changed: Publisher serves the same questions from the stored tables. It says plainly when something was refused or not kept, and
   why.
 
 Skills: malloy-materialization. Look at: the optimization app, Latency.

@@ -157,7 +157,8 @@ The board shows it, so keep the message to two or three lines, with no tables:
   answered 200, and open both apps in new tabs. Never run an evaluation or an optimization loop.
   Read the numbers you report from the optimization app's pages (or the rows its package serves),
   never from memory or this file, and say plainly when an edit or a table was not kept, and why.
-  `recorded-run/README.md` says what was recorded.
+  Show the code of each kept change from `recorded-run/edits/` (labs.md, steps 6 and 7) and say in a
+  sentence what it does. `recorded-run/README.md` says what was recorded.
 - Use the names `get_context` and `list_packages` return, verbatim. Never guess a field.
 - At the end, list what was built with the page to open for each, then stop the background server
   you started.
