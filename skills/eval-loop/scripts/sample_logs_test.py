@@ -13,21 +13,21 @@ import sample_logs as s  # noqa: E402
 
 # Rows as the logs query returns them: one per distinct text, asks counted.
 ROWS = [
-    {"question": "ray ban summer sales", "asks": 49, "users": 2},
-    {"question": "rayban summer sales", "asks": 2, "users": 1},
-    {"question": "ray ban summer sale", "asks": 1, "users": 1},
-    {"question": "what were ray ban summer sales?", "asks": 1, "users": 1},
-    {"question": "ray ban summer sales - ecommerce", "asks": 1, "users": 1},
+    {"question": "north wind summer sales", "asks": 49, "users": 2},
+    {"question": "northwind summer sales", "asks": 2, "users": 1},
+    {"question": "north wind summer sale", "asks": 1, "users": 1},
+    {"question": "what were north wind summer sales?", "asks": 1, "users": 1},
+    {"question": "north wind summer sales - ecommerce", "asks": 1, "users": 1},
     {"question": "how many flights were cancelled for each carrier?", "asks": 3, "users": 2},
     {"question": "top 10 carriers by flight count", "asks": 1, "users": 1},
     {"question": "how many gm recalls were there in 2020", "asks": 1, "users": 1},
     {"question": "how many gm recalls were there in 2021", "asks": 1, "users": 1},
-    {"question": "demo-007 legacy-replay: ray ban summer sales", "asks": 1, "users": 1},
+    {"question": "demo-007 legacy-replay: north wind summer sales", "asks": 1, "users": 1},
     {"question": "", "asks": 13, "users": 2},
     {"question": "create a new dashboard on this package", "asks": 1, "users": 1},
     {"question": "let's migrate this report to givens", "asks": 1, "users": 1},
     {"question": "what data do i have access to", "asks": 1, "users": 1},
-    {"question": "what's in the ecommerce-bq package?", "asks": 1, "users": 1},
+    {"question": "what's in the sales-wh package?", "asks": 1, "users": 1},
     {"question": "and what about 2024?", "asks": 1, "users": 1},
     {"question": "what share of theft incidents ended in an arrest in each year?", "asks": 1, "users": 1},
 ]
@@ -36,12 +36,12 @@ ROWS = [
 class KindTest(unittest.TestCase):
     def test_each_kind(self):
         got = {r["question"]: s.kind_of(r["question"]) for r in ROWS}
-        self.assertEqual(got["demo-007 legacy-replay: ray ban summer sales"], "label")
+        self.assertEqual(got["demo-007 legacy-replay: north wind summer sales"], "label")
         self.assertEqual(got[""], "no_text")
         self.assertEqual(got["create a new dashboard on this package"], "instruction")
         self.assertEqual(got["let's migrate this report to givens"], "instruction")
         self.assertEqual(got["what data do i have access to"], "discovery")
-        self.assertEqual(got["what's in the ecommerce-bq package?"], "discovery")
+        self.assertEqual(got["what's in the sales-wh package?"], "discovery")
         self.assertEqual(got["and what about 2024?"], "follow_up")
         # A data question that mentions neither a package nor the data itself stays a question.
         self.assertEqual(got["what share of theft incidents ended in an arrest in each year?"], "question")
@@ -53,7 +53,7 @@ class GroupTest(unittest.TestCase):
         qs = [r for r in ROWS if s.kind_of(r["question"]) == "question"]
         groups = s.group(qs)
         top = groups[0]
-        self.assertEqual(top["question"], "ray ban summer sales")
+        self.assertEqual(top["question"], "north wind summer sales")
         self.assertEqual(top["asks"], 49 + 2 + 1 + 1 + 1)
         self.assertEqual(len(top["wordings"]), 5)
 
@@ -68,11 +68,11 @@ class GroupTest(unittest.TestCase):
 
 class RunTest(unittest.TestCase):
     def test_set_coverage_and_sample(self):
-        picked, summary = s.run(ROWS, [("q-rb", "Ray-Ban summer sales")], n=4, seed="x")
+        picked, summary = s.run(ROWS, [("q-rb", "North-Wind summer sales")], n=4, seed="x")
         self.assertEqual(summary["asks_covered_by_set"], 54)
         # The group the set already holds names the stored question it matched.
         self.assertEqual([(g["qid"], g["asks"]) for g in summary["covered"]], [("q-rb", 54)])
-        self.assertNotIn("ray ban summer sales", [g["question"] for g in picked])
+        self.assertNotIn("north wind summer sales", [g["question"] for g in picked])
         self.assertEqual(summary["by_kind"]["label"]["texts"], 1)
         self.assertEqual(summary["by_kind"]["no_text"]["asks"], 13)
         self.assertEqual(len(picked), 4)
@@ -81,7 +81,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(picked[0]["question"], "how many flights were cancelled for each carrier?")
 
     def test_one_person_repeating_does_not_lead(self):
-        rows = [{"question": "ray ban summer sales", "asks": 49, "users": 1},
+        rows = [{"question": "north wind summer sales", "asks": 49, "users": 1},
                 {"question": "nike versus adidas revenue", "asks": 2, "users": 2}]
         picked, _ = s.run(rows, [], n=2, seed="x")
         self.assertEqual(picked[0]["question"], "nike versus adidas revenue")
@@ -190,7 +190,7 @@ class OwnAsksTest(unittest.TestCase):
         (tmp / "q.json").write_text(json.dumps([{**r, "first_seen": "2026-12-01", "last_seen": "2026-12-02"}
                                                 for r in ROWS]))
         (tmp / "set").mkdir()
-        (tmp / "set" / "cases.jsonl").write_text(json.dumps({"qid": "q-rb", "question": "Ray-Ban summer sales"}) + "\n")
+        (tmp / "set" / "cases.jsonl").write_text(json.dumps({"qid": "q-rb", "question": "North-Wind summer sales"}) + "\n")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(s.main(["--rows", str(tmp / "q.json"), "--target", "t", "--since", "2026-12-01",
                                      "--until", "2026-12-02", "--set", str(tmp / "set"), "--allow-no-identity",

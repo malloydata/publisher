@@ -31,19 +31,19 @@ class Pick(unittest.TestCase):
         self.assertEqual(len(js.pick(turns, set(), 50, "s")), 10)
 
     def test_the_same_question_in_45_sessions_is_one_group_of_45(self):
-        turns = [{**turn(f"t{i}", q="Ray ban summer sales"), "session_id": f"s{i}"} for i in range(45)]
-        turns.append({**turn("u", q="ray ban  SUMMER sales"), "session_id": "s99"})
+        turns = [{**turn(f"t{i}", q="North wind summer sales"), "session_id": f"s{i}"} for i in range(45)]
+        turns.append({**turn("u", q="north wind  SUMMER sales"), "session_id": "s99"})
         got = js.pick(turns, set(), 10, "l")
         self.assertEqual([len(g["members"]) for g in got], [46])
 
     def test_a_follow_up_groups_only_after_the_same_earlier_question(self):
-        turns = [{**turn("a1", q="ray ban sales", at="2026-11-24T01:00:00Z"), "session_id": "A"},
+        turns = [{**turn("a1", q="north wind sales", at="2026-11-24T01:00:00Z"), "session_id": "A"},
                  {**turn("a2", q="all summers", at="2026-11-24T01:01:00Z"), "session_id": "A"},
                  {**turn("b1", q="oakley sales", at="2026-11-24T02:00:00Z"), "session_id": "B"},
                  {**turn("b2", q="all summers", at="2026-11-24T02:01:00Z"), "session_id": "B"}]
         notes = js.annotate(turns)
         self.assertNotEqual(notes["a2"]["group"], notes["b2"]["group"])
-        self.assertEqual([e["question"] for e in notes["a2"]["earlier"]], ["ray ban sales"])
+        self.assertEqual([e["question"] for e in notes["a2"]["earlier"]], ["north wind sales"])
         self.assertEqual(notes["a1"]["next"], "all summers")
 
     def test_a_turn_the_person_corrected_is_drawn_first_and_says_why(self):
@@ -76,7 +76,7 @@ class Pick(unittest.TestCase):
         self.assertEqual([js.signal(prev, {"question": m}) for m in agreed], [""] * len(agreed))
 
     def test_up_to_three_turns_of_a_group_are_judged_and_share_out_the_rest(self):
-        turns = [{**turn(f"t{i:02d}", q="Ray ban summer sales"), "session_id": f"s{i}"} for i in range(45)]
+        turns = [{**turn(f"t{i:02d}", q="North wind summer sales"), "session_id": f"s{i}"} for i in range(45)]
         got = js.pick(turns, set(), 10, "l", per_group=3)
         self.assertEqual(len(got), 3)
         self.assertEqual(sorted(len(g["members"]) for g in got), [15, 15, 15])
@@ -114,7 +114,7 @@ class Collect(unittest.TestCase):
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         cases = [{"qid": "p-a", "source": "a", "sourceFields": {"group": "g1", "members": ["a", "a2", "a3"]}},
                  {"qid": "p-b", "source": "b", "sourceFields": {"signal": "correction"},
-                  "context": {"earlierMessages": [{"question": "ray ban sales"}]}},
+                  "context": {"earlierMessages": [{"question": "north wind sales"}]}},
                  {"qid": "p-c", "source": "c"}]
         ev[3]["depends_on"] = [1]
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
@@ -124,7 +124,7 @@ class Collect(unittest.TestCase):
                           for t in ("a", "a2", "a3")],
                          [(True, "random", "a"), (True, "carried", "a"), (True, "carried", "a")])
         self.assertEqual((got["b"]["sampled_because"], got["b"]["user_signal"], got["b"]["depends_on"]),
-                         ("user_signal", "correction", '["ray ban sales"]'))
+                         ("user_signal", "correction", '["north wind sales"]'))
         self.assertEqual((got["a"]["right"], got["a"]["owner"]), (True, None))
         self.assertEqual((got["b"]["right"], got["b"]["failure_code"], got["b"]["owner"]),
                          (False, "MISSING", "model"))

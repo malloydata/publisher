@@ -3162,12 +3162,12 @@ class Recovery(unittest.TestCase):
 class FollowUps(unittest.TestCase):
     def test_the_judge_reads_earlier_messages_and_the_next_one_and_says_which_matter(self):
         case = {"question": "all summers, year over year",
-                "context": {"earlierMessages": [{"question": "ray ban summer sales",
-                                                 "answer": "Ray-Ban sold $7,402 in summer 2025."}],
+                "context": {"earlierMessages": [{"question": "north wind summer sales",
+                                                 "answer": "North-Wind sold $7,402 in summer 2025."}],
                             "nextMessage": "that's not right"}}
         text = rb.conversation_for_judge(case)
-        self.assertIn("1. ray ban summer sales", text)
-        self.assertIn("answer excerpt: Ray-Ban sold $7,402", text)
+        self.assertIn("1. north wind summer sales", text)
+        self.assertIn("answer excerpt: North-Wind sold $7,402", text)
         self.assertIn("WHAT THE PERSON SAID NEXT", text)
         self.assertEqual(rb.conversation_for_judge({"question": "x"}), "")
         v = rb.parse_verdict('{"why": "ok", "verdict": "match", "confidence": 9, '

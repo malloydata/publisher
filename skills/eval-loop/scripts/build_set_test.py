@@ -82,13 +82,13 @@ class Choose(unittest.TestCase):
 
     def test_a_follow_up_carries_its_earlier_questions_and_long_or_build_chains_are_left_out(self):
         turns = [t("f", "all summers"), t("g", "and by week"), t("h", "now chart it")]
-        judged = [j("f", "True", deps=["ray ban sales"]), j("g", "True", deps=["a", "b", "c", "d"]),
+        judged = [j("f", "True", deps=["north wind sales"]), j("g", "True", deps=["a", "b", "c", "d"]),
                   j("h", "True", deps=["add a dashboard"])]
         k = {**keys("f", "g"), **keys("h", earlier=[{"question": "add a dashboard", "kind": "build"}])}
         got, left = bs.choose(bs.groups(turns, judged, k, {}), k, 10)
         self.assertEqual([g["question"] for g in got], ["all summers"])
         c = bs.case(got[0], "v1", k)
-        self.assertEqual(c["context"], {"priorQuestions": ["ray ban sales"]})
+        self.assertEqual(c["context"], {"priorQuestions": ["north wind sales"]})
         self.assertIn("follow-up", c["tags"])
         self.assertNotEqual(c["qid"], bs.qid_for("all summers"))
         self.assertEqual(left, {"a follow-up of more than 3 earlier questions": 1,

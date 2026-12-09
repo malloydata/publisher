@@ -41,9 +41,9 @@ What this script does with them, in order:
    cannot be asked alone. Both are counted and left out.
 2. **Groups near-duplicates.** Two texts are one question when, after
    dropping punctuation, plural endings and words like "what" and "the",
-   they are the same with spaces removed ("rayban" = "ray ban"), or share at
+   they are the same with spaces removed ("northwind" = "north wind"), or share at
    least 80% of their words. A paraphrase with different words ("how are
-   rayban sales doing for the summer") is not caught: the set will hold both,
+   northwind sales doing for the summer") is not caught: the set will hold both,
    which costs a case, not a wrong number.
    Never when they name different numbers or years: "top 5 in 2023" and
    "top 5 in 2024" stay apart. A group's weight is the sum of its asks.
