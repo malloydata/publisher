@@ -140,7 +140,7 @@ source: visits is ${VISITS} extend {
       );
    });
 
-   it("warns once on a source every importing file exports again, naming its own file", async () => {
+   it("wording (join-bypass once per importing file): warns once on a source every importing file exports again, naming its own file", async () => {
       write(
          "base.malloy",
          `${GIVENS}

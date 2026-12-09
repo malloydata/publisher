@@ -38,7 +38,7 @@ afterEach(async () => {
 
 describe("a view or query stored as of its build", () => {
    it(
-      "is warned about in the spelling its author wrote",
+      "wording (as-of-build): is warned about in the spelling its author wrote",
       async () => {
          const connection = new DuckDBConnection("duckdb", ":memory:");
          const connections = new FixedConnectionMap(

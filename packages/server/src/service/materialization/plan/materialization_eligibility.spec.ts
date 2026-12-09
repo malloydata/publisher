@@ -428,7 +428,7 @@ source: orders__preagg__dim_category is orders -> {
       ).toThrow(/an #\(access_filter\) gate/);
    });
 
-   it("tells a rollup's author to remove #(rollup), not #@ persist they never wrote", async () => {
+   it("wording (#(preaggregate) refusal): tells a rollup's author to remove #(rollup), not #@ persist they never wrote", async () => {
       // A rollup's name is synthesized and appears nowhere in the author's model,
       // so the default message ("Source 'orders__preagg__category__<hash>' …
       // Drop '#@ persist' from this source") sends them looking for a line that
@@ -644,7 +644,7 @@ source: by_category is orders -> {
       throw new Error("expected a refusal");
    };
 
-   it("runs the database gate for a database source, naming the annotation the plan says the author wrote", async () => {
+   it("wording (materialize-not-built \"database '#@ persist'\"): runs the database gate for a database source, naming no annotation the author may not have written", async () => {
       const source = (await persistSources(gatedModel)).by_category;
       const asPersist = refusal(() => assertTierEligible(source, {}));
       expect(asPersist).toBeInstanceOf(MaterializationEligibilityError);

@@ -282,7 +282,7 @@ source: kept is pg.table('public.orders') -> { select: id }
       ]);
    });
 
-   it("fails the load for what it cannot convert, one line per declaration", async () => {
+   it("#12: fails the load for what it cannot convert, one line per declaration", async () => {
       const s = await scan(
          {
             "m.malloy": `source: raw is pg.table('public.orders')

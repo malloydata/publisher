@@ -137,7 +137,7 @@ describe("the #@ route's keys", () => {
       expect(findings).toEqual([]);
    });
 
-   it("finds an unknown key in a freshness group, and leaves persist { … } to persistKeysRetiredFindings", () => {
+   it("#12: finds an unknown key in a freshness group, and leaves persist { … } to persistKeysRetiredFindings", () => {
       const annotations = annotationsOf([
          `#@ persist { nmae="t" } freshness.windw="1h"`,
       ]);
@@ -170,7 +170,7 @@ describe("the #@ route's keys", () => {
       expect(persistKeysRetiredFindings(nested, "source")).toEqual([]);
    });
 
-   it("never suggests the retiring storage= for an unknown key: it names #(extract) into=", () => {
+   it("#12: never suggests the retiring storage= for an unknown key: it names #(extract) into=", () => {
       const messages = persistKeysRetiredFindings(
          annotationsOf([`#@ persist { storag="lake" }`]),
          "view",
@@ -332,7 +332,7 @@ describe("the materialization v2 routes", () => {
 });
 
 describe("persist annotation findings", () => {
-   it("suggests the key an unknown one is a near miss of", () => {
+   it("#12: suggests the key an unknown one is a near miss of", () => {
       const [finding] = persistAnnotationFindings(
          annotationsOf(['#@ persist name="t" mergekey="id"']),
          "daily",

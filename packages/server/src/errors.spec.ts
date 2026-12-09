@@ -938,7 +938,7 @@ describe("statementRejection", () => {
       );
    });
 
-   it("answers a statement BigQuery rejected (reason invalidQuery) as a 400 with its message, a reserved word as an alias included", () => {
+   it("#18: answers a statement BigQuery rejected (reason invalidQuery) as a 400 with its message, a reserved word as an alias included", () => {
       // The shape @google-cloud/bigquery raises: an ApiError with `code` 400
       // and the job's `errors`, each with a `reason`.
       const bigQuery = (message: string, reason: string, code = 400) =>

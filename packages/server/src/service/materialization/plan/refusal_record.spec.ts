@@ -231,7 +231,7 @@ describe("persistRefusalWarnings", () => {
       ]);
    });
 
-   it("names a persisted view or query the way its author does, never by its build source", () => {
+   it("wording (refused view or query under two names): names a persisted view or query the way its author does, never by its build source", () => {
       const view = `orders__by_x__view@${URL}.persist-view.malloy`;
       const query = `totals__query@${URL}.persist-view.malloy`;
       const subjects = persistRefusalWarnings(

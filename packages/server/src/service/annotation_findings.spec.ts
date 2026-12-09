@@ -249,7 +249,7 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
    );
 
    it(
-      "an unknown key, with the likely spelling",
+      "#12: an unknown key, with the likely spelling",
       async () => {
          const message = await loadError(
             `${RAW}#@ persist nmae="t"\n${ROLLUP}\n`,

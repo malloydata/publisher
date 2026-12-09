@@ -50,7 +50,7 @@ describe("#(column) at compile_model's append scope", () => {
          .map((p) => `${p.code} ${p.severity}`)
          .sort();
 
-   it("fails a misplaced key on a select: or group_by: output, as on a dimension", async () => {
+   it("#13: fails a misplaced key on a select: or group_by: output, as on a dimension", async () => {
       expect(
          await columnProblems(`query: q is raw -> {
   #(column) type="string"
@@ -72,7 +72,7 @@ source: more is raw extend {
       ]);
    });
 
-   it('leaves compare="exact" alone', async () => {
+   it('#13: leaves compare="exact" alone', async () => {
       expect(
          await columnProblems(`query: q is raw -> {
   #(column) compare="exact"

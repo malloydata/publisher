@@ -378,7 +378,7 @@ describe("service/package_manifest", () => {
          });
       });
 
-      it("answers a freshness mistake 400, as the same mistake on an annotation does, across the load worker's wire", () => {
+      it("#19: answers a freshness mistake 400, as the same mistake on an annotation does, across the load worker's wire", () => {
          for (const freshness of [{ window: "a day" }, { fallback: "fail" }]) {
             let thrown: unknown;
             try {
