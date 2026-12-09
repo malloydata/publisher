@@ -39,11 +39,12 @@ class FakeModel:
         out = [r for r in self.rows.get(table, [])]
         for col, val in re.findall(r"(\w+) = '([^']*)'", malloy):
             out = [r for r in out if str(r.get(col)) == val]
-        after = re.search(r"(\w+) > '([^']*)'", malloy)
-        by = re.search(r"order_by: (\w+)", malloy)[1]
+        after = re.search(r"(\w+) (>=?) '([^']*)'", malloy)
+        by = [c.strip() for c in re.search(r"order_by: ([\w, ]+?);", malloy)[1].split(",")]
         if after:
-            out = [r for r in out if str(r[after[1]]) > after[2]]
-        out.sort(key=lambda r: str(r[by]))
+            out = [r for r in out if (str(r[after[1]]) >= after[3] if after[2] == ">="
+                                      else str(r[after[1]]) > after[3])]
+        out.sort(key=lambda r: tuple(str(r[c]).zfill(12) if c == "revision" else str(r[c]) for c in by))
         return out[:int(re.search(r"limit: (\d+)", malloy)[1])]
 
 
@@ -97,6 +98,22 @@ class PullTest(unittest.TestCase):
         rows = pull_set.from_model(model, "t")
         self.assertEqual(len(rows["case"]), 1203)
         self.assertEqual(len([q for q in model.queries if q.startswith("run: questions")]), 3)
+
+    def test_revisions_at_a_page_edge_are_all_read(self):
+        # Two revisions of each question: the page edge falls between a
+        # question's revisions, and the next page must still read the rest.
+        many = [{"target": "t", "qid": f"q{i:04d}", "revision": rev, "question": "q", "split": "dev",
+                 "state": "selected"} for i in range(400) for rev in (1, 2, 3)]
+        model = FakeModel({**self.stored, "case": many})
+        rows = pull_set.from_model(model, "t")
+        self.assertEqual(len(rows["case"]), 1200)
+        self.assertEqual(len({(r["qid"], r["revision"]) for r in rows["case"]}), 1200)
+
+    def test_a_full_page_of_one_value_is_refused_not_looped(self):
+        one = [{"target": "t", "qid": "q", "revision": rev} for rev in range(pull_set.PAGE + 1)]
+        with self.assertRaises(SystemExit) as e:
+            pull_set.from_model(FakeModel({**self.stored, "case": one}), "t")
+        self.assertIn("share qid", str(e.exception))
 
     def test_offline_from_csv(self):
         d = self.tmp / "csv"

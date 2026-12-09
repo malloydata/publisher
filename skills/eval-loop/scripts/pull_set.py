@@ -65,22 +65,43 @@ def literal(v: str) -> str:
     return f"'{v}'"
 
 
-def paged(run: Callable[[str], list[dict]], source: str, where: str, by: str) -> list[dict]:
-    """Every row of one source, PAGE rows a query, ordered and cut by `by`."""
+# A source where several rows share the paging column (a question's
+# revisions share its qid) is also ordered by this one.
+THEN = {"case": "revision", "golden": "revision"}
+
+
+def paged(run: Callable[[str], list[dict]], source: str, where: str, by: str,
+          then: str | None = None) -> list[dict]:
+    """Every row of one source, PAGE rows a query, ordered by `by` (then
+    `then`) and cut at `by`. Each page starts AT the last page's last value
+    of `by`, not after it, so rows sharing that value across the page edge
+    (the revisions of one question) are all read; a row read twice is kept
+    once. A full page of one value cannot advance, so it is refused."""
     out: list[dict] = []
+    seen: set[str] = set()
     last = None
+    order = by + (f", {then}" if then else "")
     while True:
-        cond = where + (f" and {by} > {literal(last)}" if last is not None else "")
-        rows = run(f"run: {source} -> {{ select: *; where: {cond}; order_by: {by}; limit: {PAGE} }}")
-        out += rows
+        cond = where + (f" and {by} >= {literal(last)}" if last is not None else "")
+        rows = run(f"run: {source} -> {{ select: *; where: {cond}; order_by: {order}; limit: {PAGE} }}")
+        new = 0
+        for r in rows:
+            k = json.dumps(r, sort_keys=True, default=str)
+            if k not in seen:
+                seen.add(k)
+                out.append(r)
+                new += 1
         if len(rows) < PAGE:
             return out
+        if not new:
+            raise SystemExit(f"Cannot page {source}: more than {PAGE} rows share {by} = {last!r}. "
+                             f"Fix: read it with --csv from the stored rows instead")
         last = str(rows[-1][by])
 
 
 def from_model(run: Callable[[str], list[dict]], target: str) -> dict[str, list[dict]]:
     where = f"target = {literal(target)}"
-    return {t: paged(run, src, where, by) for t, (src, by) in SOURCES.items()}
+    return {t: paged(run, src, where, by, THEN.get(t)) for t, (src, by) in SOURCES.items()}
 
 
 def rest_runner(url: str, environment: str, package: str, model: str,
