@@ -224,6 +224,10 @@ export type ErrorReason =
    // own text); the body's `findings` say why. Never 404, so an orchestrator
    // does not read it as a declined load and try another server.
    | "VERSION_LOAD_REFUSED"
+   // 424: a strict publish was sent a `columnRecord` that disagrees with what
+   // it reads, or with the record already accepted for the version; the
+   // body's `findings` say where (ModelCompilationError.reason).
+   | "COLUMN_RECORD_REFUSED"
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
    // 503 when it failed on a transient database error: retry the same call.
@@ -1494,6 +1498,12 @@ export class ModelCompilationError extends Error {
     * that did not compile, for the load response's `findings`.
     */
    findings?: LoadFinding[];
+
+   /**
+    * Set when a strict publish refused the `columnRecord` it was sent: it
+    * disagrees with what the publish reads, or with the accepted record.
+    */
+   reason?: "COLUMN_RECORD_REFUSED";
 
    // Any message-bearing object, so callers can add context and keep the 424.
    constructor(error: { message: string }) {
@@ -3617,6 +3627,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    model_compilation: {
       status: 424,
+      reason: (error) => error.reason,
       // A failed load can quote a driver's text, a storage URL with it.
       message: (error) => redactStorageUrls(error.message),
       findings: (error) => error.findings,

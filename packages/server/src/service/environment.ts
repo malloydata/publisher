@@ -3682,6 +3682,7 @@ export class Environment {
                message: `The column record sent with version ${version.versionId} of ${packageName} disagrees with the one its accepting publish recorded, on ${conflicts.length} column${conflicts.length === 1 ? "" : "s"}.`,
             });
             error.findings = findings;
+            error.reason = "COLUMN_RECORD_REFUSED";
             await refuse(error);
          }
          loaded.noteRecordConflicts(
@@ -3703,6 +3704,8 @@ export class Environment {
             message: degradedMessage(packageName, version.versionId, refused),
          });
          error.findings = refused;
+         // A record a host sent that disagrees with what is read.
+         if (placed) error.reason = "COLUMN_RECORD_REFUSED";
          await refuse(error);
       }
       const baseline = withoutTables(

@@ -76,6 +76,7 @@ import {
    ModelCompilationError,
    NotQueryableError,
    PayloadTooLargeError,
+   type LoadRefusedError,
    type RefusedPartError,
 } from "../errors";
 import {
@@ -346,7 +347,7 @@ export interface ModelServingHost {
    readonly governor: QueryGovernor;
    compilationError(): MalloyError | Error | undefined;
    /** The 409 every query on the model answers when its load refused the file. */
-   refusedModelError(): RefusedPartError | undefined;
+   refusedModelError(): RefusedPartError | LoadRefusedError | undefined;
    /**
     * The 409 for a source or named query of the model its load refused, by
     * name; a gate's 403 instead when a gate may lock it and the caller is not

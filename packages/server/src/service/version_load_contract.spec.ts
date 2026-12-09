@@ -31,6 +31,7 @@ import {
 } from "../test_helpers/temp_storage";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import { CARRIED_COLUMN_RECORD } from "./column_record";
+import { unrecordedAudit } from "./access_record";
 import { Environment } from "./environment";
 import { degradedEntry, type EnvironmentStore } from "./environment_store";
 import { parsePackageName, VersionRef } from "./identity";
@@ -235,14 +236,57 @@ describe("a load refused whole", () => {
       );
       drift(loaded, "id,name\n1,a\n2,b\n");
       const { packages } = controllers(env);
+      // A strict load judges its refusal the package's own (`model_text`):
+      // refused whole, 422. A tolerant one keeps it degraded (below).
       const error = await packages
-         .getPackage("testEnv", PKG, true, VersionRef.LATEST, false)
+         .getPackage("testEnv", PKG, true, VersionRef.LATEST, true)
          .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(VersionLoadRefusedError);
       const answer = internalErrorToHttpError(error as Error, { log: false });
       expect(answer.status).toBe(422);
       expect(answer.json.reason).toBe("VERSION_LOAD_REFUSED");
       expect(answer.json.findings?.[0].code).toBe("load-curation-refused");
+   });
+
+   it("keeps a curation refused for drift degraded on a tolerant load: 200, serving nothing, 404 to a query", async () => {
+      const { env, root } = await newEnvironment();
+      const { loaded } = await publish(
+         env,
+         source(root, STRINGS, {
+            "index.malloy": 'import "model.malloy"\nexport { orders }\n',
+         }),
+      );
+      drift(loaded, "id,name\n1,a\n2,b\n");
+      const { packages } = controllers(env);
+      const reloaded = await packages.getPackage(
+         "testEnv",
+         PKG,
+         true,
+         VersionRef.LATEST,
+         false,
+      );
+      expect(reloaded.findings?.[0]).toMatchObject({
+         code: "load-curation-refused",
+         cause: "origin",
+      });
+      const copy = await env.getPackage(parsePackageName(PKG), false);
+      // Uncurated, nothing may serve: every file answers as a package that
+      // is not there, and lists no source.
+      for (const modelPath of ["model.malloy", "index.malloy"]) {
+         const model = copy.getModel(modelPath)!;
+         expect(model.getSources(true) ?? []).toEqual([]);
+         const error = await model
+            .runQuery(unrecordedAudit(), {
+               query: "run: names -> { aggregate: c is count() }",
+            })
+            .catch((e: unknown) => e);
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(404);
+      }
+      expect(env.getDegradedCopies().map((c) => c.findings[0].code)).toEqual([
+         "load-curation-refused",
+      ]);
    });
 });
 
@@ -508,6 +552,11 @@ describe("a placement's columnRecord", () => {
       expect(
          (error as ModelCompilationError).findings?.map((f) => f.code),
       ).toEqual(["load-type-changed"]);
+      const answer = internalErrorToHttpError(error as Error, { log: false });
+      expect([answer.status, answer.json.reason]).toEqual([
+         424,
+         "COLUMN_RECORD_REFUSED",
+      ]);
       expect(
          (await env.getVersionService()!.listVersions(PKG)).versions,
       ).toEqual([]);
@@ -798,9 +847,13 @@ describe("a stored column record", () => {
          )
          .catch((e: unknown) => e);
       expect(strict).toBeInstanceOf(ModelCompilationError);
-      expect(
-         internalErrorToHttpError(strict as Error, { log: false }).status,
-      ).toBe(424);
+      const strictAnswer = internalErrorToHttpError(strict as Error, {
+         log: false,
+      });
+      expect([strictAnswer.status, strictAnswer.json.reason]).toEqual([
+         424,
+         "COLUMN_RECORD_REFUSED",
+      ]);
       expect(
          (strict as ModelCompilationError).findings?.map((f) => f.code),
       ).toEqual(["column-record-conflict"]);

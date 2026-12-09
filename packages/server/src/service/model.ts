@@ -239,7 +239,11 @@ import {
 } from "./materialization/domain/column_contract";
 import { type AnnotationFinding } from "./annotation_reader";
 import type { LoadFinding } from "./load_findings";
-import { AccessDeniedError, RefusedPartError } from "../errors";
+import {
+   AccessDeniedError,
+   LoadRefusedError,
+   RefusedPartError,
+} from "../errors";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -2871,7 +2875,10 @@ export class Model {
       const parts = new Map<string, LoadFinding>();
       let model: LoadFinding | undefined;
       for (const finding of findings) {
-         if (finding.scope === "model") model ??= finding;
+         // A package-scope finding refuses every file of it (its curation).
+         if (finding.scope === "model" || finding.scope === "package") {
+            model ??= finding;
+         }
          const name =
             finding.location?.sourceName ?? finding.location?.queryName;
          if (name !== undefined && !parts.has(name)) parts.set(name, finding);
@@ -2895,14 +2902,18 @@ export class Model {
    }
 
    /** The 409 a query on this file answers when its load refused the whole file. */
-   public refusedModelError(): RefusedPartError | undefined {
+   public refusedModelError(): RefusedPartError | LoadRefusedError | undefined {
       const refusals = this.refusals;
-      return refusals?.model
-         ? new RefusedPartError(refusals.model, {
-              environment: refusals.environment,
-              package: this.packageName,
-           })
-         : undefined;
+      if (!refusals?.model) return undefined;
+      // Refused with its package (its curation): a query hears what it hears
+      // of a package that is not there, never which files exist.
+      if (refusals.model.scope === "package") {
+         return new LoadRefusedError([refusals.model]);
+      }
+      return new RefusedPartError(refusals.model, {
+         environment: refusals.environment,
+         package: this.packageName,
+      });
    }
 
    /**

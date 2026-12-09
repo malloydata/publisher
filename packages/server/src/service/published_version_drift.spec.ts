@@ -196,9 +196,10 @@ describe("versions refused whole for their curation, on a server holding several
       );
       const versions = env.getVersionService()!;
       rewriteVersionData(one, WITHOUT_REGION);
-      await expect(versions.recheck(PKG, "1.0.0")).rejects.toBeInstanceOf(
-         LoadRefusedError,
-      );
+      // Strict: the refused curation is the version's own, refused whole.
+      await expect(
+         versions.recheck(PKG, "1.0.0", { strict: true }),
+      ).rejects.toBeInstanceOf(LoadRefusedError);
       // 2.0.0 serves: listed as degraded by its version, never absent.
       expect(packageLoadProblems("testEnv", env)).toEqual([]);
       expect(env.getDegradedCopies().map((c) => c.versionId)).toEqual([
@@ -209,9 +210,9 @@ describe("versions refused whole for their curation, on a server holding several
       );
 
       rewriteVersionData(two, WITHOUT_REGION);
-      await expect(versions.recheck(PKG, "2.0.0")).rejects.toBeInstanceOf(
-         LoadRefusedError,
-      );
+      await expect(
+         versions.recheck(PKG, "2.0.0", { strict: true }),
+      ).rejects.toBeInstanceOf(LoadRefusedError);
       // Nothing serves now: absent, and both listed by version.
       expect(packageLoadProblems("testEnv", env)).toEqual([
          expect.objectContaining({ package: PKG, versionId: "2.0.0" }),

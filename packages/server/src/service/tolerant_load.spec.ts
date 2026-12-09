@@ -34,7 +34,11 @@ afterEach(async () => {
 
 async function load(
    files: Record<string, string>,
-   options: { tolerant?: boolean; manifest?: Record<string, unknown> } = {},
+   options: {
+      tolerant?: boolean;
+      manifest?: Record<string, unknown>;
+      cause?: "origin" | "model_text";
+   } = {},
 ): Promise<Package> {
    const { dir, cleanup } = writeTempPackage(
       { "data/t.csv": CSV, ...files },
@@ -50,7 +54,9 @@ async function load(
    });
    const pkg = await Package.create("env", "pkg", dir, malloyConfig, false, {
       versionId: "1.0.0",
-      ...(options.tolerant === false ? {} : { tolerant: "origin" as const }),
+      ...(options.tolerant === false
+         ? {}
+         : { tolerant: options.cause ?? ("origin" as const) }),
    });
    cleanups.unshift(() => pkg.releaseConnections());
    return pkg;
@@ -432,15 +438,46 @@ describe("imports and curation", () => {
       expect((answers[0] as unknown[])[0]).toBe(404);
    });
 
-   it("leaves the package absent when index.malloy is refused (load-curation-refused)", async () => {
-      const error = await load({
+   it("serves nothing when index.malloy is refused for drift (load-curation-refused): degraded, never uncurated", async () => {
+      const pkg = await load({
          "orders.malloy": `source: orders is ${T}\n`,
          "index.malloy": [
             'import "nowhere.malloy"',
             "export { orders }",
             "",
          ].join("\n"),
-      }).catch((e: unknown) => e);
+      });
+      expect(summary(pkg.getLoadFindings())[0]).toBe(
+         "package load-curation-refused ",
+      );
+      // Every file answers 404, as a package that is not there or a file
+      // off its surface: never a row, never which file is refused.
+      for (const modelPath of ["orders.malloy", "index.malloy"]) {
+         const error = await pkg
+            .getModel(modelPath)!
+            .runQuery(unrecordedAudit(), {
+               query: "run: orders -> { aggregate: c is count() }",
+            })
+            .catch((e: unknown) => e);
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(404);
+         expect(pkg.getModel(modelPath)!.getSources(true) ?? []).toEqual([]);
+      }
+   });
+
+   it("refuses the version whole when its curation is refused for its own text (model_text, strict)", async () => {
+      const error = await load(
+         {
+            "orders.malloy": `source: orders is ${T}\n`,
+            "index.malloy": [
+               'import "nowhere.malloy"',
+               "export { orders }",
+               "",
+            ].join("\n"),
+         },
+         { cause: "model_text" },
+      ).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(LoadRefusedError);
       expect(summary((error as LoadRefusedError).findings)[0]).toBe(
          "package load-curation-refused ",
@@ -448,16 +485,15 @@ describe("imports and curation", () => {
    });
 
    it("refuses the whole file when every name it exports is refused, since an empty export list would expose everything", async () => {
-      const error = await load({
+      const pkg = await load({
          "orders.malloy": `source: orders is ${T} extend { dimension: d is nope }\n`,
          "index.malloy": [
             'import "orders.malloy"',
             "export { orders }",
             "",
          ].join("\n"),
-      }).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(LoadRefusedError);
-      expect(summary((error as LoadRefusedError).findings).sort()).toEqual([
+      });
+      expect(summary(pkg.getLoadFindings()).sort()).toEqual([
          "model load-compile-failed index.malloy",
          "package load-curation-refused ",
          "source load-compile-failed orders",

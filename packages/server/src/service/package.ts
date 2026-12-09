@@ -2669,6 +2669,27 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       outcome: Pick<LoadPackageOutcome, "models">,
    ): void {
       this.loadFindings = [...refusals.values()].flat();
+      // Its curation refused for drift: nothing may be served uncurated, so
+      // every file is kept as one that serves nothing, answering a query as
+      // a package that is not there (404) and listing nothing, until a load
+      // reads its curation again.
+      const curation = refusals
+         .get("")
+         ?.find((f) => f.code === "load-curation-refused");
+      if (curation) {
+         for (const [modelPath, model] of [...this.models]) {
+            const held = Model.fromCompilationError(
+               this.packageName,
+               modelPath,
+               model.isNotebook() ? "notebook" : "model",
+               new Error(curation.message),
+               { policy: this.modelPolicy.forModel(modelPath) },
+            );
+            held.setRefusals(this.environmentName, [curation]);
+            this.models.set(modelPath, held);
+         }
+         return;
+      }
       for (const [modelPath, findings] of refusals) {
          const wire = outcome.models.find((m) => m.modelPath === modelPath);
          this.models
@@ -6774,13 +6795,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 }
 
 /**
- * A version refused whole: for its curation (a refused `index.malloy`) or
- * its own text, it does not load (`LoadRefusedError`, the version parked);
- * for drift alone it stays loaded as degraded, serving nothing, its
- * `package`-scope finding first among its findings, so a re-check can bring
- * it back (the hosted service's decision D-B3).
- */
-/**
  * Record the package-scope refusal, or throw it. A version's curation
  * refused, or nothing servable under a strict load (its cause `model_text`,
  * which only a strict load gives: docs/schema-drift.md), refuses the version
@@ -6791,10 +6805,10 @@ function settlePackageRefusal(
    refusal: LoadFinding | undefined,
 ): void {
    if (!refusal) return;
-   if (
-      refusal.code === "load-curation-refused" ||
-      refusal.cause === "model_text"
-   ) {
+   // Only the package's own content refuses it whole (422). A curation
+   // refused for drift is the environment's: degraded, every file serving
+   // nothing until it loads again (`Package.installRefusals`).
+   if (refusal.cause === "model_text") {
       throw new LoadRefusedError([refusal, ...[...refusals.values()].flat()]);
    }
    const rest = [...refusals.entries()];
