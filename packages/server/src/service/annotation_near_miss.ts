@@ -299,7 +299,13 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          BARE_ROUTE_WORDS.has(opening) &&
          !/^##?\|/.test(trimmed)
       ) {
-         return { spelling: `#(${opening})`, route: opening, bare: true };
+         // A retired spelling is never suggested: the route it aliases is.
+         const spec = PUBLISHER_ROUTES[opening];
+         const route =
+            spec?.aliasOf !== undefined && spec.deprecation === "fail"
+               ? spec.aliasOf
+               : opening;
+         return { spelling: `#(${route})`, route, bare: true };
       }
       // `# (doc) …`: a bracketed route word after a space.
       const bracketed = /^\s*[([{<]\s*([^)\]}>\s]+)\s*[)\]}>]/.exec(payload);

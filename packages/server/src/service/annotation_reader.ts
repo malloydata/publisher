@@ -473,10 +473,16 @@ export interface RouteSpec {
    enforcement?: "warn" | "fail";
    /**
     * The route is deprecated as a whole, and this is what to write instead.
-    * Every note on it is one finding: `deprecated-<route>` while the route
-    * warns, `<route>-retired` once it fails the load ({@link enforcement}).
+    * Every note on it, where the route attaches, is one finding, set by
+    * {@link deprecation}.
     */
    replacedBy?: string;
+   /**
+    * With {@link replacedBy}: whether a note on the route warns
+    * `deprecated-<route>` (`"warn"`), still read, or fails the load as
+    * `<route>-retired` (`"fail"`).
+    */
+   deprecation?: "warn" | "fail";
    /**
     * On the `#` route: the tags Publisher owns there, by top-level key, each
     * where it attaches. Malloy's render tags on the route stay Malloy's.
@@ -865,12 +871,14 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
    },
    // The report prose spelling `(markdown)` replaced, read only as a
-   // floating `##(text)` note.
+   // floating `##(text)` note. Retired: a note on it fails the load.
    text: {
       payload: "prose",
       attachesTo: ["model"],
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
       aliasOf: "markdown",
+      replacedBy: "write `##(markdown)` with the same text",
+      deprecation: "fail",
    },
    "@": {
       payload: "tag",
@@ -954,6 +962,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "None. On a source it keeps the source out of agent retrieval and the agent catalog; `##(agent-hidden)` on a model file does so for every source the file declares. The source stays queryable by name. Still read while it warns.",
       replacedBy:
          "where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now",
+      deprecation: "warn",
       enforcement: "warn",
    },
    // Deprecated: a notebook's filter panel, which Publisher no longer has.
@@ -965,6 +974,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          'Deprecated: a list of `"source.dimension"` names that configured a notebook\'s filter panel. Publisher reads nothing on it.',
       replacedBy:
          "declare a `given:` for each filter and read it in the source, which every report renders as a control (docs/givens.md)",
+      deprecation: "warn",
       enforcement: "warn",
    },
    test: RESERVED,

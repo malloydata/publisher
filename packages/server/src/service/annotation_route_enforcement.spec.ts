@@ -109,12 +109,12 @@ describe("#(agent-hidden), deprecated", () => {
       },
    );
 
-   it("warns on a field's mark too, never failing the load", async () => {
+   it("warns agent-hidden-invalid on a field, where nothing reads it, never failing the load", async () => {
       const out = await findings(
          `${RAW} extend {\n  #(agent-hidden)\n  dimension: c is a\n}\n`,
       );
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["deprecated-agent-hidden", "warn"],
+         ["agent-hidden-invalid", "warn"],
       ]);
    });
 });
@@ -126,6 +126,7 @@ describe("##(filters), deprecated", () => {
       expect(deprecatedRouteCodes()).toEqual([
          "deprecated-agent-hidden",
          "deprecated-filters",
+         "text-retired",
       ]);
    });
 
@@ -233,5 +234,30 @@ describe("the `#` route's owned tags", () => {
       for (const tag of Object.values(PUBLISHER_ROUTES[""]?.ownedTags ?? {})) {
          expect(tag.enforcement).toBe("warn");
       }
+   });
+});
+
+describe("##(text), retired", () => {
+   it("fails the load with the exact ##(markdown) rewrite", async () => {
+      expect(PUBLISHER_ROUTES.text?.deprecation).toBe("fail");
+      const out = await findings(`##(text) "Some prose"\n${RAW}\n`);
+      expect(out).toEqual([
+         expect.objectContaining({
+            code: "text-retired",
+            severity: "error",
+            rewrite: 'write `##(markdown) "Some prose"`',
+         }),
+      ]);
+   });
+
+   it("loads once rewritten", async () => {
+      expect(await findings(`##(markdown) "Some prose"\n${RAW}\n`)).toEqual([]);
+   });
+
+   it("keeps the placement finding where it does not attach", async () => {
+      const out = await findings(`#(text) prose\n${RAW}\n`);
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["markdown-invalid", "error"],
+      ]);
    });
 });
