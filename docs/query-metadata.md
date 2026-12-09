@@ -68,6 +68,8 @@ Most specific wins, property by property:
 4. **Source** — `#@ query_metadata.<name>="<value>"`.
 5. **Request** — `queryMetadata` on a query or SQL request, plus `queryClass` to set `class`.
 
+Every value is a string, quoted or a bare word. A number or a boolean (`## query_metadata.cost_center=42`) fails the load as `annotation-old-key-form`, with the quoted rewrite (`query_metadata.cost_center="42"`), as it does on `#(materialize)` and `#(extract)`.
+
 `queryClass` is attribution, with one exception: a model query of class `index` on a source that
 declares a stored table of its own is answered only from that table, and refused with 409
 `INDEX_SOURCE_UNBUILT` while none is ready, rather than scanning the warehouse

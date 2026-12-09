@@ -5,8 +5,9 @@
  * Old key forms: spellings of a Publisher annotation key or value that the
  * key/value style rule replaced, each of which fails the load with its exact
  * rewrite: a comma string where a list goes, the camelCase `queryMetadata`,
- * a key inside `#@ persist { }`, a number written as a string, and a
- * duration in word units.
+ * a key inside `#@ persist { }`, a number written as a string, a
+ * `## query_metadata` or `#@ query_metadata` value written as a number or a
+ * boolean, and a duration in word units.
  *
  * Read from the note's text with MOTLY's own statement parser, because the
  * tag the readers see cannot tell `lookback=100` from `lookback="100"`: only
@@ -284,6 +285,27 @@ function queryMetadataForm(a: Assignment, at: number): OldKeyForm | undefined {
 }
 
 /**
+ * A `query_metadata.<name>` written as a number or a boolean: query
+ * metadata holds strings, as on `#(materialize)` and `#(extract)`, so it is
+ * rewritten quoted.
+ */
+function typedQueryMetadata(a: Assignment): OldKeyForm | undefined {
+   if (a.path[0] !== "query_metadata" || a.path.length !== 2) return undefined;
+   const text =
+      a.value.kind === "number"
+         ? a.value.text
+         : a.value.kind === "boolean"
+           ? String(a.value.value)
+           : undefined;
+   if (text === undefined) return undefined;
+   return {
+      written: written(a),
+      rewrite: `write \`${a.path.join(".")}=${JSON.stringify(text)}\``,
+      line: a.line,
+   };
+}
+
+/**
  * `#@`: the persistence route. Publisher's keys on `#@ persist` move to
  * `#(materialize)`, so an old form there is rewritten straight to it.
  */
@@ -291,6 +313,11 @@ function persistForms(note: ReadNote): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    const preaggregate = note.flags.has("preaggregate");
    for (const a of note.assignments) {
+      const typed = typedQueryMetadata(a);
+      if (typed) {
+         out.push(typed);
+         continue;
+      }
       if (
          preaggregate &&
          key(a) === "grain" &&
@@ -365,7 +392,10 @@ function modelForms(note: ReadNote): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    for (const a of note.assignments) {
       const [head, second] = a.path;
-      if (head === "queryMetadata") {
+      const typed = typedQueryMetadata(a);
+      if (typed) {
+         out.push(typed);
+      } else if (head === "queryMetadata") {
          out.push(queryMetadataForm(a, 0)!);
       } else if (head === "materialization" && second === "queryMetadata") {
          out.push({

@@ -10,6 +10,8 @@ Stricter `#(extract)` keys, and follow-up fixes to extracts and stored tables
 
 **[change] A `query_metadata` value must be a string.** On `#(materialize)` and `#(extract)`, `query_metadata.cost_center=42`, `query_metadata.billable=@true` or a date was carried as text with no warning. Query metadata is a bag of string properties, so a number, a boolean or a date now fails the load as `materialize-invalid` or `extract-invalid`: ``query_metadata.cost_center` must be a plain name with a string value``. A quoted value or a bare word is read as before. A retired `storage=` declaration rewritten to `#(extract)` carries such a value as the string it reads as (`query_metadata.cost_center="42"`), with a `storage-rewritten-key` warning.
 
+The same holds on a model file's `## query_metadata` and a source's `#@ query_metadata`: a number or a boolean there fails the load as `annotation-old-key-form`, with the quoted rewrite.
+
 **What to do.** Quote the value: `query_metadata.cost_center="42"`.
 
 **[fix] A nested deletion on a retired `storage=` declaration is honoured.** A later note's `#@ -freshness.window` (or `freshness { -window }`, or `-query_metadata.team`) now removes that key from the `#(extract)` the declaration is rewritten to, as the tag parser removes it from the declaration. It was carried before.
