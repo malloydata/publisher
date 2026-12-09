@@ -8267,8 +8267,6 @@ components:
             - indexing
             - ready
             - error
-            - cooldown
-            - too-many-entities
           description: >-
             `lexical` = no embedding provider is configured, or the embedding
             credential file says there is no key for now, so `get_context`
@@ -8293,41 +8291,21 @@ components:
             answers lexically from it meanwhile
             (`retrieval_reason: vectors-rebuild-failed`). A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
             `ready` package back to `indexing`.
-            `cooldown` and `too-many-entities` are deprecated. Earlier versions
-            reported them as the `status` itself; they are now the `reason` of
-            an `error`. They stay in this list so a client generated from an
-            earlier spec still understands every value, and they are never sent.
         reason:
           type: string
           enum:
             - cooldown
-            - too-many-entities
             - credential-withheld
           description: >-
-            Present when `status` is `error` for one of two reasons that earlier
-            versions reported as the `status` itself, and as `cooldown` with
-            `status: lexical` for an index built before its credential file held
-            a key, while a failed build of its vectors waits to be tried again.
+            `cooldown`, with `status: error`, or with `status: lexical` for an
+            index built before its credential file held a key: the provider
+            failed (after retries) and the package is waiting out a window
+            before the next try; `lastError.retryAt` says when.
             `credential-withheld` comes with `status: lexical` while the
             embedding credential file says there is no key for now; a `lexical`
-            with no `reason` means no embedding provider is configured. `cooldown` = the provider
-            failed (after retries) and the package is waiting out a window
-            before the next try; `lastError.retryAt` says when. `too-many-entities`
-            = the package has more entities than the embedding cap, which no
-            retry fixes. Absent for other errors, such as an invalid embedding
-            configuration, which `lastError.message` describes.
-        stage:
-          type: string
-          enum:
-            - keyphrase
-            - source_summary
-          description: >-
-            The sync stage that failed, when `status` is `error` because of one.
-            `keyphrase` = the LLM could not write the package's keyphrases
-            (after retries), so nothing was embedded; `source_summary` = the
-            LLM could not write the package's source summaries (after retries),
-            so nothing was embedded. `lastError.message` has the reason.
-            Absent when the embedding call itself failed.
+            with no `reason` means no embedding provider is configured. Absent
+            for other errors, such as an invalid embedding configuration, which
+            `lastError.message` describes.
         keyphraseProgress:
           type: object
           description: >-
@@ -8388,8 +8366,8 @@ components:
                 timer: the first `get_context` question about this package
                 after this time starts the retry, so a package nobody asks
                 about stays in `error` and a status poll alone never sees it
-                recover. Absent when no retry can start (for example
-                `too-many-entities`).
+                recover. Absent when no retry can start (for example an
+                invalid embedding configuration).
         startedAt:
           type: string
           format: date-time
