@@ -145,6 +145,19 @@ const KEPT: Record<string, number> = {
    "test_helpers/authorize_fixture.ts": 1,
 };
 
+/** The name a call is made by: `f(…)`, `x.f(…)` or `x["f"](…)`. */
+function calleeName(callee: ts.Expression): string | undefined {
+   if (ts.isIdentifier(callee)) return callee.text;
+   if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+   if (
+      ts.isElementAccessExpression(callee) &&
+      ts.isStringLiteralLike(callee.argumentExpression)
+   ) {
+      return callee.argumentExpression.text;
+   }
+   return undefined;
+}
+
 /** The calls that parse a tag: MOTLY directly, or Malloy's own route parse. */
 const TAG_PARSES = new Set([
    "parseAnnotation",
@@ -166,16 +179,30 @@ const STATEMENT_PARSER = "@malloydata/motly-ts-parser/build/parser/src/parser";
 function tagParses(file: string): number {
    const text = fs.readFileSync(file, "utf8");
    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+   // An import is matched by the symbol it imports, whatever it is named
+   // locally (`import { motlyTag as read }`).
+   const aliases = new Set<string>();
+   sf.forEachChild((node) => {
+      const bindings =
+         ts.isImportDeclaration(node) && node.importClause?.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) return;
+      for (const el of bindings.elements) {
+         if (TAG_PARSES.has((el.propertyName ?? el.name).text)) {
+            aliases.add(el.name.text);
+         }
+      }
+   });
    let n = 0;
    const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
-         const callee = node.expression;
-         const name = ts.isIdentifier(callee)
-            ? callee.text
-            : ts.isPropertyAccessExpression(callee)
-              ? callee.name.text
-              : undefined;
-         if (name !== undefined && TAG_PARSES.has(name)) n++;
+         const name = calleeName(node.expression);
+         if (
+            name !== undefined &&
+            (TAG_PARSES.has(name) ||
+               (ts.isIdentifier(node.expression) && aliases.has(name)))
+         ) {
+            n++;
+         }
       }
       if (
          ts.isImportDeclaration(node) &&
@@ -203,8 +230,8 @@ function groupReads(file: string): number {
    const visit = (node: ts.Node): void => {
       if (
          ts.isCallExpression(node) &&
-         ts.isPropertyAccessExpression(node.expression) &&
-         node.expression.name.text === "tag" &&
+         !ts.isIdentifier(node.expression) &&
+         calleeName(node.expression) === "tag" &&
          node.arguments.length > 0
       ) {
          n++;
@@ -311,6 +338,18 @@ describe("the route ratchet", () => {
       ]) {
          expect({ code, reads: reads(code) }).toEqual({ code, reads: 1 });
       }
+      const parses = (code: string) => {
+         const file = path.join(dir, "g.ts");
+         fs.writeFileSync(file, code);
+         return [tagParses(file), groupReads(file)];
+      };
+      expect(
+         parses('import { motlyTag as read } from "./motly";\nread([]);'),
+      ).toEqual([1, 0]);
+      expect(parses('t["parseAsTag"]("@");')).toEqual([1, 0]);
+      expect(
+         parses('t.tag("drill");\nt["tag"]("drill");\nt?.tag("x");'),
+      ).toEqual([0, 3]);
       for (const code of [
          "const A = /[^:/?#\\s]*/;",
          'const A = "write #(doc) here";',

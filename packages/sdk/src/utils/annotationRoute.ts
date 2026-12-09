@@ -88,3 +88,54 @@ export function blockNoteCloser(line: string): "|#" | "|##" | undefined {
    if (!opener) return undefined;
    return opener[1] === "##" ? "|##" : "|#";
 }
+
+/** A parsed tag's node: what a group read walks. */
+interface TagNode {
+   has(...path: string[]): boolean;
+   entries(): Iterable<[string, TagNode]>;
+}
+
+/** A tag reader: a parsed tag, or a narrower stand-in with only `tag()`. */
+interface TagReader<T> {
+   tag(...path: string[]): T | undefined;
+   has?(...path: string[]): boolean;
+   entries?(): Iterable<[string, unknown]>;
+}
+
+/** Whether `path` is set on `tag`, or a key below it is. */
+function writesPath(tag: TagNode, path: readonly string[]): boolean {
+   if (tag.has(...path)) return true;
+   return [...(nodeAt(tag, path)?.entries() ?? [])].some(([key]) =>
+      writesPath(tag, [...path, key]),
+   );
+}
+
+/** The node at `path`, deleted or not. */
+function nodeAt(tag: TagNode, path: readonly string[]): TagNode | undefined {
+   let node: TagNode | undefined = tag;
+   for (const key of path) {
+      node = [...(node?.entries() ?? [])].find(([k]) => k === key)?.[1];
+   }
+   return node;
+}
+
+/**
+ * The group at `path` of a parsed tag (`# drill`, `## artifact`), as Malloy
+ * applies it: present when it is set or a key below it is, so a `# drill`
+ * deleted and then written into (`# -drill`, `# drill.to="b"`) is read, as
+ * the server reads it (`routeGroup` in annotation_reader.ts;
+ * `scripts/annotation-routes.spec.ts` holds the two to one rule).
+ * `tag.tag()` answers nothing for such a group. A stand-in with no
+ * `entries()` (a test's) is read through its `tag()`.
+ */
+export function routeGroup<T>(
+   tag: TagReader<T> | undefined,
+   ...path: string[]
+): T | undefined {
+   if (!tag) return undefined;
+   if (typeof tag.has !== "function" || typeof tag.entries !== "function") {
+      return tag.tag(...path);
+   }
+   const node = tag as unknown as TagNode;
+   return writesPath(node, path) ? (nodeAt(node, path) as T) : undefined;
+}

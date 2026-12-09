@@ -30,10 +30,12 @@ import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../test_helpers/temp_package";
+import { routeGroup as sdkRouteGroup } from "../../../sdk/src/utils/annotationRoute";
 import {
    deletedKeyResets,
    readRouteTag,
    routeDeclarations,
+   routeGroup,
    unreadRouteKeys,
 } from "./annotation_reader";
 import { Environment } from "./environment";
@@ -570,6 +572,47 @@ describe("annotation-deleted-key-reset", () => {
          "# bar_chart\n# -bar_chart -viz line_chart\n# viz=bar",
       ]) {
          expect([text, codes(text, "")]).toEqual([text, []]);
+      }
+   });
+});
+
+describe("routeGroup, on the server and in the SDK", () => {
+   it("reads a group as the compiler applies it, the two alike", () => {
+      for (const lines of [
+         ['# drill { to="a" }'],
+         ['# drill { to="a" }', "# -drill"],
+         ['# drill { to="a" }', "# -drill", '# drill.to="b"'],
+         ['# drill { to="a" }', "# -drill", '# drill.to:="b"'],
+         ['# drill.to="a"', "# -drill.to", '# drill.to="b"'],
+         ["# -drill"],
+         ["# drill"],
+         ["# artifact { layout=grid } dashboard.columns=4", "# -dashboard"],
+         [
+            '# query_metadata.a="x"',
+            "# -query_metadata",
+            '# query_metadata.b="y"',
+         ],
+      ]) {
+         const { tag } = parseAnnotation(lines);
+         for (const group of ["drill", "dashboard", "query_metadata"]) {
+            const ours = routeGroup(tag, group);
+            const sdk = sdkRouteGroup(tag, group);
+            const leaves = (t: typeof ours) =>
+               t === undefined
+                  ? undefined
+                  : [...t.entries()]
+                       .filter(([k]) => t.has(k))
+                       .map(([k]) => [k, t.text(k)]);
+            expect([lines, group, leaves(sdk)]).toEqual([
+               lines,
+               group,
+               leaves(ours),
+            ]);
+            // Each leaf as the compiler applies it, by its full path.
+            for (const [key, text] of leaves(ours) ?? []) {
+               expect(tag.text(group, key as string)).toBe(text);
+            }
+         }
       }
    });
 });
