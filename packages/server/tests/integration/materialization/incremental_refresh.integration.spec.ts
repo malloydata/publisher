@@ -152,7 +152,9 @@ describe("Incremental refresh over REST", () => {
       );
       expect(res.status).toBe(400);
       const body = (await res.json()) as { message?: string };
-      expect(body.message).toContain("did you mean `merge_key=`?");
+      expect(body.message).toContain(
+         "did you mean `#(materialize) merge_key=`?",
+      );
       expect(body.message).toContain("[persist-unknown-key]");
    });
 

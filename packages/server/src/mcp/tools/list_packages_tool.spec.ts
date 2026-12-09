@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import type { EnvironmentStore } from "../../service/environment_store";
 import { registerListPackagesTool } from "./list_packages_tool";
+import type { PackageUrlScope } from "../package_scope";
 
 type Result = {
    isError?: boolean;
@@ -14,7 +15,10 @@ type Result = {
    }>;
 };
 
-function listPackages(store: unknown): Promise<Result> {
+function listPackages(
+   store: unknown,
+   scope?: PackageUrlScope,
+): Promise<Result> {
    let handler: (() => Promise<Result>) | undefined;
    registerListPackagesTool(
       {
@@ -23,6 +27,7 @@ function listPackages(store: unknown): Promise<Result> {
          },
       } as never,
       store as EnvironmentStore,
+      scope,
    );
    return handler!();
 }
@@ -83,5 +88,113 @@ describe("list_packages", () => {
          "An unexpected internal error occurred during listPackages.: store offline",
       );
       expect(result.content[1]).toMatchObject({ type: "text" });
+   });
+
+   describe("on a package URL", () => {
+      const store = {
+         listEnvironments: async () => [{ name: "ok" }, { name: "down" }],
+         getEnvironment: async (name: string) => {
+            if (name === "down") throw new Error("bucket unreachable");
+            return {
+               getStaleCompileErrors: () => new Map(),
+               listPackages: async () => [{ name: "sales" }, { name: "other" }],
+               getFailedPackages: () => new Map([["broken", "bad manifest"]]),
+            };
+         },
+         getStatus: async () => ({
+            initialized: true,
+            environments: [
+               { name: "ok", packages: [{ name: "sales" }, { name: "other" }] },
+            ],
+         }),
+      };
+
+      it("lists only that package", async () => {
+         const result = await listPackages(store, {
+            environment: "ok",
+            package: "sales",
+         });
+         expect(parse(result)).toEqual({
+            environments: [{ name: "ok", packages: [{ name: "sales" }] }],
+         });
+      });
+
+      it("lists a package that failed to load rather than answering not found", async () => {
+         const result = await listPackages(store, {
+            environment: "ok",
+            package: "broken",
+         });
+         expect(result.isError).toBe(false);
+         expect(parse(result).environments[0].packages).toEqual([
+            { name: "broken", error: "bad manifest" },
+         ]);
+      });
+
+      it("answers not found for a package the environment does not list", async () => {
+         for (const scope of [
+            { environment: "ok", package: "nope" },
+            { environment: "elsewhere", package: "sales" },
+         ]) {
+            const result = await listPackages(store, scope);
+            expect(result.isError).toBe(true);
+            expect(parse(result).error).toBe(
+               `Resource not found: package '${scope.package}' in environment '${scope.environment}'`,
+            );
+         }
+      });
+
+      it("lists the package on its first load as loading, not as an empty environment", async () => {
+         const loadingStore = {
+            ...store,
+            getEnvironment: async () => ({
+               getStaleCompileErrors: () => new Map(),
+               listPackages: async ({ includeLoading = false } = {}) =>
+                  includeLoading
+                     ? [
+                          {
+                             name: "sales",
+                             status: { loading: true, serving: false },
+                          },
+                       ]
+                     : [],
+               getFailedPackages: () => new Map(),
+            }),
+         };
+         const result = await listPackages(loadingStore, {
+            environment: "ok",
+            package: "sales",
+         });
+         expect(parse(result)).toEqual({
+            environments: [
+               { name: "ok", packages: [{ name: "sales", loading: true }] },
+            ],
+         });
+      });
+
+      // The same check get_status makes, so the two answer not found alike.
+      it("does not answer not found before the server has initialized", async () => {
+         const result = await listPackages(
+            {
+               ...store,
+               getStatus: async () => ({
+                  initialized: false,
+                  environments: [],
+               }),
+            },
+            { environment: "ok", package: "nope" },
+         );
+         expect(result.isError).toBe(false);
+      });
+
+      it("keeps an environment whose listing failed, since it cannot say", async () => {
+         const result = await listPackages(store, {
+            environment: "down",
+            package: "sales",
+         });
+         expect(result.isError).toBe(false);
+         expect(parse(result).environments).toEqual([
+            { name: "down", error: "bucket unreachable", packages: [] },
+         ]);
+      });
    });
 });

@@ -68,12 +68,14 @@ async function planOver(connection: DuckDBConnection) {
          getMalloyConnection: async () => connection,
       },
    );
-   const outcome = derivePackagePlan(await compilePackageBuildPlan(pkg), null);
+   const compiled = await compilePackageBuildPlan(pkg);
+   const outcome = derivePackagePlan(compiled, null);
    const warnings = persistRefusalWarnings(
       outcome.plan,
       outcome.refusedRollups,
       outcome.materializePlans,
       outcome.refusalNotices,
+      compiled.persistedViews,
    );
    return { outcome, warnings };
 }
@@ -84,7 +86,7 @@ describe("#@ persist with no dataset-qualified name= on BigQuery", () => {
    });
 
    it(
-      "is refused at plan and warned at load, as #(materialize) is, on a source, a view and a query",
+      "#12: is refused at plan and warned at load, as #(materialize) is, on a source, a view and a query, suggesting #(materialize) name=",
       async () => {
          const { outcome, warnings } = await planOver(
             new BigQueryDialectConnection("bq", ":memory:"),
@@ -111,13 +113,24 @@ describe("#@ persist with no dataset-qualified name= on BigQuery", () => {
                .map((w) => w.subject)
                .sort();
          expect(coded("persist-not-built")).toEqual(["no_name", "undotted"]);
-         expect(coded("persist-view-not-built")).toEqual([
-            "viewed__by_cat__view",
-         ]);
-         expect(coded("persist-query-not-built")).toEqual(["totals__query"]);
+         expect(coded("persist-view-not-built")).toEqual(["viewed -> by_cat"]);
+         expect(coded("persist-query-not-built")).toEqual(["totals"]);
+         // wording (refused view or query under two names): each refused
+         // declaration is one record and one warning, under one name, never
+         // also under its generated build source's.
+         expect(refused).toHaveLength(4);
+         const subjects = warnings.map((w) => w.subject);
+         expect(subjects).toHaveLength(refused.length);
+         expect(new Set(subjects).size).toBe(subjects.length);
+         for (const subject of subjects) {
+            expect(subject).not.toMatch(/__(view|query)$/);
+         }
          for (const w of warnings) {
             expect(w.message).toContain("needs a dataset");
-            expect(w.message).toContain("dataset-qualified name=");
+            // The fix it names is the current form, never a retired #@ persist key.
+            expect(w.message).toContain(
+               '`#(materialize) name="dataset.table"`',
+            );
          }
       },
       { timeout: 60000 },

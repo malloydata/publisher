@@ -17,11 +17,11 @@
  *   table's alias (`t AS a AT (…)`), never before it, and Malloy writes the
  *   alias, so the subquery keeps Malloy's own alias valid wherever it is.
  * - A build's commit is confirmed by the snapshot tagged as its generation
- *   that changed its table ({@link snapshotsChangingSql}).
+ *   that changed its table ({@link snapshotsChangingEachSql}).
  *
  * SQL builders, and {@link taggedSnapshots}, which reads through the
  * runner it is given: no other I/O. The commit protocol, and
- * `snapshotsChanging` (which the build and the binding both confirm a
+ * `snapshotsChangingTables` (which the build and the binding both confirm a
  * generation by), are run/extract_catalog.ts.
  */
 
@@ -185,25 +185,25 @@ export async function taggedSnapshots(
 }
 
 /**
- * The statement listing, as one row (`l`), each snapshot of catalog
- * `catalog` that changed table `tableId` (`schema`.`table`): created it, or
- * inserted into, deleted from or altered it. What tells a build's own
- * commit apart from another tagged the same: the table it changed.
+ * The statement listing, in one row (`m`), each entry of `entries` (each a
+ * table's id, or its `schema.table`) that any snapshot of catalog `catalog`
+ * changed, as `e` and the snapshots as a list (`l`): each snapshot that created, inserted
+ * into, deleted from or altered it, in one scan of the catalog's snapshots.
+ * What tells a build's own commit apart from another tagged the same.
  */
-export function snapshotsChangingSql(
+export function snapshotsChangingEachSql(
    catalog: string,
-   tableId: number | string,
-   schema: string,
-   table: string,
+   entries: readonly string[],
 ): string {
-   // One row, the snapshots as a list (a runner may cap the rows).
+   const listed = entries.map(duckdbString).join(", ");
+   // One row (a runner may cap the rows): each entry with its snapshots.
    return (
-      `SELECT list(DISTINCT snapshot_id::VARCHAR) AS l FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${duckdbString(catalog)})) ` +
-      `WHERE NOT starts_with(c.key, 'schemas_') AND (list_contains(c.value, ${duckdbString(String(tableId))}) OR list_contains(c.value, ${duckdbString(`${schema}.${table}`)}))`
+      `SELECT list({'e': e, 'l': l}) AS m FROM (SELECT e, list(DISTINCT snapshot_id::VARCHAR) AS l FROM (SELECT snapshot_id, unnest(c.value) AS e FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${duckdbString(catalog)})) ` +
+      `WHERE NOT starts_with(c.key, 'schemas_')) WHERE e IN (${listed}) GROUP BY e)`
    );
 }
 
-/** The snapshot ids `snapshotsChangingSql`'s row lists, oldest first. */
+/** The snapshot ids a `snapshotsChangingEachSql` row lists, oldest first. */
 export function snapshotIdsOf(
    row: Record<string, unknown> | undefined,
 ): number[] {

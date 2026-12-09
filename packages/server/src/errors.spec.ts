@@ -938,6 +938,39 @@ describe("statementRejection", () => {
       );
    });
 
+   it("#18: answers a statement BigQuery rejected (reason invalidQuery) as a 400 with its message, a reserved word as an alias included", () => {
+      // The shape @google-cloud/bigquery raises: an ApiError with `code` 400
+      // and the job's `errors`, each with a `reason`.
+      const bigQuery = (message: string, reason: string, code = 400) =>
+         Object.assign(new Error(message), {
+            code,
+            errors: [{ reason, message, location: "query" }],
+         });
+      for (const message of [
+         "Syntax error: Expected end of input but got keyword FORM at [1:10]",
+         "Syntax error: Unexpected keyword ALL at [1:20]",
+         "Unrecognized name: nope at [1:8]",
+      ]) {
+         const classified = statementRejection(
+            new Error("Failed to run SQL", {
+               cause: bigQuery(message, "invalidQuery"),
+            }),
+         );
+         expect(classified).toBeInstanceOf(InvalidArgumentError);
+         expect(internalErrorToHttpError(classified!)).toEqual({
+            status: 400,
+            json: { code: 400, message },
+         });
+      }
+      // Its other reasons are the connection's or the project's: they keep
+      // their status.
+      for (const reason of ["accessDenied", "notFound", "quotaExceeded"]) {
+         expect(
+            statementRejection(bigQuery("refused", reason, 403)),
+         ).toBeUndefined();
+      }
+   });
+
    it("leaves the connection's failures, and anything without a SQLSTATE, alone", () => {
       // Login (class 28) and transport (class 08) are the connection's, and
       // are answered by databaseAccessFailure. A codeless error and a code that

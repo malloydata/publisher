@@ -232,6 +232,11 @@ import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
 } from "./deprecated/lints";
+import {
+   isPublisherTableName,
+   PHYSICAL_TABLE_READ_BY_NAME,
+   physicalTableReadMessage,
+} from "./physical_table_reads";
 import { filterNoteWarnings } from "./filter_note_warnings";
 import {
    arrayQueryJoinRefusal,
@@ -1917,7 +1922,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (outcome.refused) {
          await Package.refuseLoad(
             packageName,
-            packagePath,
             malloyConfig,
             outcome,
             outcome.refused,
@@ -2170,7 +2174,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private static async refuseLoad(
       packageName: string,
-      packagePath: string,
       malloyConfig: MalloyConfig,
       outcome: LoadPackageOutcome,
       refused: NonNullable<LoadPackageOutcome["refused"]>,
@@ -2181,7 +2184,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          refuseAuthorSql(
             packageName,
             await Package.authorSqlRefusalText(
-               packagePath,
                (connectionName) =>
                   malloyConfig.connections.lookupConnection(connectionName),
                refused.authorSql,
@@ -2419,7 +2421,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.refreshExtractPlan(() => binder.planExtracts());
+      await this.mz.refreshExtractPlan(async () =>
+         (await binder.planExtracts()).map((planned) => {
+            // Its own file's and source's, never another's: a query against
+            // that source carries the same layers.
+            const model = this.getModel(planned.modelPath);
+            const modelQueryMetadata = model?.getDeclaredQueryMetadata();
+            const sourceName = planned.sourceName ?? planned.runTargetSource;
+            const sourceQueryMetadata = sourceName
+               ? model
+                    ?.getDeclaredSourceQueryMetadata()
+                    .find((s) => s.sourceName === sourceName)?.queryMetadata
+               : undefined;
+            return {
+               ...planned,
+               ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
+               ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
+            };
+         }),
+      );
       await this.refreshExtractStatuses();
    }
 
@@ -2928,6 +2948,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
          ...this.gateLoadWarnings(),
+         ...this.physicalTableReadWarnings(),
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
          ...(this.surfaceWidenedWarning !== undefined
@@ -3299,7 +3320,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public formatAuthorSqlRefusals(): Promise<string> {
       return Package.authorSqlRefusalText(
-         this.packagePath,
          (connectionName) => this.getMalloyConnection(connectionName),
          [...this.models].map(([modelPath, model]) => [
             modelPath,
@@ -3313,7 +3333,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * (author_sql_inventory.ts), which the load worker reads.
     */
    private static async authorSqlRefusalText(
-      packagePath: string,
       connectionOf: (connectionName: string) => Promise<Connection>,
       authorSql: readonly (readonly [string, AuthorSqlInventory])[],
    ): Promise<string> {
@@ -3325,33 +3344,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => managedSchemasOf(connection),
             () => managedSchemas(),
          );
-      // A connection bound to this package's extracts holds its SQL to its
-      // own scope, and refuses author SQL outright.
+      // A connection bound to this package's extracts holds its `.table()`
+      // paths to its own scope.
       const extractScope = (connectionName: string) =>
          connectionOf(connectionName).then(
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
-      // A refusal names the package file and line of the definition it is in.
-      const modelPathOf = (url: string): string | undefined => {
-         try {
-            const relative = path.relative(
-               path.resolve(packagePath),
-               fileURLToPath(url),
-            );
-            return relative.startsWith("..") || path.isAbsolute(relative)
-               ? undefined
-               : relative.replace(/\\/g, "/");
-         } catch {
-            return undefined;
-         }
-      };
       for (const [modelPath, sql] of authorSql) {
          lines.push(
             ...(await authorSqlRefusals(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
-               modelPathOf,
             })),
          );
       }
@@ -3445,6 +3449,48 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * entry point cannot express (it denies every request), or one that reads
     * no given or negates a membership test. Logged at load as well.
     */
+   /**
+    * One per read of a Publisher-written table by its physical name
+    * (physical_table_reads.ts), on the first model that makes it: a source
+    * several models import is read in each. This package's own readers,
+    * which compile to its extracts' addresses as `.table()` sources, are not
+    * reads by name.
+    */
+   private physicalTableReadWarnings(): ApiPackageWarning[] {
+      const own =
+         extractBinderOf(this.malloyConfig)?.ownAddresses() ??
+         new Set<string>();
+      const known = new Set(
+         [...this.boundTableNames(), ...this.boundStorageTableNames()].map(
+            (name) => (name.split(".").pop() ?? name).toLowerCase(),
+         ),
+      );
+      const seen = new Set<string>();
+      const warnings: ApiPackageWarning[] = [];
+      for (const [modelPath, model] of this.models) {
+         for (const read of model.physicalTableReads()) {
+            if (!isPublisherTableName(read.table, known)) continue;
+            if (
+               read.what === "A .table() source" &&
+               own.has(read.table.toLowerCase())
+            ) {
+               continue;
+            }
+            const key = `${read.connection}\u0000${read.table}\u0000${read.what}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            warnings.push({
+               model: modelPath,
+               subject: read.table,
+               code: PHYSICAL_TABLE_READ_BY_NAME,
+               severity: "warn",
+               message: physicalTableReadMessage(read),
+            });
+         }
+      }
+      return warnings;
+   }
+
    private gateLoadWarnings(): ApiPackageWarning[] {
       // A source several models import is checked in each; it is reported
       // once, on the first model that found it.

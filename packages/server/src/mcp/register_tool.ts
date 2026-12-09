@@ -12,6 +12,7 @@ import {
    withSpan,
 } from "../telemetry";
 import { classifyToolError } from "./handler_utils";
+import { heldHandler, markHeld } from "./package_scope";
 import type { RequestExtra } from "./request_extra";
 import { jsonToolError, type ToolResult } from "./tool_response";
 
@@ -77,18 +78,36 @@ export function instrumentTool<Shape extends z.ZodRawShape>(
    };
 }
 
-/** Registers an instrumented tool. */
+/** What a tool's config may carry beyond its description and input schema. */
+export interface ToolConfigExtras {
+   title?: string;
+   annotations?: Record<string, unknown>;
+   _meta?: Record<string, unknown>;
+}
+
+/**
+ * Registers an instrumented tool. On a package URL's server, the call is held
+ * to that package (package_scope.ts) inside the instrumentation, so a refusal
+ * is counted and logged like any other error answer.
+ */
 export function registerTool<Shape extends z.ZodRawShape>(
    server: McpServer,
    name: string,
    description: string,
    inputSchema: Shape,
    handler: ToolHandler<Shape>,
+   extras?: ToolConfigExtras,
 ): void {
    server.registerTool(
       name,
-      { description, inputSchema },
-      instrumentTool(name, handler) as never,
+      { ...extras, description, inputSchema } as never,
+      markHeld(
+         server,
+         instrumentTool(
+            name,
+            heldHandler(server, name, handler as never) as ToolHandler<Shape>,
+         ),
+      ) as never,
    );
 }
 
