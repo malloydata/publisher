@@ -157,8 +157,8 @@ function problem(code: string, message: string): LogMessage {
 
 // Typed exhaustively, so a new reason fails the typecheck until it has a case.
 const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
-   MANIFEST_VERSION_MISSING: true,
-   MANIFEST_VERSION_INVALID: true,
+   PACKAGE_VERSION_MISSING: true,
+   PACKAGE_VERSION_INVALID: true,
    VERSION_ID_INVALID: true,
    VERSION_NOT_FOUND: true,
    VERSION_CONFLICT: true,

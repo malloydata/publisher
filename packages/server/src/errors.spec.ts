@@ -778,8 +778,8 @@ describe("isCredentialRejection", () => {
 describe("PackageVersionError", () => {
    it("answers each reason with its status and carries the reason", () => {
       const expected = {
-         MANIFEST_VERSION_MISSING: 400,
-         MANIFEST_VERSION_INVALID: 400,
+         PACKAGE_VERSION_MISSING: 400,
+         PACKAGE_VERSION_INVALID: 400,
          VERSION_ID_INVALID: 400,
          VERSION_NOT_FOUND: 404,
          VERSION_CONFLICT: 409,

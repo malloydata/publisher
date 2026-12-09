@@ -1,32 +1,32 @@
 {
-  "PackageVersionError MANIFEST_VERSION_MISSING": {
+  "PackageVersionError PACKAGE_VERSION_MISSING": {
     "class": "PackageVersionError",
     "http": {
       "status": 400,
       "json": {
         "code": 400,
-        "message": "version refused: MANIFEST_VERSION_MISSING",
-        "reason": "MANIFEST_VERSION_MISSING"
+        "message": "version refused: PACKAGE_VERSION_MISSING",
+        "reason": "PACKAGE_VERSION_MISSING"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "version refused: MANIFEST_VERSION_MISSING",
+      "message": "version refused: PACKAGE_VERSION_MISSING",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
-      "reason": "MANIFEST_VERSION_MISSING",
+      "reason": "PACKAGE_VERSION_MISSING",
       "logs": []
     },
     "mcpSetup": {
-      "message": "version refused: MANIFEST_VERSION_MISSING",
+      "message": "version refused: PACKAGE_VERSION_MISSING",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
-      "reason": "MANIFEST_VERSION_MISSING",
+      "reason": "PACKAGE_VERSION_MISSING",
       "logs": [
         [
           "warn",
@@ -35,34 +35,34 @@
       ]
     }
   },
-  "PackageVersionError MANIFEST_VERSION_INVALID": {
+  "PackageVersionError PACKAGE_VERSION_INVALID": {
     "class": "PackageVersionError",
     "http": {
       "status": 400,
       "json": {
         "code": 400,
-        "message": "version refused: MANIFEST_VERSION_INVALID",
-        "reason": "MANIFEST_VERSION_INVALID"
+        "message": "version refused: PACKAGE_VERSION_INVALID",
+        "reason": "PACKAGE_VERSION_INVALID"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "version refused: MANIFEST_VERSION_INVALID",
+      "message": "version refused: PACKAGE_VERSION_INVALID",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
-      "reason": "MANIFEST_VERSION_INVALID",
+      "reason": "PACKAGE_VERSION_INVALID",
       "logs": []
     },
     "mcpSetup": {
-      "message": "version refused: MANIFEST_VERSION_INVALID",
+      "message": "version refused: PACKAGE_VERSION_INVALID",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
-      "reason": "MANIFEST_VERSION_INVALID",
+      "reason": "PACKAGE_VERSION_INVALID",
       "logs": [
         [
           "warn",

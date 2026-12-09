@@ -1218,7 +1218,7 @@ describe("PackageController.addPackage from a location", () => {
       versioningOn();
       const versions = versionsPublishing(
          installedPackage,
-         new PackageVersionError("MANIFEST_VERSION_MISSING", "no version"),
+         new PackageVersionError("PACKAGE_VERSION_MISSING", "no version"),
       );
       const installPackage = sinon.stub().resolves(installedPackage);
       const refused = await controllerWith(versions, installPackage)
@@ -1228,7 +1228,7 @@ describe("PackageController.addPackage from a location", () => {
             (err: unknown) => err,
          );
       expect((refused as PackageVersionError).reason).toBe(
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       expect(installPackage.called).toBe(false);
    });

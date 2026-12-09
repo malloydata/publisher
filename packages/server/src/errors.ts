@@ -249,8 +249,8 @@ export type ErrorReason =
  * broken" or "move latest first".
  */
 export type PackageVersionErrorReason =
-   | "MANIFEST_VERSION_MISSING"
-   | "MANIFEST_VERSION_INVALID"
+   | "PACKAGE_VERSION_MISSING"
+   | "PACKAGE_VERSION_INVALID"
    | "VERSION_ID_INVALID"
    | "VERSION_NOT_FOUND"
    | "VERSION_CONFLICT"
@@ -264,8 +264,8 @@ export type PackageVersionErrorReason =
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
-      MANIFEST_VERSION_MISSING: 400,
-      MANIFEST_VERSION_INVALID: 400,
+      PACKAGE_VERSION_MISSING: 400,
+      PACKAGE_VERSION_INVALID: 400,
       VERSION_ID_INVALID: 400,
       VERSION_NOT_FOUND: 404,
       VERSION_CONFLICT: 409,

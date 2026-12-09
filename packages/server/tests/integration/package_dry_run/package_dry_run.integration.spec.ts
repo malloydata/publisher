@@ -590,7 +590,7 @@ source: totals is raw extend {
          );
          const dry = await post("unversioned", location, true);
          expect(dry.status).toBe(400);
-         expect(dry.json.reason).toBe("MANIFEST_VERSION_MISSING");
+         expect(dry.json.reason).toBe("PACKAGE_VERSION_MISSING");
          const real = await post("unversioned", location, false);
          expect(real.status).toBe(dry.status);
          expect(real.json.reason).toBe(dry.json.reason);

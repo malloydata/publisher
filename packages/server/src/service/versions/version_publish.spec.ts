@@ -293,11 +293,11 @@ describe("VersionService.publish", () => {
    it("refuses a tree without a version, before anything is placed", async () => {
       await expectReason(
          publish(service(), source("nov", { name: "sales" })),
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       await expectReason(
          publish(service(), source("bad", { version: "one" })),
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       expect(versionDirs()).toEqual([]);
    });
