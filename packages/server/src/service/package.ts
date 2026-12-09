@@ -1483,7 +1483,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          error: errMessage(error),
       });
       this.packageLoadHistogram().record(performance.now() - startTime, {
-         malloy_package_name: packageName,
+         "malloy.package": packageName,
          status: packageLoadFailureStatus(error),
       });
    }
@@ -2150,7 +2150,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return pkg;
       }
       this.packageLoadHistogram().record(executionTime, {
-         malloy_package_name: packageName,
+         "malloy.package": packageName,
          status: "success",
       });
       recordPackageLoadPhases(outcome.timings, "success");

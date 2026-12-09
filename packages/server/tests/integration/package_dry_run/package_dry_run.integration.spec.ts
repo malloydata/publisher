@@ -530,8 +530,9 @@ source: totals is raw extend {
          expect(refused).toBeLessThan(500);
          const named = recorded.mock.calls.filter(
             (call) =>
-               (call[1] as { malloy_package_name?: string })
-                  ?.malloy_package_name === "quiet",
+               (call[1] as { "malloy.package"?: string })?.[
+                  "malloy.package"
+               ] === "quiet",
          );
          expect(named).toEqual([]);
          const loadErrors = errorLog.mock.calls.filter((call) =>
