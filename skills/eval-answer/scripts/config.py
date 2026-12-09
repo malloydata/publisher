@@ -228,20 +228,6 @@ BUILTIN: dict[tuple[str, str], Any] = {
 
 TABLE_STORAGE = ("warehouse", "lake", "either")
 
-# Names a release of these skills spelled with one host's name, read as
-# today's with a warning on stderr. A key: (section, old) -> new. A value:
-# (section, key) -> {old: new}.
-DEPRECATED_KEYS: dict[tuple[str, str], str] = {
-    ("performance", "credible_usd_per_compute_hour"): "lake_usd_per_compute_hour",
-    ("performance", "credible_usd_per_gb_month"): "lake_usd_per_gb_month",
-    ("performance", "credible_free_compute_hours_per_month"): "lake_free_compute_hours_per_month",
-    ("performance", "credible_free_storage_gb"): "lake_free_storage_gb",
-    ("performance", "credible_slots"): "lake_slots",
-}
-DEPRECATED_VALUES: dict[tuple[str, str], dict[str, str]] = {
-    ("performance", "serving"): {"credible": "lake"},
-    ("performance", "table_storage"): {"credible": "lake"},
-}
 # The two targets a domain may set for itself (eval-loop's domains.py).
 DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 
@@ -484,28 +470,6 @@ def _json_object(path: pathlib.Path) -> dict[str, Any]:
     return value
 
 
-def _undeprecate(path: pathlib.Path, section: str, keys: dict[str, Any]) -> dict[str, Any]:
-    """`keys` with each deprecated name and value in today's spelling, and a
-    warning on stderr for each. Both the old and the new name set is refused."""
-    out: dict[str, Any] = {}
-    for key, value in keys.items():
-        new = DEPRECATED_KEYS.get((section, key))
-        if new:
-            if new in keys:
-                raise ConfigError(f"Invalid {path} under [{section}]: both '{key}' and '{new}' are set. "
-                                  f"Fix: keep '{new}' and delete '{key}', its deprecated name.")
-            print(f"warning: {path}: [{section}] '{key}' is deprecated; read as '{new}'. "
-                  f"Fix: rename it to '{new}'.", file=sys.stderr)
-            key = new
-        old_values = DEPRECATED_VALUES.get((section, key), {})
-        if isinstance(value, str) and value in old_values:
-            print(f"warning: {path}: [{section}] {key} = \"{value}\" is deprecated; read as "
-                  f"\"{old_values[value]}\". Fix: {key} = \"{old_values[value]}\".", file=sys.stderr)
-            value = old_values[value]
-        out[key] = value
-    return out
-
-
 def _check(path: pathlib.Path, raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Validate against SCHEMA and resolve paths against the file's directory."""
     out: dict[str, dict[str, Any]] = {}
@@ -518,7 +482,6 @@ def _check(path: pathlib.Path, raw: dict[str, Any]) -> dict[str, dict[str, Any]]
             raise ConfigError(f"Invalid {path} on [{section}]: expected a table "
                               f"of keys, got {keys!r}.")
         out[section] = {}
-        keys = _undeprecate(path, section, keys)
         for key, value in keys.items():
             kind = SCHEMA[section].get(key)
             if kind is None:

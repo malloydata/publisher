@@ -51,17 +51,9 @@ def kind(row: dict[str, Any]) -> str | None:
 # `warehouse` is the source's own database: a live query, or a table built
 # there (a rollup, a persisted view, a database copy). LAKE is the managed
 # DuckLake: an extract, or a `storage=` table on a server older than
-# extracts. Rows stored before the rename spell it LEGACY_LAKE: read one
-# with engine(), never compare the stored value to LAKE directly.
+# extracts.
 WAREHOUSE = "warehouse"
 LAKE = "lake"
-LEGACY_LAKE = "credible"
-
-
-def engine(value: str | None) -> str | None:
-    """A stored `engine` (or `serving`) value in today's spelling: LEGACY_LAKE
-    reads as LAKE, anything else as it is."""
-    return LAKE if value == LEGACY_LAKE else value
 # The tiers a path report or `servedFrom` names for the lake: `extract`
 # today, `storage` on an older server.
 EXTRACT, RETIRED_EXTRACT = "extract", "storage"

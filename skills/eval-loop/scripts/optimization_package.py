@@ -211,11 +211,10 @@ def render(text: str) -> str:
     # Where a query ran, when the log does not say: an extract on the lake,
     # anything else (live, a rollup, a database copy) on the warehouse. Whether
     # a table answered says nothing about where that table lives
-    # (rules.ran_on is the same rule in Python). A row stored before the
-    # rename spells the lake rules.LEGACY_LAKE, and reads as rules.LAKE.
+    # (rules.ran_on is the same rule in Python).
     text = text.replace("{{ran_on}}", (
-        f"coalesce(nullif(case when engine = '{rules.LEGACY_LAKE}' then '{rules.LAKE}' else engine end, ''), "
-        f"case when served_by = 'extract' then '{rules.LAKE}' else '{rules.WAREHOUSE}' end)"))
+        f"coalesce(nullif(engine, ''), case when served_by = 'extract' then '{rules.LAKE}' "
+        f"else '{rules.WAREHOUSE}' end)"))
     text = USD_PLACEHOLDER.sub(
         lambda m: costmodel.query_usd_sql(*(g.strip() for g in m.groups())), text)
     def one(m: Any) -> str:
@@ -244,34 +243,26 @@ def metric_version(run_meta: dict[str, Any]) -> str | None:
     return ":".join(str(x) for x in (judge, rubric) if x) or None
 
 
-# Columns a release of these skills named after one host, and their names
-# now: upgrade() carries a stored value across.
-RENAMED_COLUMNS = {f"credible_{c}": f"lake_{c}" for c in (
-    "usd_per_compute_hour", "usd_per_gb_month", "free_compute_hours_per_month", "free_storage_gb")}
-
-
 def upgrade(path: pathlib.Path, cols: tuple[str, ...]) -> None:
     """Bring an existing CSV's header up to the table's columns.
 
     A table that gained columns keeps every stored row, with the new columns
     empty: the file is rewritten once under the new header. Without this a
     row appended under an older header lands its values in the wrong columns.
-    A column in RENAMED_COLUMNS moves to its new name. Any other column that
-    was dropped or renamed is refused: the stored values would have nowhere
-    to go."""
+    A column that was dropped or renamed is refused: the stored values would
+    have nowhere to go."""
     if not path.is_file():
         return
     with path.open(newline="", encoding="utf-8") as f:
         have = tuple(next(csv.reader(f), []))
     if have == tuple(cols):
         return
-    renamed = {c: RENAMED_COLUMNS[c] for c in have if RENAMED_COLUMNS.get(c) in cols}
-    gone = [c for c in have if c not in cols and c not in renamed]
+    gone = [c for c in have if c not in cols]
     if gone:
         raise SystemExit(f"Invalid {path.name}: it holds column(s) {', '.join(gone)} the table no "
                          f"longer defines (expected {', '.join(cols)}). Fix: move the file aside, "
                          f"or map those columns to the new names by hand")
-    rows = [{renamed.get(k, k): v for k, v in r.items()} for r in read(path)]
+    rows = read(path)
     with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(cols))
         w.writeheader()

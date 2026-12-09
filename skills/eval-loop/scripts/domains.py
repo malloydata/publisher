@@ -172,7 +172,7 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
         rep = report_of(r, reports)
         if rep:
             slow = max(p["predicted_ms"], r.get("max_ms") or 0) if measured else p["predicted_ms"]
-            where = "lake" if rules.engine(p.get("ran_on")) == rules.LAKE else "warehouse"
+            where = "lake" if p.get("ran_on") == rules.LAKE else "warehouse"
             x["tiles"].append((str(p["qid"]), slow, rep))
             tiles.setdefault(rep, []).append((str(p["qid"]), slow, where))
     loads = {rep: load_ms([(ms, w) for _, ms, w in ts], s) for rep, ts in tiles.items()}

@@ -158,23 +158,6 @@ class Performance(unittest.TestCase):
             config.load(make_set({"eval.toml": "[performance.domain.orders]\ntail = 800\n"}))
         self.assertIn("freshness_hours and tail_ms", str(e.exception))
 
-    def test_a_deprecated_host_named_key_or_value_reads_as_the_lake_with_a_warning(self):
-        import contextlib, io
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            cfg = config.load(make_set({"eval.toml": "[performance]\nserving = \"credible\"\n"
-                                                     "credible_usd_per_compute_hour = 2.4\n"
-                                                     "credible_slots = 2\n"}))
-        self.assertEqual(config.table_storage(cfg), "lake")
-        self.assertEqual(cfg.get("performance", "lake_usd_per_compute_hour"), 2.4)
-        self.assertEqual(cfg.get("performance", "lake_slots"), 2)
-        self.assertIn("'credible_usd_per_compute_hour' is deprecated; read as "
-                      "'lake_usd_per_compute_hour'", err.getvalue())
-        self.assertIn('serving = "credible" is deprecated; read as "lake"', err.getvalue())
-        with self.assertRaises(config.ConfigError) as e:
-            config.load(make_set({"eval.toml": "[performance]\ncredible_slots = 2\nlake_slots = 3\n"}))
-        self.assertIn("both 'credible_slots' and 'lake_slots' are set", str(e.exception))
-
     def test_bad_values_say_what_was_expected(self):
         for text, expect in (("budget_ms = 0", "at least 1"),
                              ("repeats = true", "at least 1"),

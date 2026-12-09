@@ -4500,7 +4500,7 @@ class HistoryAppTest(unittest.TestCase):
 OLD_WORDS = ["sp" + "eed", "fla" + "ke", "change" + "_id", "optimize" + "_quality"]
 # Host-specific names that never appear under skills/.
 HOST_WORDS = ["agent " + "computer", "create_database" + "_table", "stage" + "_work", "cred" + "ible",
-              "cred " + "add", "cred " + "token"]
+              "cred" + " add", "cred" + " token"]
 # The files the optimize workflows added under skills/eval-loop. Older files
 # still use some of the old words.
 OWNED = ["record.py", "record_test.py", "history_model.py", "flip_triage.py", "sample_logs.py",

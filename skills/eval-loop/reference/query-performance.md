@@ -192,9 +192,7 @@ copy in the host's managed lake. `warehouse` keeps every table in the
 source's own warehouse, for owners who require every answer to come from
 there. `table_storage` is its older name, read when set; it also allows
 `either`, which allows both. No mode writes `storage=`: it is retired. Setting both to different places is
-refused. An older config's `"credible"` reads as `"lake"`, and its
-`credible_*` price keys and `credible_slots` as `lake_*` and `lake_slots`,
-each with a warning. `simulate` prices a table read
+refused. `simulate` prices a table read
 where the table will live, and improve mode refuses an edit that puts one
 anywhere else, before anything is built.
 

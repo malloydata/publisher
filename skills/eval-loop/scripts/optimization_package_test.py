@@ -107,23 +107,6 @@ class PricingParity(unittest.TestCase):
         self.assertIsNone(by["table"]["serve_usd"])
         self.assertAlmostEqual(by["extract"]["serve_usd"], 40 / 3.6e6 * 2.4)
 
-    def test_a_row_stored_with_the_old_lake_spelling_is_priced_in_the_lake(self):
-        import costmodel
-        out = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, out, True)
-        prices = {"usd_per_tib_scanned": 6.25, "lake_usd_per_compute_hour": 2.4}
-        op.install(out, prices)
-        op.append(out / "data" / "prod_queries.csv", op.APPENDED["prod_queries"][2], [
-            {"execution_id": "old", "at": "2026-11-29 10:00:00", "served_by": "materialized",
-             "engine": rules.LEGACY_LAKE, "duration_ms": "40", "bytes_scanned": "", "shape_key": "k", "source": "s"}])
-        sql = model_sql((out / "history.malloy").read_text(), "queries")
-        got = subprocess.run(["duckdb", "-json", "-c", f"select ran_on, serve_usd from ({sql})"],
-                             cwd=out, capture_output=True, text=True)
-        self.assertEqual(got.returncode, 0, got.stderr)
-        row = json.loads(got.stdout)[0]
-        self.assertEqual(row["ran_on"], rules.LAKE)
-        self.assertAlmostEqual(row["serve_usd"], costmodel.query_usd(rules.LAKE, 40.0, None, prices))
-
     def test_a_warehouse_billed_by_time(self):
         self.price({"usd_per_compute_hour": 3.6, "lake_usd_per_compute_hour": 2.4}, self.ROWS)
 
@@ -218,17 +201,6 @@ class SharedPriceCard(unittest.TestCase):
         data = op.install(out, {"usd_per_tib_scanned": 6.25})
         self.assertEqual(op.install(out, {}), data)
         self.assertEqual(op.read(data / "price_card.csv")[0]["usd_per_tib_scanned"], "6.25")
-
-
-    def test_a_card_with_the_old_host_named_columns_keeps_its_prices(self):
-        out = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, out, True)
-        data = op.install(out, {"usd_per_tib_scanned": 6.25})
-        (data / "price_card.csv").write_text("usd_per_tib_scanned,credible_usd_per_compute_hour\n6.25,2.4\n")
-        op.install(out, {})
-        card = op.read(data / "price_card.csv")[0]
-        self.assertEqual((card["usd_per_tib_scanned"], card["lake_usd_per_compute_hour"]), ("6.25", "2.4"))
-        self.assertNotIn("credible_usd_per_compute_hour", card)
 
 
 class Append(unittest.TestCase):

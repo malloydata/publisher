@@ -174,7 +174,7 @@ def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
     billing = f"{p}.warehouse_billing"
     scan = (f"(case when {scanned} is null then null when {scanned} = 0 then 0.0 "
             f"else greatest({scanned}, coalesce({p}.min_bytes_per_query, {MIN_BYTES})) * {per} end)")
-    return (f"(case when {ran_on} in ('{rules.LAKE}', '{rules.LEGACY_LAKE}') "
+    return (f"(case when {ran_on} = '{rules.LAKE}' "
             f"then {ms} / 3600000.0 * {p}.lake_usd_per_compute_hour "
             f"when {billing} = 'bytes' then {scan} "
             f"when {billing} = 'time' then {ms} / 3600000.0 * {p}.usd_per_compute_hour "
@@ -188,7 +188,7 @@ def query_usd(ran_on: str, ms: float | None, scanned: float | None,
     fixed-cost database. None on a warehouse billed by uptime, where one
     query has no cost of its own (see warehouse_usd), and None when its time
     or the rate it needs is unknown: never $0."""
-    if rules.engine(ran_on) == rules.LAKE:
+    if ran_on == rules.LAKE:
         rate = obj.get("lake_usd_per_compute_hour")
         return None if rate is None or ms is None else ms / 3.6e6 * rate
     b = billing(obj)
