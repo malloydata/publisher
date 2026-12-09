@@ -65,7 +65,12 @@ export interface ExtractNotice {
 export type ExtractColumnPrediction = (
    | { columns: ExtractColumn[] }
    | {
-        refused: { code: string; message: string };
+        refused: {
+           code: string;
+           message: string;
+           /** Every refusal of its kind, itself first: one per column. */
+           findings?: { code: string; message: string }[];
+        };
         standIn: ExtractColumn[];
      }
 ) & { notices?: ExtractNotice[] };
@@ -164,15 +169,15 @@ export const malloyTypePredictor: ExtractColumnPredictor = {
          });
       }
       if (unmapped.length === 0) return { columns };
-      // The contract's wording (docs/extracts.md), for the first column; a
-      // refusal names one. Phase 2 reads the origin's own type instead of
-      // Malloy's.
-      const first = unmapped[0];
+      // The contract's wording (docs/extracts.md), one per column; the
+      // refusal is the first's. Phase 2 reads the origin's own type instead
+      // of Malloy's.
+      const findings = unmapped.map((u) => ({
+         code: "extract-type-unmapped",
+         message: `${declaration.queryName}.${u.name} is ${u.type} on ${query.connectionName}; no DuckDB type holds it exactly`,
+      }));
       return {
-         refused: {
-            code: "extract-type-unmapped",
-            message: `${declaration.queryName}.${first.name} is ${first.type} on ${query.connectionName}; no DuckDB type holds it exactly`,
-         },
+         refused: { ...findings[0], findings },
          standIn: columns,
       };
    },

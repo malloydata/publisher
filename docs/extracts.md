@@ -1172,6 +1172,7 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | `manifestGeneration` | | the generation the bound manifest names for the target; absent when none does |
 | `freshnessMaxSeconds`, `expiresAt` | when the declaration has a max | the max, and `dataAsOf` plus the max |
 | `finding` | when `refused`, and on a `bound` extract kept serving past an origin-state finding | the `ExtractFinding` |
+| `findings` | with `finding` | every finding of its kind, `finding` first: one per column an origin's describe or Malloy's types cannot copy exactly, each with its own `fix`, so an author fixes them in one publish |
 | `problem` | | for a person: why the manifest's entry was not accepted, or that the generation it names was not found in the destination |
 
 | `state` | Readers get |

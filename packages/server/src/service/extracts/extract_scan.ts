@@ -185,6 +185,8 @@ export interface ExtractDeclaration {
     * decides it as a generated extract's (extract_origin_state.ts).
     */
    originFinding?: { code: string; message: string; detail?: string };
+   /** Every finding that describe found, {@link originFinding} first. */
+   originFindings?: OriginFinding[];
    /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
@@ -197,6 +199,8 @@ export interface ExtractDeclaration {
       projects: { connection: string; table: string; project: string }[];
       /** A finding from the origin's state its bound generation outlasts. */
       originFinding?: { code: string; message: string; why?: string };
+      /** Every finding its inference found, {@link originFinding} first. */
+      originFindings?: OriginFinding[];
       /** Outputs whose annotations (`#(doc)` and the like) its copy does not carry. */
       annotationsDropped?: string[];
       /** Why it is refused alone, whatever generation is bound. */
@@ -278,6 +282,15 @@ export interface ExtractDeclaration {
     * a name a caller may use.
     */
    generatedQuery?: string;
+}
+
+/** One finding an extract's describe found of its origin, with its fixes. */
+export interface OriginFinding {
+   code: string;
+   message: string;
+   why?: string;
+   detail?: string;
+   fix?: unknown[];
 }
 
 /** Why a declaration cannot be bound: each one fails the package's load. */

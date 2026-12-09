@@ -87,10 +87,14 @@ describe("an extract's predicted columns", () => {
       const prediction = await predict(
          `${ROWS} -> { group_by: id; nest: by_fine is { group_by: fine; aggregate: c is count() } }`,
       );
-      expect("refused" in prediction && prediction.refused).toEqual({
+      const refusal = {
          code: "extract-type-unmapped",
          message:
             "t.by_fine is array on duckdb; no DuckDB type holds it exactly",
+      };
+      expect("refused" in prediction && prediction.refused).toEqual({
+         ...refusal,
+         findings: [refusal],
       });
       // A reader through the nested rows compiles against the stand-in, so
       // the refusal answers it, not a compile error.

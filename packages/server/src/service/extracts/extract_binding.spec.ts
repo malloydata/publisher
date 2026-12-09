@@ -924,6 +924,30 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
       ).toEqual([{ id: 5 }]);
    });
 
+   it("#22: reports every finding of an extract on /status, one per column it cannot copy, its first as finding", async () => {
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_two_maps AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags, MAP {'c': 'd'} AS attrs",
+      );
+      const dir = writePackage("two_maps", {
+         "t.malloy": `#(extract) into="credible.two_maps" freshness.window="1h"
+query: two_maps_extract is pg.table('main.src_two_maps') -> { select: id, tags, attrs }
+`,
+      });
+      const binder = binderFor("two_maps", dir);
+      await binder.adopt(await binder.scan());
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const [status] = await bound.statuses();
+      expect(status.state).toBe("refused");
+      expect(status.findings?.map((f) => f.code)).toEqual([
+         "extract-type-unmapped",
+         "extract-type-unmapped",
+      ]);
+      const messages = status.findings!.map((f) => f.message);
+      expect(messages[0]).toContain("two_maps_extract.tags");
+      expect(messages[1]).toContain("two_maps_extract.attrs");
+      expect(status.finding).toEqual(status.findings![0]);
+   });
+
    it("refuses alone a column that maps to no DuckDB type with no generation bound, its sibling serving; with one bound, it keeps serving it, warned", async () => {
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",

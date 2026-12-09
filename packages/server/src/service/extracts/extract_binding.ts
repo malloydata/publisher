@@ -349,6 +349,8 @@ interface ExtractRefusal {
    code: string;
    message: string;
    why?: string;
+   /** Every refusal of its kind, itself first: a column each. */
+   findings?: ExtractRefusal[];
    /** For an operator: what the message leaves out, in full. */
    detail?: string;
    /** The finding's fixes, when it offers an edit. */
@@ -1395,13 +1397,30 @@ export class ExtractBoundConnection implements Connection {
             ...(found.detail !== undefined ? { detail: found.detail } : {}),
             fix: found.fix ?? [],
          });
+         // The finding, and every finding of its kind: an origin's describe
+         // may find several (a column each), and an author fixes them all
+         // at once.
+         const reported = (found: ExtractRefusal) => {
+            const all =
+               found.findings ??
+               (found === target.originState
+                  ? (declaration.rewrite?.originFindings ??
+                    declaration.originFindings)
+                  : undefined);
+            return {
+               finding: finding(found),
+               findings: (all && all.length > 0 ? all : [found]).map((f) =>
+                  finding(f as ExtractRefusal),
+               ),
+            };
+         };
          const state = states?.get(target.address);
          const upstream = this.args.upstreamRefusal(target.address);
          if (upstream) {
             return {
                ...base,
                state: "refused" as const,
-               finding: finding(upstream),
+               ...reported(upstream),
                ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             };
          }
@@ -1414,7 +1433,7 @@ export class ExtractBoundConnection implements Connection {
             return {
                ...base,
                state: "refused" as const,
-               finding: finding(held),
+               ...reported(held),
                ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             };
          }
@@ -1456,7 +1475,7 @@ export class ExtractBoundConnection implements Connection {
          return {
             ...common,
             state: expired ? ("expired" as const) : ("bound" as const),
-            ...(outlasted ? { finding: finding(outlasted) } : {}),
+            ...(outlasted ? reported(outlasted) : {}),
             physicalTableName: served.table,
             destination: d!.name,
             generation: served.generation,
@@ -2756,7 +2775,10 @@ function withInference(
          orderings: inferred.orderings,
          projects,
          ...(inferred.refusals.length > 0
-            ? { originFinding: inferred.refusals[0] }
+            ? {
+                 originFinding: inferred.refusals[0],
+                 originFindings: inferred.refusals,
+              }
             : {}),
       },
    };
@@ -4019,6 +4041,13 @@ export class ExtractBinder {
             found.find(
                (f) => !ORIGIN_STATE_CODES.has(f.code as ExtractFindingCode),
             ) ?? found[0];
+         const full = (f: (typeof found)[number]) => ({
+            code: f.code,
+            message: f.message,
+            ...(f.why ? { why: f.why } : {}),
+            ...(f.detail !== undefined ? { detail: f.detail } : {}),
+            ...(f.fix.length > 0 ? { fix: [...f.fix] } : {}),
+         });
          described.set(d, {
             ...d,
             originFinding: {
@@ -4026,6 +4055,9 @@ export class ExtractBinder {
                message: first.message,
                ...(first.detail !== undefined ? { detail: first.detail } : {}),
             },
+            originFindings: [first, ...found.filter((f) => f !== first)].map(
+               full,
+            ),
          });
       }
       if (described.size === 0) return scan;
