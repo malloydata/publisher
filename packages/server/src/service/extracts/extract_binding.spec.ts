@@ -18,12 +18,13 @@ import {
    Runtime,
    type Connection,
 } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { logger } from "../../logger";
 import { classifyToolError } from "../../mcp/handler_utils";
 import { classificationFindingsBySource } from "../classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
@@ -1927,7 +1928,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
-   it("F-62: a catalog read that throws is catalog_unreadable (a 503 to retry), never awaiting_build, and a generation served before holds", async () => {
+   it("F-62: a catalog read that throws is catalog_unreadable (a 503 to retry), never awaiting_build, a generation served before holds, and it recovers once the read succeeds", async () => {
       const reader = env.snapshotsChangingTables;
       const unreadable = async () => {
          throw new Error("metadata read timed out");
@@ -1949,7 +1950,21 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             held.manifest.length,
             entryOf("credible.heldgen", held.address, 2),
          );
-         expect(await held.reason()).toBeUndefined();
+         const warn = spyOn(logger, "warn");
+         try {
+            expect(await held.reason()).toBeUndefined();
+            expect(await held.reason()).toBeUndefined();
+            // Warned once for the failure, not once per statement.
+            expect(
+               warn.mock.calls.filter(
+                  ([m]) =>
+                     String(m) ===
+                     "Extract binding could not read its destination's catalog",
+               ).length,
+            ).toBe(1);
+         } finally {
+            warn.mockRestore();
+         }
          const [heldStatus] = await held.bound.statuses();
          expect(heldStatus).toMatchObject({ state: "bound", generation: 1 });
          expect(heldStatus.problem).toContain(
@@ -1974,6 +1989,19 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          env.snapshotsChangingTables = reader;
       }
       expect(await fresh.reason()).toBeUndefined();
+      // Readable again, the held target moves to the generation its
+      // manifest names, and says nothing more of the catalog.
+      expect(await held.reason()).toBeUndefined();
+      const [recovered] = await held.bound.statuses();
+      expect(recovered).toMatchObject({ state: "bound", generation: 2 });
+      expect(recovered.problem).toBeUndefined();
+      expect(
+         (
+            await held.bound.runSQL(
+               `SELECT id FROM credible.extracts.${held.address}`,
+            )
+         ).rows,
+      ).toEqual([{ id: 2 }]);
    });
 
    it("F-62: a package of 61 extracts binds every generation, reading the catalog's changing snapshots in one scan", async () => {

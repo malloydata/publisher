@@ -1172,6 +1172,8 @@ export class ExtractBoundConnection implements Connection {
     * newer one this replica has not found yet keeps it serving.
     */
    private readonly lastServed = new Map<string, ServedGeneration>();
+   /** The catalog-unreadable problem last logged, until a read succeeds. */
+   private catalogUnreadableLogged: string | undefined;
    /** The last problem logged for each address, so a problem logs once. */
    private readonly problemLogged = new Map<string, string>();
    /**
@@ -2113,15 +2115,20 @@ export class ExtractBoundConnection implements Connection {
          // never "not found". A generation served here before keeps
          // serving; with none, readers are told to retry.
          const problem = `the destination's catalog could not be read: ${this.asWritten(errMessage(error))}`;
-         logger.warn(
-            "Extract binding could not read its destination's catalog",
-            {
-               destination: d?.name,
-               code: errorCodeOf(error),
-               error: this.asWritten(errMessage(error)),
-               targets: wanted.length,
-            },
-         );
+         // Once per failure, not per statement: logged again only after a
+         // read succeeds, or with another error.
+         if (this.catalogUnreadableLogged !== problem) {
+            this.catalogUnreadableLogged = problem;
+            logger.warn(
+               "Extract binding could not read its destination's catalog",
+               {
+                  destination: d?.name,
+                  code: errorCodeOf(error),
+                  error: this.asWritten(errMessage(error)),
+                  targets: wanted.length,
+               },
+            );
+         }
          for (const { target, last } of wanted) {
             states.set(
                target.address,
@@ -2136,6 +2143,7 @@ export class ExtractBoundConnection implements Connection {
          }
          return states;
       }
+      this.catalogUnreadableLogged = undefined;
       const { facts, tags, changing } = read;
       // Its table is one base table, and its snapshot exists, changed that
       // table, and is tagged with its address and generation (docs/
