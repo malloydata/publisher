@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { internalErrorToHttpError, PackageNotFoundError } from "./errors";
+import {
+   internalErrorToHttpError,
+   PackageNotFoundError,
+   WriteRollbackFailedError,
+} from "./errors";
 import { deserializeError, serializeError } from "./package_load/error_wire";
 
 // The image runs as uid 1000 (#1273), so a mount the server cannot write is a
@@ -173,4 +177,20 @@ describe("internalErrorToHttpError: a write that runs out of space", () => {
          expect(json.message).not.toContain("Give the user");
       });
    }
+
+   it("keeps a failed rollback's instructions when the restore ran out of space, since freeing space does not undo the write", () => {
+      const rollback = new WriteRollbackFailedError(
+         "The package did not reload with the new `orders.malloy`, and putting the previous text back failed too, so the package may be serving the new text or none. Reload the package, and check `orders.malloy`.",
+         { cause: outOfSpace("ENOSPC") },
+      );
+      const { status, json } = internalErrorToHttpError(rollback);
+      expect(status).toBe(500);
+      expect(json.message).toContain("may be serving the new text or none");
+      expect(json.message).toContain("Reload the package");
+      expect(json.message).toContain("ENOSPC");
+      expect(json.message).toContain(
+         "/publisher/publisher_data/local/.staging/tiny/model.malloy",
+      );
+      expect(json.message).toContain("Free space");
+   });
 });

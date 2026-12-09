@@ -51,6 +51,7 @@ import {
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
+   withFilesystemPath,
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
@@ -792,7 +793,9 @@ export class Environment {
          );
       } catch (err) {
          logger.error(`Failed to write README.md`, { error: err });
-         throw new Error(`Failed to update environment README`, { cause: err });
+         throw new Error(`Failed to update environment README`, {
+            cause: withFilesystemPath(err, readmePath),
+         });
       }
    }
 
@@ -2210,7 +2213,7 @@ export class Environment {
          await fs.promises.rename(temporary, target);
       } catch (error) {
          await fs.promises.rm(temporary, { force: true });
-         throw error;
+         throw withFilesystemPath(error, target);
       }
    }
 

@@ -497,6 +497,24 @@ export function describeFilesystemAccessFailure(
 }
 
 /**
+ * `error`, with `path` set to `target` when it is a Node errno error that names
+ * none: a write to an open file fails at `write`, whose error carries no path,
+ * so the answer could not say which file it was.
+ */
+export function withFilesystemPath(error: unknown, target: string): unknown {
+   const errno = error as NodeJS.ErrnoException;
+   if (
+      error instanceof Error &&
+      typeof errno.code === "string" &&
+      typeof errno.syscall === "string" &&
+      errno.path === undefined
+   ) {
+      errno.path = target;
+   }
+   return error;
+}
+
+/**
  * `error.message`, followed by the refused filesystem access that caused it
  * when the message does not already name it. For records that keep only a
  * message, like a /status loadErrors entry.
@@ -579,7 +597,20 @@ export function internalErrorToHttpError(
    if (access) {
       // Must precede the table: a PackageNotFoundError wrapping an EACCES
       // would otherwise answer 404 and hide which path is unreadable.
-      if (OUT_OF_SPACE_CODES.has(access.code ?? "")) {
+      const outOfSpace = OUT_OF_SPACE_CODES.has(access.code ?? "");
+      if (error instanceof WriteRollbackFailedError) {
+         // The new text landed and putting the old back failed: fixing the
+         // volume does not undo the write, so the reload-and-check
+         // instructions stay. Logged where the rollback failed.
+         return httpError(
+            500,
+            `${error.message} The restore failed (${describeFilesystemAccessFailure(access)}). ` +
+               (outOfSpace
+                  ? `Free space on that volume, or raise its quota, before reloading.`
+                  : `Give the user the server runs as access to it before reloading.`),
+         );
+      }
+      if (outOfSpace) {
          logInternal("Filesystem out of space", error, "warn");
          return httpError(
             500,
