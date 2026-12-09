@@ -421,6 +421,13 @@ class Compare(unittest.TestCase):
         self.assertEqual((c["total_before_ms"], c["total_after_ms"]), (2102, 1506))
         self.assertFalse(c["blocked"])
 
+    def test_a_result_the_default_row_limit_cut_off_cannot_show_rows_held(self):
+        old = [result("big", 1000), result("ok", 100)]
+        new = [{**result("big", 500), "rows_capped": 1000}, result("ok", 100)]
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        self.assertEqual((c["rows_unverifiable"], c["rows_capped"], c["blocked"]), (["big"], ["big"], True))
+        self.assertIn("default row limit cut these results off", "\n".join(qr.fmt_compare(c, "x", "y")))
+
     def test_two_replays_of_one_version_say_how_large_the_noise_is(self):
         old = [result("a", 1000), result("b", 100), result("tiny", 2)]
         new = [result("a", 1270), result("b", 95), result("tiny", 6)]

@@ -204,6 +204,33 @@ class CompactJson(unittest.TestCase):
             publisher_rest.query("http://x", "e", "p", "m.malloy", "run: x")
             self.assertNotIn("givens", seen["payload"])
 
+    def test_a_result_the_default_row_limit_cut_off_is_refused(self):
+        rows = json.dumps([{"n": i} for i in range(3)])
+        with self.assertRaises(publisher_rest.RowCapped) as e:
+            self.send({"result": rows, "queryRowLimit": 3, "queryRowLimitSource": "server_default"})
+        self.assertIn("--query-default-row-limit", str(e.exception))
+        # The query's own limit returning that many rows is complete, and a
+        # default limit not reached cut nothing.
+        self.assertEqual(len(self.send({"result": rows, "queryRowLimit": 3,
+                                        "queryRowLimitSource": "query"})[1]), 3)
+        self.assertEqual(len(self.send({"result": rows, "queryRowLimit": 1000,
+                                        "queryRowLimitSource": "server_default"})[1]), 3)
+        # try_query reports it as an error, so a golden is never checked
+        # against a prefix of its rows.
+        body = {"result": rows, "queryRowLimit": 3, "queryRowLimitSource": "server_default"}
+
+        class Resp:
+            def read(self_): return json.dumps(body).encode()
+            def __enter__(self_): return self_
+            def __exit__(self_, *a): return False
+        with unittest.mock.patch.object(publisher_rest.urllib.request, "urlopen",
+                                        lambda req, timeout=None: Resp()):
+            got, err = publisher_rest.try_query("http://x", "e", "p", "m.malloy", "run: x")
+            timed = publisher_rest.timed_query("http://x", "e", "p", "m.malloy", "run: x")
+        self.assertEqual(got, [])
+        self.assertIn("default row limit", err)
+        self.assertEqual((timed["rowsCapped"], len(timed["rows"]), timed["error"]), (3, 3, None))
+
     def test_a_nest_keeps_its_field_names(self):
         # What the server returns under compactJson: `result` is a JSON
         # STRING of plain rows, nested names intact.

@@ -43,7 +43,10 @@ PER QUERY it records the median and max of the server's `executionTimeMs`, the
 median round trip, `servedFrom`, `queryCostBytes`, the source the query reads,
 what answered it from the path report (`served_by`: kind, table, `mode`,
 `measuredOn`), and `rows_sha`, a hash of the rows that ignores row order and float noise in the
-last digits. The rows themselves go in rows/<qid>.json (first 500).
+last digits. The rows themselves go in rows/<qid>.json (first 500). A
+result the server's default row limit cut off (a query with no `limit:` that
+got exactly that many rows) is marked `rows_capped`, and a comparison lists
+it as unverifiable: its hash covers only the first rows.
 
 `--baseline <replay>` compares this replay with an earlier one, query by query:
 any query whose rows changed, or that the baseline ran and this replay did not
@@ -625,6 +628,9 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         rows_sha=rows_sha(calls[-1]["rows"]),
         rows_sha_digits=ROWS_SHA_DIGITS,
         n_rows=len(calls[-1]["rows"]),
+        # The server's default row limit cut the result off: its hash is of
+        # the first rows only, so compare() cannot say the answer held.
+        rows_capped=next((c["rowsCapped"] for c in calls if c.get("rowsCapped")), None),
         # Different rows from the same query on the same model: the query is
         # not deterministic (a tie under a limit, an unordered nest), so a
         # changed hash against another replay is not evidence on its own.
@@ -1044,6 +1050,12 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             out["fixed"].append(qid)
             continue
         out["compared"] += 1
+        if a.get("rows_capped") or b.get("rows_capped"):
+            # Only the first rows came back, on one side or both: the same
+            # hash over them says nothing about the rest.
+            out["rows_unverifiable"].append(qid)
+            out.setdefault("rows_capped", []).append(qid)
+            continue
         same = same_sha(a, b)
         if not same and complete_rows(a) and complete_rows(b) \
                 and rows_close(a["rows"], b["rows"]):
@@ -1118,9 +1130,16 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
                      f"answers were never checked: {', '.join(c['missing'][:12])}. Fix: replay the same "
                      f"queries (--from {before}), or narrow with --only or --slice to leave them out "
                      f"on purpose")
-    if c.get("rows_unverifiable"):
+    capped = c.get("rows_capped") or []
+    hashed = [q for q in c.get("rows_unverifiable") or [] if q not in capped]
+    if capped:
+        lines.append(f"  BLOCKED: the server's default row limit cut these results off, so whether their "
+                     f"answers held cannot be checked: {', '.join(capped[:12])}. Fix: give each query a "
+                     f"`limit:` above its row count, or start both servers with a higher "
+                     f"--query-default-row-limit, and replay both")
+    if hashed:
         lines.append(f"  BLOCKED: {before} hashed its rows at another precision and kept too few rows to "
-                     f"hash again, so these answers cannot be checked: {', '.join(c['rows_unverifiable'][:12])}. "
+                     f"hash again, so these answers cannot be checked: {', '.join(hashed[:12])}. "
                      f"Fix: replay the baseline again")
     if c.get("added"):
         lines.append(f"  not compared, new in this replay: {', '.join(c['added'][:12])}")

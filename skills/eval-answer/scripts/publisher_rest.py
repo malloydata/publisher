@@ -116,6 +116,29 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
     return result if isinstance(result, list) else []
 
 
+class RowCapped(ValueError):
+    """The server's default row limit cut a result off: the query set no
+    `limit:` and got exactly that many rows back, so rows were probably left
+    behind and the result cannot be checked against anything."""
+
+
+def row_cap(payload: Any, rows: list[Any]) -> int | None:
+    """The default row limit that cut this result off, or None. Only a limit
+    the server applied (`queryRowLimitSource: server_default`) counts: a
+    query's own `limit:` returning that many rows is a complete answer."""
+    if not isinstance(payload, dict) or payload.get("queryRowLimitSource") != "server_default":
+        return None
+    n = payload.get("queryRowLimit")
+    return n if isinstance(n, int) and not isinstance(n, bool) and len(rows) >= n else None
+
+
+def capped_said(n: int) -> str:
+    return (f"the result stopped at {n} rows, the server's default row limit for a query with no "
+            f"`limit:`, so rows were probably left out and it cannot be checked. Fix: give the "
+            f"query a `limit:` above its row count, or start the server with a higher "
+            f"--query-default-row-limit")
+
+
 def query(base: str, environment: str, package: str, model: str, malloy: str,
           timeout: int = 180, givens: dict[str, Any] | None = None,
           version: str | None = None) -> list[dict[str, Any]]:
@@ -124,6 +147,10 @@ def query(base: str, environment: str, package: str, model: str, malloy: str,
     `givens` are the model's runtime parameters, sent as the request's own
     `givens` field. `version` pins a published package version. A query written against a given and run without it returns
     unfiltered rows, so a caller re-running someone else's query passes theirs.
+
+    A result the server's default row limit cut off raises RowCapped: a
+    truncated result compared with a key or a hash would pass or fail on
+    rows nobody saw.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
     if givens:
@@ -135,7 +162,12 @@ def query(base: str, environment: str, package: str, model: str, malloy: str,
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", **auth_headers()})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return rows_from_result(json.loads(r.read().decode()))
+        payload = json.loads(r.read().decode())
+    rows = rows_from_result(payload)
+    cap = row_cap(payload, rows)
+    if cap is not None:
+        raise RowCapped(capped_said(cap))
+    return rows
 
 
 def try_query(base: str, environment: str, package: str, model: str,
@@ -164,7 +196,9 @@ def timed_query(base: str, environment: str, package: str, model: str,
     """Run a Malloy query and keep what the server says about how it ran. Never raises.
 
     `{"rows", "error", "executionTimeMs", "servedFrom", "queryCostBytes",
-    "path", "queryCorrelationId", "roundTripMs"}`. `executionTimeMs` is the server's own figure:
+    "path", "queryCorrelationId", "roundTripMs", "rowsCapped"}`. `rowsCapped`
+    is the server's default row limit when it cut the result off (row_cap),
+    else None: the time is real, and the rows are not the whole answer. `executionTimeMs` is the server's own figure:
     compile, authorize, routing and the warehouse round trip, without
     serialization or transport. `roundTripMs` is what this caller waited, so it
     reads higher. `path` is the server's path report (0.13 and later): which
@@ -195,7 +229,7 @@ def timed_query(base: str, environment: str, package: str, model: str,
         headers={"Content-Type": "application/json", **auth_headers()})
     out: dict[str, Any] = {"rows": [], "error": None, "executionTimeMs": None,
                            "servedFrom": None, "queryCostBytes": None, "path": None,
-                           "queryCorrelationId": None, "roundTripMs": None}
+                           "queryCorrelationId": None, "roundTripMs": None, "rowsCapped": None}
     t0 = time.perf_counter()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -222,6 +256,7 @@ def timed_query(base: str, environment: str, package: str, model: str,
     if isinstance(payload, dict):
         for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"):
             out[k] = payload.get(k)
+    out["rowsCapped"] = row_cap(payload, out["rows"])
     return out
 
 
