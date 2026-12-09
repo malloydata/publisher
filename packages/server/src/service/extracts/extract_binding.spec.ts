@@ -1929,7 +1929,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
-   it("each EXTRACT_* 409 body carries the extract object with exactly the fields the spec declares for its reason", async () => {
+   it("#14: each EXTRACT_* 409 body carries the extract object with exactly the fields the spec declares for its reason", async () => {
       const schemas = parseYaml(
          fs.readFileSync(
             path.resolve(import.meta.dir, "../../../../../api-doc.yaml"),
@@ -3644,7 +3644,7 @@ query: w_hangs is pg.table('main.src_orders') -> { select: ${select} }
       );
    }, 60_000);
 
-   it("F-58: an origin that cannot describe its extracts fails the load listing every finding in full, each with its connection, query and warehouse error", async () => {
+   it("F-58: an origin that cannot describe its extracts refuses each alone, its finding in full with its connection, query and warehouse error", async () => {
       const dir = writePackage("undescribed", {
          "a.malloy": `#(extract) into="credible.und_a"
 query: und_a is pg.table('main.src_orders') -> { select: id }
@@ -3700,6 +3700,43 @@ query: und_b is pg.table('main.src_orders') -> { select: id }
             `; error: ${errors[name].replace("\n", " ")}`,
          );
       }
+   });
+
+   it("F-58: a good extract beside one over a missing table loads; the missing one is refused with the compile's problems in full, never its heading", async () => {
+      const dir = writePackage("missing_beside", {
+         "a.malloy": `#(extract) into="credible.mb_good"
+query: mb_good is pg.table('main.src_orders') -> { select: id }
+
+#(extract) into="credible.mb_gone"
+query: mb_gone is pg.table('main.no_such_table') -> { select: id }
+`,
+      });
+      const binder = new ExtractBinder(
+         { packageName: "missing_beside", packagePath: dir },
+         { ...env, describe: describeExtractColumns },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      binder.adopt(await binder.scan());
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const byTarget = new Map(
+         (await bound.statuses()).map((st) => [st.target, st]),
+      );
+      expect(byTarget.get("credible.mb_good")).toMatchObject({
+         state: "awaiting_build",
+      });
+      expect(byTarget.get("credible.mb_good")?.finding).toBeUndefined();
+      const gone = byTarget.get("credible.mb_gone")!;
+      expect(gone.state).toBe("refused");
+      const message = gone.finding!.message;
+      expect(message).toStartWith("pg could not describe mb_gone: ");
+      expect(message).not.toContain("Error(s) compiling model");
+      expect(message).toContain("no_such_table");
+      expect(gone.finding!.detail).toStartWith("connection: pg; query: ");
+      expect(gone.finding!.detail).toContain("no_such_table");
    });
 
    it("describes a load's hand-written extracts at most four at once, each timed from its own start", async () => {
