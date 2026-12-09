@@ -105,9 +105,19 @@ export function isFilterNote(text: string): boolean {
    return isOnRoute(text.trim(), FILTER_ROUTE);
 }
 
+/** A `#(filter)` note that does not parse. */
+export const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
+/** A key `#(filter)` does not read. */
+export const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
+/** A `#(filter)` note with a missing or bad value, or where nothing reads it. */
+export const FILTER_INVALID_CODE = "filter-invalid";
+
 /** Why a `#(filter)` note cannot be read, coded by the registry's codes. */
 export interface FilterNoteProblem {
-   code: "filter-unparseable" | "filter-unknown-key" | "filter-invalid";
+   code:
+      | typeof FILTER_UNPARSEABLE_CODE
+      | typeof FILTER_UNKNOWN_KEY_CODE
+      | typeof FILTER_INVALID_CODE;
    message: string;
 }
 
@@ -128,7 +138,7 @@ export function readFilterNote(
    });
    if (hasEnvReference(text)) {
       return fail(
-         "filter-invalid",
+         FILTER_INVALID_CODE,
          "filter annotation reads the environment (`@env.`); write the value itself",
       );
    }
@@ -136,14 +146,14 @@ export function readFilterNote(
    const { tag, messages } = parseBounded([`# ${payload}`]);
    if (!tag || messages.length > 0) {
       return fail(
-         "filter-unparseable",
+         FILTER_UNPARSEABLE_CODE,
          `filter annotation does not parse (${messages[0] ?? "unreadable"})`,
       );
    }
    const problems: FilterNoteProblem[] = unreadRouteKeys(tag, FILTER_ROUTE, {
       countOldForms: true,
    }).map(({ path, near }) => ({
-      code: "filter-unknown-key",
+      code: FILTER_UNKNOWN_KEY_CODE,
       message: `${tag.tag(path)?.getEq() === undefined ? `Unknown filter flag "${path}"` : `Unknown filter parameter "${path}"`}${near ? ` (did you mean "${near}"?)` : ""}`,
    }));
    const flag = (key: "implicit" | "required"): boolean => {
@@ -151,7 +161,7 @@ export function readFilterNote(
       const value = tag.tag(key);
       if (value?.getEq() !== undefined || value?.hasProperties()) {
          problems.push({
-            code: "filter-invalid",
+            code: FILTER_INVALID_CODE,
             message: `"${key}" is a bare flag: write \`${key}\`, not \`${key}=…\``,
          });
       }
@@ -162,26 +172,26 @@ export function readFilterNote(
    const name = tag.has("name") ? tag.text("name") : undefined;
    if (tag.has("name") && !name) {
       problems.push({
-         code: "filter-invalid",
+         code: FILTER_INVALID_CODE,
          message: "filter annotation 'name' parameter has no value",
       });
    }
    const dimension = tag.text("dimension");
    if (!dimension) {
       problems.push({
-         code: "filter-invalid",
+         code: FILTER_INVALID_CODE,
          message: "filter annotation missing required 'dimension' parameter",
       });
    }
    const typeText = tag.text("type");
    if (!typeText) {
       problems.push({
-         code: "filter-invalid",
+         code: FILTER_INVALID_CODE,
          message: "filter annotation missing required 'type' parameter",
       });
    } else if (!VALID_FILTER_TYPES.has(typeText as FilterType)) {
       problems.push({
-         code: "filter-invalid",
+         code: FILTER_INVALID_CODE,
          message: `Invalid filter type "${typeText}". Must be one of: ${[...VALID_FILTER_TYPES].join(", ")}`,
       });
    }
@@ -249,7 +259,7 @@ export function filterNoteFindings(
          {
             route: FILTER_ROUTE,
             outcome: "malformed",
-            code: "filter-invalid",
+            code: FILTER_INVALID_CODE,
             message: filterBar
                ? `\`${written}\` on ${PLACED_ON[placement]} is a notebook filter-bar setting, which Publisher does not read`
                : `\`${written}\` is on ${PLACED_ON[placement]}, where nothing reads it: a filter is declared above a \`source:\` statement`,

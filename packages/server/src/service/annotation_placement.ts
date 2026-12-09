@@ -30,7 +30,9 @@
 import type { DocumentLocation } from "@malloydata/malloy";
 import {
    AGENT_HIDDEN_ROUTE,
+   deprecatedRouteCode,
    EVERY_PLACEMENT,
+   GIVEN_CONTROL_UNKNOWN_KEY_CODE,
    marksAgentHidden,
    nearestKey,
    ownedTagsAt,
@@ -231,17 +233,6 @@ export function readsAsAgentHidden(text: string): boolean {
 }
 
 /**
- * A deprecated route's code, spelled with the route itself (an alias's own
- * name): `deprecated-<route>` while it warns, `<route>-retired` once it fails.
- */
-export function deprecatedRouteCode(route: string): string {
-   const word = route.replaceAll("_", "-");
-   return PUBLISHER_ROUTES[route]?.deprecation === "warn"
-      ? `deprecated-${word}`
-      : `${word}-retired`;
-}
-
-/**
  * The finding for a note on a route deprecated as a whole, with its
  * rewrite, or undefined for a note on no such route. Malformed, so it fails
  * the load unless the route's `deprecation` is `"warn"`.
@@ -267,7 +258,7 @@ export function deprecatedRouteFinding(
       outcome: warns ? "deprecated" : "malformed",
       code: deprecatedRouteCode(route),
       message: warns
-         ? `\`${shownLine}\` is deprecated: \`${spellingOf(note, route)}\` is still read, and a later release fails the load on it`
+         ? `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``
          : `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`,
       rewrite:
          aliasRewrite(note.text, route) ?? spec?.replacedBy ?? "remove it",
@@ -551,11 +542,12 @@ export function ownedTagFindings(
             const near = nearestKey(key, controls);
             findings.push(
                finding(
-                  "given-control-unknown-key",
+                  GIVEN_CONTROL_UNKNOWN_KEY_CODE,
                   "warn",
                   `\`${key}=\` is not a key a given's \`#\` tag reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
                   `remove it: a given reads ${[...controls]
                      .sort()
+                     // malloy-text: key names shown in a finding's message, never compiled
                      .map((c) => `\`${c}\``)
                      .join(", ")}`,
                ),
@@ -586,6 +578,7 @@ export function ownedTagFindings(
                   hint ??
                      `remove it: \`# ${name}\` reads ${[...keys]
                         .sort()
+                        // malloy-text: key names shown in a finding's message, never compiled
                         .map((k) => `\`${k}\``)
                         .join(", ")}`,
                ),
@@ -601,5 +594,7 @@ export function ownedTagCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES[""]?.ownedTags ?? {})
       .filter(([, tag]) => tag.keys !== undefined && !tag.ownKeyCheck)
       .map(([name]) => ownedTagUnknownKeyCode(name));
-   return [...new Set([...codes, "given-control-unknown-key"])].sort();
+   return [...new Set([...codes, GIVEN_CONTROL_UNKNOWN_KEY_CODE])].sort();
 }
+
+export { deprecatedRouteCode };

@@ -606,8 +606,23 @@ const OWNED_TAGS: Readonly<Record<string, OwnedTag>> = {
 export function ownedTagUnknownKeyCode(tag: string): string {
    const owned = OWNED_TAGS[tag];
    return owned?.attachesTo.every((p) => p === "given")
-      ? "given-control-unknown-key"
+      ? GIVEN_CONTROL_UNKNOWN_KEY_CODE
       : `${tag.replaceAll("_", "-")}-unknown-key`;
+}
+
+/** A key on a given's `#` tag that is not a control's. */
+export const GIVEN_CONTROL_UNKNOWN_KEY_CODE = "given-control-unknown-key";
+
+/**
+ * A deprecated route's code, spelled with the route itself (an alias's own
+ * name): `deprecated-<route>` while its `deprecation` is `"warn"`,
+ * `<route>-retired` once it is `"fail"`.
+ */
+export function deprecatedRouteCode(route: string): string {
+   const word = route.replaceAll("_", "-");
+   return PUBLISHER_ROUTES[route]?.deprecation === "warn"
+      ? `deprecated-${word}`
+      : `${word}-retired`;
 }
 
 /** The owned tags that attach to `placement`, by name. */
@@ -1183,6 +1198,7 @@ export function readRouteTag(
    const accepted = keys ?? spec?.keys;
    const findings: AnnotationFinding[] = [];
    const spelled = routeSpelling(route);
+   const retiredKeyCode = `${route === "@" ? "persist" : route}-retired-key`;
    if (accepted) {
       const unread = unreadRouteKeys(tag, route, {
          keys: accepted,
@@ -1202,7 +1218,7 @@ export function readRouteTag(
             findings.push({
                route,
                outcome: "malformed",
-               code: `${route === "@" ? "persist" : route}-retired-key`,
+               code: retiredKeyCode,
                message: `\`${key}=\` is no longer read on \`${spelled}\``,
                rewrite: retired,
                key,
