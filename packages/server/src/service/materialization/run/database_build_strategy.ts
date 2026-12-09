@@ -22,6 +22,7 @@ import { storedColumnsOfOutput } from "../stored_column_types";
 import { capturedNativeSchema } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
+import { markRule } from "../domain/watermark";
 import type {
    DatabaseBuildRequest,
    DatabaseSite,
@@ -310,6 +311,7 @@ export class DatabaseTier {
          ...ledgerFields(
             incrementalRefresh?.lineage,
             seededThrough,
+            seededThrough ? markRule(seededThrough.malloyType) : "unknown",
             ledgerExtensionKeys(
                incrementalRefresh,
                instruction.reseed,

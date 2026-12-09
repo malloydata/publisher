@@ -49,7 +49,12 @@ import {
    type RunPlan,
 } from "./run_plan";
 import { capabilitiesOf } from "../domain/dialect";
-import { isRenderableWatermarkType } from "../domain/watermark";
+import {
+   isRenderableWatermarkType,
+   markRule,
+   readMarkRule,
+   type MarkRule,
+} from "../domain/watermark";
 import { errMessage } from "../../../utils";
 import {
    applyDeltaScript,
@@ -226,6 +231,7 @@ const KNOWN_LEDGER_KEYS: ReadonlySet<string> = new Set([
    "storageDestinationName",
    "coveredThrough",
    "coveredThroughType",
+   "markRule",
    "watermark",
    "mergeKeys",
    "strategy",
@@ -254,6 +260,7 @@ export function indexCallerLedger(
    const index = new Map<string, RecordedBoundary>();
    for (const entry of entries) {
       const extensions = ledgerExtensions(entry);
+      const rule = readMarkRule(entry.markRule);
       index.set(
          recordedTableKey({
             connectionName: entry.connectionName,
@@ -264,6 +271,7 @@ export function indexCallerLedger(
             sourceEntityId: entry.sourceEntityId,
             coveredThroughValue: entry.coveredThrough,
             coveredThroughType: entry.coveredThroughType,
+            ...(rule ? { markRule: rule } : {}),
             watermarkDimension: entry.watermark,
             mergeKeyDimensions: entry.mergeKeys ?? [],
             derivedStrategy: entry.strategy,
@@ -723,6 +731,7 @@ async function advanceLedger(params: {
          sourceEntityId: lineage.sourceEntityId,
          coveredThroughValue: params.coveredThrough.value,
          coveredThroughType: params.coveredThrough.malloyType,
+         markRule: markRule(params.coveredThrough.malloyType),
          watermarkDimension: lineage.watermarkName,
          mergeKeyDimensions: lineage.mergeKeys,
          derivedStrategy: lineage.strategy,
@@ -985,6 +994,8 @@ export async function applyIncrementalStep(params: {
    applied: boolean;
    durationMs?: number;
    coveredThrough?: WatermarkBound;
+   /** The rule that placed `coveredThrough`. */
+   markRule?: MarkRule | "unknown";
    refresh?: "delta" | "none";
    /** What the late-row check found below the delta (see reportLateRows). */
    lateRows?: LateRows;
@@ -1014,6 +1025,7 @@ export async function applyIncrementalStep(params: {
       return {
          applied: true,
          coveredThrough: step.coveredThrough,
+         markRule: step.markRule ?? "unknown",
          refresh: "none",
          // Nothing was rebuilt, so what was missing still is.
          ...(carried ? { lateRows: carried } : {}),
@@ -1113,6 +1125,7 @@ export async function applyIncrementalStep(params: {
       applied: true,
       durationMs,
       coveredThrough: step.coveredThrough,
+      markRule: markRule(step.coveredThrough.malloyType),
       refresh: "delta",
       ...(lateRows ? { lateRows } : {}),
    };
@@ -1295,6 +1308,7 @@ export function refreshFields(
 export function ledgerFields(
    lineage: IncrementalLineage | undefined,
    bound: WatermarkBound | undefined,
+   rule: MarkRule | "unknown",
    extensions?: Readonly<Record<string, unknown>>,
 ): { ledger: LedgerEntry } | Record<never, never> {
    if (!lineage || !bound) return {};
@@ -1310,6 +1324,7 @@ export function ledgerFields(
             : {}),
          coveredThrough: bound.value,
          coveredThroughType: bound.malloyType,
+         markRule: rule,
          watermark: lineage.watermarkName,
          ...(lineage.mergeKeys.length > 0
             ? { mergeKeys: lineage.mergeKeys }
@@ -1569,6 +1584,7 @@ export async function refreshOneSourceIncrementally(params: {
       ...ledgerFields(
          lineage,
          outcome.coveredThrough,
+         outcome.markRule ?? "unknown",
          ledgerExtensionKeys(
             { context, lineage },
             instruction.reseed,

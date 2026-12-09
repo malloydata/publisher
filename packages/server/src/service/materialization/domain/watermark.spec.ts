@@ -5,7 +5,10 @@ import { describe, expect, it } from "bun:test";
 import {
    deltaPredicate,
    finiteMaxSql,
+   markCap,
+   markRule,
    markSql,
+   readMarkRule,
    watermarkLookback,
    watermarkType,
 } from "./watermark";
@@ -211,5 +214,36 @@ describe("the mark and the delta", () => {
             { compared: '"c" COLLATE "C"' },
          ),
       ).toBe(`("c" IS NULL OR "c" COLLATE "C" >= 'a')`);
+   });
+});
+
+describe("the rule a mark is recorded under", () => {
+   const now = new Date("2026-12-09T12:00:00.000Z");
+
+   it("names the cap markCap applies, for each watermark type", () => {
+      expect(markRule("timestamptz")).toBe("zoned_clock");
+      expect(markCap("timestamptz", now)).toEqual(now);
+      for (const type of ["timestamp", "date"]) {
+         expect(markRule(type)).toBe("zoneless_clock_minus_12h");
+         expect(markCap(type, now)).toEqual(
+            new Date("2026-12-09T00:00:00.000Z"),
+         );
+      }
+      for (const type of ["number", "string"]) {
+         expect(markRule(type)).toBe("newest_value");
+         expect(markCap(type, now)).toBeUndefined();
+      }
+   });
+
+   it("reads a stored or echoed rule, and anything else as unknown", () => {
+      expect(readMarkRule("zoned_clock")).toBe("zoned_clock");
+      expect(readMarkRule("zoneless_clock_minus_12h")).toBe(
+         "zoneless_clock_minus_12h",
+      );
+      expect(readMarkRule("newest_value")).toBe("newest_value");
+      expect(readMarkRule(undefined)).toBeUndefined();
+      expect(readMarkRule(null)).toBeUndefined();
+      expect(readMarkRule("unknown")).toBeUndefined();
+      expect(readMarkRule("a_later_rule")).toBeUndefined();
    });
 });

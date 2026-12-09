@@ -284,6 +284,20 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       expect(absent?.extensions).toBeUndefined();
    });
 
+   it("reads an echoed markRule, and a missing or unknown one as none", () => {
+      const read = (entry: Record<string, unknown>) =>
+         [...indexCallerLedger([entry as never]).values()][0];
+      expect(read({ ...ENTRY, markRule: "zoneless_clock_minus_12h" })).toEqual(
+         expect.objectContaining({ markRule: "zoneless_clock_minus_12h" }),
+      );
+      expect(read(ENTRY)?.markRule).toBeUndefined();
+      expect(read({ ...ENTRY, markRule: "unknown" })?.markRule).toBeUndefined();
+      // A rule a later release adds is neither trusted nor an extension.
+      const later = read({ ...ENTRY, markRule: "a_later_rule" });
+      expect(later?.markRule).toBeUndefined();
+      expect(later?.extensions).toBeUndefined();
+   });
+
    it("carries keys it does not know as extensions, untouched", () => {
       const parent = { sourceEntityId: "p1", coveredThrough: "2024-06-19" };
       const [boundary] = [
@@ -310,21 +324,29 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       };
       const bound = { value: "2024-07-01", malloyType: "date" };
       expect(
-         ledgerFields(lineage as never, bound as never, {
+         ledgerFields(lineage as never, bound as never, "newest_value", {
             parentGeneration: { g: 2 },
             coveredThrough: "spoofed",
+            markRule: "spoofed",
          }),
       ).toEqual({
          ledger: {
             ...ENTRY,
             coveredThrough: "2024-07-01",
+            markRule: "newest_value",
             parentGeneration: { g: 2 },
          },
       });
       // Without extensions, the entry is exactly the known fields.
-      expect(ledgerFields(lineage as never, bound as never)).toEqual({
-         ledger: { ...ENTRY, coveredThrough: "2024-07-01" },
-      });
+      expect(ledgerFields(lineage as never, bound as never, "unknown")).toEqual(
+         {
+            ledger: {
+               ...ENTRY,
+               coveredThrough: "2024-07-01",
+               markRule: "unknown",
+            },
+         },
+      );
    });
 
    describe("ledgerExtensionKeys", () => {
@@ -513,12 +535,14 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
             ledgerFields(
                lineage as never,
                bound as never,
+               "zoneless_clock_minus_12h",
                ledgerExtensionKeys(r, undefined, "this-run", undefined),
             ),
          ).toEqual({
             ledger: {
                ...ENTRY,
                coveredThrough: "2024-07-01",
+               markRule: "zoneless_clock_minus_12h",
                future: "g1",
                advancedBy: "this-run",
             },

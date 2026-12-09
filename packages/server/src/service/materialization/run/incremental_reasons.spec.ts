@@ -604,3 +604,88 @@ describe("incremental refresh fallback reasons", () => {
       },
    );
 });
+
+describe("the rule a recorded mark names", () => {
+   const quiet: SqlRunner = async () => ({ rows: [] });
+   const recording = (upserted: unknown[], recorded: object = LEDGER) =>
+      context({
+         getIncrementalLedgerEntry: async () => recorded as never,
+         upsertIncrementalLedgerEntry: async (e: unknown) => {
+            upserted.push(e);
+            return e as never;
+         },
+      });
+   const skipped = async (recorded: object) => {
+      const numeric = {
+         ...LINEAGE,
+         watermarkName: "seq",
+         watermarkType: "number",
+      };
+      const ledger = {
+         ...recorded,
+         coveredThroughValue: "10",
+         coveredThroughType: "number",
+         watermarkDimension: "seq",
+      };
+      const step = await planSourceRefresh({
+         context: recording([], ledger),
+         lineage: numeric,
+         target: target(numeric, {
+            frontierFails: true,
+            columns: ["seq", "region", "revenue"],
+         }),
+         columns: ["seq", "region", "revenue"],
+      });
+      return applyIncrementalStep({
+         context: recording([], ledger),
+         lineage: numeric,
+         step,
+         target: target(numeric),
+         sourceName: "daily",
+      });
+   };
+
+   it("records a date mark's rule with the boundary a delta advances to", async () => {
+      const upserted: Record<string, unknown>[] = [];
+      const applied = await applyIncrementalStep({
+         context: recording(upserted),
+         lineage: LINEAGE,
+         step: {
+            mode: "delta",
+            start: { malloyType: "date", value: "2024-06-01" },
+            end: { malloyType: "date", value: "2024-07-01" },
+            coveredThrough: { malloyType: "date", value: "2024-06-30" },
+            statements: ["DELETE FROM t", "INSERT INTO t SELECT 1"],
+         },
+         target: { ...target(), runner: quiet, windowRows: undefined },
+         sourceName: "daily",
+      });
+      expect(applied).toMatchObject({
+         refresh: "delta",
+         markRule: "zoneless_clock_minus_12h",
+      });
+      expect(upserted[0]?.markRule).toBe("zoneless_clock_minus_12h");
+   });
+
+   it("records the rule with the boundary a rebuild reads", async () => {
+      const upserted: Record<string, unknown>[] = [];
+      await advanceLedgerAfterSeed({
+         context: recording(upserted),
+         lineage: LINEAGE,
+         quotedTablePath: `"analytics"."daily"`,
+         dialect: "postgres",
+         runner: async () => ({ rows: [{ watermark_max: "2024-06-30" }] }),
+      });
+      expect(upserted[0]?.markRule).toBe("zoneless_clock_minus_12h");
+   });
+
+   it("reports the rule of the boundary a refresh that applies nothing keeps", async () => {
+      expect(
+         (await skipped({ ...LEDGER, markRule: "newest_value" })).markRule,
+      ).toBe("newest_value");
+   });
+
+   it("reports a boundary an earlier release recorded as unknown", async () => {
+      expect((await skipped(LEDGER)).markRule).toBe("unknown");
+   });
+});

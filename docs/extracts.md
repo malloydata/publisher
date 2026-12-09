@@ -1045,7 +1045,9 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   stamped before it still arrives, and it is read again by each delta until the cap passes it.
   The cap is Publisher's clock in UTC for a `timestamptz` watermark, and twelve hours earlier
   for a zone-less `timestamp` or `date` one, whose source may write any zone's wall time ([the
-  cap's clock and zone](materialization.md#incremental-refresh)). This is the stored-table range ([Incremental
+  cap's clock and zone](materialization.md#incremental-refresh)). The generation's `extract.markRule`
+  names the rule that placed the boundary it recorded (`zoned_clock`, `zoneless_clock_minus_12h` or
+  `newest_value`); a generation an earlier release built carries none. This is the stored-table range ([Incremental
   refresh](materialization.md#incremental-refresh)). A chained extract's delta works the same way:
   the mark is the base generation's, and the delta reads the upstream's rows at or past it, less
   `lookback=`. No echoed upstream snapshot decides where it starts; the upstream

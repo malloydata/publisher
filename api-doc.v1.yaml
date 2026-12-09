@@ -6517,6 +6517,12 @@ components:
             timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
             dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. A string watermark is compared bytewise at the origin: Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB's code-point order, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`). Publisher's own
             rendering: a host echoes it unchanged and never parses it.
+        markRule:
+          $ref: "#/components/schemas/MarkRule"
+          description: "For an extract declared `refresh=\"incremental\"`: the rule that placed the boundary this generation
+            recorded in its snapshot's tag, where the next delta starts (less `lookback=`), which is not `watermark`. Never
+            `unknown`: absent on a generation that is not incremental, and on one an earlier release built, whose rule is
+            unknown. A host echoes it unchanged. The same field as v0's."
         upstreams:
           type: array
           description: >-
@@ -7418,6 +7424,12 @@ components:
             - number
             - string
           description: The Malloy type of `coveredThrough`.
+        markRule:
+          $ref: "#/components/schemas/MarkRule"
+          description: "Which rule placed `coveredThrough`. Set on every boundary this server reports. Optional on an
+            `IncrementalBoundaryInput`, where absent or a value this server does not know reads as `unknown`; a delta or
+            a rebuild records its own rule, and a refresh that applies nothing reports the rule of the boundary it keeps.
+            v0's `LedgerEntry.markRule`."
         watermark:
           type: string
           description: The source's `watermark=` dimension, which the boundary measures.
@@ -7582,6 +7594,22 @@ components:
           type: string
           description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
       readOnly: true
+
+    MarkRule:
+      type: string
+      enum:
+        - zoned_clock
+        - zoneless_clock_minus_12h
+        - newest_value
+        - unknown
+      description: "Which rule placed an incremental table's recorded mark, the value its next delta starts from, so an
+        operator can tell why it sits where it does. `zoneless_clock_minus_12h`: a date or zone-less timestamp
+        watermark's newest value at or below twelve hours behind the run's UTC clock (the widest any zone runs behind
+        UTC), which for a stored table may be the cap itself. `zoned_clock`: a zoned timestamp's newest value at or below
+        the run's UTC clock. `newest_value`: a number or string watermark's newest value, which no clock caps. A stored
+        extension's mark is also never past its parent's. `unknown`: a mark an earlier release recorded, which named no
+        rule; one recorded before 0.22.0 has no twelve-hour margin, so the first delta from it can miss rows stamped
+        late, and a rebuild once clears it if that refresh reports `lateRows`. A closed list."
 
     ManifestBinding:
       type: object
