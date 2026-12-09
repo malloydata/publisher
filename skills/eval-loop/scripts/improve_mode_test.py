@@ -381,6 +381,10 @@ class Speed(Base):
         ok = self.compare()
         self.assertEqual(im.speed_verdict([ok, ok], 0.2), (True, {}))
         self.assertIn("twice", im.speed_verdict([ok], 0.2)[1])
+        # Targets were named and no replay timed one of them: not a speed-up.
+        accepted, failed = im.speed_verdict([ok, ok], 0.2, [{}, {}])
+        self.assertFalse(accepted)
+        self.assertIn("timed none of the targeted queries", failed["answered by a table (replay 1)"])
         for bad, rule in ((self.compare(rows_changed=["a"]), "rows held (replay 2)"),
                           (self.compare(slower=[{"qid": "b"}]), "nothing slower (replay 2)"),
                           (self.compare(total_ratio=0.9), "faster (replay 2)"),
@@ -420,7 +424,7 @@ class Speed(Base):
         return im.improve_speed(R), R
 
     def test_an_accepted_speed_edit_is_built_replayed_twice_and_kept_with_its_cost(self):
-        r, R = self.go(self.compare())
+        r, R = self.go(self.compare(), kinds=["materialized", "materialized"])
         self.assertEqual((r["accepted"], r["branch"]), (1, "eval/night"))
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "query-replay", "query-replay", "stop"])

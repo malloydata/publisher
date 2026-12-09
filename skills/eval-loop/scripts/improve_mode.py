@@ -366,12 +366,18 @@ def speed_verdict(summaries: list[dict[str, Any]], band: float,
     slower" already holds it: a hot source's targets are all its queries, and
     some (a distinct count, say) no rollup can answer, so requiring every one
     rejected an edit that made the rest 20% faster with the same rows. A
-    targeted query whose answerer is unknown (no path report) fails the rule.
+    targeted query whose answerer is unknown (no path report) fails the rule,
+    and so does a replay that timed no targeted query at all.
     """
     failed: dict[str, str] = {}
     if len(summaries) < 2:
         failed["twice"] = f"{len(summaries)} replay(s) of the edit"
     for n, a in enumerate(answers or [], 1):
+        if not a:
+            failed[f"answered by a table (replay {n})"] = (
+                "the replay timed none of the targeted queries, so nothing shows a table "
+                "answered them")
+            continue
         unknown = sorted(q for q, x in a.items() if x["kind"] is None)
         if unknown:
             # No path report: whether a table answered is unknown, and a
