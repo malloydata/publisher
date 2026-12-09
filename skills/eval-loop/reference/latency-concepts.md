@@ -120,8 +120,8 @@ cadence, the day's build time against the budget, and the stored size.
 **How a stored copy's time is known.** Publisher cannot simulate a read of a
 stored source: its dry run says whether the table would build and serve, and
 how large it would be, never how long a query on it takes or how long its
-build runs. An editable copy cannot build one either. So the simulator
-estimates: a copy of at most a million rows answers in `table_read_ms`; a
+build runs. So the simulator estimates, and a build measures (locally on
+a direct connection, or on the host): a copy of at most a million rows answers in `table_read_ms`; a
 larger one in its rows over a measured read speed
 (`stored_scan_rows_per_second`, and `stored_distinct_rows_per_second` for a
 distinct count, which reads far slower), within 4 times either way. The

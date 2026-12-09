@@ -3,12 +3,24 @@
 Read `concepts.md` first, then `../reference/latency-concepts.md` above
 all: the goal, the two limits and the same-answers rule are there.
 
-**Locally, this loop predicts and proposes; it never accepts.** A local
-server cannot build tables, so every table's effect here is a forecast. A
-candidate ends `predicted`, never `confirmed`: the measured check is a
-confirm replay on the host after a person publishes. Do not run `eval.py
-publish` or `experiment start` to build a candidate over a proxy to a host:
-both refuse, and their Fix line says what to do instead.
+**The forecast chooses; a build measures.** The simulator's forecast picks
+the candidate. What a table really does is measured only once it is built
+and a confirm replay runs over it. Where that build happens depends on the
+model server's connection:
+
+- **A direct connection** (local DuckDB files, or your own credentials to a
+  warehouse): a local Publisher builds `#(materialize)` and `#(rollup)`
+  tables for real. After the dry run, build them and confirm the candidate
+  here (step 3.7). A build on a warehouse writes tables there and bills it:
+  ask first, as for a replay.
+- **A proxy to a host** (`type: "publisher"`): its tables are the host's.
+  The candidate ends `predicted`, and the measured check is a confirm
+  replay on the host after a person publishes. Do not build it here:
+  `eval.py publish`, `experiment start` and `R measure --confirm` refuse,
+  and their Fix line says what to do instead.
+
+An extract needs a managed DuckLake destination to build into
+(`../reference/optimizing-locally.md`, "An extract, dry-run locally").
 
 **Goal:** materialization annotations that lower the latency of the target's
 queries (the share over 1 second, the p95, the p50) with every answer
@@ -16,7 +28,7 @@ unchanged, within the refresh cadence and the build budget, proposed with
 each query's predicted time before and after. Build time is a limit. It is
 never weighed against the time one replay saved, and how often a query ran
 in the workload never decides whether a table is worth building. The real
-effect is measured after a person publishes.
+effect is measured by a confirm replay over the built tables.
 
 1. **Baseline.** `R begin --task improve-latency --target <target>`, then a
    replay as in `measure-latency` (`R measure`). A replay of the same model
@@ -26,8 +38,8 @@ effect is measured after a person publishes.
    how many queries the replay and `--count-rows` will run against the
    warehouse, and ask first. On a laptop, `R begin` refuses unless the model
    server watches the target (`../reference/optimizing-locally.md`).
-   Every number this loop measures locally is live, and every table's time
-   is predicted: never quote a local or simulated time as a table's.
+   Until a table is built, its time is predicted: never quote a simulated
+   time as a table's.
 2. **The goal and limits.** Keep the defaults (each domain's data at most
    24 h old and its slowest runs, tiles and reports under 1 s; one hour of
    builds a day) unless the instruction names others; write those into
@@ -89,7 +101,8 @@ effect is measured after a person publishes.
    6. **Decide.** The report's "dry run:" line says one of four things.
       - **Its tables would serve, or its extracts are planned:** `R predict
         --metric p95_ms --before <x> --after <y> --basis predicted --dry-run
-        serves`, and go to 4. A planned extract is never built here: its
+        serves`. On a direct connection, go to 7; over a proxy, go to 4. A
+        planned extract with no local destination is not built here: its
         time is a forecast until a host builds it.
       - **No table would serve,** or it serves far less: `R reject --reason
         no_table_serves|worse_than_predicted`, and back to 1.
@@ -113,8 +126,9 @@ effect is measured after a person publishes.
         a mistake in the edit: fix what the line names and go back to 5.
         Never predict a candidate that fails to load for its own text.
 
-      Its real check is a test package on a host (the next step, below).
-      `constraint` is for a limit the dry run showed broken (the build
+      Its real check is a confirm replay over built tables: here on a
+      direct connection (step 7), or a test package on a host (the next
+      step, below). `constraint` is for a limit the dry run showed broken (the build
       budget), never for "the build takes longer than it saves".
       **A string comparison the table cannot prove.** When a replay's path
       report passes over the candidate's table with `ROW_LEVEL_GATE` (or
@@ -127,7 +141,33 @@ effect is measured after a person publishes.
       that source and says why), and name the Publisher fix in the reply:
       the router must be able to prove the comparison. `diagnose` reports it
       as `GATE-BLOCKED`, owned by Publisher.
-4. **Propose it.** The candidate is now proposed (`predicted`). Write up: the
+   7. **Build and confirm, on a direct connection.** The model server must
+      run without `--materialize-simulate` (a scaffold's `npm start` turns it
+      on; `eval.py serve` does not). Build the candidate's tables:
+      `malloy-pub materialize --url <model server> --environment <env>
+      --package <target> --wait`. It prints each table as `built; served
+      from its table`, or why not. Then `R measure --confirm <candidate>`
+      replays the workload over them and records `confirmed`, or
+      `answers_changed` when any query's rows changed or it broke. A dry
+      run does not run the workload over a bound table, so only this replay
+      finds a query the router refuses once the table exists. Each build's
+      time is in the replay's summary.
+      - The build binds until the package next reloads. Any edit to the
+        watched copy unbinds it, so build after the last edit and replay
+        before the next.
+      - Times from another session are not comparable: one machine timed
+        the same model 2.5 times faster in the afternoon than overnight. The
+        same-answers verdict holds across sessions, but quote speed against
+        the base replayed on the same server right after: check out the base,
+        `R measure`, and compare the two replays.
+      - `answers_changed`: name each query and its error or changed rows,
+        and whether the edit or Publisher owns it. `confirmed`: write up the
+        measured numbers beside the forecast, and set the simulator's read
+        speeds from them (`../reference/latency-concepts.md`).
+      Then go to 4.
+4. **Propose it.** The candidate is now proposed (`predicted`, or measured
+   in step 7). A candidate refused in step 7 is not proposed: say why and go
+   back to 1. Write up: the
    diff; every option with its p50 and p95 before and after, build time a
    refresh and a day against the budget, cadence and stored size, and why
    each was chosen or not; `fastest` query by query (the simulator printed
@@ -135,8 +175,8 @@ effect is measured after a person publishes.
    for review, open it with that as its body and `R pr --url <url>`; never
    merge it. Where sending the edit publishes it at once, do not send it:
    leave the annotations in the editable copy, do not run `R pr`, and put
-   the write-up in the reply. A person publishes. Never build a table: an
-   editable copy cannot, and a build here would write into the warehouse.
+   the write-up in the reply. A person publishes. Never build on a host or
+   through a proxy to one: only a published version builds there.
 5. `R end`.
 6. **The history app:** "Rebuild the app" in `build-history-app.md`
    says whether this run needs one: with local storage the app is rebuilt
@@ -146,7 +186,7 @@ effect is measured after a person publishes.
    stopped early or kept nothing.
 
 **The next step, offered in the reply.** A forecast is not a measurement,
-and production is not the only place to measure. Offer the person this:
+and a local build on DuckDB is not the host's warehouse. Offer the person this:
 publish the candidate as a separate test package or version on a
 non-production host (for example `<target>_test` in a staging environment),
 let the host build its tables, then confirm there with `measure-latency`
@@ -162,6 +202,7 @@ held on the same data.
 **Reply:** first, this run's page in the history app. Then the goal and
 limits used; each option with its p50 and p95 before → after, build time
 against the budget, and why it was chosen or not; the chosen option's
-predicted time for each query, before → after; the dry run's verdicts; where
+predicted time for each query, before → after, and its measured time when
+step 7 ran; the dry run's verdicts; where
 the annotations are (the pull request, or the draft) for a person to
 publish; and what could not be known before a build.

@@ -4,11 +4,14 @@ Run the optimize workflows (`workflows/`) on a laptop: Claude Code, two
 local Publishers, and plain files for storage. No host is needed. This file
 is the "host's setup" the workflows refer to, for that case.
 
-**A local speed loop predicts and proposes. It never accepts.** It cannot
-build a table, so it measures live times and forecasts what a table would
-do. The measured check comes only after a person publishes the change: the
-host builds the tables, and a confirm replay there (`measure-latency
---confirm`) says whether the forecast held. `eval.py publish`,
+**A local speed loop forecasts to choose, and builds to measure, on a direct
+connection.** The simulator's forecast picks a candidate. On a direct
+connection (local DuckDB files, or your own warehouse credentials), the
+local model server then builds its tables for real (`malloy-pub
+materialize`), and a confirm replay (`R measure --confirm`) measures them:
+`improve-latency.md`, step 3.7. Over a proxy to a host, the tables are the
+host's: the candidate stays `predicted`, and the measured check comes only
+after a person publishes, from a confirm replay on the host. `eval.py publish`,
 `experiment start` and `experiment sync` refuse when the model server reaches
 its data through a proxy to a host (`type: "publisher"`), since a publish
 would build through the host. They refuse too when the server's connection
@@ -208,15 +211,32 @@ its address to see a banner that says whether any section failed.
 
 ## Latency, measured locally
 
-**A local latency number is the live warehouse time, never a stored table's
-time.** A local server cannot build tables. A table's effect is only
-predicted here (`simulate`). It is measured only after a person publishes
-the change and the host builds the table, by a confirm replay there
-(`measure-latency --confirm`). Label every local latency `live`, and never
-quote it as what a table would serve. This is the rule in
-[the materialization design](../../../docs/materialization-dev-experience-design.md):
-no skill quotes a simulated latency or cost as the table's. How simulation
-works: [Simulated materialization](../../../docs/materialization.md#simulated-materialization).
+**A table's time is measured only over the built table.** Until it is
+built, its effect is predicted (`simulate`), and no skill quotes a simulated
+latency or cost as the table's: the rule in
+[the materialization design](../../../docs/materialization-dev-experience-design.md).
+How simulation works: [Simulated materialization](../../../docs/materialization.md#simulated-materialization).
+
+**On a direct connection, build it here.** A local Publisher started without
+`--materialize-simulate` builds `#(materialize)` and `#(rollup)` tables into
+the source's own connection: `malloy-pub materialize --url <model server>
+--environment <env> --package <target> --wait`. Each replayed query's
+`servedFrom` and path then say whether a table answered it, and `R measure
+--confirm <candidate>` records the measured effect. On a package's own
+`duckdb` connection the tables live in the server's memory: a restart, or a reload of the watched
+package (any edit), unbinds them until the next build. A build on a direct
+warehouse connection writes tables into that warehouse: ask first.
+
+**Over a proxy to a host, never.** Its tables are the host's. A local build
+would write through the host's warehouse, and `R measure --confirm` refuses
+there. The candidate stays `predicted` until a person publishes and a
+confirm replay on the host measures it.
+
+**Compare times from one session.** The same model, replayed on the same
+laptop overnight and again in the afternoon, measured 2.5 times apart. The
+same-answers verdict holds across sessions; a speed-up does not. Replay the
+base on the same server right after the candidate, and quote the times
+against that replay.
 
 Say which connection produced the timing:
 
@@ -287,5 +307,6 @@ the extract is `awaiting_build` again, and its queries fail with
 ## What a local run cannot do
 
 - Read a host's question logs, so `sample-logs` does not run here.
-- Build a table, so no latency is ever a table's measured time.
+- Build a table through a proxy to a host, so such a table's time is never
+  measured here.
 - Publish. A person publishes the target, and the host serves the result.

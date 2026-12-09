@@ -360,6 +360,12 @@ def materialization_state(base: str, environment: str, package: str,
                                       f"{urllib.parse.quote(str(m['id']))}{q}")
                 m = full if isinstance(full, dict) else m
             builds = build_costs(m.get("manifest"))
+            if "persistSources" in out:
+                # The newest run may predate the model now served: a replay of
+                # the model before a candidate, after the candidate's build,
+                # would otherwise report the candidate's tables as its own.
+                planned = {*out["persistSources"], *out.get("refusedSources", [])}
+                builds = [b for b in builds if b.get("source") in planned]
             if builds:
                 out["builds"] = builds
     except Exception:                                   # noqa: BLE001

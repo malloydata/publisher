@@ -2604,8 +2604,9 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          "measured); any other large table, unmeasured, at its live time (no gain)"),
         ("Publisher cannot simulate a read of a stored source: its dry run says whether the table "
          "would build and serve and how large it would be, not how long a query on it takes or how "
-         "long its build runs, and a draft cannot build one. Both are measured only after a person "
-         "publishes"),
+         "long its build runs. Both are measured over the built table: locally on a direct "
+         "connection (malloy-pub materialize, then R measure --confirm), or on the host after a "
+         "person publishes"),
         ("a stored copy is as of its build: a confirm replay compares it with the baseline on the "
          "same data, and a difference on a source whose data moved since is not a changed answer"),
         "a build takes about as long as the slowest live query on the same source",

@@ -285,6 +285,24 @@ class ExtractBuildTests(unittest.TestCase):
         with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
             return publisher_rest.materialization_state("http://x", "e", "p")
 
+    def test_a_build_the_served_plan_no_longer_names_is_not_reported(self):
+        # The candidate was built, then the model before it was served again.
+        built = {"id": "r1", "manifest": {"entries": {"orders__x8": {**self.ENTRY, "extract": None}}}}
+        responses = {
+            "api/v0/environments/e/packages/p/build-plan": {"sources": {}, "refusedSources": {}},
+            "api/v0/environments/e/packages/p/materializations?limit=1": [built]}
+
+        def get_json(base, path, timeout=30):
+            if path in responses:
+                return responses[path]
+            raise OSError("HTTP Error 404")
+        with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
+            self.assertNotIn("builds", publisher_rest.materialization_state("http://x", "e", "p"))
+            responses["api/v0/environments/e/packages/p/build-plan"] = {
+                "sources": {"orders@m.malloy": {"name": "orders"}}, "refusedSources": {}}
+            got = publisher_rest.materialization_state("http://x", "e", "p")
+        self.assertEqual([b["source"] for b in got["builds"]], ["orders"])
+
     def test_an_extract_is_bound_by_its_own_state_not_the_package_binding(self):
         got = self.state("bound")
         self.assertEqual((got["extractSources"], got["bound"]), (["orders"], True))

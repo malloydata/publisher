@@ -2019,9 +2019,10 @@ def role_for(st: State, kind: str, confirm: str | None) -> tuple[str, int | None
     oc = st.open_candidate()
     if oc:
         if kind == "latency":
-            raise Refused("a latency candidate is not measured before it is published: an editable "
-                          "copy cannot build tables.",
-                          "dry-run it (R exec -- EVAL simulate ... --candidate <copy>), then R predict or R reject")
+            raise Refused("a latency candidate is measured only over its built tables, by a confirm replay.",
+                          "dry-run it (R exec -- EVAL simulate ... --candidate <copy>), then R predict or R "
+                          "reject; on a direct connection, build its tables (malloy-pub materialize ... --wait) "
+                          "and R measure --confirm <candidate>")
         return "candidate", oc[0], oc[1]["id"]
     improve = st.task().startswith("improve-")
     if improve and kind == "quality" and not st.get("baseline_check"):
@@ -2961,9 +2962,38 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     return 0
 
 
+def proxy_guard(a, role: str) -> None:
+    """A confirm replay on this machine measures tables this machine built. A
+    model server whose connections proxy to a host (`type: "publisher"`) holds
+    no table of its own: the host builds them, after a person publishes, and
+    the confirm runs there. A confirm that names the host's packages
+    (--candidate-package, --baseline-package) is that host's, and passes."""
+    if role != "confirm" or getattr(a, "candidate_package", None) or getattr(a, "baseline_package", None):
+        return
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: served_guards said so
+        return
+    if not cfg.path:
+        return
+    base, env = cfg.model_publisher(), cfg.get("model", "environment")
+    try:
+        conns = publisher_rest.get_json(base, f"api/v0/environments/{env}/connections")
+    except (OSError, ValueError):
+        return  # unread: the confirm still says whether any stored table answered
+    proxies = sorted(str(c.get("name")) for c in conns or [] if isinstance(c, dict) and c.get("type") == "publisher")
+    if proxies:
+        raise Refused(f"{env} on {base} reaches its data through a proxy to a host ({', '.join(proxies)}), so "
+                      f"the candidate's tables are the host's, and a confirm here would measure the model as "
+                      f"it was.", "leave it predicted; once a person publishes it, confirm on the host (R measure "
+                      "--confirm <candidate> --candidate-package <test package> --baseline-package <target>)")
+
+
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
     if a.quick or a.slice:
         raise Refused("--quick and --slice are for quality runs.", "drop them")
+    proxy_guard(a, role)
     if (getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None)) and role != "confirm":
         raise Refused("--baseline-package and --baseline-version are the baseline a confirm replay is "
                       "compared with.", "R measure --confirm <candidate> --baseline-package <package>")

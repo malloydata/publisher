@@ -415,12 +415,14 @@ Latency: `open` → `predicted` or `rejected`. A `predicted` candidate is
 **proposed**: its annotations are written, with its prediction, and a person
 decides. Then `pr_opened` → `merged` → `published`, or straight to
 `published` where a person publishes the draft; then `confirmed` (a confirm
-replay on the published version returned the same rows) or
+replay over the built tables returned the same rows) or
 `answers_changed` (it did not, on the same data: refused), or `undecided`
 (the replay failed, no stored table answered it, or its data moved). Each
 confirm replay records one of these three, and the latest is the
-candidate's status. A candidate is
-not measured before it is published: an editable copy cannot build tables.
+candidate's status. On a direct connection a local server builds the
+candidate's tables, so its confirm replay can run before anyone publishes
+it (`improve-latency.md`, step 3.7); over a proxy to a host it is measured only
+after it is published.
 
 An improve loop usually tries at most 3 candidates; a fourth needs
 `--max-tries` and `--why`. A kept candidate is the base of

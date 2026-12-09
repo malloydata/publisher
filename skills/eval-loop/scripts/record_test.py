@@ -1546,6 +1546,24 @@ class LatencyTest(Base):
         self.assertEqual({k: rows["w1"][k] for k in ("served_from", "table_id", "engine", "tags")},
                          {"served_from": "none", "table_id": "", "engine": "warehouse", "tags": ""})
 
+    def test_the_app_counts_a_database_or_extract_answer_as_stored(self):
+        # A 0.22 server says `database` for a stored table in the warehouse,
+        # never `storage`; the app links a confirm only when one answered.
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.fake.replay_extra = {
+            0: {"served_from": ["database"], "served_by": {"kind": "materialized", "tier": "database"}},
+            1: {"served_from": ["none"], "served_by": {"kind": "live"}}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, TARGET)["measurement_totals"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select from_storage from ({body})"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "1")
+
     def test_an_extract_answer_keeps_its_age_and_a_refusal_its_reason(self):
         self.fake.replay_extra = {
             0: {"served_from": ["extract"],
@@ -1744,7 +1762,7 @@ class LatencyTest(Base):
                          ("false", "another source", "52000"))
         self.assertIn("names the simulated option", self.refused("candidate", "--title", "t"))
         self.R("candidate", "--option", "o1", "--title", "t")
-        self.assertIn("not measured before it is published", self.refused("measure"))
+        self.assertIn("measured only over its built tables", self.refused("measure"))
         self.assertIn("kept (quality) or predicted", self.refused("pr", "--url", "u"))
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
         # A hosted run sends the draft for review like any other: the pull
@@ -1776,6 +1794,19 @@ class LatencyTest(Base):
         self.assertEqual(last[last.index("--baseline") + 1], f"l-{wf}-1")
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
         self.assertIn("confirm", {r["role"] for r in self.rows("opt_candidate_run__")})
+
+    def test_a_confirm_over_a_proxy_to_a_host_is_refused_here(self):
+        from unittest import mock
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "%s"\n'
+                                            'publisher = "http://box"\n' % TARGET)
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        conns = [{"name": "warehouse", "type": "publisher"}]
+        with mock.patch.object(record, "served_guards", lambda *a: None), \
+                mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: conns):
+            self.assertIn("proxy to a host (warehouse)", self.refused("measure", "--confirm", "w_c1"))
+            conns[0]["type"] = "duckdb"
+            self.assertEqual(self.R("measure", "--confirm", "w_c1")[0] in (0, 1), True)
+        self.assertTrue([c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]])
 
     def test_a_dry_run_that_could_not_check_is_recorded_with_the_prediction(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
