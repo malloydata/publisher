@@ -1,0 +1,43 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import { redactCredentials, redactDriverText } from "./pg_helpers";
+
+/**
+ * A `CREATE SECRET` or `ATTACH` statement carries its credentials as bare
+ * options (`SECRET 'x'`), which no `name=value` shape matches. Quoted as
+ * sent in a finding's `detail`, each is masked.
+ */
+describe("a credential statement's option values", () => {
+   const CASES: [string, string][] = [
+      [
+         "connection: d; query: CREATE OR REPLACE SECRET s3 (TYPE s3, KEY_ID 'AKIAEXAMPLE', SECRET 'wJalr/K7MDENG', SESSION_TOKEN 'FwoGZX', REGION 'us-east-1'); error: boom",
+         "connection: d; query: CREATE OR REPLACE SECRET s3 (TYPE s3, KEY_ID '***', SECRET '***', SESSION_TOKEN '***', REGION 'us-east-1'); error: boom",
+      ],
+      [
+         'CREATE PERSISTENT SECRET gcs (TYPE gcs, KEY_ID "id", SECRET "it\'s ) a secret")',
+         "CREATE PERSISTENT SECRET gcs (TYPE gcs, KEY_ID '***', SECRET '***')",
+      ],
+      [
+         "create secret az (type azure, connection_string 'DefaultEndpointsProtocol=https;AccountKey=abc')",
+         "create secret az (type azure, connection_string '***')",
+      ],
+      [
+         "ATTACH 'dbname=lake host=h' AS pg (TYPE postgres, PASSWORD 'p''w0rd')",
+         "ATTACH 'dbname=lake host=h' AS pg (TYPE postgres, PASSWORD '***')",
+      ],
+   ];
+
+   for (const [text, masked] of CASES) {
+      it(text.slice(0, 60), () => {
+         expect(redactCredentials(text)).toBe(masked);
+         expect(redactDriverText(text)).toBe(masked);
+      });
+   }
+
+   it("leaves a word that only reads like an option alone outside such a statement", () => {
+      const prose = "could not find secret 'my_secret' for the scope";
+      expect(redactCredentials(prose)).toBe(prose);
+   });
+});

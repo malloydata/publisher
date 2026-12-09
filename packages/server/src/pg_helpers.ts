@@ -262,6 +262,33 @@ const PEM_UNTERMINATED_PATTERN =
    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/;
 
 /**
+ * A DuckDB statement that carries credentials as bare options rather than
+ * `name=value` pairs: `CREATE [OR REPLACE] [PERSISTENT|TEMPORARY] SECRET …
+ * (KEY_ID '…', SECRET '…')` and `ATTACH '…' (…, PASSWORD '…')`. Its text
+ * reaches a finding's `detail` when an extract's query is quoted as sent.
+ */
+const CREDENTIAL_STATEMENT =
+   /\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:PERSISTENT|TEMPORARY|TEMP)\s+)?SECRET|ATTACH)\b/i;
+
+/**
+ * A credential option of such a statement and its quoted value, either
+ * quote style, a doubled quote inside it included.
+ */
+const CREDENTIAL_OPTION =
+   /\b(KEY_ID|SECRET|SESSION_TOKEN|TOKEN|PASSWORD|ACCOUNT_KEY|CONNECTION_STRING|CLIENT_SECRET|ACCESS_TOKEN|SERVICE_ACCOUNT_KEY)(\s+)(?:'(?:''|[^'])*'|"(?:""|[^"])*")/gi;
+
+/**
+ * `s` with each credential option's value masked, from the first
+ * `CREATE SECRET` or `ATTACH` on: over-redaction past the statement is the
+ * safe direction.
+ */
+function redactCredentialStatements(s: string): string {
+   const at = CREDENTIAL_STATEMENT.exec(s)?.index;
+   if (at === undefined) return s;
+   return s.slice(0, at) + s.slice(at).replace(CREDENTIAL_OPTION, "$1$2'***'");
+}
+
+/**
  * Redact every connection credential this server can be handed, from a string
  * that is about to reach a caller or a log, by the SHAPE the credential takes.
  *
@@ -281,7 +308,7 @@ const PEM_UNTERMINATED_PATTERN =
  */
 export function redactConnectionSecretShapes(s: string): string {
    return redactPgSecrets(
-      s
+      redactCredentialStatements(s)
          .replace(AUTHORIZATION_HEADER_PATTERN, "$1***")
          .replace(BEARER_TOKEN_PATTERN, "$1***")
          .replace(PEM_TERMINATED_PATTERN, "***")
