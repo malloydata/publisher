@@ -612,6 +612,63 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "RefusedPartError model",
+      () =>
+         new errors.RefusedPartError(
+            {
+               id: "0123456789abcdef",
+               scope: "model",
+               cause: "origin",
+               code: "load-import-refused",
+               severity: "error",
+               message: "reader.malloy imports a file that is refused",
+               why: "A part that reads a refused part is refused with it.",
+               location: { file: "reader.malloy" },
+               phase: "load",
+               detectedAt: "2026-12-08T00:00:00.000Z",
+               detail: { compilerCode: "source-not-found" },
+            },
+            { environment: "env", package: "pkg" },
+         ),
+   ],
+   [
+      "RefusedPartError source",
+      () =>
+         new errors.RefusedPartError(
+            {
+               id: "fedcba9876543210",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-missing",
+               severity: "error",
+               message: "source orders in orders.malloy reads a table that does not exist",
+               why: "The table was dropped or renamed.",
+               location: { file: "orders.malloy", line: 3, character: 0, sourceName: "orders" },
+               phase: "load",
+               detectedAt: "2026-12-08T00:00:00.000Z",
+               detail: { table: "public.orders", connection: "warehouse" },
+            },
+            { environment: "env", package: "pkg" },
+         ),
+   ],
+   [
+      "LoadRefusedError",
+      () =>
+         new errors.LoadRefusedError([
+            {
+               id: "00112233aabbccdd",
+               scope: "package",
+               cause: "origin",
+               code: "load-nothing-servable",
+               severity: "error",
+               message: "pkg 1.0.0 did not load: every model in it is refused",
+               why: "Nothing in the package can answer.",
+               phase: "load",
+               detectedAt: "2026-12-08T00:00:00.000Z",
+            },
+         ]),
+   ],
+   [
       "ExtractRefinementRefusedError",
       () =>
          new ExtractRefinementRefusedError(

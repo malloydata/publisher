@@ -281,6 +281,34 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("0.0.0.0"),
       },
    ],
+   strictPublish: [
+      { name: "unset is on", expect: value(true) },
+      {
+         name: "PUBLISHER_STRICT_PUBLISH=false",
+         env: { PUBLISHER_STRICT_PUBLISH: "false" },
+         expect: value(false),
+      },
+      { name: "strict-publish off", argv: ["--no-strict-publish"], expect: value(false) },
+      {
+         name: "false in the file",
+         file: { strictPublish: false },
+         expect: value(false),
+      },
+   ],
+   refuseOnDrift: [
+      { name: "unset is on", expect: value(true) },
+      {
+         name: "PUBLISHER_REFUSE_ON_DRIFT=false",
+         env: { PUBLISHER_REFUSE_ON_DRIFT: "false" },
+         expect: value(false),
+      },
+      { name: "refuse-on-drift off", argv: ["--no-refuse-on-drift"], expect: value(false) },
+      {
+         name: "false in the file",
+         file: { refuseOnDrift: false },
+         expect: value(false),
+      },
+   ],
    rateLimit: [
       { name: "unset is unlimited", expect: value(0) },
       {

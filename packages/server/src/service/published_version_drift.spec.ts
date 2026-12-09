@@ -1,0 +1,208 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A published version through a real Environment and registry when its data
+ * changes under it (docs/schema-drift.md, sections 1, 7 and 9): a publish is
+ * strict, an already-published version degrades by refusing its broken parts,
+ * `/status` reports it, and a reload re-checks the refused parts so a fixed
+ * one serves again. The version's table is a CSV in its own folder, rewritten
+ * between loads as a warehouse table would change.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import {
+   internalErrorToHttpError,
+   ModelCompilationError,
+   RefusedPartError,
+} from "../errors";
+import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
+import type { ResourceRepository } from "../storage/DatabaseInterface";
+import { withSettings } from "../test_helpers/settings_env";
+import {
+   disposeTempStorage,
+   openTempStorage,
+} from "../test_helpers/temp_storage";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import { unrecordedAudit } from "./access_record";
+import { Environment } from "./environment";
+import { packageLoadProblems } from "./environment_store";
+import { parsePackageName } from "./identity";
+import type { Package } from "./package";
+
+const ENV_ID = "env-1";
+const PKG = "sales";
+const WITH_REGION = "id,name,region\n1,a,x\n2,b,y\n";
+const WITHOUT_REGION = "id,name\n1,a\n2,b\n";
+const MODEL = [
+   "source: orders is duckdb.table('data/t.csv') extend {",
+   "  dimension: r is region",
+   "}",
+   "source: names is duckdb.table('data/t.csv') extend {",
+   "  dimension: n is name",
+   "}",
+   "",
+].join("\n");
+
+let root: string;
+let envPath: string;
+let db: DuckDBConnection;
+let repo: ResourceRepository;
+let env: Environment;
+
+function source(version: string, csv: string): string {
+   const dir = path.join(root, "sources", version);
+   writePackageFiles(
+      dir,
+      { "model.malloy": MODEL, "data/t.csv": csv },
+      { manifest: { name: PKG, version } },
+   );
+   return dir;
+}
+
+function publish(location: string) {
+   return env.getVersionService()!.publish(
+      PKG,
+      async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      { sourceLocation: location, promotion: "on-publish" },
+   );
+}
+
+/** The CSV the published version's folder reads, rewritten in place. */
+function rewriteVersionData(pkg: Package, csv: string): void {
+   fs.writeFileSync(path.join(pkg.getPackagePath(), "data/t.csv"), csv);
+}
+
+async function count(pkg: Package, sourceName: string): Promise<number> {
+   const result = await pkg
+      .getModel("model.malloy")!
+      .runQuery(unrecordedAudit(), {
+         query: `run: ${sourceName} -> { aggregate: c is count() }`,
+      });
+   return (result as unknown as { compactResult: { c: number }[] })
+      .compactResult[0].c;
+}
+
+beforeEach(async () => {
+   ({ root, envPath, db, repo } = await openTempStorage("version-drift-", {
+      id: ENV_ID,
+      name: "testEnv",
+   }));
+   env = await Environment.create("testEnv", envPath, []);
+   env.bindVersions(repo, ENV_ID, {
+      downloaderFor: (_packageName, location) => async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+   });
+});
+
+afterEach(async () => {
+   await env.closeAllConnections().catch(() => {});
+   await disposeTempStorage({ db, root });
+});
+
+describe("a published version whose data changes under it", () => {
+   it("degrades on re-check, is reported on /status, and serves again once a reload finds it fixed", async () => {
+      const { loaded } = await publish(source("1.0.0", WITH_REGION));
+      expect(loaded.getLoadFindings()).toEqual([]);
+
+      rewriteVersionData(loaded, WITHOUT_REGION);
+      const versions = env.getVersionService()!;
+      const degraded = await versions.recheck(PKG, "1.0.0");
+      expect(degraded.getLoadFindings().map((f) => f.code)).toEqual([
+         "load-compile-failed",
+      ]);
+      expect(degraded.getLoadFindings()[0]).toMatchObject({
+         cause: "origin",
+         location: { sourceName: "orders" },
+      });
+      // The re-checked copy is what serves.
+      const served = await env.getPackage(parsePackageName(PKG), false);
+      expect(served).toBe(degraded);
+      expect(await count(served, "names")).toBe(2);
+      const error = await count(served, "orders").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RefusedPartError);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(409);
+      expect(env.getDegradedCopies()).toEqual([
+         {
+            packageName: PKG,
+            versionId: "1.0.0",
+            findings: degraded.getLoadFindings(),
+         },
+      ]);
+      // Serving, so never a load error.
+      expect(packageLoadProblems("testEnv", env)).toEqual([]);
+
+      rewriteVersionData(served, WITH_REGION);
+      const reloaded = await env.getPackage(parsePackageName(PKG), true);
+      expect(reloaded).not.toBe(degraded);
+      expect(reloaded.getLoadFindings()).toEqual([]);
+      expect(await count(reloaded, "orders")).toBe(2);
+      expect(env.getDegradedCopies()).toEqual([]);
+   });
+
+   it("answers a reload of a version with nothing refused unchanged", async () => {
+      const { loaded } = await publish(source("1.0.0", WITH_REGION));
+      expect(await env.getPackage(parsePackageName(PKG), true)).toBe(loaded);
+   });
+
+   it("leaves a version with nothing servable absent, named on loadErrors with its finding", async () => {
+      const { loaded } = await publish(source("1.0.0", WITH_REGION));
+      rewriteVersionData(loaded, "x\n1\n");
+      await expect(
+         env.getVersionService()!.recheck(PKG, "1.0.0"),
+      ).rejects.toThrow("every model in it is refused");
+      const [problem] = packageLoadProblems("testEnv", env);
+      expect(problem).toMatchObject({ package: PKG, versionId: "1.0.0" });
+      expect(problem.findings?.map((f) => f.code)).toEqual([
+         "load-nothing-servable",
+         "load-compile-failed",
+         "load-compile-failed",
+      ]);
+   });
+});
+
+describe("publishing a new version", () => {
+   it("is strict: any finding rejects it, with every finding", async () => {
+      const error = await publish(source("1.0.0", WITHOUT_REGION)).catch(
+         (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(ModelCompilationError);
+      const answer = internalErrorToHttpError(error as Error, { log: false });
+      expect(answer.status).toBe(424);
+      expect(
+         answer.json.findings?.map((f) => [f.scope, f.code, f.cause]),
+      ).toEqual([["model", "load-compile-failed", "model_text"]]);
+      expect(await env.getVersionService()!.listVersions(PKG)).toMatchObject({
+         versions: [],
+      });
+   });
+
+   it("loads tolerantly under strictPublish=false, its findings model_text", async () => {
+      await withSettings(
+         { env: { PUBLISHER_STRICT_PUBLISH: "false" } },
+         async () => {
+            const { loaded } = await publish(source("1.0.0", WITHOUT_REGION));
+            expect(
+               loaded.getLoadFindings().map((f) => [f.code, f.cause]),
+            ).toEqual([["load-compile-failed", "model_text"]]);
+            expect(await count(loaded, "names")).toBe(2);
+         },
+      );
+   });
+
+   it("keeps today's failure for an already-published version under refuseOnDrift=false", async () => {
+      const { loaded } = await publish(source("1.0.0", WITH_REGION));
+      rewriteVersionData(loaded, WITHOUT_REGION);
+      await withSettings({ env: { PUBLISHER_REFUSE_ON_DRIFT: "false" } }, () =>
+         expect(
+            env.getVersionService()!.recheck(PKG, "1.0.0"),
+         ).rejects.toBeInstanceOf(ModelCompilationError),
+      );
+   });
+});

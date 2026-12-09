@@ -1,0 +1,513 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A published version's tolerant load (docs/schema-drift.md, sections 4 to
+ * 6): text that no longer compiles against its tables refuses the smallest
+ * part it can, each refusal a finding, and the rest serves. The tables here
+ * are CSV files beside the models, and a model reading a column or a file the
+ * CSV does not hold stands in for one whose table changed under it: the
+ * compile fails the same way either way.
+ */
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import {
+   internalErrorToHttpError,
+   LoadRefusedError,
+   ModelCompilationError,
+   RefusedPartError,
+} from "../errors";
+import {
+   duckdbMalloyConfig,
+   writeTempPackage,
+} from "../test_helpers/temp_package";
+import { unrecordedAudit } from "./access_record";
+import type { LoadFinding } from "./load_findings";
+import { MODEL_RECOMPILE_FAILED, Package } from "./package";
+import { PackageLoadPool } from "../package_load/package_load_pool";
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+   for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+async function load(
+   files: Record<string, string>,
+   options: { tolerant?: boolean; manifest?: Record<string, unknown> } = {},
+): Promise<Package> {
+   const { dir, cleanup } = writeTempPackage(
+      { "data/t.csv": CSV, ...files },
+      {
+         name: "pkg",
+         ...(options.manifest ? { manifest: options.manifest } : {}),
+      },
+   );
+   const { malloyConfig, duckdb } = duckdbMalloyConfig();
+   cleanups.push(async () => {
+      await duckdb.close();
+      cleanup();
+   });
+   const pkg = await Package.create("env", "pkg", dir, malloyConfig, false, {
+      versionId: "1.0.0",
+      ...(options.tolerant === false ? {} : { tolerant: "origin" as const }),
+   });
+   cleanups.unshift(() => pkg.releaseConnections());
+   return pkg;
+}
+
+const CSV = "id,name,region\n1,a,x\n2,b,y\n";
+const T = "duckdb.table('data/t.csv')";
+
+/** Each finding as `scope code subject`, in order. */
+function summary(findings: readonly LoadFinding[]): string[] {
+   return findings.map(
+      (f) =>
+         `${f.scope} ${f.code} ${f.location?.sourceName ?? f.location?.queryName ?? f.location?.file ?? ""}`,
+   );
+}
+
+async function count(pkg: Package, modelPath: string, source: string) {
+   const result = await pkg.getModel(modelPath)!.runQuery(unrecordedAudit(), {
+      query: `run: ${source} -> { aggregate: c is count() }`,
+   });
+   return (result as unknown as { compactResult: { c: number }[] })
+      .compactResult[0].c;
+}
+
+async function refusal(promise: Promise<unknown>) {
+   const error = await promise.then(
+      () => undefined,
+      (e: unknown) => e,
+   );
+   expect(error).toBeInstanceOf(RefusedPartError);
+   return internalErrorToHttpError(error as Error, { log: false });
+}
+
+describe("a tolerant load refuses only what no longer compiles", () => {
+   it("refuses the source reading a dropped column and what extends, joins or queries it; the rest serves", async () => {
+      const pkg = await load({
+         "a.malloy": [
+            `source: orders is ${T} extend {`,
+            "  dimension: d is discount",
+            "}",
+            `source: ok is ${T}`,
+            "source: dep is orders extend {}",
+            `source: joiner is ${T} extend { join_one: o is orders on id = o.id }`,
+            "query: q is orders -> { group_by: name }",
+            "",
+         ].join("\n"),
+      });
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-compile-failed orders",
+         "source load-dependency-refused dep",
+         "source load-dependency-refused joiner",
+         "source load-dependency-refused q",
+      ]);
+      const [orders, dep, joiner, q] = pkg.getLoadFindings();
+      expect(orders).toMatchObject({
+         cause: "origin",
+         severity: "error",
+         phase: "load",
+         location: {
+            file: "a.malloy",
+            line: 0,
+            character: 0,
+            sourceName: "orders",
+         },
+         detail: {
+            compilerCode: "field-not-found",
+            tableColumn: "discount",
+            at: { line: 1, character: 18 },
+         },
+      });
+      expect(orders.message).toBe(
+         "source orders in a.malloy reads discount, which its table no longer has",
+      );
+      expect(dep.detail).toMatchObject({ dependsOn: "orders", via: "extend" });
+      expect(joiner.detail).toMatchObject({ dependsOn: "orders", via: "join" });
+      expect(q.detail).toMatchObject({ dependsOn: "orders", via: "query" });
+      expect(q.location?.queryName).toBe("q");
+      // A dependent's message names only the refused part, never what it reads.
+      expect(dep.message).not.toContain("orders");
+
+      expect(await count(pkg, "a.malloy", "ok")).toBe(2);
+      const answer = await refusal(count(pkg, "a.malloy", "orders"));
+      expect(answer.status).toBe(409);
+      expect(answer.json.reason).toBe("SOURCE_UNAVAILABLE");
+      expect(answer.json.message).toStartWith(
+         "SOURCE_UNAVAILABLE: source orders in a.malloy cannot answer: it was refused when the package loaded (load-compile-failed, origin): ",
+      );
+      // The caller's copy carries no operator detail.
+      expect(answer.json.finding).toEqual({ ...orders, detail: undefined });
+      expect(answer.json.finding).not.toHaveProperty("detail");
+      expect((await refusal(count(pkg, "a.malloy", "dep"))).json.reason).toBe(
+         "SOURCE_UNAVAILABLE",
+      );
+      // Text that reads a refused source anywhere answers the same.
+      expect(
+         (
+            await refusal(
+               pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), {
+                  query: `run: ok extend { join_one: o is orders on id = o.id } -> { aggregate: c is count() }`,
+               }),
+            )
+         ).json.reason,
+      ).toBe("SOURCE_UNAVAILABLE");
+      // A named query of a refused source is refused by its name.
+      expect(
+         (
+            await refusal(
+               pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), {
+                  queryName: "q",
+               }),
+            )
+         ).json.finding?.location?.queryName,
+      ).toBe("q");
+   });
+
+   it("refuses a source whose table is gone, naming the table only in detail", async () => {
+      const pkg = await load({
+         "a.malloy": [
+            "source: gone is duckdb.table('data/missing.csv')",
+            `source: ok is ${T}`,
+            "",
+         ].join("\n"),
+      });
+      const [gone] = pkg.getLoadFindings();
+      expect(summary([gone])).toEqual(["source load-table-missing gone"]);
+      expect(gone.detail).toMatchObject({
+         connection: "duckdb",
+         table: "data/missing.csv",
+         compilerCode: "failed-to-fetch-table-schema",
+      });
+      expect(gone.message).not.toContain("missing.csv");
+      expect(await count(pkg, "a.malloy", "ok")).toBe(2);
+   });
+
+   it("keeps every later position true: a refused source's file still points at the text as written", async () => {
+      const pkg = await load({
+         "a.malloy": [
+            "// a comment",
+            "#(doc) refused",
+            `source: broken is ${T} extend { dimension: d is nope }`,
+            "",
+            `source: after is ${T} extend {`,
+            "  dimension: n is name",
+            "}",
+            "",
+         ].join("\n"),
+      });
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-compile-failed broken",
+      ]);
+      expect(pkg.getLoadFindings()[0].location).toMatchObject({
+         line: 2,
+         character: 0,
+      });
+      const def = pkg.getModel("a.malloy")!.getModelDef()!.contents[
+         "after"
+      ] as { location?: { range: { start: { line: number } } } };
+      expect(def.location?.range.start.line).toBe(4);
+   });
+});
+
+describe("model-file refusal", () => {
+   it("refuses a file whose error is outside any removable statement, and every file that imports it", async () => {
+      const pkg = await load({
+         "broken.malloy": [
+            'import "nowhere.malloy"',
+            `source: b is ${T}`,
+            "",
+         ].join("\n"),
+         "reader.malloy": ['import "broken.malloy"', "source: r is b", ""].join(
+            "\n",
+         ),
+         "fine.malloy": `source: f is ${T}\n`,
+      });
+      expect(summary(pkg.getLoadFindings()).sort()).toEqual([
+         "model load-compile-failed broken.malloy",
+         "model load-import-refused reader.malloy",
+      ]);
+      expect(pkg.getLoadFindings()[0].location).toEqual({
+         file: "broken.malloy",
+      });
+      expect(await count(pkg, "fine.malloy", "f")).toBe(2);
+      const answer = await refusal(count(pkg, "reader.malloy", "r"));
+      expect(answer.status).toBe(409);
+      expect(answer.json.reason).toBe("MODEL_UNAVAILABLE");
+      expect(answer.json.message).toStartWith(
+         "MODEL_UNAVAILABLE: reader.malloy in env/pkg cannot answer: it was refused when the package loaded (load-import-refused, origin): ",
+      );
+   });
+
+   it("leaves a package with nothing servable absent (load-nothing-servable)", async () => {
+      const error = await load({
+         "a.malloy": 'import "nowhere.malloy"\n',
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(LoadRefusedError);
+      const answer = internalErrorToHttpError(error as Error, { log: false });
+      expect(answer.status).toBe(404);
+      expect(summary(answer.json.findings ?? [])).toEqual([
+         "package load-nothing-servable ",
+         "model load-compile-failed a.malloy",
+      ]);
+      expect(answer.json.findings?.[0].location).toBeUndefined();
+   });
+});
+
+describe("imports and curation", () => {
+   it("drops a refused name from a selective import and refuses what reads it", async () => {
+      const pkg = await load({
+         "base.malloy": [
+            `source: orders is ${T} extend { dimension: d is nope }`,
+            `source: users is ${T}`,
+            "",
+         ].join("\n"),
+         "reader.malloy": [
+            'import { orders, users } from "base.malloy"',
+            "source: o2 is orders extend {}",
+            "source: u2 is users extend {}",
+            "",
+         ].join("\n"),
+      });
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-compile-failed orders",
+         "source load-import-refused o2",
+      ]);
+      expect(pkg.getLoadFindings()[1].detail?.dependsOn).toBe("orders");
+      expect(await count(pkg, "reader.malloy", "u2")).toBe(2);
+   });
+
+   it("refuses an export of a refused source: a caller curation lets see it hears 409, not 404", async () => {
+      const pkg = await load({
+         "orders.malloy": [
+            `source: orders is ${T} extend { dimension: d is nope }`,
+            `source: users is ${T}`,
+            "",
+         ].join("\n"),
+         "index.malloy": [
+            'import "orders.malloy"',
+            "export { orders, users }",
+            "",
+         ].join("\n"),
+      });
+      expect(summary(pkg.getLoadFindings()).sort()).toEqual([
+         "source load-compile-failed orders",
+         "source load-import-refused orders",
+      ]);
+      expect(await count(pkg, "index.malloy", "users")).toBe(2);
+      expect(
+         (await refusal(count(pkg, "index.malloy", "orders"))).json.reason,
+      ).toBe("SOURCE_UNAVAILABLE");
+      // A file off the surface still answers 404, refused or not.
+      const offSurface = await count(pkg, "orders.malloy", "users").catch(
+         (e: unknown) => e,
+      );
+      expect(
+         internalErrorToHttpError(offSurface as Error, { log: false }).status,
+      ).toBe(404);
+   });
+
+   it("leaves the package absent when index.malloy is refused (load-curation-refused)", async () => {
+      const error = await load({
+         "orders.malloy": `source: orders is ${T}\n`,
+         "index.malloy": [
+            'import "nowhere.malloy"',
+            "export { orders }",
+            "",
+         ].join("\n"),
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(LoadRefusedError);
+      expect(summary((error as LoadRefusedError).findings)[0]).toBe(
+         "package load-curation-refused ",
+      );
+   });
+
+   it("refuses the whole file when every name it exports is refused, since an empty export list would expose everything", async () => {
+      const error = await load({
+         "orders.malloy": `source: orders is ${T} extend { dimension: d is nope }\n`,
+         "index.malloy": [
+            'import "orders.malloy"',
+            "export { orders }",
+            "",
+         ].join("\n"),
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(LoadRefusedError);
+      expect(summary((error as LoadRefusedError).findings).sort()).toEqual([
+         "model load-compile-failed index.malloy",
+         "package load-curation-refused ",
+         "source load-compile-failed orders",
+      ]);
+   });
+});
+
+describe("refusing never widens access", () => {
+   const GIVEN = [
+      "##! experimental.givens",
+      "#(secure)",
+      "given: REGIONS :: string[]",
+      "",
+   ];
+
+   it.each([
+      ["#(access_filter)", "#(access_filter) region in $REGIONS"],
+      ["#(authorize)", "#(authorize) 'x' in $REGIONS"],
+   ])(
+      "a %s source over a refused base is refused, never served without its gate",
+      async (_kind, gate) => {
+         const pkg = await load({
+            "a.malloy": [
+               ...GIVEN,
+               `source: base is ${T} extend { dimension: d is nope }`,
+               gate,
+               "source: gated is base extend {}",
+               gate,
+               `source: gated_join is ${T} extend { join_one: b is base on id = b.id }`,
+               gate,
+               `source: fine is ${T}`,
+               "",
+            ].join("\n"),
+         });
+         expect(summary(pkg.getLoadFindings())).toEqual([
+            "source load-compile-failed base",
+            "source load-dependency-refused gated",
+            "source load-dependency-refused gated_join",
+         ]);
+         // Never a row, whatever the caller passes.
+         const answer = await refusal(
+            pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), {
+               query: "run: gated -> { aggregate: c is count() }",
+               givens: { REGIONS: ["x"] },
+            }),
+         );
+         expect(answer.status).toBe(409);
+         // The surviving gated source keeps its gate.
+         const denied = await pkg
+            .getModel("a.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: "run: fine -> { aggregate: c is count() }",
+            })
+            .catch((e: unknown) => e);
+         expect(
+            internalErrorToHttpError(denied as Error, { log: false }).status,
+         ).toBe(403);
+      },
+   );
+
+   it("a #(carries) source over a refused base is refused with it", async () => {
+      const pkg = await load({
+         "a.malloy": [
+            `source: base is ${T} extend { dimension: d is nope }`,
+            '#(carries) ["none"]',
+            "source: carried is base extend {}",
+            `source: fine is ${T}`,
+            "",
+         ].join("\n"),
+      });
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-compile-failed base",
+         "source load-dependency-refused carried",
+      ]);
+   });
+});
+
+describe("findings", () => {
+   it("keep one id across loads", async () => {
+      const files = {
+         "a.malloy": `source: orders is ${T} extend { dimension: d is nope }\nsource: ok is ${T}\n`,
+      };
+      const first = (await load(files)).getLoadFindings();
+      const second = (await load(files)).getLoadFindings();
+      expect(first[0].id).toMatch(/^[0-9a-f]{16}$/);
+      expect(second.map((f) => f.id)).toEqual(first.map((f) => f.id));
+      expect(second[0].detectedAt).toBeDefined();
+   });
+
+   it("ride the package resource with their detail", async () => {
+      const pkg = await load({
+         "a.malloy": `source: orders is ${T} extend { dimension: d is nope }\nsource: ok is ${T}\n`,
+      });
+      expect(pkg.getPackageMetadata().findings).toEqual(pkg.getLoadFindings());
+      expect(pkg.getPackageMetadata().findings?.[0].detail).toBeDefined();
+   });
+});
+
+describe("a strict load", () => {
+   it("fails on any file that does not compile, with every file's finding", async () => {
+      const error = await load(
+         {
+            "a.malloy": `source: orders is ${T} extend { dimension: d is nope }\n`,
+            "b.malloy": 'import "a.malloy"\nsource: r is orders\n',
+            "c.malloy": `source: fine is ${T}\n`,
+         },
+         { tolerant: false },
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ModelCompilationError);
+      const answer = internalErrorToHttpError(error as Error, { log: false });
+      expect(answer.status).toBe(424);
+      expect(summary(answer.json.findings ?? []).sort()).toEqual([
+         "model load-compile-failed a.malloy",
+         "model load-import-refused b.malloy",
+      ]);
+      expect(answer.json.findings?.[0].cause).toBe("model_text");
+   });
+});
+
+describe("a published version's manifest bind", () => {
+   it("refuses a file that stopped compiling instead of keeping its last compiled model (no stale)", async () => {
+      const pkg = await load({
+         "a.malloy": `source: orders is ${T}\n`,
+         "b.malloy": `source: ok is ${T}\n`,
+      });
+      const before = pkg.getModel("a.malloy");
+      // The recompile finds a.malloy's table gone; the bind asks the worker
+      // to refuse what no longer compiles.
+      const original = PackageLoadPool.prototype.loadPackage;
+      let tolerant: unknown;
+      const spy = spyOn(
+         PackageLoadPool.prototype,
+         "loadPackage",
+      ).mockImplementation(async function (this: PackageLoadPool, request) {
+         tolerant = request.tolerant;
+         const outcome = await original.call(this, request);
+         return {
+            ...outcome,
+            models: outcome.models.map((m) =>
+               m.modelPath === "a.malloy"
+                  ? {
+                       modelPath: m.modelPath,
+                       modelType: m.modelType,
+                       compilationError: { name: "Error", message: "gone" },
+                       refused: [
+                          {
+                             scope: "model" as const,
+                             code: "load-table-missing",
+                             names: [],
+                          },
+                       ],
+                    }
+                  : m,
+            ),
+         };
+      });
+      try {
+         await pkg.reloadAllModels({});
+      } finally {
+         spy.mockRestore();
+      }
+      expect(tolerant).toBeDefined();
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "model load-table-missing a.malloy",
+      ]);
+      expect(pkg.getModel("a.malloy")).not.toBe(before);
+      expect(pkg.getKeptModelStaleness()).toBeUndefined();
+      expect(
+         (pkg.getPackageMetadata().warnings ?? []).filter(
+            (w) => w.code === MODEL_RECOMPILE_FAILED,
+         ),
+      ).toEqual([]);
+      expect(await count(pkg, "b.malloy", "ok")).toBe(2);
+      expect(
+         (await refusal(count(pkg, "a.malloy", "orders"))).json.reason,
+      ).toBe("MODEL_UNAVAILABLE");
+   });
+});

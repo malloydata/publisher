@@ -8,6 +8,8 @@
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
+  "strictPublish": true,
+  "refuseOnDrift": true,
   "packageInlineFields": "on",
   "modelPage": "explorer",
   "theme": null,

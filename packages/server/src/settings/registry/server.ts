@@ -102,6 +102,22 @@ export const server = [
       },
    }),
    setting({
+      key: "strictPublish",
+      type: boolean(),
+      default: true,
+      description:
+         "Load a newly published package version strictly: any file that does not compile, or any other load finding, rejects the publish.",
+      notes: "On (the default), a version published through `POST …/packages`, and a configured package's first load on a fresh server root, load strictly: any finding (a model that does not compile, a table it reads that is gone) rejects the publish, with every finding in the response. A version that has loaded once loads tolerantly on every later load (a restart, a reload, a cache miss), refusing only its broken parts (`refuseOnDrift`). Off, a publish loads tolerantly too, and a version whose text does not compile is published with those parts refused. A publish request's `strict` parameter overrides it for that request. See [package-versions.md](package-versions.md#refused-parts).",
+   }),
+   setting({
+      key: "refuseOnDrift",
+      type: boolean(),
+      default: true,
+      description:
+         "Serve an already-published version whose database changed under it by refusing only its broken parts; off fails or keeps it as before.",
+      notes: "On (the default), a published version that loads again after its database changed (a column or table dropped, a grant revoked) refuses only the sources and model files that no longer compile, each a finding on the load response, on `/status` `degraded` and in `get_status`; queries reaching them answer 409 `MODEL_UNAVAILABLE` or `SOURCE_UNAVAILABLE`, and every other query keeps working. A reload re-checks a version with refused parts. Off keeps the earlier behaviour: such a load fails, and a manifest bind keeps a file that stopped compiling serving from its last compiled model (`stale`). See [package-versions.md](package-versions.md#refused-parts).",
+   }),
+   setting({
       key: "packageInlineFields",
       type: oneOf(["off", "on"]),
       default: "on",

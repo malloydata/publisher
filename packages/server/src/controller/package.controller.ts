@@ -622,7 +622,12 @@ export class PackageController {
       }
    }
 
-   async addPackage(environmentName: string, body: ApiPackage) {
+   async addPackage(
+      environmentName: string,
+      body: ApiPackage,
+      /** The request's `strict`; absent, the `strictPublish` setting decides. */
+      strict?: boolean,
+   ) {
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -690,6 +695,7 @@ export class PackageController {
                download,
                bodyLocation,
                body,
+               strict,
             );
          } else {
             result = await environment.addPackage(packageName, {
@@ -753,6 +759,7 @@ export class PackageController {
       download: (stagingPath: string) => Promise<void>,
       location: string,
       body: ApiPackage,
+      strict: boolean | undefined,
    ): Promise<Package> {
       const { manifestLocation } = versionedPublishFields(body);
       const published = await versions.publish(packageName, download, {
@@ -762,6 +769,7 @@ export class PackageController {
          promotion: getVersionPromotionMode(),
          validate: (pkg) => formatPublishRejections(pkg),
          refreshSchemas: true,
+         ...(strict !== undefined ? { strict } : {}),
       });
       return published.loaded;
    }

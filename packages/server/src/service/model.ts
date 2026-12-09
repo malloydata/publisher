@@ -236,6 +236,8 @@ import {
    parseContract,
 } from "./materialization/domain/column_contract";
 import { type AnnotationFinding } from "./annotation_reader";
+import type { LoadFinding } from "./load_findings";
+import { RefusedPartError } from "../errors";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -544,6 +546,18 @@ export class Model {
    private sourceInfos: Malloy.SourceInfo[] | undefined;
    private runnableNotebookCells: RunnableNotebookCell[] | undefined;
    private compilationError: MalloyError | Error | undefined;
+   /**
+    * What the package's tolerant load refused in this file
+    * (docs/schema-drift.md): the whole file, or its refused sources and
+    * named queries by name, with the environment the 409 names.
+    */
+   private refusals:
+      | {
+           environment: string;
+           model?: LoadFinding;
+           parts: ReadonlyMap<string, LoadFinding>;
+        }
+      | undefined;
    /** Why the reader refused this linear report's cells; the model itself still compiled and serves. */
    private notebookReaderRefusal: NotebookReaderError | undefined;
    /** Parsed #(filter) definitions keyed by source name. */
@@ -2824,6 +2838,64 @@ export class Model {
       return this.compilationError;
    }
 
+   /** Record what the package's load refused in this file. */
+   public setRefusals(
+      environment: string,
+      findings: readonly LoadFinding[],
+   ): void {
+      const parts = new Map<string, LoadFinding>();
+      let model: LoadFinding | undefined;
+      for (const finding of findings) {
+         if (finding.scope === "model") model ??= finding;
+         const name =
+            finding.location?.sourceName ?? finding.location?.queryName;
+         if (name !== undefined && !parts.has(name)) parts.set(name, finding);
+      }
+      this.refusals = { environment, ...(model ? { model } : {}), parts };
+   }
+
+   /** Every finding the package's load reported for this file. */
+   public getRefusals(): LoadFinding[] {
+      if (!this.refusals) return [];
+      return [
+         ...(this.refusals.model ? [this.refusals.model] : []),
+         ...new Set(this.refusals.parts.values()),
+      ];
+   }
+
+   /** The 409 a query on this file answers when its load refused the whole file. */
+   public refusedModelError(): RefusedPartError | undefined {
+      const refusals = this.refusals;
+      return refusals?.model
+         ? new RefusedPartError(refusals.model, {
+              environment: refusals.environment,
+              package: this.packageName,
+           })
+         : undefined;
+   }
+
+   /** The 409 for a source or named query of this file the load refused, by name. */
+   public refusedPartError(name: string): RefusedPartError | undefined {
+      const refusals = this.refusals;
+      const finding = refusals?.parts.get(name);
+      return finding
+         ? new RefusedPartError(finding, {
+              environment: refusals!.environment,
+              package: this.packageName,
+           })
+         : undefined;
+   }
+
+   /** The names of this file's refused sources and named queries. */
+   public refusedPartNames(): string[] {
+      return [...(this.refusals?.parts.keys() ?? [])];
+   }
+
+   /** The file-level boundary only: a refused file answers 404 off the surface, 409 on it. */
+   public assertFileQueryable(): void {
+      if (!this.boundaryInert()) this.assertFileOnSurface();
+   }
+
    public getNotebookError(): MalloyError | Error | undefined {
       return this.getCompilationError() ?? this.notebookReaderError();
    }
@@ -3751,6 +3823,10 @@ export class Model {
          modelPath: this.modelPath,
          governor: this.governor,
          compilationError: () => this.compilationError,
+         refusedModelError: () => this.refusedModelError(),
+         refusedPartError: (name) => this.refusedPartError(name),
+         refusedPartNames: () => this.refusedPartNames(),
+         assertFileQueryable: () => this.assertFileQueryable(),
          modelMaterializer: () => this.modelMaterializer,
          modelDef: () => this.modelDef,
          modelInfo: () => this.modelInfo,

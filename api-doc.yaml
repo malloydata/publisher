@@ -4962,6 +4962,13 @@ components:
             answers once the package or its origin is fixed.
           * EXTRACT_EXPIRED: a query read an extract whose table is older than
             its `freshness.max=`. It answers once a refresh succeeds.
+          * MODEL_UNAVAILABLE: the query's model file was refused when the
+            package loaded (its `finding` says why, with no physical name).
+            It answers once the cause is fixed and the package is reloaded.
+          * SOURCE_UNAVAILABLE: the query entered, joined or read a source or
+            named query refused when the package loaded (its `finding` says
+            why). The same query succeeds once the cause is fixed and the
+            package is reloaded.
           * SIMULATION_ACTIVE: the server runs simulated materialization, and
             the request is a materialization write (see `SimulationActive`).
       content:
@@ -5452,6 +5459,20 @@ components:
             before it answers at all. A package or
             environment that fails to load is reported under loadErrors
             instead. Fix the cause and restart.
+        degraded:
+          type: array
+          readOnly: true
+          description: >-
+            Each package version that loaded with refused parts, one entry per
+            package and version. The package stays listed and serving under
+            `environments`; only its refused parts answer 409
+            (`MODEL_UNAVAILABLE`, `SOURCE_UNAVAILABLE`, `EXTRACT_REFUSED`).
+            Kept apart from `loadErrors`, where an entry without `stale`
+            means the package is absent. A version can appear in both: a
+            `stale` entry there, and its refused parts here. Present only
+            when some package is degraded.
+          items:
+            $ref: "#/components/schemas/DegradedPackage"
         loadErrors:
           type: array
           readOnly: true
@@ -5475,6 +5496,22 @@ components:
               environment:
                 type: string
                 description: Name of the configured environment the failure belongs to.
+              versionId:
+                type: string
+                description: >-
+                  The package version the entry is about, when the package is
+                  versioned and the failure belongs to one version.
+              findings:
+                type: array
+                description: >-
+                  The findings that failed the load, with their operator-only
+                  `detail`: a `package`-scope finding
+                  (`load-nothing-servable`, `load-curation-refused`) for a
+                  published version that no longer has anything it may serve,
+                  or every finding of a strict load (a publish) that refused.
+                  Absent when the failure carries none.
+                items:
+                  $ref: "#/components/schemas/LoadFinding"
               package:
                 type: string
                 description:
@@ -6960,6 +6997,19 @@ components:
             queries are answered from it, and why not. A dry run builds and
             binds nothing, so none of its items is `built` or `serves`.
             Ignored on create and update requests.
+        findings:
+          type: array
+          readOnly: true
+          description: >-
+            What the load that returned this resource refused, one
+            `LoadFinding` each, with its operator-only `detail`. A published
+            version loads tolerantly: a model file that no longer compiles,
+            or a source whose table or column is gone, is refused and answers
+            409 (`MODEL_UNAVAILABLE`, `SOURCE_UNAVAILABLE`) while the rest of
+            the package serves. Present on the publish, reload and load
+            responses when something is refused; absent when nothing is.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
         warnings:
           type: array
           readOnly: true
@@ -11894,6 +11944,21 @@ components:
             (the package's build plan refuses to build it; `refusedSources`
             says why). An open set: read an absent or unrecognized value as
             `unbuilt`. Absent otherwise.
+        findings:
+          type: array
+          description: >-
+            On a load that refused (a strict publish whose files do not
+            compile, a 424; a published version left with nothing it may
+            serve, a 404): every finding, with its operator-only `detail`.
+            Absent otherwise.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
+        finding:
+          $ref: "#/components/schemas/LoadFinding"
+          description: >-
+            With `reason` MODEL_UNAVAILABLE or SOURCE_UNAVAILABLE (each a
+            409): the finding that refused the part the query reached, as a
+            caller reads it (no `detail`). Absent otherwise.
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
@@ -15939,6 +16004,163 @@ components:
         declarations cannot be bound:". An open set: a host treats a code it
         does not know as a refusal.
 
+    LoadFinding:
+      type: object
+      description: >-
+        One part a load refused (docs/schema-drift.md): a problem in the
+        shared check format with `scope`, `cause`, `phase`, `detectedAt` and
+        `id` added. `message`, `why`, `fix` and `location` name files,
+        sources, queries and fields as the model writes them, never a
+        physical table, a connection's host or a source curation hides.
+        `detail` is operator-only: a 409 body and `get_context` carry the
+        finding without it.
+      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      properties:
+        id:
+          type: string
+          description: >-
+            Stable across loads, restarts and replicas: the first 16 hex
+            characters of the SHA-256 of the JSON array `[environment,
+            package, versionId, scope, code, subject, location.file,
+            location.line, location.character, location.column,
+            connection]`, serialized with no whitespace and non-ASCII
+            written as itself, an absent value `null` in its position.
+            `subject` is the refused part's name (a source, `source.view`, a
+            query, a file path, an extract's target or the package);
+            `connection` is set only for a finding about a connection.
+        scope:
+          type: string
+          description: >-
+            What is refused: `package` (the package did not load), `model`,
+            `source` or `extract`. `field` is reserved. An open set: read an
+            unknown value as "something in this package is refused".
+          enum: [package, model, source, extract, field]
+        cause:
+          type: string
+          enum: [model_text, origin, connection]
+          description: >-
+            `model_text`: the package's own text does not compile or check
+            (text that never compiled in this version, and every annotation
+            finding). `origin`: a table or column the text reads is gone or
+            changed. `connection`: a connection cannot be opened, or refuses
+            to read what the text reads.
+        code:
+          type: string
+          description: >-
+            Kebab-case, from the shared namespace: a `load-*` code
+            (`load-compile-failed`, `load-table-missing`,
+            `load-table-unreadable`, `load-connection-unavailable`,
+            `load-import-refused`, `load-dependency-refused`,
+            `load-gate-compare-changed`, `load-type-changed`,
+            `load-refusal-unbounded`, `load-curation-refused`,
+            `load-nothing-servable`), an `extract-*` code, or a code that
+            already fails a load.
+        severity:
+          type: string
+          enum: [error]
+          description: Always `error`; every finding refuses something.
+        message:
+          type: string
+          description: What is wrong, for a person, in model names only.
+        why:
+          type: string
+          description: Why it is refused and what fixes it.
+        fix:
+          type: array
+          description: The alternative fixes, first preferred; absent when there is no edit to offer.
+          items:
+            $ref: "#/components/schemas/ExtractFix"
+        location:
+          type: object
+          description: >-
+            Where, in model names. `line` and `character` are the 0-based
+            position of the refused part's declaration (its `source:` or
+            `query:` statement, not its annotations); a `model`-scope finding
+            gives `file` alone, and a `package`-scope finding none.
+          properties:
+            file:
+              type: string
+              description: Package-relative path of the file.
+            line:
+              type: integer
+            character:
+              type: integer
+            sourceName:
+              type: string
+            queryName:
+              type: string
+            viewName:
+              type: string
+            target:
+              type: string
+              description: An extract's target, `<connection>.<name>`.
+            column:
+              type: string
+              description: An output column of an extract's target; never a position.
+        phase:
+          type: string
+          enum: [load, query]
+          description: Whether a load found it, or a query's check.
+        detectedAt:
+          type: string
+          format: date-time
+          description: >-
+            When this server process found it. Not persisted: a restart or
+            another replica reports its own time.
+        detail:
+          type: object
+          description: >-
+            Operator-only: physical names and the dependency. Never in a 409
+            body or `get_context`.
+          properties:
+            table:
+              type: string
+            connection:
+              type: string
+            tableColumn:
+              type: string
+              description: The table column it read.
+            compilerCode:
+              type: string
+            at:
+              type: object
+              description: The compiler error's 0-based position.
+              properties:
+                line:
+                  type: integer
+                character:
+                  type: integer
+            dependsOn:
+              type: string
+            via:
+              type: string
+              enum: [join, extend, query, gate]
+
+    DegradedPackage:
+      type: object
+      description: A package version that loaded with refused parts (`ServerStatus.degraded`).
+      required: [environment, package, message, codes, findings]
+      properties:
+        environment:
+          type: string
+        package:
+          type: string
+        versionId:
+          type: string
+          description: The version, when the package is versioned.
+        message:
+          type: string
+          description: Which parts are refused, in model names.
+        codes:
+          type: array
+          items:
+            type: string
+          description: The findings' distinct codes, in order.
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/LoadFinding"
+
     ExtractFinding:
       type: object
       description: >-
@@ -15950,6 +16172,17 @@ components:
         unflagged ones and asks about the rest.
       required: [code, severity, location, message, why, fix]
       properties:
+        scope:
+          type: string
+          enum: [extract]
+          description: Always `extract`, the scope a `LoadFinding` would give it.
+        cause:
+          type: string
+          enum: [model_text, origin, connection]
+          description: >-
+            As `LoadFinding.cause`: `connection` when the origin could not be
+            reached, `origin` when it answered without what the query reads
+            or changed under a published version, `model_text` otherwise.
         code:
           $ref: "#/components/schemas/ExtractFindingCode"
         severity:

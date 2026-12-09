@@ -372,6 +372,8 @@ export interface LoadPackageJob {
     * {@link LoadPackageRequest.refreshTimestamp}).
     */
    refreshSchemas?: boolean;
+   /** See {@link LoadPackageRequest.tolerant}. */
+   tolerant?: LoadPackageRequest["tolerant"];
 }
 
 /** One pass of a model's served copy to compile (see CompileServedCopyRequest). */
@@ -799,6 +801,7 @@ export class PackageLoadPool {
          ...(qj.request.refreshSchemas
             ? { refreshTimestamp: nextRefreshTimestamp() }
             : {}),
+         ...(qj.request.tolerant ? { tolerant: qj.request.tolerant } : {}),
       };
       pw.worker.postMessage(message);
    }

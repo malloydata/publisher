@@ -120,8 +120,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
  * `LoadPackageResult.refused`.
+ *
+ * 17: `LoadPackageRequest.tolerant` and `SerializedModel.refused`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 16;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 17;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -270,6 +272,48 @@ export interface LoadPackageRequest {
     * skill of the same name against.
     */
    readWorkflows?: { bundledSkillNames: readonly string[] };
+   /**
+    * Load tolerantly, as a published version loads (docs/schema-drift.md,
+    * section 4): a `.malloy` file that does not compile has its failing
+    * statements removed and compiles again (source_refusal.ts), and one that
+    * cannot be reduced so is refused whole, as is a notebook that does not
+    * compile. Each model reports what was refused as `refused`. Absent, a
+    * compile failure is reported as it is.
+    */
+   tolerant?: { maxRounds: number; budgetMs: number };
+}
+
+/**
+ * One part a tolerant load refused in a model file: the whole file
+ * (`scope: model`), or one removed statement (`scope: source`). Model names
+ * and positions only; `compilerMessage` is logged by the main thread and
+ * never reaches a caller.
+ */
+export interface WireRefusedPart {
+   scope: "model" | "source";
+   /** A `load-*` code. */
+   code: string;
+   /** The names the removed statement declared (a `run:` declares none). */
+   names: string[];
+   /** The removed statement's keyword (`source`, `query`, `run`, `export`). */
+   keyword?: string;
+   /** 0-based position of the statement's keyword. */
+   line?: number;
+   character?: number;
+   /** Where the declaring statement ends (exclusive). */
+   endLine?: number;
+   endCharacter?: number;
+   compilerCode?: string;
+   compilerMessage?: string;
+   /** The compiler error's 0-based position. */
+   at?: { line: number; character: number };
+   connection?: string;
+   table?: string;
+   tableColumn?: string;
+   dependsOn?: string;
+   via?: "join" | "extend" | "query" | "gate";
+   /** The file's export list named it, and refusal dropped it from that list. */
+   exported?: boolean;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -317,6 +361,13 @@ export interface SerializedModel {
    problems?: unknown[];
    /** Set when the model failed to compile. */
    compilationError?: SerializedError;
+   /**
+    * What a tolerant load refused in this file (see
+    * LoadPackageRequest.tolerant): one `scope: model` part beside
+    * `compilationError` when the file is refused whole, else each statement
+    * removed before it compiled.
+    */
+   refused?: WireRefusedPart[];
    /**
     * Non-fatal gate findings at load (`GateLoadWarning`), logged by the main
     * thread and carried on the package's warnings: a gate inherited (judged

@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { degradedMessage, findingCodes } from "./load_findings";
+type DegradedPackage = components["schemas"]["DegradedPackage"];
 import { codesOfLines } from "./annotation_reader";
 import {
    initFailedLine,
@@ -209,10 +211,12 @@ export function packageLoadProblems(
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
       | "getKeptUnreadUpstreams"
+      | "getLoadRefusals"
    >,
 ): LoadError[] {
    const loadErrors: LoadError[] = [];
    const transient = environment.getExhaustedTransientFailures();
+   const refused = environment.getLoadRefusals();
    const transientFields = (failure: TransientFailure) => ({
       transient: true,
       attempts: failure.attempts,
@@ -222,11 +226,16 @@ export function packageLoadProblems(
       const load = transient.find(
          (t) => t.work === "load" && t.packageName === packageName,
       );
+      const findings = refused.get(packageName);
       loadErrors.push({
          environment: environmentName,
          package: packageName,
+         ...(findings?.versionId !== undefined
+            ? { versionId: findings.versionId }
+            : {}),
          message,
          ...codesField(message),
+         ...(findings ? { findings: findings.findings } : {}),
          ...(load ? transientFields(load.failure) : {}),
       });
    }
@@ -2404,6 +2413,8 @@ export class EnvironmentStore
       if (loadErrors.length > 0) {
          status.loadErrors = loadErrors;
       }
+      const degraded = this.getDegraded();
+      if (degraded.length > 0) status.degraded = degraded;
       const unrecoverable = this.getUnrecoverable();
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
@@ -2444,6 +2455,34 @@ export class EnvironmentStore
             ? { message: redactStorageUrls(e.message) }
             : {}),
       }));
+   }
+
+   /**
+    * What `/status` and `get_status` report under `degraded`, from memory
+    * alone: each package version serving with parts its load refused, one
+    * entry per package and version.
+    */
+   public getDegraded(): DegradedPackage[] {
+      const degraded: DegradedPackage[] = [];
+      for (const [environmentName, environment] of this.environments) {
+         for (const copy of environment.getDegradedCopies()) {
+            degraded.push({
+               environment: environmentName,
+               package: copy.packageName,
+               ...(copy.versionId !== undefined
+                  ? { versionId: copy.versionId }
+                  : {}),
+               message: degradedMessage(
+                  copy.packageName,
+                  copy.versionId,
+                  copy.findings,
+               ),
+               codes: findingCodes(copy.findings),
+               findings: copy.findings,
+            });
+         }
+      }
+      return degraded;
    }
 
    /**

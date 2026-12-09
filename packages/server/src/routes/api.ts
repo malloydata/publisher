@@ -596,6 +596,7 @@ function registerPackageRoutes(
          const added = await packageController.addPackage(
             req.params.environmentName,
             req.body,
+            optionalBooleanParam(req, "strict"),
          );
          // The same metadata as before for a package with no versions; a
          // published version also carries the package's current `latest`.

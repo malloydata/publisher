@@ -1,11 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { settings } from "../../settings";
 import { Mutex } from "async-mutex";
 import * as path from "path";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
+   LoadRefusedError,
    PackageNotFoundError,
    PackageVersionError,
    refuseVersionDelete,
@@ -65,7 +67,15 @@ export interface VersionHost<P> {
          Version,
          "versionId" | "manifestPath" | "sourceLocation" | "hostOwned"
       >,
-      options?: { refreshSchemas?: boolean },
+      options?: {
+         refreshSchemas?: boolean;
+         /**
+          * Load strictly (a publish): any finding fails the load. Absent, an
+          * already-published version loads tolerantly, refusing only its
+          * broken parts (docs/schema-drift.md).
+          */
+         strict?: boolean;
+      },
    ): Promise<P>;
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
@@ -203,6 +213,12 @@ export interface PublishOptions<P> {
     * the version's load refetches the schemas it reads.
     */
    refreshSchemas?: boolean;
+   /**
+    * Whether a new version loads strictly, any finding rejecting it: the
+    * request's `strict`, else the `strictPublish` setting. A version already
+    * published is answered from its loaded copy, whatever this says.
+    */
+   strict?: boolean;
 }
 
 export interface PublishResult<P> {
@@ -732,7 +748,10 @@ export class VersionService<P = unknown> {
                   sourceLocation: options.sourceLocation,
                   hostOwned: false,
                },
-               options.refreshSchemas ? { refreshSchemas: true } : undefined,
+               {
+                  ...(options.refreshSchemas ? { refreshSchemas: true } : {}),
+                  strict: options.strict ?? settings.get("strictPublish"),
+               },
             );
             const refusal = options.validate?.(loaded);
             if (refusal) throw new BadRequestError(refusal);
@@ -1594,6 +1613,46 @@ export class VersionService<P = unknown> {
          this.filesLocks,
          `${packageName}@${dirName.toLowerCase()}`,
       ).runExclusive(fn);
+   }
+
+   /**
+    * Re-check a loaded version's refused parts (docs/schema-drift.md,
+    * section 9): compile it again from its own files, reading its tables
+    * afresh, and serve the new copy in place of the cached one, so a part
+    * whose cause is gone serves again. Its files never change; what it
+    * serves can. A load that finds nothing it may serve leaves the version
+    * absent, as a load does; any other failure keeps the cached copy.
+    * Returns the copy that serves.
+    */
+   async recheck(packageName: string, versionId: string): Promise<P> {
+      return this.withVersionWrite(packageName, versionId, async () => {
+         const host = this.requireHost();
+         const store = this.requireStore();
+         const row = await this.registry.getVersion(
+            this.environmentId,
+            packageName,
+            versionId,
+         );
+         if (!row) throw versionNotFound(packageName, versionId);
+         let fresh: P;
+         try {
+            fresh = await host.loadVersion(
+               packageName,
+               store.versionPath(packageName, row.dirName),
+               row,
+               { refreshSchemas: true },
+            );
+         } catch (error) {
+            if (error instanceof LoadRefusedError) {
+               this.cache.evict(packageName, versionId);
+            }
+            throw error;
+         }
+         if (!this.cache.replace(packageName, versionId, fresh)) {
+            return this.cache.get(packageName, versionId);
+         }
+         return fresh;
+      });
    }
 
    /** Load a registered version for the cache, restoring a missing tree. */

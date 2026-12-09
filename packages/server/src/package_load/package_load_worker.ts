@@ -55,6 +55,7 @@ import { overlayKey } from "../service/overlay_key";
 import { PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
+import { compileWithRefusal } from "./source_refusal";
 import {
    compileOrder,
    dataStylesForModel,
@@ -1211,6 +1212,8 @@ interface LoadContext {
    modelOrder: Map<string, number>;
    /** A model failed in a load that wants a plan, which fails anyway; stop the work. */
    failed: boolean;
+   /** The files a tolerant load refused whole, by `urlKey`: left out of the plan. */
+   refusedFiles: Set<string>;
    /**
     * The first model, in model order, whose plan parts could not be
     * collected. Earlier models keep collecting so the reported failure is the
@@ -1635,32 +1638,105 @@ async function compileOneModel(
          },
       };
    } catch (error) {
+      if (job.tolerant) {
+         return refuseInModel(
+            job,
+            job.tolerant,
+            malloyConfig,
+            modelPath,
+            load,
+            files,
+            error,
+         );
+      }
       // That load fails anyway; stop the remaining main-thread work.
       if (job.computeBuildPlan) load.failed = true;
-      const modelType: SerializedModel["modelType"] = modelPath.endsWith(
-         NOTEBOOK_FILE_SUFFIX,
-      )
-         ? "notebook"
-         : "model";
-      return {
+      return failedModel(
          modelPath,
-         modelType,
-         // Classified before serializing (the check reads the stack), so it
-         // crosses as a compile problem rather than an outage.
-         compilationError: serializeError(
-            error instanceof ImportOutsidePackageError
-               ? importOutsidePackageProblem()
-               : (translatorMalloyError(error) ??
-                    (await explainUnresolvedTables(
-                       error,
-                       (name) =>
-                          malloyConfig.connections.lookupConnection(name),
-                       (url) =>
-                          files.texts.get(url) ?? files.texts.get(urlKey(url)),
-                    ))),
-         ),
-      };
+         await explainedError(error, malloyConfig, files),
+      );
    }
+}
+
+/**
+ * A compile failure as it crosses to the main thread, classified before
+ * serializing (the check reads the stack), so it crosses as a compile
+ * problem rather than an outage.
+ */
+async function explainedError(
+   error: unknown,
+   malloyConfig: MalloyConfig,
+   files: JobFiles,
+): Promise<unknown> {
+   return error instanceof ImportOutsidePackageError
+      ? importOutsidePackageProblem()
+      : (translatorMalloyError(error) ??
+           (await explainUnresolvedTables(
+              error,
+              (name) => malloyConfig.connections.lookupConnection(name),
+              (url) => files.texts.get(url) ?? files.texts.get(urlKey(url)),
+           )));
+}
+
+function failedModel(
+   modelPath: string,
+   error: unknown,
+   refused?: SerializedModel["refused"],
+): SerializedModel {
+   return {
+      modelPath,
+      modelType: modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)
+         ? "notebook"
+         : "model",
+      compilationError: serializeError(error),
+      ...(refused ? { refused } : {}),
+   };
+}
+
+/**
+ * A tolerant load's answer to a model that did not compile: a `.malloy` file
+ * has its failing statements removed and compiles again; what cannot be
+ * reduced so (a notebook, an error outside every removable statement, the
+ * bound reached) is refused whole, and left out of the build plan rather
+ * than failing it.
+ */
+async function refuseInModel(
+   job: LoadPackageRequest,
+   bound: NonNullable<LoadPackageRequest["tolerant"]>,
+   malloyConfig: MalloyConfig,
+   modelPath: string,
+   load: LoadContext,
+   files: JobFiles,
+   error: unknown,
+): Promise<SerializedModel> {
+   const modelURL = pathToFileURL(path.join(job.packagePath, modelPath));
+   const first = translatorMalloyError(error) ?? error;
+   const outcome = modelPath.endsWith(MODEL_FILE_SUFFIX)
+      ? await compileWithRefusal({
+           url: modelURL,
+           first,
+           files,
+           bound,
+           refusedFiles: load.refusedFiles,
+           compile: () =>
+              compileMalloyModel(job, malloyConfig, modelPath, load, files),
+        })
+      : undefined;
+   if (outcome !== undefined && "compiled" in outcome) {
+      return { ...outcome.compiled, refused: outcome.parts };
+   }
+   load.refusedFiles.add(urlKey(modelURL.toString()));
+   const whole = outcome ?? {
+      scope: "model" as const,
+      code: "load-compile-failed",
+      names: [],
+      compilerMessage: error instanceof Error ? error.message : String(error),
+   };
+   return failedModel(
+      modelPath,
+      await explainedError(error, malloyConfig, files),
+      [whole],
+   );
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1714,6 +1790,7 @@ async function loadPackage(
          : undefined,
       modelOrder: new Map(modelPaths.map((modelPath, i) => [modelPath, i])),
       failed: false,
+      refusedFiles: new Set<string>(),
       planLeftToMainThread: false,
       provisionalEntities: queryBoundaryActive(packageMetadata),
    };
@@ -1753,7 +1830,14 @@ async function loadPackage(
       !!job.publishedVersion && packageMetadata.scope === "version";
    const buildPlan = await finishWorkerBuildPlan(
       malloyConfig,
-      modelPaths,
+      modelPaths.filter(
+         (modelPath) =>
+            !models.some(
+               (m) =>
+                  m.modelPath === modelPath &&
+                  m.refused?.some((part) => part.scope === "model"),
+            ),
+      ),
       load,
       packageMetadata.materialization ?? null,
       versionScoped,

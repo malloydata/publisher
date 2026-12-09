@@ -113,6 +113,7 @@ import {
    DatabaseBusyError,
    isDuckDBRefusal,
    type LoadRefusal,
+   LoadRefusedError,
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
@@ -125,6 +126,14 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
+import type { LoadFinding } from "./load_findings";
+import {
+   packageRefusal,
+   refusalFindings,
+   strictFindings,
+} from "./load_refusals";
+import { REFUSAL_BOUND } from "../package_load/source_refusal";
+import { settings } from "../settings";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
 import {
    authorSqlRefusals,
@@ -733,6 +742,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    // Non-fatal render-tag findings across the models; a bad tag does not fail
    // the load, so this is its signal.
    private renderTagWarnings: ApiPackageWarning[] = [];
+   /** What the load that built this copy refused ({@link getLoadFindings}). */
+   private loadFindings: LoadFinding[] = [];
    /**
     * `model-recompile-failed`: each file the last {@link reloadAllModels}
     * could not recompile and kept serving from its last good model.
@@ -1360,6 +1371,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * bound, and a reader of a target reads the managed connection.
           */
          extracts?: ExtractEnvironment;
+         /**
+          * Load tolerantly, as an already-published version loads
+          * (docs/schema-drift.md, section 4): a file that no longer compiles
+          * has its failing sources refused, or is refused whole, and the
+          * rest serves, each refusal a finding. Absent, the load is strict:
+          * any file that does not compile fails it. The value is the cause
+          * its findings carry: `origin` for a version that loaded before,
+          * `model_text` for a publish whose text never compiled here.
+          */
+         tolerant?: "origin" | "model_text";
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -1384,6 +1405,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.database,
                   options.refreshSchemas === true,
                   options.extracts,
+                  options.tolerant,
                ),
             ),
       );
@@ -1400,6 +1422,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
       extracts?: ExtractEnvironment,
+      tolerant?: "origin" | "model_text",
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1435,6 +1458,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             versionId,
             database,
             refreshSchemas,
+            tolerant,
          );
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own
@@ -1890,6 +1914,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       versionId?: string,
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
+      tolerant?: "origin" | "model_text",
    ): Promise<Package> {
       const pool = getPackageLoadPool();
       const dispatchTime = performance.now();
@@ -1909,6 +1934,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
+            ...(tolerant ? { tolerant: REFUSAL_BOUND } : {}),
             adoptExtracts: true,
          }),
       );
@@ -2007,7 +2033,26 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          outcome,
       );
 
-      // Any model compile failure aborts the load (reload keeps placeholders).
+      // A strict load fails on any model that does not compile, with every
+      // such file's finding; a tolerant one serves what still does.
+      const findingContext = {
+         environment: environmentName,
+         package: packageName,
+         versionId,
+         cause: tolerant ?? ("model_text" as const),
+         detectedAt: new Date().toISOString(),
+      };
+      const refusals = tolerant
+         ? refusalFindings(outcome, findingContext)
+         : new Map<string, LoadFinding[]>();
+      if (tolerant) {
+         const absent = packageRefusal(outcome.models, findingContext);
+         if (absent)
+            throw new LoadRefusedError([
+               absent,
+               ...[...refusals.values()].flat(),
+            ]);
+      }
       const modelPolicy = new PackageModelPolicy();
       let models: Map<string, Model>;
       let renderTagWarnings: ApiPackageWarning[];
@@ -2027,7 +2072,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                modelPolicy,
                buildManifest,
             },
-            "throw",
+            tolerant ? "placeholder" : "throw",
             async (sm) => {
                // An unquoted or unsafe `#@ persist name=`, read from the raw
                // source, the ground truth for quoting; the load gate fails
@@ -2047,6 +2092,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             },
          ));
       } catch (err) {
+         if (err instanceof ModelCompilationError) {
+            err.findings = strictFindings(outcome, findingContext);
+         }
          // Only in-band compile failures reach here; a pool failure has no
          // timings to record.
          if (!dryRun) {
@@ -2071,6 +2119,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          modelPolicy,
       );
       pkg.dryRun = dryRun;
+      pkg.installRefusals(refusals);
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.persistNameProblems = nameProblems;
@@ -2205,6 +2254,46 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
+   }
+
+   /**
+    * Every finding the load that built this copy reported: what it refused
+    * (docs/schema-drift.md). Empty when it refused nothing.
+    */
+   public getLoadFindings(): LoadFinding[] {
+      return this.loadFindings;
+   }
+
+   /**
+    * What a tolerant recompile of this version refused, by model path; throws
+    * the package's refusal when nothing is left that it may serve.
+    */
+   private refusalsOf(
+      outcome: Pick<LoadPackageOutcome, "models">,
+   ): Map<string, LoadFinding[]> {
+      const context = {
+         environment: this.environmentName,
+         package: this.packageName,
+         versionId: this.getVersionId(),
+         cause: "origin" as const,
+         detectedAt: new Date().toISOString(),
+      };
+      const refusals = refusalFindings(outcome, context);
+      const absent = packageRefusal(outcome.models, context);
+      if (absent) {
+         throw new LoadRefusedError([absent, ...[...refusals.values()].flat()]);
+      }
+      return refusals;
+   }
+
+   /** Record `refusals` (by model path) on the package and on each model. */
+   private installRefusals(refusals: ReadonlyMap<string, LoadFinding[]>): void {
+      this.loadFindings = [...refusals.values()].flat();
+      for (const [modelPath, findings] of refusals) {
+         this.models
+            .get(modelPath)
+            ?.setRefusals(this.environmentName, findings);
+      }
    }
 
    /** See `BuildPlanPackage.extractReaderStored`. */
@@ -2898,6 +2987,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (warnings.length > 0) {
          metadata.exploresWarnings = warnings;
       }
+      if (this.loadFindings.length > 0) metadata.findings = this.loadFindings;
       // Every advisory finding shares one warnings array. Each must ride the
       // API because the load tolerates it, so otherwise only the log says so.
       const allWarnings = [
@@ -4402,6 +4492,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          manifestEntryCount: Object.keys(buildManifest).length,
       });
 
+      // A published version refuses what no longer compiles rather than
+      // keeping it from its last compiled model (docs/schema-drift.md,
+      // section 10): that model was compiled against a schema that is gone.
+      const tolerant =
+         this.getVersionId() !== undefined && settings.get("refuseOnDrift");
       let outcome: Awaited<ReturnType<typeof loadOutcomeOrThrow>>;
       try {
          outcome = await loadOutcomeOrThrow(
@@ -4415,6 +4510,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                buildManifest,
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
                adoptExtracts: true,
+               ...(tolerant ? { tolerant: REFUSAL_BOUND } : {}),
             }),
          );
       } catch (error) {
@@ -4434,6 +4530,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       assertOutcomeStagesAvailable(outcome);
       assertServingIdentityShipped(outcome);
+      const refusals = tolerant
+         ? this.refusalsOf(outcome)
+         : new Map<string, LoadFinding[]>();
 
       // The new models' own policy, undecided until they are installed below.
       const nextModelPolicy = new PackageModelPolicy();
@@ -4461,7 +4560,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // A withdrawal held for a failed reload or publish this package
       // survived (it kept no file itself) is read again in full: it is
       // released only once every file compiles and that read succeeds.
-      const kept = this.keepLastGoodModels(nextModels, outcome.fileDigests);
+      const kept = tolerant
+         ? []
+         : this.keepLastGoodModels(nextModels, outcome.fileDigests);
       const withdrawn =
          kept.length > 0
             ? await this.withdrawChangedUpstreams({
@@ -4478,6 +4579,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
       this.models = nextModels;
+      this.installRefusals(refusals);
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
       this.modelPolicy = nextModelPolicy;

@@ -92,6 +92,7 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["governsAccess", "boolean"],
    ["annotationFindings", "array"],
    ["authorSql", "object"],
+   ["refused", "array"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */
@@ -225,6 +226,20 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
    }
    if (isRecord(raw.entities)) {
       checkEntitiesPlan(where, raw.modelPath, raw.entities);
+   }
+   if (Array.isArray(raw.refused)) {
+      for (const part of raw.refused) {
+         if (
+            !isRecord(part) ||
+            (part.scope !== "model" && part.scope !== "source") ||
+            typeof part.code !== "string" ||
+            !Array.isArray(part.names)
+         ) {
+            throw new PackageLoadProtocolError(
+               `${where} has a refused part without a scope, a code and names`,
+            );
+         }
+      }
    }
    if (isRecord(raw.compilationError)) {
       const { name, message } = raw.compilationError;

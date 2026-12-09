@@ -3513,6 +3513,155 @@
       ]
     }
   },
+  "RefusedPartError model": {
+    "class": "RefusedPartError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "MODEL_UNAVAILABLE: reader.malloy in env/pkg cannot answer: it was refused when the package loaded (load-import-refused, origin): reader.malloy imports a file that is refused",
+        "reason": "MODEL_UNAVAILABLE",
+        "finding": {
+          "id": "0123456789abcdef",
+          "scope": "model",
+          "cause": "origin",
+          "code": "load-import-refused",
+          "severity": "error",
+          "message": "reader.malloy imports a file that is refused",
+          "why": "A part that reads a refused part is refused with it.",
+          "location": {
+            "file": "reader.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-08T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "MODEL_UNAVAILABLE: reader.malloy in env/pkg cannot answer: it was refused when the package loaded (load-import-refused, origin): reader.malloy imports a file that is refused",
+      "suggestions": [
+        "The query is fine. Do not rewrite it to work around this: the part it reaches was refused when the package loaded, because the database no longer holds what its model reads.",
+        "Every query on this model file answers the same until the cause is fixed and the package is reloaded; other models in the package still answer."
+      ],
+      "reason": "MODEL_UNAVAILABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "MODEL_UNAVAILABLE: reader.malloy in env/pkg cannot answer: it was refused when the package loaded (load-import-refused, origin): reader.malloy imports a file that is refused",
+      "suggestions": [
+        "The query is fine. Do not rewrite it to work around this: the part it reaches was refused when the package loaded, because the database no longer holds what its model reads.",
+        "Every query on this model file answers the same until the cause is fixed and the package is reloaded; other models in the package still answer."
+      ],
+      "reason": "MODEL_UNAVAILABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "RefusedPartError source": {
+    "class": "RefusedPartError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "SOURCE_UNAVAILABLE: source orders in orders.malloy cannot answer: it was refused when the package loaded (load-table-missing, origin): source orders in orders.malloy reads a table that does not exist",
+        "reason": "SOURCE_UNAVAILABLE",
+        "finding": {
+          "id": "fedcba9876543210",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-missing",
+          "severity": "error",
+          "message": "source orders in orders.malloy reads a table that does not exist",
+          "why": "The table was dropped or renamed.",
+          "location": {
+            "file": "orders.malloy",
+            "line": 3,
+            "character": 0,
+            "sourceName": "orders"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-08T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "SOURCE_UNAVAILABLE: source orders in orders.malloy cannot answer: it was refused when the package loaded (load-table-missing, origin): source orders in orders.malloy reads a table that does not exist",
+      "suggestions": [
+        "The query is fine. Do not rewrite it to work around this: the part it reaches was refused when the package loaded, because the database no longer holds what its model reads.",
+        "Queries on other sources still answer. This one answers again once the cause is fixed and the package is reloaded."
+      ],
+      "reason": "SOURCE_UNAVAILABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "SOURCE_UNAVAILABLE: source orders in orders.malloy cannot answer: it was refused when the package loaded (load-table-missing, origin): source orders in orders.malloy reads a table that does not exist",
+      "suggestions": [
+        "The query is fine. Do not rewrite it to work around this: the part it reaches was refused when the package loaded, because the database no longer holds what its model reads.",
+        "Queries on other sources still answer. This one answers again once the cause is fixed and the package is reloaded."
+      ],
+      "reason": "SOURCE_UNAVAILABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "LoadRefusedError": {
+    "class": "LoadRefusedError",
+    "http": {
+      "status": 404,
+      "json": {
+        "code": 404,
+        "message": "pkg 1.0.0 did not load: every model in it is refused",
+        "findings": [
+          {
+            "id": "00112233aabbccdd",
+            "scope": "package",
+            "cause": "origin",
+            "code": "load-nothing-servable",
+            "severity": "error",
+            "message": "pkg 1.0.0 did not load: every model in it is refused",
+            "why": "Nothing in the package can answer.",
+            "phase": "load",
+            "detectedAt": "2026-12-08T00:00:00.000Z"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "pkg 1.0.0 did not load: every model in it is refused",
+      "suggestions": [
+        "This package version did not load: nothing in it may be served, because the database no longer holds what its models (or its index.malloy) read. Retrying fails the same way.",
+        "get_status names the finding under loadErrors. It loads again once the cause is fixed."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "pkg 1.0.0 did not load: every model in it is refused",
+      "suggestions": [
+        "This package version did not load: nothing in it may be served, because the database no longer holds what its models (or its index.malloy) read. Retrying fails the same way.",
+        "get_status names the finding under loadErrors. It loads again once the cause is fixed."
+      ],
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractRefinementRefusedError": {
     "class": "ExtractRefinementRefusedError",
     "http": {

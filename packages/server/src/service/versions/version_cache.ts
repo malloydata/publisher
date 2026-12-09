@@ -102,6 +102,24 @@ export class VersionCache<T> {
    }
 
    /**
+    * Serve `value`, a copy of a loaded version compiled again (a reload's
+    * re-check), in place of the copy cached now, which is released. Nothing
+    * cached (the version was evicted meanwhile), `value` is released instead
+    * and false returned.
+    */
+   replace(packageName: string, versionId: string, value: T): boolean {
+      const k = key(packageName, versionId);
+      const previous = this.loaded.get(k);
+      if (previous === undefined) {
+         this.hooks.release(packageName, versionId, value);
+         return false;
+      }
+      this.loaded.set(k, value);
+      this.hooks.release(packageName, versionId, previous);
+      return true;
+   }
+
+   /**
     * Take a version out of the cache and release it. A load in flight for it
     * releases its result instead of caching it.
     */

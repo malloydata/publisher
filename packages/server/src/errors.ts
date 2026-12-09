@@ -7,6 +7,7 @@ import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
+import { callerFinding, type LoadFinding } from "./service/load_findings";
 import {
    causeChain,
    hasDeterministicMarker,
@@ -215,6 +216,11 @@ export type ErrorReason =
    // package loaded, or older than its freshness.max=. The same query
    // succeeds once the extract's state changes.
    | ExtractUnavailableReason
+   // 409: a query reached a part of a package that loaded, refused at load
+   // (its model file, or a source or named query it enters, joins or reads);
+   // the body's `finding` says why. The same query succeeds once the cause
+   // is fixed and the package reloads.
+   | RefusedPartReason
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
    // 503 when it failed on a transient database error: retry the same call.
@@ -526,6 +532,10 @@ export interface HttpErrorAnswer {
       unbuiltReason?: IndexSourceUnbuiltReason;
       /** With an `EXTRACT_*` reason: the extract that refused the query. */
       extract?: ExtractUnavailableDetails;
+      /** With `MODEL_UNAVAILABLE` or `SOURCE_UNAVAILABLE`: the caller's finding. */
+      finding?: LoadFinding;
+      /** A load that refused: every finding, operator detail included. */
+      findings?: LoadFinding[];
       problems?: ReturnType<typeof toQueryTextProblem>[];
    };
 }
@@ -582,6 +592,12 @@ export function internalErrorToHttpError(
    if (unbuiltReason !== undefined) answer.json.unbuiltReason = unbuiltReason;
    const extract = row.extract?.(error);
    if (extract !== undefined) answer.json.extract = extract;
+   const finding = row.finding?.(error);
+   if (finding !== undefined) answer.json.finding = finding;
+   const findings = row.findings?.(error);
+   if (findings !== undefined && findings.length > 0) {
+      answer.json.findings = findings;
+   }
    return headers ? { ...answer, headers } : answer;
 }
 
@@ -1442,9 +1458,33 @@ export class ModelCompilationError extends Error {
       return "model_compilation";
    }
 
+   /**
+    * Every finding of the strict load this failed (a publish), one per file
+    * that did not compile, for the load response's `findings`.
+    */
+   findings?: LoadFinding[];
+
    // Any message-bearing object, so callers can add context and keep the 424.
    constructor(error: { message: string }) {
       super(error.message);
+   }
+}
+
+/**
+ * A published version whose tolerant load left nothing it may serve: every
+ * model is refused (`load-nothing-servable`), or its `index.malloy`, which
+ * decides what it exposes, is (`load-curation-refused`). It is absent, as a
+ * package that does not load is: 404, its `package`-scope finding in the
+ * body's `findings` and on `/status` `loadErrors`.
+ */
+export class LoadRefusedError extends Error {
+   get kind(): "load_refused" {
+      return "load_refused";
+   }
+
+   constructor(readonly findings: LoadFinding[]) {
+      super(findings[0]?.message ?? "The package did not load.");
+      this.name = "LoadRefusedError";
    }
 }
 
@@ -2120,6 +2160,51 @@ export class ExtractUnavailableError extends Error {
    }
 }
 
+/** Why a query was refused for a part its package's load refused ({@link RefusedPartError}). */
+export type RefusedPartReason = "MODEL_UNAVAILABLE" | "SOURCE_UNAVAILABLE";
+
+/**
+ * A query that reached a part of a loaded package that its load refused: the
+ * model file (`MODEL_UNAVAILABLE`), or a source or named query it enters,
+ * joins or reads (`SOURCE_UNAVAILABLE`). 409: the version's state refuses
+ * the query, and the same query succeeds once that state changes, so a
+ * router never reruns it on another replica. The message and the body's
+ * `finding` name model parts only, never a physical table.
+ */
+export class RefusedPartError extends Error {
+   get kind(): "refused_part" {
+      return "refused_part";
+   }
+
+   readonly reason: RefusedPartReason;
+
+   constructor(
+      /** The refusing finding, operator detail included; the body drops it. */
+      readonly finding: LoadFinding,
+      where: { environment: string; package: string },
+   ) {
+      const reason: RefusedPartReason =
+         finding.scope === "model" ? "MODEL_UNAVAILABLE" : "SOURCE_UNAVAILABLE";
+      const file = finding.location?.file ?? "";
+      const part =
+         reason === "MODEL_UNAVAILABLE"
+            ? `${file} in ${where.environment}/${where.package}`
+            : `${finding.location?.queryName !== undefined ? "query" : "source"} ` +
+              `${finding.location?.queryName ?? finding.location?.sourceName ?? ""} in ${file}`;
+      super(
+         `${reason}: ${part} cannot answer: it was refused when the package ` +
+            `loaded (${finding.code}, ${finding.cause}): ${finding.message}`,
+      );
+      this.reason = reason;
+      this.name = "RefusedPartError";
+   }
+
+   /** The body's `finding`: the caller's copy, without `detail`. */
+   callerFinding(): LoadFinding {
+      return callerFinding(this.finding);
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -2775,6 +2860,7 @@ interface ErrorByKind {
    storage_access_denied: StorageAccessDeniedError;
    unsupported_catalog_format: UnsupportedCatalogFormatError;
    model_compilation: ModelCompilationError;
+   load_refused: LoadRefusedError;
    version_files_missing: VersionFilesMissingError;
    package_manifest: PackageManifestError;
    materialization_eligibility: MaterializationEligibilityError;
@@ -2795,6 +2881,7 @@ interface ErrorByKind {
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    extract_unavailable: ExtractUnavailableError;
+   refused_part: RefusedPartError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -2885,6 +2972,7 @@ const ERROR_CLASSES: {
    storage_access_denied: StorageAccessDeniedError,
    unsupported_catalog_format: UnsupportedCatalogFormatError,
    model_compilation: ModelCompilationError,
+   load_refused: LoadRefusedError,
    version_files_missing: VersionFilesMissingError,
    package_manifest: PackageManifestError,
    materialization_eligibility: MaterializationEligibilityError,
@@ -2905,6 +2993,7 @@ const ERROR_CLASSES: {
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    extract_unavailable: ExtractUnavailableError,
+   refused_part: RefusedPartError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -3006,6 +3095,10 @@ export interface ErrorMapping<E> {
    refusalReason?: (error: E) => string | undefined;
    /** The HTTP body's `extract`, beside an `EXTRACT_*` reason. */
    extract?: (error: E) => ExtractUnavailableDetails | undefined;
+   /** The HTTP body's `finding`, beside `MODEL_UNAVAILABLE` or `SOURCE_UNAVAILABLE`. */
+   finding?: (error: E) => LoadFinding | undefined;
+   /** The HTTP body's `findings`: a refused load's, operator detail included. */
+   findings?: (error: E) => LoadFinding[] | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -3448,8 +3541,21 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       status: 424,
       // A failed load can quote a driver's text, a storage URL with it.
       message: (error) => redactStorageUrls(error.message),
+      findings: (error) => error.findings,
       mcp: { advice: "malloy" },
       mcpSetup: "resource",
+   },
+   load_refused: {
+      status: 404,
+      findings: (error) => error.findings,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This package version did not load: nothing in it may be served, because the database no longer holds what its models (or its index.malloy) read. Retrying fails the same way.",
+            "get_status names the finding under loadErrors. It loads again once the cause is fixed.",
+         ],
+      },
+      mcpSetup: "package",
    },
    version_files_missing: { status: 424, mcp: { advice: "internal" } },
    package_manifest: {
@@ -3573,6 +3679,22 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                : error.reason === "EXTRACT_EXPIRED"
                  ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
                  : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+         ],
+      },
+   },
+   refused_part: {
+      status: 409,
+      reason: (error) => error.reason,
+      finding: (error) => error.callerFinding(),
+      mcpSetup: "resource",
+      // Deferred, not broken: the part was refused when its package loaded.
+      mcp: {
+         advice: "fixed",
+         suggestions: (error) => [
+            "The query is fine. Do not rewrite it to work around this: the part it reaches was refused when the package loaded, because the database no longer holds what its model reads.",
+            error.reason === "MODEL_UNAVAILABLE"
+               ? "Every query on this model file answers the same until the cause is fixed and the package is reloaded; other models in the package still answer."
+               : "Queries on other sources still answer. This one answers again once the cause is fixed and the package is reloaded.",
          ],
       },
    },

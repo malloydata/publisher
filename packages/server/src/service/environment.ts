@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { LoadFinding } from "./load_findings";
+import { settings } from "../settings";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    type DigestPeers,
@@ -43,6 +45,7 @@ import {
    DryRunCapacityError,
    EnvironmentNotFoundError,
    InvalidModelPathError,
+   LoadRefusedError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
    PackageNotFoundError,
@@ -3467,8 +3470,13 @@ export class Environment {
                      versionPath,
                      version,
                      options?.refreshSchemas === true,
+                     options?.strict === true,
+                     options?.strict !== undefined,
                   ),
-               ),
+               ).catch((error: unknown) => {
+                  this.noteLoadRefusal(packageName, version.versionId, error);
+                  throw error;
+               }),
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),
             releaseVersion: (packageName, versionId, loaded) =>
@@ -3555,6 +3563,11 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /** See {@link getLoadRefusals}. */
+   private readonly loadRefusals = new Map<
+      string,
+      { versionId?: string; findings: LoadFinding[] }
+   >();
 
    /**
     * Compile one published version from its own folder. Its files are never
@@ -3571,6 +3584,14 @@ export class Environment {
          hostOwned: boolean;
       },
       refreshSchemas: boolean = false,
+      /**
+       * A publish loads strictly, any finding failing it; a version that has
+       * loaded before loads tolerantly, refusing only its broken parts
+       * (`refuseOnDrift`; docs/schema-drift.md).
+       */
+      strict: boolean = false,
+      /** A publish's load: what it refuses never compiled here (`model_text`). */
+      publishing: boolean = false,
    ): Promise<Package> {
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
@@ -3626,6 +3647,13 @@ export class Environment {
                   () => undefined,
                ),
                ...(refreshSchemas ? { refreshSchemas } : {}),
+               ...(!strict && settings.get("refuseOnDrift")
+                  ? {
+                       tolerant: publishing
+                          ? ("model_text" as const)
+                          : ("origin" as const),
+                    }
+                  : {}),
             },
          );
          this.attachDeploymentFacts(loaded);
@@ -4266,11 +4294,14 @@ export class Environment {
    ): Promise<Package> {
       // The sink-side check (path_safety.ts); the brand says it already ran.
       assertSafePackageName(packageName);
-      // A published version is immutable, so it has nothing to reload: a
-      // versioned package answers with the named version (or `latest`) as it
-      // is, resolved from its registry records, never the disk. An unversioned
-      // package already loaded here skips the lookup unless the request names
-      // a version (`latest` names none), which it does not have (404).
+      // A published version's files never change, so a versioned package
+      // answers with the named version (or `latest`), resolved from its
+      // registry records, never the disk. A reload of one with refused parts
+      // re-checks them (docs/schema-drift.md, section 9): it compiles the
+      // version again, so a part whose cause is gone serves again. An
+      // unversioned package already loaded here skips the lookup unless the
+      // request names a version (`latest` names none), which it does not
+      // have (404).
       if (this.versionService) {
          const requested = options.versionId?.requested();
          if (requested !== undefined || !this.packages.has(packageName)) {
@@ -4278,6 +4309,16 @@ export class Environment {
                packageName,
                requested,
             );
+            if (
+               versioned &&
+               reload &&
+               versioned.loaded.getLoadFindings().length > 0
+            ) {
+               return this.versionService.recheck(
+                  packageName,
+                  versioned.version.versionId,
+               );
+            }
             if (versioned) return versioned.loaded;
             // A configured package whose boot publish was refused: publish it
             // again now, which serves it or answers why it still cannot. Only
@@ -6716,8 +6757,29 @@ export class Environment {
       this.lifecycle.recordAddFailure(packageName, message);
    }
 
+   /**
+    * A version whose tolerant load left nothing it may serve is absent, and
+    * `/status` names it under `loadErrors` with its findings.
+    */
+   private noteLoadRefusal(
+      packageName: string,
+      versionId: string,
+      error: unknown,
+   ): void {
+      if (!(error instanceof LoadRefusedError)) return;
+      this.loadRefusals.set(packageName, {
+         versionId,
+         findings: error.findings,
+      });
+      this.transition(packageName, {
+         type: "recordLoadError",
+         message: error.message,
+      });
+   }
+
    /** Forget any recorded failure for a package, whatever its cause. */
    private clearPackageLoadFailure(packageName: string): void {
+      this.loadRefusals.delete(packageName);
       this.dropConfiguredPublishRetry(packageName);
       // Only the package's own first load: a version's rebind or bind
       // retry is that version's, and goes when the version stops serving
@@ -6732,6 +6794,41 @@ export class Environment {
     */
    public getFailedPackages(): ReadonlyMap<string, string> {
       return this.lifecycle.failures();
+   }
+
+   /**
+    * The findings of each package whose latest version's tolerant load left
+    * nothing it may serve (`load-nothing-servable`, `load-curation-refused`),
+    * beside its `getFailedPackages` message.
+    */
+   public getLoadRefusals(): ReadonlyMap<
+      string,
+      { versionId?: string; findings: LoadFinding[] }
+   > {
+      return this.loadRefusals;
+   }
+
+   /** Each serving copy (a package, or a loaded version) with parts its load refused. */
+   public getDegradedCopies(): {
+      packageName: string;
+      versionId?: string;
+      findings: LoadFinding[];
+   }[] {
+      const copies: Package[] = [
+         ...this.packages.values(),
+         ...(this.versionService?.cache.entries() ?? []).map(
+            ([, , version]) => version,
+         ),
+      ];
+      return copies
+         .filter((pkg) => pkg.getLoadFindings().length > 0)
+         .map((pkg) => ({
+            packageName: pkg.getPackageName(),
+            ...(pkg.getVersionId() !== undefined
+               ? { versionId: pkg.getVersionId() }
+               : {}),
+            findings: pkg.getLoadFindings(),
+         }));
    }
 
    /**
