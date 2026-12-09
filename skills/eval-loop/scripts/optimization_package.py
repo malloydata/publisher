@@ -25,6 +25,7 @@ This module is the one definition of each table's columns. Two kinds:
 from __future__ import annotations
 
 import csv
+import os
 import pathlib
 import sys
 from typing import Any
@@ -263,10 +264,17 @@ def upgrade(path: pathlib.Path, cols: tuple[str, ...]) -> None:
                          f"longer defines (expected {', '.join(cols)}). Fix: move the file aside, "
                          f"or map those columns to the new names by hand")
     rows = read(path)
-    with path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(cols))
-        w.writeheader()
-        w.writerows(rows)
+    # Written beside it and renamed over it: a write that fails part way
+    # leaves the stored rows as they were, never a header with half of them.
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        with tmp.open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(cols))
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def append(path: pathlib.Path, cols: tuple[str, ...], rows: list[dict[str, Any]]) -> None:

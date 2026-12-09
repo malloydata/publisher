@@ -5268,7 +5268,15 @@ def local_load(store: pathlib.Path, src: pathlib.Path) -> str:
     last = max([int(m[1]) for f in store.glob("*/*.csv") for m in [LOCAL_ORDER.match(f.name)] if m] or [0])
     order = max(last + 1, time.time_ns() // 1000)
     dst = store / table / f"{order:016d}__{batch}.csv"
-    shutil.copyfile(src, dst)
+    # Copied under a name the model's `*.csv` glob does not match, then
+    # renamed: a reader never sees half a batch, and a copy that fails leaves
+    # nothing behind.
+    tmp = dst.with_name(f".{dst.name}.tmp")
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
     return f"{table}/{dst.name}"
 
 

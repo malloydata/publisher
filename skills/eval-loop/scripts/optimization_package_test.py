@@ -12,6 +12,7 @@ import sys
 import json
 import subprocess
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import optimization_package as op  # noqa: E402
@@ -278,6 +279,21 @@ class Append(unittest.TestCase):
         op.append(path, ("a", "x", "b"), [{"a": "3", "x": "9", "b": "4"}])
         self.assertEqual(path.read_text().splitlines()[0], "a,x,b")
         self.assertEqual(op.read(path), [{"a": "1", "x": "", "b": "2"}, {"a": "3", "x": "9", "b": "4"}])
+
+    def test_an_upgrade_that_fails_part_way_keeps_the_stored_rows(self):
+        path = self.dir / "t.csv"
+        op.append(path, ("a", "b"), [{"a": "1", "b": "2"}, {"a": "3", "b": "4"}])
+        before = path.read_text()
+        real = op.csv.DictWriter
+
+        class Breaks(real):
+            def writerows(self, rows):
+                self.writerow(rows[0])
+                raise OSError("disk full")
+        with mock.patch.object(op.csv, "DictWriter", Breaks), self.assertRaises(OSError):
+            op.append(path, ("a", "x", "b"), [])
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(sorted(f.name for f in self.dir.iterdir()), ["t.csv"])
 
     def test_a_dropped_column_is_refused_not_lost(self):
         path = self.dir / "t.csv"
