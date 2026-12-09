@@ -56,18 +56,26 @@ const WRAPPABLE = /^(SELECT|WITH|VALUES|TABLE)\b/i;
  * Words that write, wherever they stand outside a quoted string, a quoted
  * identifier or a comment: a data-modifying CTE
  * (`WITH x AS (DELETE … RETURNING …) SELECT …`) and `SELECT … INTO` open
- * like a read. Matched as whole words, so `ducklake_delete_file` reads.
+ * like a read. Matched as whole statement keywords: not inside a name
+ * (`ducklake_delete_file`), and not as a function call (MySQL's
+ * `INSERT(s, 1, 2, 'x')`, Snowflake's `TRUNCATE(n, 2)`), which a `(`
+ * after the word marks.
  */
 const WRITES =
-   /\b(INSERT|UPDATE|DELETE|MERGE|INTO|TRUNCATE|DROP|CREATE|ALTER)\b/i;
+   /\b(INSERT|UPDATE|DELETE|MERGE|INTO|TRUNCATE|DROP|CREATE|ALTER)\b(?!\s*\()/i;
 
 /**
  * `sql` with its leading space, comments and open parentheses off; its
  * words outside a quoted string, a quoted identifier or a comment; and
  * whether it holds a `;` outside them with more after it: a second
- * statement.
+ * statement. A literal ends at its closing quote, or, when `escapes`, a
+ * backslash escapes the character after it (MySQL's, BigQuery's and
+ * Snowflake's strings).
  */
-function statementHead(sql: string): {
+function statementHead(
+   sql: string,
+   escapes = false,
+): {
    head: string;
    bare: string;
    many: boolean;
@@ -88,7 +96,8 @@ function statementHead(sql: string): {
    for (let j = i, quote = ""; j < sql.length && !many; j++) {
       const c = sql[j];
       if (quote) {
-         if (c === quote) quote = "";
+         if (escapes && c === "\\") j++;
+         else if (c === quote) quote = "";
       } else if (c === "'" || c === '"' || c === "`") {
          quote = c;
          bare += " ";
@@ -132,13 +141,19 @@ export async function runSQLBounded<R>(
    sql: string,
    { maxRows = INTERNAL_READ_ROW_LIMIT, ...options }: BoundedOptions = {},
 ): Promise<R> {
+   // Whether a backslash escapes depends on the dialect and its settings,
+   // so a statement is read both ways and refused if either reading writes.
    const { head, bare, many } = statementHead(sql);
-   if (many) throw new NotABoundedReadError("this is more than one statement");
+   const escaped = sql.includes("\\") ? statementHead(sql, true) : undefined;
+   if (many || escaped?.many) {
+      throw new NotABoundedReadError("this is more than one statement");
+   }
    const verb = head.match(/^\S*/)![0].toUpperCase();
    if (!READS.test(head)) {
       throw new NotABoundedReadError(`a ${verb} statement is not a read`);
    }
-   const writes = bare.match(WRITES)?.[1].toUpperCase();
+   const writes = (bare.match(WRITES) ??
+      escaped?.bare.match(WRITES))?.[1].toUpperCase();
    if (writes !== undefined) {
       throw new NotABoundedReadError(
          `a ${verb} statement that holds ${writes} may write`,

@@ -30,6 +30,9 @@ describe("runSQLBounded refuses a read-shaped statement that writes", () => {
       "select a\ninto\ttemp_copy from t",
       "(SELECT 1 INTO x)",
       "/* note */ WITH a AS (SELECT 1) SELECT * INTO b FROM a",
+      // MySQL reads `\'` as an escaped quote, so this INTO is outside the string.
+      "SELECT 'a\\'' INTO OUTFILE '/tmp/x' -- '",
+      "SELECT 'a\\'';\nDELETE FROM t -- '",
    ]) {
       it(sql.replace(/\s+/g, " "), async () => {
          await expect(runSQLBounded(connection, sql)).rejects.toBeInstanceOf(
@@ -45,6 +48,9 @@ describe("runSQLBounded refuses a read-shaped statement that writes", () => {
          "WITH a AS (SELECT 1) SELECT * FROM a -- then INSERT INTO b",
          "SELECT path FROM ducklake_delete_file /* UPDATE later */",
          "SELECT `update` FROM t",
+         // A function, not the statement keyword: MySQL's INSERT(), Snowflake's TRUNCATE().
+         "SELECT INSERT(name, 1, 2, 'x') AS n, TRUNCATE (amount, 2) AS a FROM t",
+         "SELECT 'a\\\\' AS backslash FROM t",
       ]) {
          expect(await boundedRows(connection, sql)).toEqual([]);
       }
