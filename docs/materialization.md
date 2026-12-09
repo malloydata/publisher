@@ -277,9 +277,7 @@ carrying its message, under its mechanism's not-built code: `materialize-not-bui
 `persist-view-not-built` for a persisted view and `persist-query-not-built` for a persisted query
 (`subject` the view or query), `rollup-not-built` for a rollup (`subject` its base, or
 `<base>.<measure>` for one measure), and `persist-not-built` for a v1 `#@ persist` source. Each warning carries the record's bounded `reason` as a field, so a client never reads
-it from the message. A rollup's code was `preaggregate-not-built`, which 0.15.0 and 0.16 repeated
-beside each `rollup-not-built` warning; since 0.17.0 it is no longer produced. Nor is
-`persist-source-refused`, which 0.14.0 repeated beside `persist-not-built`.
+it from the message.
 
 #### A gate reached through a join is never frozen
 
@@ -739,8 +737,7 @@ the build (an `ALTER TABLE` outside Publisher: a column retyped, even by a widen
 nothing, recollated, or gone) no longer matches its column contract, so it is left out whole as
 `incompatible` and every query on it answers live until it is rebuilt; it is never cast or narrowed
 into serving ([the column contract](#the-column-contract-and-what-a-bind-checks)). The package warns
-`materialization-table-incompatible` and the serve verdict names the columns. The
-`database-column-type-mismatch` warning is retained, no longer produced. One exception is a fact of
+`materialization-table-incompatible` and the serve verdict names the columns. One exception is a fact of
 what the build wrote, not a change: a column a DuckLake table holds as a `DOUBLE` whatever it was
 built as (a 128-bit integer) leaves the table serving, but never that column. Rebuilding does not
 clear it: DuckLake writes a 128-bit integer as a `DOUBLE` on every build, so a fresh table holds
@@ -899,8 +896,7 @@ the warehouse's `information_schema` finds in more than one schema, where the bu
 which table it wrote). A database column whose type its build did not record is the one exception
 on BigQuery: BigQuery has exactly one integer type, so the column is read as `INT64` and still
 serves. Either way the package reports the source as a warning with code
-`database-native-type-missing` (`stored-native-schema-missing` before 0.15, and repeated under
-that code through 0.16), naming its columns and whether each is read as `INT64` or answered
+`database-native-type-missing`, naming its columns and whether each is read as `INT64` or answered
 live; the next full rebuild records the types and clears it. Served never exceeds live where Malloy's dialect says live rounds: on a source whose live answer
 itself rounds such values (Postgres returns its rows through JSON), a database table reads it
 through Postgres's own `bigint` type, on live's own path ([known limitation
@@ -1018,15 +1014,9 @@ The code says which outcome it is:
 
 **One source that cannot be keyed never stops a run.** Should a source whose build Malloy cannot key reach a run, of a shape not refused at plan, the run refuses that source alone (`bound_invocation_unkeyable`, else `address_unresolved`), and builds every other source of the package; a host-instructed run records it as that instruction's error, the same way.
 
-Renamed and retired codes:
+Renamed codes:
 
-- `materialization-storage-mode`, `materialization-destination-missing`, `storage-column-type-mismatch`, `storage-table-unread` and `stored-strings-compare-unknown` are no longer produced.
-- `persist-source-refused`, `persist-not-built`'s former name, is no longer produced (0.14.0 repeated it for one release, as announced).
-- `preaggregate-not-built`, `preaggregate-join-one-key-repeated` and `stored-native-schema-missing` are now `rollup-not-built`, `rollup-join-one-key-repeated` and `database-native-type-missing`. 0.15.0 and 0.16 repeated each under its former code, with the same message, in the package's REST `warnings`; since 0.17.0 the former codes are no longer produced.
-- `preaggregate-not-a-measure`, `preaggregate-unknown-grain` and `preaggregate-not-mergeable` are now `rollup-not-a-measure`, `rollup-unknown-grain` and `rollup-not-mergeable` (load failures, so only the `[code]` in the failure's message and `loadErrors[].codes` change).
 - `table-kept-after-rename` is now `table-kept`: it also fires for a table left in another place under the served name and for a destination no longer configured, and its `reason` field says which.
-- The rollup refusals `preaggregate-hidden-field`, `preaggregate-access-filter`, `preaggregate-time-zone`, `preaggregate-current-time`, `preaggregate-reads-given`, `preaggregate-unreadable-measure`, `preaggregate-join-level` and `preaggregate-name-clash` are no longer produced: each is `rollup-not-built`, with the reason `hidden_field`, `access_filter` (or `authorize` for a lock), `time_zone`, `current_time`, `reads_given` or `inherited_where_with_given`, `unreadable_measure`, `join_not_in_grain` or `partial_name_collision` on its `refusedSources` record.
-- `preaggregate-malformed` is no longer produced: the same mistake is `rollup-invalid` or `rollup-unparseable`, and fails the load.
 - `RefusedSource.reason` `empty_storage` and `env_reference` name mistakes that fail the publish and the load (`persist-invalid`), so no served package reports them. The plan still refuses such a source with them as a backstop, and a plan computed without the load's check can carry one.
 
 The package manifest's own policy is not an annotation and keeps its own rule: [refused at publish, a warning at load](#the-persistence-policy-the-publish-gate).

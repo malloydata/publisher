@@ -287,7 +287,7 @@ export type DryRunGap =
 
 /**
  * Why a stored table's strings compare unknown, in the closed list a
- * build's log and the `stored-strings-compare-unknown` warning carry: a
+ * build's log carries: a
  * {@link DryRunGap} folded to what an author can act on.
  */
 type StringsUnknownReason =

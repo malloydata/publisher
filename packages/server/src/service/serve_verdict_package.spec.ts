@@ -311,10 +311,6 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
          severity: "warn",
          reason: "reads_given",
       });
-      // 0.14's one-release alias is gone.
-      expect(
-         warnings.filter((w) => w.code === "persist-source-refused"),
-      ).toEqual([]);
    });
 
    // GET …/status reads the verdicts on every poll: the entry-point walk is

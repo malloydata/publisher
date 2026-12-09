@@ -14,7 +14,7 @@
  *  - Rollups: two models' same-named bases rolled up at one grain, whose
  *    hashed names never meet, so neither is refused; a
  *    `#(rollup)` whose partial column clashes with a field
- *    (`preaggregate-name-clash`); unmergeable measures, failing the load (v1
+ *    (`rollup-not-built`, `partial_name_collision`); unmergeable measures, failing the load (v1
  *    and v2); a v1 rollup over a
  *    persisted base, served by the rollup leg.
  *  - Warnings: `materialization-unreachable`, for a persisted source nothing
@@ -254,7 +254,6 @@ scenario(
          for (const name of names) {
             expect(name).toMatch(/^base__rollup__status__[0-9a-f]{8}$/);
          }
-         expect(codes(l, "persist-source-refused")).toEqual([]);
       },
    },
 );
@@ -624,8 +623,6 @@ source: tagged_join is orders_raw extend {
          );
          expect(refused).toHaveLength(1);
          expect(refused[0].message).toContain("#(authorize)");
-         // 0.14's one-release alias is gone.
-         expect(codes(l, "persist-source-refused")).toEqual([]);
       },
    },
 );

@@ -7579,16 +7579,7 @@ components:
             `#(agent-hidden)`, `##(filters)`) reports these codes as
             warnings instead;
             docs/annotation-reference.md lists where each route attaches.
-            `preaggregate-malformed` is retained and no
-            longer produced: it is `rollup-invalid` or
-            `rollup-unparseable` now. Retained, no longer produced:
-            `preaggregate-invalid`, `preaggregate-unknown-key`,
-            `preaggregate-unparseable`, `preaggregate-not-a-measure`,
-            `preaggregate-unknown-grain` and
-            `preaggregate-not-mergeable`, now `rollup-invalid`,
-            `rollup-unknown-key`, `rollup-unparseable`,
-            `rollup-not-a-measure`, `rollup-unknown-grain` and
-            `rollup-not-mergeable`. A measure or
+            A measure or
             source that carries both `#(rollup)` and `#(preaggregate)`
             is `rollup-invalid`.
             A VALID annotation Publisher cannot build here is refused
@@ -7604,22 +7595,7 @@ components:
             (a `#(rollup)` or `#@ preaggregate` rollup; `subject`
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
-            bounded reason. `preaggregate-not-built` is
-            `rollup-not-built`'s former name, retained, no longer
-            produced: 0.15.0 and 0.16 repeated each `rollup-not-built`
-            warning under it. `persist-source-refused`, the former name
-            of `persist-not-built` repeated beside it in 0.14.0, is no
-            longer produced.
-            Retained, no longer produced: the rollup sub-family
-            `preaggregate-hidden-field`, `-access-filter`, `-time-zone`,
-            `-current-time`, `-reads-given`, `-unreadable-measure`,
-            `-join-level` and `-name-clash`, now each
-            `rollup-not-built` with the reasons `hidden_field`,
-            `access_filter` (or `authorize`), `time_zone`,
-            `current_time`, `reads_given`,
-            `inherited_where_with_given` or
-            `given_where_over_unstored_field`, `unreadable_measure`,
-            `join_not_in_grain` and `partial_name_collision`.
+            bounded reason.
             `materialization-unreachable` and
             `materialization-connection-cannot-hold-table`: a source
             whose serve verdict is `live` for the reason each names (no
@@ -7652,14 +7628,6 @@ components:
             the run's ledger entry nor the bound manifest records it;
             step reason `upstream_generation_skipped`) (`subject` the
             extension; `warn`).
-            `rollup-join-one-key-repeated`: a rollup's last build found
-            a `join_one` key repeated in the data, so queries that read
-            that join beside other aggregates, or, for a `join_one` the
-            rollup's grain reads, queries that read nothing through it,
-            are answered live (`subject` the rollup's base; `warn`). Its
-            former name,
-            `preaggregate-join-one-key-repeated`, is retained, no longer
-            produced.
             `served-copy-not-served`: the served copy (the author's own
             files, each stored source re-rooted on its table) leaves a
             source as written, so it answers live, or serves it with a
@@ -7742,9 +7710,6 @@ components:
             live, or, for a `join_one` its grain reads, a query reading
             nothing through it; it clears once a build finds the key
             unique (one per rollup and key; `warn`).
-            `preaggregate-join-one-key-repeated` is
-            retained, no longer produced: it is
-            `rollup-join-one-key-repeated` now.
             `join-bypass`: an author join from a published source to one
             with a stricter gate, which the join does not carry (one per
             join, or one for a walk cut short at the join bound; always
@@ -7754,12 +7719,6 @@ components:
             table stores, with no freshness window that falls back to
             live, so a change in the joined source reaches the gate only
             at the next rebuild (`warn`; see docs/row-level-access.md).
-            `storage-column-type-mismatch` is retained, no longer
-            produced.
-            `database-column-type-mismatch` is retained, no longer
-            produced: a bound table altered outside a build is now
-            `materialization-table-incompatible`, answered live whole
-            until it is rebuilt, never read through a cast.
             `materialization-table-incompatible`: a bound table
             that no longer matches the column contract its
             build recorded (a column gone, retyped or recollated since,
@@ -7771,9 +7730,6 @@ components:
             entry carries no column contract (built before contracts
             were recorded); it is answered live until a build rebuilds
             it in full (one per source, `subject` the source; `warn`).
-            `materialization-types-unrecorded` is retained, no longer
-            produced: a table with no recorded types is
-            `materialization-contract-missing` now.
             `table-kept`: a table an auto-run replaced
             when its source's table was renamed or moved, which
             Publisher keeps rather than drops: one at an author's exact
@@ -7812,8 +7768,6 @@ components:
             `connection_failed`, `timed_out`, `catalog_query_failed`,
             `not_found`, `ambiguous`, `unparseable`, `not_read`; `warn`;
             see docs/materialization.md).
-            `storage-table-unread` and `stored-strings-compare-unknown`
-            are retained, no longer produced.
             `database-native-type-missing`: a database table is bound
             with no captured warehouse type (its manifest entry's
             `nativeSchema`) for a column whose field Malloy types as a big
@@ -7823,9 +7777,7 @@ components:
             full rebuild captures the types (one per source, `model` the
             first model binding it, `subject` the source, the message
             naming the columns and which applies; `warn`; see
-            docs/materialization.md). Its former name,
-            `stored-native-schema-missing`, is retained, no longer
-            produced.
+            docs/materialization.md).
             `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
             `entities-required-filter-missing-dimension`,

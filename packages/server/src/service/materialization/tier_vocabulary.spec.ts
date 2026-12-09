@@ -109,7 +109,7 @@ describe("the rollup vocabulary", () => {
       }
    });
 
-   it("lists each renamed code as retained", () => {
+   it("lists the rollup codes and none of their former names", () => {
       for (const code of [
          "preaggregate-invalid",
          "preaggregate-unknown-key",
@@ -120,12 +120,8 @@ describe("the rollup vocabulary", () => {
          "preaggregate-not-mergeable",
          "preaggregate-join-one-key-repeated",
       ]) {
-         expect(API_DOC).toContain(`\`${code}\``);
+         expect(API_DOC).not.toContain(`\`${code}\``);
       }
-      // The warning's old code is named as retained, no longer produced.
-      expect(API_DOC).toMatch(
-         /`preaggregate-not-built` is\s+`rollup-not-built`'s former name, retained, no longer\s+produced/,
-      );
       for (const code of [
          "rollup-not-a-measure",
          "rollup-unknown-grain",
