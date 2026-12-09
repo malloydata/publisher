@@ -471,6 +471,14 @@ class Speed(Base):
         self.assertFalse(accepted)
         self.assertIn("b counted faster but still answered live", failed["answered by a table (replay 1)"])
 
+    def test_no_path_report_fails_the_table_rule(self):
+        # A server that sends no path report: kind is None on every query.
+        answers = {"a": {"kind": None, "skipped": []}, "b": {"kind": None, "skipped": []}}
+        ok = self.compare()
+        accepted, failed = im.speed_verdict([ok, ok], 0.2, [answers, answers])
+        self.assertFalse(accepted)
+        self.assertIn("the server sent no path report for a, b", failed["answered by a table (replay 1)"])
+
     def test_a_speed_edit_that_changes_rows_is_taken_off_and_recorded(self):
         r, _ = self.go(self.compare(rows_changed=["a"]))
         self.assertEqual(r["edits"][0]["outcome"], "rejected")

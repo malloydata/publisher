@@ -356,12 +356,21 @@ def speed_verdict(summaries: list[dict[str, Any]], band: float,
     never answered. A target that stays live is allowed, since "nothing
     slower" already holds it: a hot source's targets are all its queries, and
     some (a distinct count, say) no rollup can answer, so requiring every one
-    rejected an edit that made the rest 20% faster with the same rows.
+    rejected an edit that made the rest 20% faster with the same rows. A
+    targeted query whose answerer is unknown (no path report) fails the rule.
     """
     failed: dict[str, str] = {}
     if len(summaries) < 2:
         failed["twice"] = f"{len(summaries)} replay(s) of the edit"
     for n, a in enumerate(answers or [], 1):
+        unknown = sorted(q for q, x in a.items() if x["kind"] is None)
+        if unknown:
+            # No path report: whether a table answered is unknown, and a
+            # rule that cannot be checked does not pass.
+            failed[f"answered by a table (replay {n})"] = (
+                f"the server sent no path report for {', '.join(unknown)}, so whether a table "
+                f"answered is unknown; a speed edit needs a server that reports what answered")
+            continue
         live = still_live(a)
         c = (summaries[n - 1].get("compare") or {}) if n <= len(summaries) else {}
         faster_live = sorted({e["qid"] for e in c.get("faster") or []} & set(live))
