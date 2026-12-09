@@ -1,5 +1,6 @@
 {
   "frozenConfig": false,
+  "modelPage": "viewer",
   "environments": [
     {
       "name": "examples",

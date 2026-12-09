@@ -65,6 +65,8 @@ The agent does all of this, and shows each command before it runs it:
   cp ../../feederwatch/data/sites.parquet ../../feederwatch/data/species.parquet feederwatch/data/
   mkdir -p feederwatch/public && cp ../board/* feederwatch/public/
   ```
+  It then adds `"modelPage": "viewer"` to `work/publisher.config.json`, so the Console shows
+  each source as a page of its fields, descriptions and access rules rather than a query builder.
   The scaffolder also writes agent files into `work/` and prints advice about them; ignore it.
   Claude Code already has the repo's skills and Malloy connection from the clone's root.
 - Starts Publisher as a Claude Code background task (`npm start` in `work/`, on Node 24), in

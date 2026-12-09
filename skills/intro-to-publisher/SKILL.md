@@ -118,6 +118,9 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Data and package.** Skip what is already done: the data, if
   `examples/feederwatch/data/observations.parquet` exists; the scaffold, if
   `examples/intro-to-publisher/work/feederwatch/` exists. Say which you skipped.
+- **Model page.** Before the first start, add `"modelPage": "viewer"` to
+  `examples/intro-to-publisher/work/publisher.config.json`, so the Console shows each source as a
+  page (fields, descriptions, givens, access) instead of the query builder.
 - **Server.** Start `npm start` in `examples/intro-to-publisher/work/`, with Node 24 on PATH, as
   a background task, so you can read its output. Wait for its `PUBLISHER_READY` line. On
   `PUBLISHER_INIT_FAILED` or `PUBLISHER_UNSUPPORTED_NODE`, say what it means and stop.
