@@ -422,21 +422,33 @@ CANDIDATE_STATUS = """with ev as (
     -- a latency candidate's measured effect: its latest valid confirm replay
     -- (not aborted, and a stored table answered some of it: one no table
     -- answered measured the model as it was), against the baseline replayed
-    -- beside it (record.py names it after the confirm, with `b`), else the
-    -- candidate's own baseline
+    -- beside it (record.py names it after the confirm, with `b`), else a base
+    -- replay in the confirm's own workflow run (same server, linked to no
+    -- candidate), else the candidate's own baseline. `baseline_basis` says
+    -- which: a baseline from another server session can differ by more than
+    -- the change itself.
     lc as (select cr.candidate_id, arg_max(m.run_id, m.started_at) as confirm_run_id
            from ({candidate_run}) cr join ({measurement_totals}) m using (run_id)
            where cr.role = 'confirm' and m.kind = 'latency' and coalesce(m.status, '') <> 'aborted'
              and coalesce(m.from_storage, 0) > 0
            group by cr.candidate_id),
+    sr as (select lc.candidate_id, arg_max(s.run_id, s.started_at) as run_id
+           from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
+           join ({measurement_totals}) s on s.workflow_run_id = c.workflow_run_id and s.kind = 'latency'
+             and s.run_id <> c.run_id and coalesce(s.status, '') <> 'aborted' and s.total_ms is not null
+             and s.run_id not in (select run_id from ({candidate_run}))
+           group by lc.candidate_id),
     lv as (select lc.candidate_id, lc.confirm_run_id, b.run_id as side_baseline_run_id,
+             case when bc.run_id is not null then 'beside' when sr.run_id is not null then 'same_run' end
+               as baseline_basis,
              c.test_package_words as confirm_test_package_words,
              c.total_ms as lv_confirm_total_ms, c.p50_ms as lv_confirm_p50_ms, c.p95_ms as lv_confirm_p95_ms,
              b.total_ms as lv_baseline_total_ms, b.p50_ms as lv_baseline_p50_ms, b.p95_ms as lv_baseline_p95_ms
            from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
            left join ({candidate_run}) bc on bc.candidate_id = lc.candidate_id and bc.role = 'beside_confirm'
              and bc.paired_with = lc.confirm_run_id
-           left join ({measurement_totals}) b on b.run_id = bc.run_id),
+           left join sr on sr.candidate_id = lc.candidate_id
+           left join ({measurement_totals}) b on b.run_id = coalesce(bc.run_id, sr.run_id)),
     -- whether a candidate's run is still going, and the last reason a step of it stored
     w as (select workflow_run_id, bool_or(status = 'running') as running,
             -- why the run stopped: the code its last workflow step was ended
@@ -449,7 +461,7 @@ CANDIDATE_STATUS = """with ev as (
     j as (select c.*, ev.* exclude (candidate_id),
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
                          baseline_total_ms, baseline_p50_ms, baseline_p95_ms),
-            lv.confirm_run_id, lv.side_baseline_run_id, lv.confirm_test_package_words,
+            lv.confirm_run_id, lv.side_baseline_run_id, lv.baseline_basis, lv.confirm_test_package_words,
             case when c.kind = 'latency' then lv.lv_confirm_total_ms else r.confirm_total_ms end as confirm_total_ms,
             case when c.kind = 'latency' then lv.lv_confirm_p50_ms else r.confirm_p50_ms end as confirm_p50_ms,
             case when c.kind = 'latency' then lv.lv_confirm_p95_ms else r.confirm_p95_ms end as confirm_p95_ms,
@@ -488,7 +500,7 @@ CANDIDATE_STATUS = """with ev as (
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
       baseline_total_ms, candidate_total_ms, confirm_total_ms,
       baseline_p50_ms, baseline_p95_ms, confirm_p50_ms, confirm_p95_ms,
-      confirm_run_id, side_baseline_run_id, confirm_test_package_words,
+      confirm_run_id, side_baseline_run_id, baseline_basis, confirm_test_package_words,
       effect_kind,
       screened_on_focus,
       case when effect_kind = 'measured' and confirmed_on_draft then 'confirm_check'
@@ -1175,7 +1187,9 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
 
 # A latency candidate's effect per query: each confirm replay against the
 # base replayed beside it (record.py names it after the confirm, with `b`),
-# else the candidate's own baseline (`base_kind` says which). One row per
+# else a replay in the confirm's own workflow run that no candidate claims
+# (the same server), else the candidate's own baseline (`base_kind` says
+# which: beside, same_run or baseline). One row per
 # query either side ran. `saved_ms` is the base's typical time less the
 # candidate's (negative: slower). `bands_overlap`: the two noise bands (min
 # to max over the repeats) overlap, so the change is within the noise.
@@ -1184,12 +1198,18 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
 # only. `same_rows`: both sides returned the same rows; null when not compared.
 QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({candidate_run})
           where role = 'baseline' group by candidate_id),
+    sr as (select c.run_id as confirm_run_id, max(t.run_id) as run_id
+          from ({candidate_run}) c join ({timing}) t on t.workflow_run_id = c.workflow_run_id
+            and t.run_id <> c.run_id and t.run_id not in (select run_id from ({candidate_run}))
+          where c.role = 'confirm' group by c.run_id),
     p as (select c.candidate_id, c.target, c.run_id as candidate_run_id,
-            coalesce(b.run_id, bl.run_id) as base_run_id,
-            case when b.run_id is not null then 'beside' when bl.run_id is not null then 'baseline' end as base_kind
+            coalesce(b.run_id, sr.run_id, bl.run_id) as base_run_id,
+            case when b.run_id is not null then 'beside' when sr.run_id is not null then 'same_run'
+                 when bl.run_id is not null then 'baseline' end as base_kind
           from ({candidate_run}) c
           left join ({candidate_run}) b on b.candidate_id = c.candidate_id and b.role = 'beside_confirm'
             and b.paired_with = c.run_id
+          left join sr on sr.confirm_run_id = c.run_id
           left join bl on bl.candidate_id = c.candidate_id
           where c.role = 'confirm'),
     q as (select distinct p.*, t.query_id from p
@@ -2175,7 +2195,8 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
       candidate_status.effect_after, candidate_status.effect_after_of,
       candidate_status.baseline_p50_ms, candidate_status.baseline_p95_ms,
       candidate_status.confirm_p50_ms, candidate_status.confirm_p95_ms,
-      candidate_status.confirm_test_package_words,
+      candidate_status.confirm_test_package_words, candidate_status.confirm_run_id,
+      candidate_status.side_baseline_run_id, candidate_status.baseline_basis,
       candidate_status.baseline_tokens_per_answer, candidate_status.candidate_tokens_per_answer,
       candidate_status.token_change, candidate_status.token_rise_large
     order_by: last_event_at desc, candidate_id desc
@@ -2556,6 +2577,8 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
         candidates.candidate_status.baseline_p50_ms, candidates.candidate_status.baseline_p95_ms,
         candidates.candidate_status.confirm_p50_ms, candidates.candidate_status.confirm_p95_ms,
         candidates.candidate_status.confirm_test_package_words,
+        candidates.candidate_status.confirm_run_id, candidates.candidate_status.side_baseline_run_id,
+        candidates.candidate_status.baseline_basis,
         candidates.candidate_status.baseline_tokens_per_answer,
         candidates.candidate_status.candidate_tokens_per_answer,
         candidates.candidate_status.token_change, candidates.candidate_status.token_rise_large
