@@ -24,10 +24,8 @@ merged to `main`.
 
 | Pull request | What it changes | Status |
 | --- | --- | --- |
-| #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394, #2399, #2402 | Annotation, extract, materialization and API changes below | Merged |
+| #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394, #2399, #2401, #2402, #2403 | Annotation, extract, materialization and API changes below | Merged |
 | #2400 | One name, one casing and one status per API value: renames and deletions | **Pending** |
-| #2401 | One `-key` deletion policy on every route, read as the compiler merges it | **Pending** |
-| #2403 | One redactor for every error body and log line | **Pending** |
 | #2404 | A manifest bind or a run's commit serves only model text the load checks passed | **Pending** |
 
 When a pending pull request merges, drop its **Pending** markers here and move its row in the table
@@ -71,7 +69,7 @@ same table name, so nothing rebuilds. The full mapping is in
 | An `#(extract)`, or a retired `storage=`, built on a source whose field is classified in a bracket, block or near-miss spelling (`#[classification]`, `#\|(classification) … \|#`, `#( classification )`) | `extract-invalid` | Do not extract a classified field (its copy holds columns only, so the class would be lost), as already required for `#(classification)` | | #2392 |
 | A block-form `#\|(rollup)` inside a definition that declares `#(extract)` | `extract-and-stored` | Remove one: a definition is extracted or stored, not both, as the line form already required | | #2392 |
 | A `#(carries)` or `#(classification)` in a spaced or cased spelling (`#( carries )`, `#(Classification)`) on a source that exposes a field off its `#(carries)` list | The leak check's failure, as for the exact spelling | Fix the leak; spell the note `#(carries)` or `#(classification)` (a near-miss spelling also warns `annotation-near-miss` with the spelling to write) | `#( classification ) phi` → `#(classification) phi` | #2392 |
-| A deletion of a key the route does not read: `#(index) -bogus`, `#(extract) -bogus` (loaded silently) | `index-unknown-key`, `extract-unknown-key` | Remove the deletion. On the `#` tags Publisher owns it warns instead: `# drill { -bogus }` (`drill-unknown-key`), a given's `# -bogus` (`given-control-unknown-key`) | `#(index) -bogus` → `#(index)` | **Pending #2401** |
+| A deletion of a key the route does not read: `#(index) -bogus`, `#(extract) -bogus` (loaded silently) | `index-unknown-key`, `extract-unknown-key` | Remove the deletion. On the `#` tags Publisher owns it warns instead: `# drill { -bogus }` (`drill-unknown-key`), a given's `# -bogus` (`given-control-unknown-key`) | `#(index) -bogus` → `#(index)` | #2401 |
 
 ### Changes behaviour without failing
 
@@ -79,10 +77,11 @@ same table name, so nothing rebuilds. The full mapping is in
 | --- | --- | --- | --- | --- |
 | `#@ name="t" -persist` or `#\|@ -persist \|#` on a source | Served from its stored table | Opts out of `#@ persist`, served live, as Malloy deletes `persist` wherever it is written on the `@` route | Remove the `-persist` if you want the table served | #2392 |
 | `#@-persist` (glued) on a source | Opted out | No longer an opt-out: Malloy routes it nowhere, so the source is served from its stored table; the load keeps warning the prefix is malformed | Write `#@ -persist` | #2392 |
-| A key set, deleted with `-key`, then set again with `key=` on the same route of the same object | The later `key=` restored the key | The key stays deleted, as Malloy merges it; the load warns `annotation-deleted-key-reset`, naming the lines. Only a `storage=` source rewritten to an extract builds differently: `#(materialize) storage="lake" freshness.window="1h"`, then `-freshness.window`, then `freshness.window="2h"` writes the extract with no `freshness.window` | Write `key:=…` to set it again (`freshness.window:="2h"`), or remove the `-key` | **Pending #2401** |
-| `#(materialize) -storage` (or `-name`, or any key it reads); `-freshness.window`, `-query_metadata.team`; `-storage` or `-sharing` on a view or named query | Failed the load (`materialize-invalid`, `query-metadata-invalid`, `materialize-retired-key`) | Loads: the deletion follows the compiler, and a deleted retired key declares nothing | Nothing | **Pending #2401** |
-| `#(rollup) grain=[…]` on a measure, then a `#(rollup) -storage` line | Failed the load, `rollup-invalid` ("needs grain=[…]") | Loads: a line that only deletes keys deletes them from the line above, so the rollup keeps its grain | Nothing | **Pending #2401** |
-| `#@ persist` then `#@ -name` on a source | Warned `deprecated-persist-keys` for the deleted key | No warning | Nothing | **Pending #2401** |
+| A key set, deleted with `-key`, then set again with a plain `key=` on the same route of the same object | The later `key=` restored the key | The key stays deleted, as Malloy merges it, and the load warns `annotation-deleted-key-reset`, naming both lines. Values are read by their full path, never gated on their group: a key written into a group a `-key` deleted (`-freshness`, then `freshness.window="2h"`) is set, with no warning. The warning covers only the routes Publisher reads and, on the `#` route, the tags it owns (`# drill`, a given's controls); Malloy's render tags (`# bar_chart`, then `# -bar_chart -viz line_chart`) and `#(filter)` are untouched. The only build that changes is a `storage=` source rewritten to an extract: `#(materialize) storage="lake" freshness.window="1h"`, then `-freshness.window`, then `freshness.window="2h"` writes the extract with no `freshness.window` | Write `key:=…` to set it again (`freshness.window:="2h"`), or remove the `-key` | #2401 |
+| `#(materialize) -storage` (or `-name`, or any key it reads); `-freshness.window`, `-query_metadata.team`; `-storage` or `-sharing` on a view or named query | Failed the load (`materialize-invalid`, `query-metadata-invalid`, `materialize-retired-key`) | Loads: the deletion follows the compiler, and a deleted retired key declares nothing | Nothing | #2401 |
+| `#(rollup) grain=[…]` on a measure, then a `#(rollup) -storage` line | Failed the load, `rollup-invalid` ("needs grain=[…]") | Loads: a line that only deletes keys deletes them from the line above, so the rollup keeps its grain | Nothing | #2401 |
+| `#@ persist` then `#@ -name` on a source | Warned `deprecated-persist-keys` for the deleted key | No warning | Nothing | #2401 |
+| `storage:=` on a source or a `#(rollup)` | Misread (failed the load or was not rewritten) | Read as `storage=`: on a source rewritten to an extract, on a `#(rollup)` dropped with a `storage-rewritten` warning | Write the `#(extract)` line the warning prints | #2401 |
 | `#(agent-hidden)`, `##(agent-hidden)` | Kept the source (or each source the file declares) out of `get_context`, retrieval and the agent catalog; it stayed queryable by name | **No effect.** The note still parses, its placement is checked, and every spelling warns `deprecated-agent-hidden`; the source appears to agents like any other, its fields with their own cards | Remove the mark. To keep a source from agents, leave it out of `index.malloy`'s `export { … }` ([discovery-and-access.md](discovery-and-access.md)); a curated-out source is not queryable by name either | #2402 |
 
 ### Deprecated: still read, warns
@@ -142,12 +141,12 @@ it as answered from an extract: neither from a table of the source's own nor liv
 reads an unknown verdict as `live` keeps working but reports these sources as live. A generated
 client with closed enums needs the new values (#2390).
 
-### Error text (pending #2403)
+### Error text
 
 | Where | 0.22.x | 0.23.0 | PR |
 | --- | --- | --- | --- |
-| HTTP error bodies, MCP error answers and check mode's output | Could name a storage location (a `gs://`, `s3://`, `az://` or `abfss://` URL, or an object-store HTTPS URL) | The location reads `<storage path>`. Other links, such as documentation links, are kept | **Pending #2403** |
-| Every error body, MCP error answer, compile diagnostic, log line and startup stderr line | Some surfaces masked only some credential forms | One redactor masks every credential form on every surface. A connection's digest, and so every stored table's address, is unchanged | **Pending #2403** |
+| HTTP error bodies, MCP error answers and check mode's output | Could name a storage location (a `gs://`, `s3://`, `az://` or `abfss://` URL, or an object-store HTTPS URL) | The location reads `<storage path>`. Other links, such as documentation links, are kept | #2403 |
+| Every error body, MCP error answer, compile diagnostic, log line and startup stderr line | Some surfaces masked only some credential forms | One redactor masks every credential form on every surface. A connection's digest, and so every stored table's address, is unchanged | #2403 |
 
 A client that parsed a storage URL out of an error message reads `<storage path>` instead. Log
 lines keep a URL's scheme, host and path, so an operator can still see which object failed.
@@ -173,7 +172,7 @@ lines keep a URL's scheme, host and path, so an operator can still see which obj
 | `filter-annotation-invalid`, `filter-annotation-not-read` | Not produced: `filter-unknown-key`, `filter-invalid` (error severity for a malformed `required` or `implicit` note, whose source refuses every query), `filter-unparseable`. A block `#\|(filter) … \|#` now warns `filter-invalid` that it is not read | #2380 |
 | n/a | New: `text-retired` (fails the load), `deprecated-agent-hidden`, `agent-hidden-invalid`, `deprecated-filters`, `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | #2380 |
 | Entities `agentHidden: true` on a marked source (`GET …/entities`, v1) | `agentHidden: false` on every source, and deprecated; removed no earlier than 0.24.0. A host that stored the flag stops honouring it | #2402 |
-| n/a | New warning `annotation-deleted-key-reset` (warn only; never on `#(filter)`): a `key=`, bare `key` or `key { … }` after a `-key` on the same route of the same object. The message for an unknown or retired key on `#(materialize)` reads as on every route; the codes are unchanged | **Pending #2401** |
+| n/a | New warning `annotation-deleted-key-reset` (warn only): a plain `key=` or bare `key` after a `-key` on the same route of the same object, on the routes Publisher reads and its own `#` tags; never on Malloy's render tags or `#(filter)`, and not for `key:=` or a key written into a deleted group. The message for an unknown or retired key on `#(materialize)` reads as on every route; the codes are unchanged | #2401 |
 | `persist-reads-current-time` on a `#(materialize)` view or query | `materialize-reads-current-time` | #2373 |
 | A refused persisted view's or query's `*-not-built` `subject`: its build source (`<source>__<view>__view`, `<query>__query`) | `<source> -> <view>`, or the query's name | #2373 |
 | n/a | New, glued `#(secure)x` and other near-miss governance spellings: `annotation-near-miss` (a warning; it never refuses) | #2392 |
