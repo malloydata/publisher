@@ -327,6 +327,23 @@ class AFailedFetchWritesNothing(unittest.TestCase):
         self.assertEqual((code, written), (1, []))
         self.assertIn("row limit", err)
 
+    def test_a_qid_that_would_leave_the_run_is_refused(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, d, ignore_errors=True)
+        (d / "set").mkdir()
+        (d / "set" / "cases.jsonl").write_text(json.dumps({"qid": "../../x", "question": "?", "source": "r1"}) + "\n")
+        from unittest import mock
+        import contextlib
+        import io
+        rows = [{"request_id": "r1", "session_id": "s1", "tool": "execute_query"}]
+        with mock.patch.object(ft.hosted_query, "query", return_value=(rows, False, None)), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError) as e:
+            ft.main(["--set", str(d / "set"), "--out", str(d / "out" / "run"), "--tier", "T1",
+                     "--mcp-url", "u", "--logs-scope", "o/e/p"])
+        self.assertIn("Invalid qid '../../x'", str(e.exception))
+        self.assertEqual(list(d.rglob("answerer.jsonl")), [])
+
     def test_a_clean_fetch_writes_its_transcript(self):
         code, written, _ = self.fetch(lambda *a: ([{"request_id": "r1", "session_id": "s1", "tool": "execute_query"}],
                                                      False, None))

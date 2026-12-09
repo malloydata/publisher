@@ -69,6 +69,17 @@ class RoundTrip(unittest.TestCase):
         sl = json.loads((self.tmp / "b" / "slices.json").read_text())
         self.assertEqual(sorted(sl["half-a"]["qids"] + sl["half-b"]["qids"]), sorted(c["qid"] for c in CASES))
 
+    def test_a_stored_qid_that_would_leave_the_set_is_refused(self):
+        make_set(self.tmp / "a")
+        rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
+        for r in rows["case"] + rows["golden"]:
+            if r["qid"] == "t-scalar":
+                r["qid"] = "../../escaped"
+        with self.assertRaises(SystemExit) as e:
+            set_store.write_set("t", rows, self.tmp / "b" / "set")
+        self.assertIn("Invalid qid '../../escaped'", str(e.exception))
+        self.assertFalse((self.tmp / "escaped.json").exists())
+
     def test_the_sets_own_slices_are_kept(self):
         make_set(self.tmp / "a")
         rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")

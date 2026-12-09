@@ -319,6 +319,10 @@ def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -
     out, rest = [], []
     for k in sorted(cases, key=lambda k: k[1]):
         c = cases[k]
+        try:     # a stored qid becomes a file name
+            ledger.safe_name(c.get("qid"), "qid")
+        except ValueError as e:
+            raise SystemExit(f"{e} (in the stored rows of {target})") from None
         if (c.get("state") or "selected") != "selected":
             counts["not_selected"] += 1
             rest.append(to_case(c, None, [], splits.get(k)))

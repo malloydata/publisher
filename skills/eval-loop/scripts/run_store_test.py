@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Tests for run_store.py: a run is shared whole, once, and comes back the same."""
+import contextlib
+import io
 import json
 import pathlib
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
@@ -69,6 +72,21 @@ class Store(unittest.TestCase):
         shutil.rmtree(r)
         run_store.pull(cfg, "base")
         self.assertTrue((cfg.workdir() / "runs" / "base" / "run.json").exists())
+
+    def test_a_run_id_that_would_leave_the_runs_folder_is_never_pulled(self):
+        remote = self.root / "remote"
+        cfg = self.cfg('[store]\n'
+                       f'pull = "cp -R {remote}/{{run_id}} {{dest}}"\n'
+                       f'list = "printf \'../evil\\\\nbase\\\\n\'"\n')
+        with self.assertRaises(SystemExit) as e:
+            run_store.pull(cfg, "../evil")
+        self.assertIn("Invalid run id '../evil'", str(e.exception))
+        self.assertEqual(run_store.listed(cfg), ["../evil", "base"])
+        with mock.patch.object(run_store, "pull") as pulled, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(run_store.sync(cfg, quiet=True), ["base"])
+        self.assertEqual([c.args[1] for c in pulled.call_args_list], ["base"])
+        self.assertIn("not pulled: Invalid run id '../evil'", err.getvalue())
 
     def test_a_command_store_never_overwrites_a_name_it_lists(self):
         remote = self.root / "remote"

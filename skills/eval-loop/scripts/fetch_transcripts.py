@@ -602,7 +602,7 @@ def main(argv: list[str] | None = None) -> int:
 
     fetched, empty, downgraded, unpaired = 0, [], [], 0
     for run_dir, c, cid in work:
-        qid = c["qid"]
+        qid = ledger.safe_name(c["qid"], "qid")
         art = run_dir / "artifacts"
         if a.unit == "window":
             # The searches ARE the calls (no agent log names them), and the

@@ -55,6 +55,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import ledger  # noqa: E402
 
 
 def kind(cfg: config.Config) -> str | None:
@@ -167,6 +168,11 @@ def listed(cfg: config.Config) -> list[str]:
 
 
 def pull(cfg: config.Config, run_id: str) -> str:
+    # A run id from the store's listing becomes a directory here.
+    try:
+        ledger.safe_name(run_id, "run id")
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     dest = cfg.workdir() / "runs" / run_id
     if dest.exists():
         return f"{run_id} is already here"
@@ -205,7 +211,14 @@ def sync(cfg: config.Config, quiet: bool = False) -> list[str]:
         print("  note: " + NO_LIST.format(hint=cfg.file_hint), file=sys.stderr)
         return []
     have = {p.name for p in (cfg.workdir() / "runs").iterdir()} if (cfg.workdir() / "runs").is_dir() else set()
-    new = [r for r in listed(cfg) if r not in have]
+    new = []
+    for r in listed(cfg):
+        if r in have:
+            continue
+        try:
+            new.append(ledger.safe_name(r, "run id"))
+        except ValueError as e:
+            print(f"  ! not pulled: {e}", file=sys.stderr)
     for r in new:
         pull(cfg, r)
         if not quiet:

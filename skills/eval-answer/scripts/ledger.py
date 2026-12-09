@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -478,6 +479,23 @@ def read_cases(set_dir: pathlib.Path) -> list[dict[str, Any]]:
         return []
     sealed = sealed_keys(set_dir)
     return [unseal(c, sealed) for c in read_jsonl(f)]
+
+
+# A name that becomes one file or directory name: a qid (gold/<qid>.json,
+# artifacts/<qid>/) or a run id (runs/<run>). No path separator, no control
+# character, and no leading dot, which also refuses `..` and the dot names a
+# pull or push copies under. Every script that turns such a name into a path
+# checks it here, so `../../x` from a set or a store never writes outside.
+SAFE_NAME = re.compile(r"(?!\.)[^/\\\x00-\x1f]{1,200}")
+
+
+def safe_name(value: Any, what: str) -> str:
+    """`value` when it is safe as one path segment; otherwise ValueError."""
+    if isinstance(value, str) and SAFE_NAME.fullmatch(value):
+        return value
+    raise ValueError(f"Invalid {what} {value!r}: expected one file name (no '/', '\\', "
+                     f"leading '.', or control character, at most 200 characters). "
+                     f"Fix: rename it, e.g. 'orders-by-month'")
 
 
 def gold_record(set_dir: pathlib.Path, qid: str) -> pathlib.Path:
