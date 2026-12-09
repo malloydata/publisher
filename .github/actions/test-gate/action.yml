@@ -5,8 +5,8 @@
 # required checks as passed (CONTEXT.md, "CI"). The rule is
 # scripts/ci/test-gate.mjs: a documentation-only change skips on a pull request
 # and in the merge queue; in the merge queue only, a commit whose content is
-# exactly the queued pull request's head, where the named checks all passed,
-# reuses that run. Any event but `pull_request` and `merge_group` runs
+# exactly the queued pull request's head reuses this workflow's newest
+# `pull_request` run at that head, when every named job passed in it. Any event but `pull_request` and `merge_group` runs
 # everything, and so does anything the script cannot resolve.
 #
 # The scripts run as the base has them (the merge's first parent on a pull
@@ -17,7 +17,7 @@
 #
 # Runs after actions/checkout (a local action is read from the checkout) with
 # the full history (`fetch-depth: 0`). The job needs `contents: read`,
-# `checks: read` and `pull-requests: read`.
+# `actions: read` and `pull-requests: read`.
 
 name: Test gate
 description: Output skip=true when the test jobs can skip their work, with the reason.
@@ -25,8 +25,10 @@ description: Output skip=true when the test jobs can skip their work, with the r
 inputs:
   checks:
     description: >-
-      Newline-separated check names that must have succeeded on the queued
-      pull request's head for the merge queue to reuse its run.
+      Newline-separated job names, as the Actions jobs API reports them, that
+      must have succeeded in this workflow's newest `pull_request` run at the
+      queued pull request's head for the merge queue to reuse that run. Name the
+      jobs that test, not only a gate, so a run that skipped them is not reused.
     required: true
 
 outputs:
@@ -54,6 +56,7 @@ runs:
         EVENT: ${{ github.event_name }}
         QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        WORKFLOW_REF: ${{ github.workflow_ref }}
         CHECKS: ${{ inputs.checks }}
         GH_TOKEN: ${{ github.token }}
       run: |

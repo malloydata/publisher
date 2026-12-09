@@ -35,7 +35,8 @@ concurrency:
 jobs:
   # Whether the test jobs below can skip their work (.github/actions/test-gate):
   # a documentation-only change, or, in the merge queue only, a commit whose
-  # content is the queued pull request's head, where these checks passed. The
+  # content is the queued pull request's head, where these jobs passed in this
+  # workflow's run. The
   # jobs below still report their required checks as passed. If this job
   # fails, `skip` is empty and every job runs: the gate fails closed.
   test_gate:
@@ -44,7 +45,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      checks: read
+      actions: read
       pull-requests: read
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
@@ -64,6 +65,13 @@ jobs:
             npx test
             bun-direct test
             Docker smoke test
+            Cross Platform Tests / Linux: server component (1/3)
+            Cross Platform Tests / Linux: server component (2/3)
+            Cross Platform Tests / Linux: server component (3/3)
+            Cross Platform Tests / Linux: server unit (1/2)
+            Cross Platform Tests / Linux: server unit (2/2)
+            Cross Platform Tests / Linux: server integration
+            Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
             Cross Platform Tests / Platform: (ubuntu-latest)
 
   lint:

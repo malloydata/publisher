@@ -9,25 +9,28 @@
 // - The change is documentation only (docs-only.mjs), on a pull request or in
 //   the merge queue.
 // - In the merge queue only: the queue's commit has exactly the content of the
-//   queued pull request's head, and every named check succeeded on that head.
-//   The trees match only when the pull request already had the latest `main`,
-//   its head has not moved, and nothing is queued ahead of it, so the pull
-//   request's run tested this very content. (The base only moves forward: the
-//   base it was tested on is contained in the head, so that run tested the
-//   head's tree.)
+//   queued pull request's head, and every named job succeeded in this same
+//   workflow's newest `pull_request` run at that head. Matching trees mean the
+//   queued content is exactly what that run tested: the pull request had the
+//   latest base, its head has not moved, and anything queued ahead is already
+//   in it. (The base only moves forward: the base it was tested on is contained
+//   in the head, so that run tested the head's tree.) The jobs are read from
+//   the workflow run itself, not from check runs by name, which any token with
+//   `checks: write` could post.
 //
 // The action runs this file as the base has it, not as the change under review
 // has it, so an edit to it takes effect only once it has merged.
 //
 // Anything it cannot resolve (no pull request number, a head it cannot fetch,
-// a check that is missing or not green, an API error) does not skip: the gate
-// fails closed.
+// no run of this workflow at the head, a job that is missing or not green, an
+// API error) does not skip: the gate fails closed.
 //
 //   node scripts/ci/test-gate.mjs
 //
-// reads EVENT, PR_BASE (pull_request), QUEUE_BASE_SHA and QUEUE_HEAD_REF
-// (merge_group), CHECKS (newline-separated) and GITHUB_REPOSITORY from the
-// environment, and writes `skip=` and `reason=` to $GITHUB_OUTPUT.
+// reads EVENT, PR_BASE (pull_request), QUEUE_BASE_SHA, QUEUE_HEAD_REF and
+// WORKFLOW_REF (merge_group), CHECKS (newline-separated job names) and
+// GITHUB_REPOSITORY from the environment, and writes `skip=` and `reason=` to
+// $GITHUB_OUTPUT.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -40,31 +43,52 @@ export function queuePrNumber(headRef) {
   return match ? Number(match[1]) : null;
 }
 
+/** The workflow file a `github.workflow_ref` names: owner/repo/<path>@<ref> -> <path>. */
+export function workflowPath(workflowRef) {
+  const [path] = (workflowRef ?? "").split("@");
+  return path.split("/").slice(2).join("/");
+}
+
+/** This workflow's newest `pull_request` run in an Actions runs listing (newest first). */
+export function newestRun(runs, path) {
+  return runs.find((run) => run.event === "pull_request" && run.path === path) ?? null;
+}
+
 /**
- * Whether the queue may reuse the pull request's run. `runs` is the check runs
- * on the pull request's head ({ name, status, conclusion }); a name that ran
- * more than once counts by its latest run, which the API lists first.
+ * Whether the queue may reuse the pull request's run. `run` is this workflow's
+ * newest `pull_request` run at the head (or null), and `jobs` that run's jobs
+ * from its latest attempt ({ name, conclusion }).
  */
-export function decideReuse({ queueTree, headTree, headSha, runs, checks }) {
+export function decideReuse({ queueTree, headTree, headSha, run, jobs, checks }) {
   if (!queueTree || !headTree || queueTree !== headTree) {
     return {
       skip: false,
       reason: "the queue's content differs from the pull request's head",
     };
   }
-  const latest = new Map();
-  for (const run of runs) if (!latest.has(run.name)) latest.set(run.name, run);
-  const notGreen = checks.filter((name) => latest.get(name)?.conclusion !== "success");
+  if (!run) {
+    return {
+      skip: false,
+      reason: `no pull_request run of this workflow at ${headSha.slice(0, 12)}`,
+    };
+  }
+  const byName = new Map(jobs.map((job) => [job.name, job]));
+  const notGreen = checks.filter((name) => byName.get(name)?.conclusion !== "success");
   if (notGreen.length > 0) {
     return {
       skip: false,
-      reason: `not green on the pull request's head ${headSha.slice(0, 12)}: ${notGreen.join(", ")}`,
+      reason: `not green in run ${run.id} at ${headSha.slice(0, 12)}: ${notGreen.join(", ")}`,
     };
   }
   return {
     skip: true,
-    reason: `the queue's content is the pull request's head ${headSha.slice(0, 12)}, where ${checks.join(", ")} passed`,
+    reason: `the queue's content is the pull request's head ${headSha.slice(0, 12)}, tested green by run ${run.id}`,
   };
+}
+
+/** One line, so it can be written as a step output. */
+export function oneLine(text) {
+  return String(text).replace(/\s*[\r\n]+\s*/g, " ").trim();
 }
 
 function git(...args) {
@@ -98,14 +122,19 @@ async function queueReuse(env) {
   git("fetch", "--no-tags", "--depth=1", "origin", headSha);
   const checks = (env.CHECKS ?? "").split("\n").map((c) => c.trim()).filter(Boolean);
   if (checks.length === 0) return { skip: false, reason: "no checks named to reuse" };
-  const { check_runs: runs } = await api(
-    `/repos/${repo}/commits/${headSha}/check-runs?per_page=100&filter=latest`,
+  const { workflow_runs: runs } = await api(
+    `/repos/${repo}/actions/runs?event=pull_request&head_sha=${headSha}&per_page=100`,
   );
+  const run = newestRun(runs, workflowPath(env.WORKFLOW_REF));
+  const jobs = run
+    ? (await api(`/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`)).jobs
+    : [];
   return decideReuse({
     queueTree: git("rev-parse", "HEAD^{tree}"),
     headTree: git("rev-parse", `${headSha}^{tree}`),
     headSha,
-    runs,
+    run,
+    jobs,
     checks,
   });
 }
@@ -130,6 +159,7 @@ async function main() {
   } catch (error) {
     result = { skip: false, reason: `could not decide (${error.message}); everything runs` };
   }
+  result.reason = oneLine(result.reason);
   console.log(`skip=${result.skip} (${result.reason})`);
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, `skip=${result.skip}\nreason=${result.reason}\n`);

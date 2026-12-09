@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "bun:test";
-import { decideReuse, queuePrNumber } from "./test-gate.mjs";
+import { decideReuse, newestRun, oneLine, queuePrNumber, workflowPath } from "./test-gate.mjs";
 
 describe("queuePrNumber", () => {
   it("reads the pull request from a merge-queue ref", () => {
@@ -17,19 +17,52 @@ describe("queuePrNumber", () => {
   });
 });
 
+describe("workflowPath", () => {
+  it("reads the workflow file from github.workflow_ref", () => {
+    expect(workflowPath("malloydata/publisher/.github/workflows/build.yml@refs/heads/gh-readonly-queue/main/pr-1-abc")).toBe(
+      ".github/workflows/build.yml",
+    );
+  });
+});
+
+describe("newestRun", () => {
+  const runs = [
+    { id: 3, event: "push", path: ".github/workflows/build.yml" },
+    { id: 2, event: "pull_request", path: ".github/workflows/app-playwright.yml" },
+    { id: 1, event: "pull_request", path: ".github/workflows/build.yml" },
+    { id: 0, event: "pull_request", path: ".github/workflows/build.yml" },
+  ];
+
+  it("takes this workflow's newest pull_request run", () => {
+    expect(newestRun(runs, ".github/workflows/build.yml")?.id).toBe(1);
+    expect(newestRun(runs, ".github/workflows/app-playwright.yml")?.id).toBe(2);
+  });
+
+  it("is null when this workflow has no pull_request run at the head", () => {
+    expect(newestRun(runs, ".github/workflows/other.yml")).toBeNull();
+  });
+});
+
 describe("decideReuse", () => {
   const checks = ["Typecheck", "npx test"];
   const green = [
-    { name: "Typecheck", status: "completed", conclusion: "success" },
-    { name: "npx test", status: "completed", conclusion: "success" },
+    { name: "Typecheck", conclusion: "success" },
+    { name: "npx test", conclusion: "success" },
   ];
-  const base = { queueTree: "t1", headTree: "t1", headSha: "a".repeat(40), runs: green, checks };
+  const base = {
+    queueTree: "t1",
+    headTree: "t1",
+    headSha: "a".repeat(40),
+    run: { id: 42 },
+    jobs: green,
+    checks,
+  };
 
-  it("reuses when the content matches and every check passed on the head", () => {
+  it("reuses when the content matches and every named job passed in the run", () => {
     expect(decideReuse(base).skip).toBe(true);
   });
 
-  it("runs when the queue's content differs from the head (main moved, or a PR is queued ahead)", () => {
+  it("runs when the queue's content differs from the head", () => {
     expect(decideReuse({ ...base, headTree: "t2" }).skip).toBe(false);
   });
 
@@ -37,25 +70,30 @@ describe("decideReuse", () => {
     expect(decideReuse({ ...base, queueTree: "" }).skip).toBe(false);
   });
 
-  it("runs when a check failed, is still running, or never ran on the head", () => {
-    const failed = [green[0], { name: "npx test", status: "completed", conclusion: "failure" }];
-    const running = [green[0], { name: "npx test", status: "in_progress", conclusion: null }];
-    expect(decideReuse({ ...base, runs: failed }).skip).toBe(false);
-    expect(decideReuse({ ...base, runs: running }).skip).toBe(false);
-    expect(decideReuse({ ...base, runs: [green[0]] }).skip).toBe(false);
+  it("runs when this workflow has no pull_request run at the head", () => {
+    expect(decideReuse({ ...base, run: null, jobs: [] }).skip).toBe(false);
   });
 
-  it("counts a check by its latest run, the first the API lists", () => {
-    const rerunGreen = [
-      green[0],
-      { name: "npx test", status: "completed", conclusion: "success" },
-      { name: "npx test", status: "completed", conclusion: "failure" },
-    ];
-    expect(decideReuse({ ...base, runs: rerunGreen }).skip).toBe(true);
+  it("runs when a named job failed, was skipped, is still running, or is missing", () => {
+    const failed = [green[0], { name: "npx test", conclusion: "failure" }];
+    const skipped = [{ name: "Typecheck", conclusion: "skipped" }, green[1]];
+    const running = [green[0], { name: "npx test", conclusion: null }];
+    expect(decideReuse({ ...base, jobs: failed }).skip).toBe(false);
+    expect(decideReuse({ ...base, jobs: skipped }).skip).toBe(false);
+    expect(decideReuse({ ...base, jobs: running }).skip).toBe(false);
+    expect(decideReuse({ ...base, jobs: [green[0]] }).skip).toBe(false);
   });
 
   it("names what was not green", () => {
-    const { reason } = decideReuse({ ...base, runs: [green[0]] });
+    const { reason } = decideReuse({ ...base, jobs: [green[0]] });
     expect(reason).toContain("npx test");
+  });
+});
+
+describe("oneLine", () => {
+  it("flattens a multi-line error so it can be written as a step output", () => {
+    expect(oneLine("fatal: bad object\n  error: could not fetch\r\n")).toBe(
+      "fatal: bad object error: could not fetch",
+    );
   });
 });

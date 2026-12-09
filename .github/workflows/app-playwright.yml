@@ -38,7 +38,8 @@ concurrency:
 jobs:
   # Whether the test jobs below can skip their work (.github/actions/test-gate):
   # a documentation-only change, or, in the merge queue only, a commit whose
-  # content is the queued pull request's head, where these checks passed. The
+  # content is the queued pull request's head, where these jobs passed in this
+  # workflow's run. The
   # jobs below still report their required checks as passed. If this job
   # fails, `skip` is empty and every job runs: the gate fails closed.
   test_gate:
@@ -47,7 +48,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      checks: read
+      actions: read
       pull-requests: read
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
@@ -62,6 +63,9 @@ jobs:
         uses: ./.github/actions/test-gate
         with:
           checks: |
+            Playwright shard (1/3)
+            Playwright shard (2/3)
+            Playwright shard (3/3)
             Playwright (packages/app)
 
   playwright_shard:
