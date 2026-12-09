@@ -5,6 +5,8 @@ import type express from "express";
 import type { VersionController } from "../controller/version.controller";
 import { isLegacyManifestPatch } from "../legacy_package_name";
 import { assertSafePackageName } from "../path_safety";
+import { BadRequestError } from "../errors";
+import { optionalBooleanParam } from "../route_params";
 import { apiRoute } from "./json_route";
 
 /**
@@ -63,10 +65,27 @@ export function registerVersionRoutes(
          ),
       ),
    );
+   app.post(
+      `${pkg}/versions/:version/checks`,
+      route((req) =>
+         controller.checkVersion(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+            req.body,
+         ),
+      ),
+   );
    app.put(
       `${pkg}/versions/:version/manifest`,
-      route((req) =>
-         controller.setManifest(
+      route((req) => {
+         // A bind of an accepted version degrades; it is never strict.
+         if (optionalBooleanParam(req, "strict") === true) {
+            throw new BadRequestError(
+               "A manifest bind of a published version is never strict: it refuses only what drifted. Send strict=false, or no strict.",
+            );
+         }
+         return controller.setManifest(
             req.params.environmentName,
             req.params.packageName,
             req.params.version,
@@ -75,8 +94,8 @@ export function registerVersionRoutes(
                legacyPatch: isLegacyManifestPatch(req),
                json: Boolean(req.is("application/json")),
             },
-         ),
-      ),
+         );
+      }),
    );
    app.put(
       `${pkg}/latest`,

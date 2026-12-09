@@ -21,6 +21,8 @@ import {
    PackageVersionError,
    BuildPlanUnavailableError,
    VersionRegistryUnboundError,
+   LoadRefusedError,
+   VersionLoadRefusedError,
 } from "../errors";
 import { logger } from "../logger";
 import type { RetrievalService } from "../retrieval/service";
@@ -167,6 +169,8 @@ export class PackageController {
       packageName: string,
       reload: boolean,
       versionId: VersionRef = VersionRef.LATEST,
+      /** A reload's `strict`: how strictly a version is re-checked. */
+      strict?: boolean,
    ): Promise<ApiPackage> {
       let metadata: ApiPackage;
       if (reload) {
@@ -175,6 +179,7 @@ export class PackageController {
             packageName,
             "rest",
             versionId,
+            strict,
          );
          // The reload's receipt rides its own response, whatever
          // PUBLISHER_PACKAGE_INLINE_FIELDS says, so a caller needs no second
@@ -425,12 +430,14 @@ export class PackageController {
       packageName: string,
       trigger: ReloadTrigger = "rest",
       versionId: VersionRef = VersionRef.LATEST,
+      strict?: boolean,
    ): Promise<ReloadedPackage> {
       try {
          const reloaded = await this.reloadPackageFrom(
             environmentName,
             packageName,
             versionId,
+            strict,
          );
          recordPackageReload(trigger, "success");
          return reloaded;
@@ -444,6 +451,7 @@ export class PackageController {
       environmentName: string,
       packageName: string,
       versionId: VersionRef = VersionRef.LATEST,
+      strict?: boolean,
    ): Promise<ReloadedPackage> {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
@@ -452,20 +460,24 @@ export class PackageController {
 
       // The version named is resolved first: a package with none has no
       // version to name (404), and a malformed one is a 400. A published
-      // version is immutable, so it has nothing to reload: it is answered as
-      // it is.
+      // version's files never change: a reload re-checks one with refused
+      // parts, or any when `strict` says how strictly, and answers the rest
+      // as they are.
       const versions = environment.getVersionService();
       if (
          versions &&
          (await versions.resolve(packageName, versionId.requested()))
       ) {
-         const version = await environment.getPackage(
-            parsePackageName(packageName),
-            false,
-            {
+         const version = await environment
+            .getPackage(parsePackageName(packageName), true, {
                versionId,
-            },
-         );
+               ...(strict !== undefined ? { strict } : {}),
+            })
+            .catch((error: unknown) => {
+               throw error instanceof LoadRefusedError
+                  ? new VersionLoadRefusedError(error.findings)
+                  : error;
+            });
          return {
             metadata: await environment.describePackage(version),
             operational: version.getOperationalFields(),
@@ -546,6 +558,8 @@ export class PackageController {
    async dryRunPackage(
       environmentName: string,
       body: ApiPackage,
+      /** `strict=false` previews a tolerant load; absent or true, a strict one. */
+      strict?: boolean,
    ): Promise<ApiPackage> {
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
@@ -583,6 +597,7 @@ export class PackageController {
                validate: (loaded) => formatPublishRejections(loaded),
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
+               tolerant: strict === false,
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
@@ -762,15 +777,21 @@ export class PackageController {
       strict: boolean | undefined,
    ): Promise<Package> {
       const { manifestLocation } = versionedPublishFields(body);
-      const published = await versions.publish(packageName, download, {
-         sourceLocation: location,
-         manifestLocation,
-         description: body.description ?? undefined,
-         promotion: getVersionPromotionMode(),
-         validate: (pkg) => formatPublishRejections(pkg),
-         refreshSchemas: true,
-         ...(strict !== undefined ? { strict } : {}),
-      });
+      const published = await versions
+         .publish(packageName, download, {
+            sourceLocation: location,
+            manifestLocation,
+            description: body.description ?? undefined,
+            promotion: getVersionPromotionMode(),
+            validate: (pkg) => formatPublishRejections(pkg),
+            refreshSchemas: true,
+            ...(strict !== undefined ? { strict } : {}),
+         })
+         .catch((error: unknown) => {
+            throw error instanceof LoadRefusedError
+               ? new VersionLoadRefusedError(error.findings)
+               : error;
+         });
       return published.loaded;
    }
 

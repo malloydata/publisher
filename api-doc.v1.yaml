@@ -1235,6 +1235,78 @@ paths:
         - $ref: "#/components/parameters/requestId"
 
 
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionId"
+    post:
+      operationId: check-version
+      tags:
+        - versions
+      summary: Re-check a loaded version against its databases, and wait
+      description: "Re-checks a version now, for an orchestrator that schedules re-checks: this server runs no timer of
+        its own. `mode` `refused` compiles a version with refused parts again (reading its tables afresh), so a part
+        whose cause is gone serves again; a version with none is left as it is. `mode` `gates` reads again only the
+        collations of the columns the version's gates compare (a metadata read, Postgres), and compiles it again when
+        one changed. Loads the version if it is not loaded. A version refused whole answers 422
+        `VERSION_LOAD_REFUSED`, its findings in `details.problems`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              additionalProperties: false
+              properties:
+                mode:
+                  type: string
+                  enum: [refused, gates]
+      responses:
+        "200":
+          description: The check's result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versionId, mode, rechecked, problems]
+                properties:
+                  versionId:
+                    type: string
+                  mode:
+                    type: string
+                    enum: [refused, gates]
+                  rechecked:
+                    type: boolean
+                    description: Whether the version was compiled again.
+                  problems:
+                    type: array
+                    description: What the version refuses now, each a `Problem` with load-finding extension members.
+                    items:
+                      $ref: "#/components/schemas/Problem"
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "The request is malformed. `reason`: `INVALID_REQUEST`."
+        "404":
+          $ref: "#/components/responses/NotFound"
+          description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+        "422":
+          description: "The re-check refused the version whole (its `index.malloy`, or its own text). `reason`:
+            `VERSION_LOAD_REFUSED`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+      parameters:
+        - $ref: "#/components/parameters/requestId"
+
+
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/status:
     parameters:
       - $ref: "#/components/parameters/environmentName"
@@ -6055,7 +6127,9 @@ components:
         MODEL_UNAVAILABLE and SOURCE_UNAVAILABLE (each 409) mean a query reached a part of a version that loaded, refused
         when it loaded because its database no longer holds what it reads: its model file, or a source or named query it
         enters, joins or reads. `details` is the refusing finding as a `Problem`. The same query succeeds once the cause
-        is fixed and the version reloads; a router does not rerun it elsewhere."
+        is fixed and the version reloads; a router does not rerun it elsewhere. VERSION_LOAD_REFUSED (422) means a load
+        (a publish, a placement, a reload, a version check) refused its version whole (its `index.malloy`, or its own
+        text); `details.problems` lists its findings. It is never 404, which reads as a server that declined the load."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6071,6 +6145,7 @@ components:
         - EXTRACT_DESCRIBE_ORIGIN_REFUSED
         - MODEL_UNAVAILABLE
         - SOURCE_UNAVAILABLE
+        - VERSION_LOAD_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY

@@ -3616,6 +3616,55 @@
       ]
     }
   },
+  "VersionLoadRefusedError": {
+    "class": "VersionLoadRefusedError",
+    "http": {
+      "status": 422,
+      "json": {
+        "code": 422,
+        "message": "pkg 1.0.0 did not load: its index.malloy, which decides what the package exposes, is refused",
+        "reason": "VERSION_LOAD_REFUSED",
+        "findings": [
+          {
+            "id": "00112233aabbccdd",
+            "scope": "package",
+            "cause": "origin",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "pkg 1.0.0 did not load: its index.malloy, which decides what the package exposes, is refused",
+            "why": "Without its curation nothing in the package may be served.",
+            "phase": "load",
+            "detectedAt": "2026-12-08T00:00:00.000Z"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "pkg 1.0.0 did not load: its index.malloy, which decides what the package exposes, is refused",
+      "suggestions": [
+        "This package version did not load: nothing in it may be served (its index.malloy, or its own text, is refused). Retrying fails the same way.",
+        "The findings say why. It loads again once the cause is fixed."
+      ],
+      "reason": "VERSION_LOAD_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "pkg 1.0.0 did not load: its index.malloy, which decides what the package exposes, is refused",
+      "suggestions": [
+        "This package version did not load: nothing in it may be served (its index.malloy, or its own text, is refused). Retrying fails the same way.",
+        "The findings say why. It loads again once the cause is fixed."
+      ],
+      "reason": "VERSION_LOAD_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "LoadRefusedError": {
     "class": "LoadRefusedError",
     "http": {

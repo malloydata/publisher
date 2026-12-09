@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { LoadFinding } from "./load_findings";
+import { readCarriedColumnRecord } from "./column_record";
 import { settings } from "../settings";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
@@ -3482,7 +3483,10 @@ export class Environment {
                   throw error;
                }),
             columnRecordOf: async (loaded) =>
-               JSON.stringify(await loaded.getColumnRecord()),
+               JSON.stringify(
+                  (await readCarriedColumnRecord(loaded.getPackagePath())) ??
+                     (await loaded.getColumnRecord()),
+               ),
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),
             releaseVersion: (packageName, versionId, loaded) =>
@@ -3617,6 +3621,10 @@ export class Environment {
       /** A publish's load: what it refuses never compiled here (`model_text`). */
       publishing: boolean = false,
    ): Promise<Package> {
+      // The baseline drift is judged against: the record the accepted
+      // publish took, carried in the version's own files when a host placed
+      // it there; else what this server recorded at its own publish.
+      const carried = await readCarriedColumnRecord(versionPath);
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
       return withPackageRelativeErrors(versionPath, async () => {
@@ -3676,8 +3684,11 @@ export class Environment {
                        tolerant: publishing
                           ? ("model_text" as const)
                           : ("origin" as const),
-                       ...(version.columnRecord
-                          ? { columnRecord: JSON.parse(version.columnRecord) }
+                       ...((carried ?? version.columnRecord)
+                          ? {
+                               columnRecord:
+                                  carried ?? JSON.parse(version.columnRecord!),
+                            }
                           : {}),
                     }
                   : {}),
@@ -4776,6 +4787,8 @@ export class Environment {
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
+         /** Preview a tolerant load (a publish under `strict=false`). */
+         tolerant?: boolean;
          describe: (
             pkg: Package,
             versionId: string | undefined,
@@ -4813,6 +4826,7 @@ export class Environment {
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
+         tolerant?: boolean;
          describe: (
             pkg: Package,
             versionId: string | undefined,
@@ -4834,7 +4848,11 @@ export class Environment {
             packageName,
             stagingPath,
             options.validate,
-            { dryRun: true, ...(versionId !== undefined ? { versionId } : {}) },
+            {
+               dryRun: true,
+               ...(versionId !== undefined ? { versionId } : {}),
+               ...(options.tolerant ? { tolerant: true } : {}),
+            },
          );
          try {
             // Awaited here: a preview compiles against the staged files.
@@ -4896,7 +4914,7 @@ export class Environment {
       packageName: string,
       treePath: string,
       validate: ((pkg: Package) => string | undefined) | undefined,
-      options: { dryRun: boolean; versionId?: string },
+      options: { dryRun: boolean; versionId?: string; tolerant?: boolean },
    ): Promise<Package> {
       const pkg = await Package.create(
          this.environmentName,
@@ -4916,6 +4934,7 @@ export class Environment {
             // are all explicit, so each reads its tables'
             // columns as the warehouse holds them now.
             refreshSchemas: true,
+            ...(options.tolerant ? { tolerant: "model_text" as const } : {}),
          },
       );
       this.attachDeploymentFacts(pkg);

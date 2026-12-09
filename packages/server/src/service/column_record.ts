@@ -514,3 +514,28 @@ export async function changedCollations(
    }
    return changed;
 }
+
+/**
+ * The file in a version's own tree that carries the column record its
+ * accepted publish took. A host copies it beside the archive from that
+ * publish's response (`Package.columnRecord`), so every server that loads
+ * the version later judges drift against the accepted publish, never
+ * against what it first read itself.
+ */
+export const CARRIED_COLUMN_RECORD = "publisher.columns.json";
+
+/** The record a version's tree carries, or undefined when it carries none or one that does not read. */
+export async function readCarriedColumnRecord(
+   versionPath: string,
+): Promise<ColumnRecord | undefined> {
+   const { readFile } = await import("fs/promises");
+   const { join } = await import("path");
+   try {
+      const parsed = JSON.parse(
+         await readFile(join(versionPath, CARRIED_COLUMN_RECORD), "utf8"),
+      ) as ColumnRecord;
+      return parsed && typeof parsed.types === "object" ? parsed : undefined;
+   } catch {
+      return undefined;
+   }
+}

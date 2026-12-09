@@ -2054,9 +2054,23 @@ paths:
             parameter repeated) is refused with 400 rather than read as `false`,
             which would answer 200 without recompiling.
 
-            A published version is immutable, so it has nothing to reload: on a
-            versioned package `reload=true` returns the version as it is,
-            neither recompiling nor re-fetching it.
+            A published version's files never change: on a versioned package
+            `reload=true` never re-fetches or takes new content. It re-checks a
+            version with refused parts against its databases (compiling it
+            again), so a part whose cause is gone serves again, and returns any
+            other version as it is.
+          required: false
+          schema:
+            type: boolean
+        - name: strict
+          in: query
+          description: >-
+            With `reload=true` on a versioned package: re-check the version
+            whatever it refuses, this strictly. `true` fails on any finding
+            (424, every finding in `findings`) and keeps the copy serving;
+            `false` refuses only what drifted. Absent, only a version with
+            refused parts is re-checked, tolerantly. A version refused whole
+            answers 422 `VERSION_LOAD_REFUSED`.
           required: false
           schema:
             type: boolean
@@ -2495,6 +2509,14 @@ paths:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
         - $ref: "#/components/parameters/versionPath"
+        - name: strict
+          in: query
+          required: false
+          description: >-
+            A bind of a published version is never strict: it refuses only
+            what drifted. `false` is accepted; `true` is refused with 400.
+          schema:
+            type: boolean
       requestBody:
         required: true
         content:
@@ -2546,6 +2568,60 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
+    post:
+      tags:
+        - versions
+      operationId: check-package-version
+      summary: Re-check a loaded version against its databases
+      description: |
+        Re-checks a version now, for an orchestrator that schedules re-checks: this server runs no
+        timer of its own. `mode` `refused` compiles a version with refused parts again (reading
+        its tables afresh), so a part whose cause is gone serves again; a version with none is
+        left as it is. `mode` `gates` reads again only the collations of the columns the version's
+        gates compare (a metadata read, Postgres), and compiles it again when one changed. A
+        version not loaded on this server is loaded. The answer is synchronous.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  type: string
+                  enum: [refused, gates]
+                  description: What to re-check.
+      responses:
+        "200":
+          description: The check's result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionCheck"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: >-
+            `VERSION_LOAD_REFUSED`: the re-check refused the version whole (its
+            `index.malloy`, or its own text); `findings` says why.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /environments/{environmentName}/packages/{packageName}/latest:
     put:
       tags:
@@ -4976,6 +5052,11 @@ components:
           * MODEL_UNAVAILABLE: the query's model file was refused when the
             package loaded (its `finding` says why, with no physical name).
             It answers once the cause is fixed and the package is reloaded.
+          * VERSION_LOAD_REFUSED (422): a load (a publish, a placement, a reload,
+            a version check) refused its version whole: its `index.malloy` or its
+            own text is refused. `findings` says why. Never 404, which reads as a
+            server that declined the load; a query route answers the same refusal
+            404, as a package that is not there.
           * SOURCE_UNAVAILABLE: the query entered, joined or read a source or
             named query refused when the package loaded (its `finding` says
             why). The same query succeeds once the cause is fixed and the
@@ -7012,6 +7093,31 @@ components:
             queries are answered from it, and why not. A dry run builds and
             binds nothing, so none of its items is `built` or `serves`.
             Ignored on create and update requests.
+        columnRecord:
+          type: object
+          readOnly: true
+          description: >-
+            The baseline drift is judged against: the Malloy type of each column
+            the version's text reads (`types`, by `connection:table`, then
+            column) and, on Postgres, the collation of each column its gates
+            compare (`collations`). A publish's response carries the record it
+            took; a host that places the version on other servers writes it
+            into the version's tree as `publisher.columns.json`, and every
+            server loading the version compares against that file rather than
+            what it reads itself. Present once a record is known.
+          properties:
+            types:
+              type: object
+              additionalProperties:
+                type: object
+                additionalProperties:
+                  type: string
+            collations:
+              type: object
+              additionalProperties:
+                type: object
+                additionalProperties:
+                  type: ["string", "null"]
         findings:
           type: array
           readOnly: true
@@ -16018,6 +16124,25 @@ components:
         <message>`, 1-based line, under "The package's #(extract)
         declarations cannot be bound:". An open set: a host treats a code it
         does not know as a refusal.
+
+    VersionCheck:
+      type: object
+      description: The result of a re-check of a version (`POST …/versions/{versionId}/checks`).
+      required: [versionId, mode, rechecked, findings]
+      properties:
+        versionId:
+          type: string
+        mode:
+          type: string
+          enum: [refused, gates]
+        rechecked:
+          type: boolean
+          description: Whether the version was compiled again.
+        findings:
+          type: array
+          description: What the version refuses now; empty when nothing.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
 
     LoadFinding:
       type: object

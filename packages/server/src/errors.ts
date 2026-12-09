@@ -221,6 +221,10 @@ export type ErrorReason =
    // the body's `finding` says why. The same query succeeds once the cause
    // is fixed and the package reloads.
    | RefusedPartReason
+   // 422: a load refused its version whole (a refused index.malloy, or its
+   // own text); the body's `findings` say why. Never 404, so an orchestrator
+   // does not read it as a declined load and try another server.
+   | "VERSION_LOAD_REFUSED"
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
    // 503 when it failed on a transient database error: retry the same call.
@@ -1467,6 +1471,24 @@ export class ModelCompilationError extends Error {
    // Any message-bearing object, so callers can add context and keep the 424.
    constructor(error: { message: string }) {
       super(error.message);
+   }
+}
+
+/**
+ * A load (a publish, a placement, a reload, a version check) that refused
+ * its version whole (`LoadRefusedError`), as the load's caller is answered:
+ * 422 `VERSION_LOAD_REFUSED` with every finding, operator detail included.
+ * Never a 404, which an orchestrator reads as "this server declined the
+ * load, try another". A query route answers the same refusal as 404.
+ */
+export class VersionLoadRefusedError extends Error {
+   get kind(): "version_load_refused" {
+      return "version_load_refused";
+   }
+
+   constructor(readonly findings: LoadFinding[]) {
+      super(findings[0]?.message ?? "The version did not load.");
+      this.name = "VersionLoadRefusedError";
    }
 }
 
@@ -2861,6 +2883,7 @@ interface ErrorByKind {
    unsupported_catalog_format: UnsupportedCatalogFormatError;
    model_compilation: ModelCompilationError;
    load_refused: LoadRefusedError;
+   version_load_refused: VersionLoadRefusedError;
    version_files_missing: VersionFilesMissingError;
    package_manifest: PackageManifestError;
    materialization_eligibility: MaterializationEligibilityError;
@@ -2973,6 +2996,7 @@ const ERROR_CLASSES: {
    unsupported_catalog_format: UnsupportedCatalogFormatError,
    model_compilation: ModelCompilationError,
    load_refused: LoadRefusedError,
+   version_load_refused: VersionLoadRefusedError,
    version_files_missing: VersionFilesMissingError,
    package_manifest: PackageManifestError,
    materialization_eligibility: MaterializationEligibilityError,
@@ -3544,6 +3568,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       findings: (error) => error.findings,
       mcp: { advice: "malloy" },
       mcpSetup: "resource",
+   },
+   version_load_refused: {
+      status: 422,
+      reason: "VERSION_LOAD_REFUSED",
+      findings: (error) => error.findings,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This package version did not load: nothing in it may be served (its index.malloy, or its own text, is refused). Retrying fails the same way.",
+            "The findings say why. It loads again once the cause is fixed.",
+         ],
+      },
+      mcpSetup: "package",
    },
    load_refused: {
       status: 404,

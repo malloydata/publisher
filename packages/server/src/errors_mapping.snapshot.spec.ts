@@ -658,6 +658,24 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "VersionLoadRefusedError",
+      () =>
+         new errors.VersionLoadRefusedError([
+            {
+               id: "00112233aabbccdd",
+               scope: "package",
+               cause: "origin",
+               code: "load-curation-refused",
+               severity: "error",
+               message:
+                  "pkg 1.0.0 did not load: its index.malloy, which decides what the package exposes, is refused",
+               why: "Without its curation nothing in the package may be served.",
+               phase: "load",
+               detectedAt: "2026-12-08T00:00:00.000Z",
+            },
+         ]),
+   ],
+   [
       "LoadRefusedError",
       () =>
          new errors.LoadRefusedError([

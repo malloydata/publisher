@@ -10,7 +10,9 @@ import { API_PREFIX } from "../constants";
 import {
    BadRequestError,
    FrozenConfigError,
+   LoadRefusedError,
    PackageNotFoundError,
+   VersionLoadRefusedError,
 } from "../errors";
 import type {
    ConfigFreezeReader,
@@ -23,6 +25,7 @@ import { parseEnvironmentName } from "../service/identity";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
 type ApiPackage = components["schemas"]["Package"];
+type ApiVersionCheck = components["schemas"]["VersionCheck"];
 
 /**
  * A package's published versions and their lifecycle: list, get, archive and
@@ -150,6 +153,51 @@ export class VersionController {
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
+   }
+
+   /**
+    * `POST …/versions/{version}/checks`: re-check a loaded version now, for
+    * an orchestrator that schedules re-checks (this server runs no timer).
+    * `refused` compiles a version with refused parts again, so a part whose
+    * cause is gone serves again; `gates` reads again the collations of the
+    * columns its gates compare, and compiles it again when one changed. A
+    * version refused whole answers 422 `VERSION_LOAD_REFUSED`.
+    */
+   async checkVersion(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+      body: unknown,
+   ): Promise<ApiVersionCheck> {
+      const mode = (body as { mode?: unknown } | null)?.mode;
+      if (mode !== "refused" && mode !== "gates") {
+         throw new BadRequestError('`mode` must be "refused" or "gates".');
+      }
+      const { versions } = await this.service(environmentName);
+      const row = await versions.getVersion(packageName, version);
+      const loaded = versions.cache.peek(packageName, row.versionId);
+      const due =
+         loaded === undefined ||
+         (mode === "refused"
+            ? loaded.getLoadFindings().length > 0
+            : await loaded.gateCollationsChanged());
+      let checked = loaded;
+      if (due) {
+         try {
+            checked = await versions.recheck(packageName, row.versionId);
+         } catch (error) {
+            if (error instanceof LoadRefusedError) {
+               throw new VersionLoadRefusedError(error.findings);
+            }
+            throw error;
+         }
+      }
+      return {
+         versionId: row.versionId,
+         mode,
+         rechecked: due,
+         findings: checked?.getLoadFindings() ?? [],
+      };
    }
 
    private async service(environmentName: string): Promise<{

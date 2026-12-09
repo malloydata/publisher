@@ -2382,6 +2382,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * compare.
     */
    public async getColumnRecord(): Promise<ColumnRecord> {
+      this.publishedColumnRecord ??= await this.readColumnRecord();
+      return this.publishedColumnRecord;
+   }
+
+   /** The record a publish took, once taken: carried on the publish response. */
+   private publishedColumnRecord: ColumnRecord | undefined;
+
+   private async readColumnRecord(): Promise<ColumnRecord> {
       const { types } = columnRecordOf(
          [...this.models.values()].map((model) => model.getModelDef()),
       );
@@ -2402,6 +2410,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return Object.keys(collations).length > 0
          ? { types, collations }
          : { types };
+   }
+
+   /**
+    * Whether a column this version's gates compare changed collation since
+    * its publish recorded it: a metadata read of those columns only.
+    */
+   public async gateCollationsChanged(): Promise<boolean> {
+      if (!this.columnRecord) return false;
+      const changed = await changedCollations(this.columnRecord, (name) =>
+         this.malloyConfig.connections.lookupConnection(name),
+      );
+      return changed.length > 0;
    }
 
    /**
@@ -3138,6 +3158,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
       const findings = this.getLoadFindings();
       if (findings.length > 0) metadata.findings = findings;
+      const record = this.columnRecord ?? this.publishedColumnRecord;
+      if (record) metadata.columnRecord = record;
       // Every advisory finding shares one warnings array. Each must ride the
       // API because the load tolerates it, so otherwise only the log says so.
       const allWarnings = [
