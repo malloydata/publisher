@@ -197,8 +197,11 @@ const heldDownScopes = new Map<
    string,
    { source: HeldDownSource; dead?: DuckDBActiveInstance }
 >();
-/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so only an edit of it, which changes the key, clears it. Not listed as held down: a restart reruns the crash. */
-const setupCrashes = new Map<string, "INTERNAL" | "FATAL">();
+/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so an edit of it, which changes the key, clears it. Process memory, so a restart clears it too, and usually reruns the crash; not listed as held down. */
+const setupCrashes = new Map<
+   string,
+   { fatalType: "INTERNAL" | "FATAL"; connection: string }
+>();
 /** Dead instances whose lost connection is already logged. */
 const lostLogged = new WeakSet<DuckDBActiveInstance>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
@@ -1134,7 +1137,7 @@ export function logSetupCrash(
    logger.error(
       scope.owner === "package"
          ? "A package's DuckDB sandbox setup crashed its database engine; its lookups fail until the package is loaded again"
-         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited",
+         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited or the server restarts",
       { code: "duckdb_connection_setup_crashed", fatalType, ...scope },
    );
 }
@@ -1147,7 +1150,7 @@ export function latchSetupCrash(
 ): void {
    if (setupCrashes.has(key)) return;
    const fatalType = fatalErrorType(killer);
-   setupCrashes.set(key, fatalType);
+   setupCrashes.set(key, { fatalType, connection: scope.connection });
    logSetupCrash(scope, fatalType);
 }
 
@@ -1155,10 +1158,10 @@ export function latchSetupCrash(
 export function setupCrashOf(
    key: string,
 ): ConnectionSetupCrashedError | undefined {
-   const fatalType = setupCrashes.get(key);
-   return fatalType === undefined
+   const crash = setupCrashes.get(key);
+   return crash === undefined
       ? undefined
-      : new ConnectionSetupCrashedError(fatalType);
+      : new ConnectionSetupCrashedError(crash.fatalType, crash.connection);
 }
 
 /**

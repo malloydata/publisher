@@ -101,7 +101,7 @@ source: joined is raw -> { select: cat, amt } extend {
          ["joined", "access_filter", "database", "materialize"],
       ]);
       expect(refused[0].message).toStartWith(
-         "Source 'joined' cannot be materialized (database '#@ persist'): it is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from).",
+         "Source 'joined' cannot be materialized (database): it is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from).",
       );
       expect(refused[0].message).toContain(
          "express the condition as this entry point's own row-level gate",

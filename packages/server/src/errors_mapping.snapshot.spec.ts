@@ -58,6 +58,7 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ExtractCatalogUnreadableError,
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
@@ -509,8 +510,15 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ExtractCatalogUnreadableError",
+      () =>
+         new ExtractCatalogUnreadableError(
+            "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+         ),
+   ],
+   [
       "ConnectionSetupCrashedError",
-      () => new ConnectionSetupCrashedError("INTERNAL"),
+      () => new ConnectionSetupCrashedError("INTERNAL", "lake"),
    ],
    [
       "DuckDBQueryCrashedError",
