@@ -19,11 +19,6 @@ class AnsweredBy(unittest.TestCase):
         self.assertIsNone(rules.answered_by_path(None))
         self.assertEqual(rules.answered_by_path({"servedBy": {"kind": "live"}}), "live")
 
-    def test_hosted_row(self):
-        self.assertEqual(rules.answered_by_hosted({"outcome": "ok"}), "live")
-        self.assertEqual(rules.answered_by_hosted({"outcome": "ok", "served_by_kind": "materialized"}),
-                         "materialized")
-        self.assertIsNone(rules.answered_by_hosted({"outcome": "refused"}))
 
 
 class Percentile(unittest.TestCase):

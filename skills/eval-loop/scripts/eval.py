@@ -26,7 +26,6 @@
   python3 eval.py import-run --set <set-dir> --from <dir>         # a run rebuilt from those tables
   python3 eval.py ingest   --set <set-dir> --turns t.jsonl --queries q.jsonl   # production logs into the history tables
   python3 eval.py local-history --set <set-dir> --publisher-db <root>/publisher.db --builds --out d/  # a local Publisher's history, for ingest
-  python3 eval.py hosted-history --set <set-dir> --logs-environment <env> --since 2026-11-01 --out d/  # a hosted one's, from its logs package
   python3 eval.py judge-sample pick --set <set-dir> --label prod-01   # draw production turns to judge; `collect` keeps the verdicts
   python3 eval.py build-set --set <set-dir> --label prod-01   # production questions and queries into the set
   python3 eval.py predict  --set <set-dir> --quality-run fix-01 --commit <sha>   # what a change should do in production
@@ -245,8 +244,10 @@ def dispatch(argv: list[str]) -> int:
         import local_history
         return local_history.main(rest)
     if verb == "hosted-history":
-        import hosted_history
-        return hosted_history.main(rest)
+        print("hosted history comes from your host's skill: it writes prod_queries and "
+              "prod_table_builds rows as JSONL (optimization_package.py's TABLES), and "
+              "`eval.py ingest --queries q.jsonl --builds b.jsonl` takes them.", file=sys.stderr)
+        return 2
     if verb in ("predict", "outcomes"):
         import predictions
         return predictions.main([verb, *rest])

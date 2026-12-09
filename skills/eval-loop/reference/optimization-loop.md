@@ -101,7 +101,7 @@ Every number the app shows is a measure or dimension there: `answers.pass_rate`,
 `dev_pass_rate` and `holdout_pass_rate`; `replays.seconds_saved` and `usd_saved`
 (measured, serving only); `options.seconds_saved` and `usd_saved` (forecast, with
 builds and storage), `on_frontier` and `setpoint`; `touches -> overlap`. So the
-same answers come from a query with no page: "how much did Credible save" is
+same answers come from a query with no page: "how much did the tables save" is
 `run: replays -> best_change` (measured) and `run: options -> named_setpoints`
 (forecast); "which questions does the eval set miss" is `run: touches -> overlap`.
 
@@ -109,7 +109,7 @@ One app, `public/`, is a view on that model and computes nothing. Five tabs, eac
 addressed by the URL hash so a tab or a drill-down can be linked:
 
 1. Overview: the seven steps, both loops on each; four headline numbers, each a
-   link; and "what Credible did for you", counted (`work_done -> totals`).
+   link; and "what the optimizer did", counted (`work_done -> totals`).
 2. Quality: score by run (dev and holdout apart) -> a run's questions -> one
    answer: the agent's tool calls in order, its answer and final query, the
    judge's reasons, the key and how it was verified, and the diagnosed cause.
@@ -142,17 +142,18 @@ forecast beside each version's actual days, which is step 7's comparison.
 one access record (a query) or one table a materialization run built:
 
 - **A Publisher on this machine** (`eval.py local-history --log
-  <dir>/.credible/publisher.log`): its log's `Access record` lines (one per
+  <server root>/publisher.log`): its log's `Access record` lines (one per
   query) and `materialization.build.finished` lines (one per table built),
   the rotated `publisher.log.1` first. A line in the readable format has no
   time of its own, so it takes its session's start. `--builds` adds each run's
   manifest from the running server.
-- **A hosted deployment** (`eval.py hosted-history --logs-environment <env>
-  --since <date>`): reads a logs package (`--logs-package`, default
-  `request_logs`) with a `query_access` source (one row per access record)
-  and a `table_builds` source (one row per table built), for the served
-  package. A host whose logs lack these fields can give a quality history but
-  not a speed one.
+- **A hosted deployment**: your host's own skill or CLI covers this step. It
+  writes the same rows from the host's logs, as JSONL, and `eval.py ingest
+  --queries <file> --builds <file>` takes them. That is the contract: one
+  JSON object a line, in the columns of `prod_queries` and
+  `prod_table_builds` in `optimization_package.py`'s `TABLES`, with `engine`
+  `warehouse` or `lake`. `local_history.py` is the built-in writer. A host
+  whose logs lack these fields can give a quality history but not a speed one.
 
 `history.malloy` then answers: queries per version and what answered them
 (`queries -> by_version`, `by_answer`); a latency histogram per version and per
@@ -206,7 +207,7 @@ numbers; model 1 groups every quality view by basis and never averages them.
 Model 1 also shows, per week: quality, coverage, correct refusals, retrieval
 recall, and the effort a right answer took (tool calls, failed queries, tokens);
 questions judged right one day and wrong another (`mixed_verdicts`); the right
-answers that took the most calls; and what Credible saved (below).
+answers that took the most calls; and what the tables saved (below).
 
 The improve side then works from production rather than from questions someone
 thought to ask (step O1):
@@ -306,7 +307,7 @@ says how it was made (`method`) and how wide it is (`low_ms` to `high_ms`):
   read on a worker also pays for loading the package, attaching the store and
   reading files into memory, which a busy worker has already done.
 - **A small table** (at most `small_table_rows`, a million by default):
-  `table_read_ms`, within `table_read_band`. On Credible dev, tables of 2,000
+  `table_read_ms`, within `table_read_band`. On a hosted deployment, tables of 2,000
   to 4 million rows answered in 36 to 149 ms whatever the query.
 - **A stored copy of a source, larger than that, unmeasured**: its rows over
   a measured read speed, within 4 times either way. A stored copy of a
@@ -378,8 +379,8 @@ Where no table may be built in the organization's warehouse, the form is
 version that adds it. Publish the candidate as its own package or version, wait for its build, and replay against the hosted
 Publisher with `--publisher`, `--environment` and `--package` (or
 `--target-version`). Set `EVAL_PUBLISHER_TOKEN` to a token for that
-environment first (`cred token`); it is sent as a bearer token and never
-printed. On dev, a status rollup made four of five queries about ten times
+environment first (your host's own skill or CLI covers getting one); it is
+sent as a bearer token and never printed. On dev, a status rollup made four of five queries about ten times
 faster with every answer unchanged. A query no table answers stays live, and a
 live hosted query moved up to 27% between two replays of an unchanged package,
 more than the default 20% band: measure the band with two replays of the
@@ -397,15 +398,11 @@ It writes `<optimization package>/export-history/<table>.csv` for every table
 of both models (`manifest.json` names each and its rows), and a package to
 publish beside them, `<optimization package>-hosted/`: both models reading each
 table from the database, cast to the local model's types, and the same app. On
-a host, load and publish it in the same environment as the served package, and
-let only modelers read it, since the tables hold verdicts, production answers
-and the answer key (`sharing-runs.md`, "The store holds the answer key"):
-
-```bash
-cred add database history
-cred add table history <optimization package>/export-history/*.csv --replace
-cd <optimization package>-hosted && cred publish
-```
+a host, load each CSV into a database and publish the package in the same
+environment as the served package (your host's own skill or CLI covers this
+step), and let only modelers read it, since the tables hold verdicts,
+production answers and the answer key (`sharing-runs.md`, "The store holds the
+answer key").
 
 **What the tables saved** is in `reference/cost-model.md` too.
 

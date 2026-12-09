@@ -47,16 +47,6 @@ def kind(row: dict[str, Any]) -> str | None:
     return sb.get("kind") if isinstance(sb, dict) else (sb or None)
 
 
-def answered_by_hosted(row: dict[str, Any]) -> str | None:
-    """From a hosted log row (the host's request-log `queries`). Those rows carry the
-    served-by kind but no pathUnavailable flag, so an empty kind on a query
-    that succeeded is read as live; that can count a query whose path was
-    unavailable as live, and is the best the hosted row allows."""
-    if row.get("outcome") not in (None, "ok"):
-        return None
-    return row.get("served_by_kind") or LIVE
-
-
 # Where a query ran, in the spelling of the history tables' `engine` column.
 # `warehouse` is the source's own database: a live query, or a table built
 # there (a rollup, a persisted view, a database copy). LAKE is the managed

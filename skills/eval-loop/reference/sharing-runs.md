@@ -195,7 +195,7 @@ judge write-up. When the files hold rows of several runs, name one with
 The run is written to `<workdir>/runs/<run id>`, where `accept`, `versions`,
 `history` and `--baseline record` read. `run.json` and `events.jsonl` come
 back byte for byte, and so does every other text file of the run, measured
-through a Credible database (export, `cred add table`, query through a model,
+through a hosted database (export, load each table, query through a model,
 write as JSON, import), so a store that already holds the run sees the same
 run. A replay's `rows/`, the attempts a run voided and any file that is not text
 are not carried. A run already

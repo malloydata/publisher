@@ -68,6 +68,15 @@ class Help(unittest.TestCase):
                 self.assertIn("--set", out.getvalue())
 
 
+    def test_hosted_history_says_it_comes_from_the_host_s_skill(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = entry.main(["hosted-history", "--set", "x"])
+        self.assertEqual(code, 2)
+        self.assertIn("hosted history comes from your host's skill", err.getvalue())
+        self.assertIn("eval.py ingest", err.getvalue())
+
+
 
 class UnreadableConfig(unittest.TestCase):
     def test_a_malformed_set_json_exits_3_not_1(self):
