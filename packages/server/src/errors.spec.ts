@@ -234,14 +234,18 @@ describe("internalErrorToHttpError", () => {
       expect(json.message).not.toContain("upstream broken");
    });
 
-   it("maps ConnectionPoolExhaustedError to 503 ADMISSION_REFUSED with its own message", () => {
+   it("maps ConnectionPoolExhaustedError to 503 CONNECTION_POOL_EXHAUSTED, never the server-wide ADMISSION_REFUSED", () => {
       const message =
          "Connection 'pg' has no free database session: this server opens at most 5 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.";
       const { status, json, headers } = internalErrorToHttpError(
          new ConnectionPoolExhaustedError(message),
       );
       expect(status).toBe(503);
-      expect(json).toEqual({ code: 503, message, reason: "ADMISSION_REFUSED" });
+      expect(json).toEqual({
+         code: 503,
+         message,
+         reason: "CONNECTION_POOL_EXHAUSTED",
+      });
       expect(headers).toEqual({ "Retry-After": "5" });
    });
 

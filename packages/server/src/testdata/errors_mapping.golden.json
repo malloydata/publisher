@@ -540,10 +540,11 @@
   "VersionRegistryUnboundError": {
     "class": "VersionRegistryUnboundError",
     "http": {
-      "status": 500,
+      "status": 409,
       "json": {
-        "code": 500,
-        "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written."
+        "code": 409,
+        "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+        "reason": "VERSION_REGISTRY_UNBOUND"
       },
       "logged": false,
       "logs": []
@@ -553,6 +554,7 @@
       "suggestions": [
         "Retry once the environment is added; if it persists, the server log says why its database row was not written."
       ],
+      "reason": "VERSION_REGISTRY_UNBOUND",
       "logs": []
     },
     "mcpSetup": {
@@ -560,6 +562,7 @@
       "suggestions": [
         "Retry once the environment is added; if it persists, the server log says why its database row was not written."
       ],
+      "reason": "VERSION_REGISTRY_UNBOUND",
       "logs": [
         [
           "warn",
@@ -1844,7 +1847,7 @@
       "json": {
         "code": 503,
         "message": "The connection pool is full.",
-        "reason": "ADMISSION_REFUSED"
+        "reason": "CONNECTION_POOL_EXHAUSTED"
       },
       "headers": {
         "Retry-After": "5"
@@ -1858,7 +1861,7 @@
         "Retry shortly; this clears as other queries on the connection finish.",
         "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX."
       ],
-      "reason": "ADMISSION_REFUSED",
+      "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
     },
     "mcpSetup": {

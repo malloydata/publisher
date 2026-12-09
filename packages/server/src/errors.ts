@@ -137,11 +137,15 @@ export type ErrorReason =
    // 503: this server's own database (publisher.db) cannot be reopened;
    // liveness fails, so a supervised server restarts and a retry then succeeds.
    | "STORE_UNRECOVERABLE"
-   // 503 (with Retry-After): this server, or the database a package load or
-   // a query reads, has no room for the request now (its memory limit, its
-   // concurrency or dry-run slots, a connection's session pool, or a busy
-   // database); the request itself is fine, so retry it later or elsewhere.
+   // 503 (with Retry-After): this server, or the database a package load
+   // reads, has no room for the request now (its memory limit, its
+   // concurrency or dry-run slots, or a busy database); the request itself is
+   // fine, so retry it later or elsewhere.
    | "ADMISSION_REFUSED"
+   // 503 (with Retry-After): every database session one connection may open
+   // from this server was busy for the whole wait. Scoped to that connection,
+   // which the message names: the server's other connections have room.
+   | "CONNECTION_POOL_EXHAUSTED"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -232,6 +236,11 @@ export type ErrorReason =
    // parse or is not a build manifest, 503 (with Retry-After) a transient
    // database error a retry may clear, 500 any other server-side failure.
    | "MANIFEST_UNAVAILABLE"
+   // 409: a publish to an environment whose version registry is not bound
+   // yet (its database row was not written). This server's state, not the
+   // request's: retry here once the environment is added; another server
+   // would not have the row either.
+   | "VERSION_REGISTRY_UNBOUND"
    // 503: the package's build plan is being re-derived after a connection
    // change; retry after the Retry-After seconds.
    | "BUILD_PLAN_REFRESHING"
@@ -677,9 +686,10 @@ function httpError(
 
 /**
  * A publish to an environment whose version registry is not bound yet (its
- * database row was not written): answered 500, since a publish from a
- * location is always a version and this environment cannot record one, and
- * another server would not have that row either.
+ * database row was not written): answered 409 `VERSION_REGISTRY_UNBOUND`,
+ * since a publish from a location is always a version and this environment
+ * cannot record one until it is added. Not a 503: another server would not
+ * have that row either.
  */
 export class VersionRegistryUnboundError extends Error {
    get kind(): "version_registry_unbound" {
@@ -1229,9 +1239,10 @@ export class UnconfiguredConnectionError extends Error {
 
 /**
  * Every database session a connection may open from this process was busy for
- * the whole wait, so the query never reached the database: this server's
- * capacity, not the database's failure, so a 503 `ADMISSION_REFUSED` to retry
- * later or elsewhere, with a server-authored message, so the caller learns the
+ * the whole wait, so the query never reached the database: this connection's
+ * capacity on this server, not the database's failure, so a 503
+ * `CONNECTION_POOL_EXHAUSTED` to retry later or elsewhere, with a
+ * server-authored message naming the connection, so the caller learns the
  * cause instead of the generic upstream text.
  */
 export class ConnectionPoolExhaustedError extends ConnectionError {
@@ -3553,7 +3564,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    version_registry_unbound: {
-      status: 500,
+      status: 409,
+      reason: "VERSION_REGISTRY_UNBOUND",
       mcp: {
          advice: "fixed",
          suggestions: [
@@ -3697,7 +3709,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    connection_pool_exhausted: {
       ...CONNECTION,
       status: 503,
-      reason: "ADMISSION_REFUSED",
+      reason: "CONNECTION_POOL_EXHAUSTED",
       headers: () => ADMISSION_RETRY_AFTER,
       mcp: {
          advice: "fixed",

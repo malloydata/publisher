@@ -19,8 +19,8 @@ This release settles the values Publisher returns, so a client can branch on the
 | `TABLE_OWNED_ELSEWHERE`, `TABLE_OWNERSHIP_UNVERIFIED` on a build: 400 | 409 (as the drop path already answered) |
 | `VERSION_NOT_LATEST`: 400 | 409 |
 | 503 with no reason (server busy, package admission, database busy, dry-run capacity, live-reload connection limit) | 503 `ADMISSION_REFUSED`, `Retry-After: 5` |
-| connection pool exhausted: 502, no reason | 503 `ADMISSION_REFUSED`, `Retry-After: 5` |
-| version registry unbound: 503 | 500 |
+| connection pool exhausted: 502, no reason | 503 `CONNECTION_POOL_EXHAUSTED`, `Retry-After: 5`, the connection named in the message |
+| version registry unbound: 503, no reason | 409 `VERSION_REGISTRY_UNBOUND` |
 | `unbuiltReason: unbuilt` | `unbuiltReason: awaiting_build` |
 | `EXTRACT_SQL_REFUSED` | removed (never returned) |
 | v0 `Error.details` | removed (never sent) |
@@ -94,9 +94,20 @@ The full reason list, with each status, is the new "Error reasons" table in docs
 | `malloy_model_query_duration`, `malloy_model_query_scanned_bytes` | `malloy.model.query.name`, `malloy.model.query.source` | removed (on the `publisher.query` span instead) |
 | `publisher_materialization_plan_findings_total` | `rollup_bases_copy_failed`, `extensions_not_over_parents` | `rollup_base_copy_failed`, `extension_not_over_parent` |
 | `publisher_query_route_total` | `reason="CROSS_CONNECTION"` | removed |
+| `publisher_authorize_row_level_rejected_total` | a gate too deep to check counted as `cause="source_line_gate_negated_membership"` | its own `cause="source_line_gate_unchecked"`; a query on the old label alone now misses those gates |
 
 Log codes: `duckdb_connection_unrecoverable` is `duckdb_instance_unrecoverable`, the store's is `store_unrecoverable`, and the kept-table guards and plan findings are lower_snake.
 
 ## Settings
 
-`packageInlineFields` now defaults to `off`: `GET …/packages/{pkg}` no longer carries the deprecated inline fields (`buildPlan`, `embeddingIndex`, `manifestBindingStatus`, `secureGivens`, …). Read them at their own routes, or set `PUBLISHER_PACKAGE_INLINE_FIELDS=on` for this release.
+`packageInlineFields` now defaults to `off`. A package response (`GET …/packages/{pkg}` and each entry of `GET …/packages`) no longer carries the deprecated inline fields; read each at its own route, or set `PUBLISHER_PACKAGE_INLINE_FIELDS=on` for this release:
+
+| Field | Read it at |
+|---|---|
+| `status`, `loaded`, `archived`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri` | `GET …/packages/{pkg}/status` |
+| `buildPlan` | `GET …/packages/{pkg}/build-plan` |
+| `embeddingIndex` | `GET …/packages/{pkg}/embedding-index` |
+| `classification` | `GET …/packages/{pkg}/classification` |
+| `secureGivens` | each model's `givens[].secure` at `GET …/packages/{pkg}/entities` |
+
+`warnings` and `exploresWarnings` stay on the package. A `?reload=true` response still carries `servedRevision` and `sourceContentSha`. A `GET /status` package entry becomes slim: only what a reconcile reads (`resource`, `name`, `versionId`, `latestVersion`, `loaded`, `archived`, `status`, `manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`, `extracts`, `materializationDigest`), not the whole package response.

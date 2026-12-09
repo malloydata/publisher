@@ -141,9 +141,13 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
   retry after that.
 - **503 with `reason: ADMISSION_REFUSED` and `Retry-After: 5`:** this server has no room for the request now:
-  its memory limit, its query concurrency or dry-run slots, a connection's session pool (every session it may
-  open to the database stayed busy for the whole wait), or a database too busy for a package load's schema
-  read. The request is fine; retry it later, here or on another server. Every 503 carries a `reason`.
+  its memory limit, its query concurrency or dry-run slots, or a database too busy for a package load's schema
+  read. The request is fine; retry it later, here or on another server. Every 503 carries a `reason`,
+  except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
+  `?strict=true`) and no `reason`, and keeps that shape. `/health/liveness` names its `reason`.
+- **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
+  one connection's database stayed busy for the whole wait. The message names the connection; the server's other
+  connections are unaffected, so a router retries elsewhere without cooling the whole server.
 - **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance. The
   message names DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value. Do not resend it unchanged, here or on another replica: each run takes a
   connection down. Report it to the operator with the request.
@@ -220,6 +224,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `CONNECTION_UNRECOVERABLE`        | 503                | This server does not reopen the connection until it restarts. No `Retry-After`; another replica can answer. |
 | `STORE_UNRECOVERABLE`             | 503                | This server's own database (`publisher.db`) cannot be reopened. `Retry-After: 30`. |
 | `ADMISSION_REFUSED`               | 503                | This server, or a database a package load reads, has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
+| `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
 | `EXTRACT_CATALOG_UNREADABLE`      | 503                | An extract's destination catalog could not be read here, with nothing served from it before. `Retry-After: 5`. |
 | `STORAGE_ACCESS_DENIED`           | 403                | The object store under an operator-configured data path refused the read. |
 | `PATH_ACCESS_DENIED`              | 403                | The object store at a path the query or model names refused access. |
@@ -265,6 +270,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `VERSION_BUILDING`                | 409                | A materialization of the version is running, so it cannot be archived or deleted yet. |
 | `VERSION_NOT_LATEST`              | 409                | An auto-run of a version other than `latest` in a package whose versions share their tables. |
 | `VERSION_ARCHIVED`                | 410                | The version is archived. |
+| `VERSION_REGISTRY_UNBOUND`        | 409                | The environment's version registry is not bound yet, so it cannot publish a version. Retry once the environment is added. |
 
 ## Live API explorer
 

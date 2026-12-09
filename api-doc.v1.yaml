@@ -4309,7 +4309,7 @@ components:
           $ref: "#/components/headers/RequestId"
     Unavailable:
       description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
-        `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated, or a DuckLake catalog lost from its locked instance, is being
+        `ADMISSION_REFUSED`), or one connection's session pool is full (`CONNECTION_POOL_EXHAUSTED`), or a DuckDB instance a fatal error invalidated, or a DuckLake catalog lost from its locked instance, is being
         replaced (`CONNECTION_REPLACING`)
         or cannot be reopened until the server restarts or is redeployed (`CONNECTION_UNRECOVERABLE`, with no
         `Retry-After`; a hold kept only while a dead instance drains clears when the drain ends, and the server's other
@@ -6056,6 +6056,9 @@ components:
         CONNECTION_REPLACING (503, `Retry-After`) means a connection's DuckDB instance a fatal error invalidated is being
         replaced, or a DuckLake catalog was lost from its locked instance and is being attached again; the advice is
         the same: the next request gets a fresh instance, so retry shortly, here or on another replica.
+        CONNECTION_POOL_EXHAUSTED (503, `Retry-After`) means every session this server may open to one connection's
+        database was busy for the whole wait; the message names the connection, and the server's other connections are
+        unaffected. ADMISSION_REFUSED is for server-wide causes only.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
         than its files: `:reload` derives it again, a retry does not. BUILD_PLAN_REFRESHING (503, `Retry-After`) means
         the plan is being derived again after a connection edit; retry after `Retry-After`. MATERIALIZATION_REFUSED
@@ -6105,6 +6108,7 @@ components:
         - INTERNAL
         - UNAVAILABLE
         - ADMISSION_REFUSED
+        - CONNECTION_POOL_EXHAUSTED
         - CONNECTION_REPLACING
         - EXTRACT_CATALOG_UNREADABLE
         - CONNECTION_UNRECOVERABLE

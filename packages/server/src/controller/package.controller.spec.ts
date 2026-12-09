@@ -1188,16 +1188,18 @@ describe("PackageController.addPackage from a location", () => {
       );
    }
 
-   it("refuses a location publish with 500 when the environment's version registry is not bound, never installing in place", async () => {
+   it("refuses a location publish with 409 VERSION_REGISTRY_UNBOUND when the environment's version registry is not bound, never installing in place", async () => {
       const installPackage = sinon.stub().resolves(installedPackage);
       const error = await controllerWith(null as never, installPackage)
          .addPackage("env", { name: "pkg", location: "gs://bucket/pkg.zip" })
          .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(VersionRegistryUnboundError);
       expect((error as Error).message).toContain("Environment env");
-      expect(
-         internalErrorToHttpError(error as Error, { log: false }).status,
-      ).toBe(500);
+      const answered = internalErrorToHttpError(error as Error, { log: false });
+      expect([answered.status, answered.json.reason]).toEqual([
+         409,
+         "VERSION_REGISTRY_UNBOUND",
+      ]);
       expect(installPackage.called).toBe(false);
    });
 
@@ -1619,7 +1621,7 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen).toHaveLength(1);
    });
 
-   it("answers 500 naming the environment when its version registry is not bound, loading nothing", async () => {
+   it("answers 409 VERSION_REGISTRY_UNBOUND naming the environment when its version registry is not bound, loading nothing", async () => {
       const { controller, seen } = controllerWith(
          async (options) => options.describe(loadedPackage, undefined),
          { versioned: false },
@@ -1629,9 +1631,11 @@ describe("PackageController.dryRunPackage", () => {
          .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(VersionRegistryUnboundError);
       expect((error as Error).message).toContain("Environment env");
-      expect(
-         internalErrorToHttpError(error as Error, { log: false }).status,
-      ).toBe(500);
+      const answered = internalErrorToHttpError(error as Error, { log: false });
+      expect([answered.status, answered.json.reason]).toEqual([
+         409,
+         "VERSION_REGISTRY_UNBOUND",
+      ]);
       expect(seen).toHaveLength(0);
    });
 

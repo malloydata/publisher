@@ -1957,8 +1957,9 @@ paths:
         - The request's `description`, when sent, is the package's description. Each version
           keeps the `description` from its own publisher.json.
         - An environment whose version registry is not bound yet (its database row was not
-          written) refuses a publish, and a dry run, with 500 naming the environment. It never
-          installs the package in place instead.
+          written) refuses a publish, and a dry run, with 409 (`reason`
+          `VERSION_REGISTRY_UNBOUND`) naming the environment: retry once the environment is
+          added. It never installs the package in place instead.
 
         A request without a `location` registers a directory already in the environment as a
         single unversioned package. A
@@ -5040,10 +5041,14 @@ components:
             after a fatal error: `reason: STORE_UNRECOVERABLE` and
             `Retry-After: 30`. `/health/liveness` fails, so the server
             restarts, and a retry after that succeeds.
-        Every 503 carries a `reason`: `ADMISSION_REFUSED` (with
+        Every 503 carries a `reason` (except `/health/readiness`, a
+        Kubernetes probe, which answers `{"status":"DOWN"}` and keeps that
+        shape):
+        `ADMISSION_REFUSED` (with
         `Retry-After: 5`) for the back-pressure cases above, the initialization
-        and draining states, a connection's full session pool, and a database
-        too busy for a package load's schema read; the others name their own.
+        and draining states, and a database too busy for a package load's
+        schema read; `CONNECTION_POOL_EXHAUSTED` (with `Retry-After: 5`) for
+        one connection's full session pool; the others name their own.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
@@ -11882,11 +11887,15 @@ components:
             ADMISSION_REFUSED, on a 503 with `Retry-After: 5`, means this
             server has no room for the request now: its memory limit, its
             query concurrency or dry-run slots, its live-reload connections,
-            a connection's session pool (every session this server may open
-            to the database was busy for the whole wait), the package-load
-            memory governor, or a database too busy to serve a package
-            load's schema read. The request is fine; retry it later, here or
-            on another server.
+            the package-load memory governor, or a database too busy to serve
+            a package load's schema read. The request is fine; retry it later,
+            here or on another server.
+
+            CONNECTION_POOL_EXHAUSTED, on a 503 with `Retry-After: 5`, means
+            every session this server may open to one connection's database
+            was busy for the whole wait. The message names the connection;
+            the server's other connections are unaffected. Retry it later,
+            here or on another server.
 
             CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
             the request crashed its connection's DuckDB instance (an INTERNAL
@@ -12134,6 +12143,9 @@ components:
                 `latest`, in a package whose versions share their tables. A
                 package with no `latest` yet refuses none.
               * VERSION_NOT_FOUND (404): the package has no such version.
+              * VERSION_REGISTRY_UNBOUND (409): the environment's version
+                registry is not bound yet, so it cannot publish a version;
+                retry once the environment is added.
               * VERSION_ARCHIVED (410): the version is archived.
               * SKILL_SETS_UNAVAILABLE (409): the package's skill sets could
                 not be read when it loaded, so its skill sets and workflows
@@ -12164,7 +12176,8 @@ components:
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
-            STORED_DATA_MISSING, ADMISSION_REFUSED, ACCESS_DENIED,
+            STORED_DATA_MISSING, ADMISSION_REFUSED,
+            CONNECTION_POOL_EXHAUSTED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
@@ -12177,6 +12190,7 @@ components:
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
+            VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE.
         problems:

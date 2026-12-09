@@ -708,9 +708,7 @@ export class PackageController {
          });
          if (
             answered.status >= 500 &&
-            !(error instanceof PackageAdmissionRefusedError) &&
-            // The environment is not ready, not the package broken.
-            !(error instanceof VersionRegistryUnboundError)
+            !(error instanceof PackageAdmissionRefusedError)
          ) {
             environment.recordPackageAddFailure(
                packageName,
