@@ -1,0 +1,478 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What a recorded scope-fact lookup answers, against the gate-read walk it
+ * stands for, across the shapes a bind records under: one bound set (a
+ * `storage=` manifest), one set per table (a table-name manifest), the
+ * served copy's lane, and pairs nothing recorded. The claim each spec
+ * tests: a lookup gives exactly the walk's answer for that source and pair
+ * of sets, or says `unrecorded` so read admission walks live.
+ *
+ * Each `it` names the behaviour it pins in brackets, so a failure names the
+ * question it answers.
+ */
+
+import { describe, expect, it } from "bun:test";
+import type { ModelDef } from "@malloydata/malloy";
+import { makeSnapshot, type Snapshot } from "../domain/binding";
+import { gateReadsOfSource } from "../reads/gate_reads";
+import type { GateReads } from "../reads/gate_reads_types";
+import { clearQueryWalks, queryWalks } from "./query_walks";
+import { ReadAdmission } from "./read_admission";
+import {
+   recordedReads,
+   recordScopeFacts,
+   scopeFactsOf,
+   type ScopeLane,
+} from "./scope_facts";
+
+/** Sets and Maps as sorted arrays, before any `toJSON` runs. */
+function canonical(v: unknown): unknown {
+   if (v instanceof Set || v instanceof Map) {
+      return [...v]
+         .map(canonical)
+         .map((x) => JSON.stringify(x) ?? "undefined")
+         .sort();
+   }
+   if (Array.isArray(v)) return v.map(canonical);
+   if (v !== null && typeof v === "object") {
+      return Object.fromEntries(
+         Object.entries(v).map(([k, x]) => [k, canonical(x)]),
+      );
+   }
+   return v;
+}
+
+function show(r: GateReads | undefined | "unrecorded"): string | undefined {
+   if (r === undefined || r === "unrecorded") return r;
+   return JSON.stringify(canonical(r));
+}
+
+function table(name: string) {
+   return {
+      type: "table",
+      name,
+      tablePath: name,
+      connection: "duckdb",
+      dialect: "duckdb",
+      sourceID: `${name}@m`,
+      fields: [
+         { type: "string", name: "region" },
+         { type: "number", name: "amount" },
+      ],
+   };
+}
+
+const REGION_US = {
+   e: {
+      node: "=",
+      kids: {
+         left: { node: "field", path: ["region"] },
+         right: { node: "stringLiteral", literal: "us" },
+      },
+   },
+};
+
+type Pair = readonly [ReadonlySet<string>, ReadonlySet<string>];
+
+/**
+ * A scoped `hub` joining `joins` filtered tables, a query-shaped `stored`
+ * over a scoped `accounts`, and the tables themselves: the hub's walk asks
+ * both sets about every join.
+ */
+function model(joins: number) {
+   const accounts = { ...table("accounts"), filterList: [REGION_US] };
+   const others = Array.from({ length: joins }, (_, i) => table(`t${i}`));
+   const stored = {
+      type: "query_result",
+      name: "stored",
+      sourceID: "stored@m",
+      query: {
+         structRef: accounts,
+         pipeline: [
+            {
+               type: "project",
+               filterList: [REGION_US],
+               queryFields: [{ type: "fieldref", path: ["amount"] }],
+            },
+         ],
+      },
+      fields: [{ type: "number", name: "amount" }],
+   };
+   const hub = {
+      ...table("hub"),
+      filterList: [REGION_US],
+      fields: [
+         { type: "string", name: "region" },
+         ...others.map((o) => ({ ...o, join: "one", filterList: [REGION_US] })),
+      ],
+   };
+   const contents: Record<string, unknown> = {
+      accounts,
+      stored,
+      hub,
+      ...Object.fromEntries(others.map((o) => [o.name, o])),
+   };
+   return {
+      modelDef: { contents, exports: [] } as unknown as ModelDef,
+      ids: Object.values(contents).map(
+         (c) => (c as { sourceID: string }).sourceID,
+      ),
+      others,
+   };
+}
+
+/** The shapes a bind records under, each with the pairs it records. */
+function shapes(joins: number) {
+   const m = model(joins);
+   const empty = new Set<string>();
+   const each = m.others.map((o) => [o.sourceID]);
+   const lane: ScopeLane = {
+      stored: new Set(["stored@m"]),
+      rerooted: new Set(["stored@m", ...m.others.map((o) => o.sourceID)]),
+   };
+   const snap = (sets: string[][]) =>
+      makeSnapshot(
+         sets.map(
+            (sourceIDs, i) => ({ sourceIDs, virtualHandle: `h${i}` }) as never,
+         ),
+      );
+   return {
+      m,
+      "storage-1set": {
+         snapshot: snap([m.ids]),
+         lane: undefined as ScopeLane | undefined,
+         pairs: [
+            [empty, empty],
+            [new Set(m.ids), empty],
+         ] as Pair[],
+      },
+      "tablename-nsets": {
+         snapshot: snap(each),
+         lane: undefined as ScopeLane | undefined,
+         pairs: [
+            [empty, empty],
+            ...each.map((s): Pair => [new Set(s), empty]),
+         ] as Pair[],
+      },
+      lane: {
+         snapshot: snap(each),
+         lane,
+         pairs: [
+            [empty, empty],
+            ...each.flatMap((s): Pair[] => [
+               [new Set(s), empty],
+               [new Set(s), lane.rerooted],
+            ]),
+            [lane.stored, lane.rerooted],
+         ] as Pair[],
+      },
+   };
+}
+
+const COLUMNS = ["storage-1set", "tablename-nsets", "lane"] as const;
+
+/**
+ * Behaviours that do not hold yet, by `row/column`: their specs run as
+ * `it.failing`, which fails the moment one starts to hold, so the entry is
+ * removed with the change that makes it hold.
+ */
+const KNOWN_GAPS = new Set([
+   "nondeterministic-walk/storage-1set",
+   "nondeterministic-walk/tablename-nsets",
+   "nondeterministic-walk/lane",
+   "concurrent-recordings/tablename-nsets",
+]);
+
+/** `it`, or `it.failing` for a known gap. */
+function pin(id: string): typeof it {
+   return (KNOWN_GAPS.has(id) ? it.failing : it) as typeof it;
+}
+
+async function record(
+   modelDef: ModelDef,
+   snapshot: Snapshot,
+   lane: ScopeLane | undefined,
+) {
+   const runtime = {};
+   await recordScopeFacts(runtime, {
+      modelDef,
+      snapshot,
+      ...(lane ? { lane } : {}),
+   });
+   return scopeFactsOf(runtime, snapshot)!;
+}
+
+describe("scope facts behaviour", () => {
+   for (const col of COLUMNS) {
+      it(`[lookup-equals-walk-recorded/${col}] every recorded pair answers as the walk`, async () => {
+         const s = shapes(6);
+         const shape = s[col];
+         const facts = await record(s.m.modelDef, shape.snapshot, shape.lane);
+         for (const name of Object.keys(s.m.modelDef.contents)) {
+            const struct = s.m.modelDef.contents[name];
+            for (const [stored, rerooted] of shape.pairs) {
+               const looked = recordedReads(facts, name, stored, rerooted);
+               expect(looked).not.toBe("unrecorded");
+               expect(show(looked)).toBe(
+                  show(
+                     gateReadsOfSource(struct, s.m.modelDef, stored, rerooted),
+                  ),
+               );
+            }
+         }
+      });
+   }
+
+   it("[lookup-unrecorded-pair/unrecorded-path] a pair nothing recorded is unrecorded or the walk, never another answer", async () => {
+      const s = shapes(4);
+      const shape = s.lane;
+      const facts = await record(s.m.modelDef, shape.snapshot, shape.lane);
+      const ids = [...s.m.ids, "unknown@m"];
+      const subsets: string[][] = [[]];
+      for (let i = 0; i < ids.length; i++) {
+         subsets.push([ids[i]]);
+         for (let j = i + 1; j < ids.length; j++)
+            subsets.push([ids[i], ids[j]]);
+      }
+      const reroots = [new Set<string>(), shape.lane!.rerooted, new Set(ids)];
+      let answered = 0;
+      let total = 0;
+      for (const name of Object.keys(s.m.modelDef.contents)) {
+         const struct = s.m.modelDef.contents[name];
+         for (const sub of subsets) {
+            for (const rerooted of reroots) {
+               const stored = new Set(sub);
+               const looked = recordedReads(facts, name, stored, rerooted);
+               total++;
+               if (looked === "unrecorded") continue;
+               answered++;
+               expect(show(looked)).toBe(
+                  show(
+                     gateReadsOfSource(struct, s.m.modelDef, stored, rerooted),
+                  ),
+               );
+            }
+         }
+      }
+      expect(answered).toBeGreaterThan(0);
+      expect(total).toBeGreaterThan(answered);
+   });
+
+   for (const col of COLUMNS) {
+      it(`[reads-nothing-source/${col}] a source whose reads nothing can change answers every pair as the walk`, async () => {
+         const s = shapes(3);
+         const shape = s[col];
+         const facts = await record(s.m.modelDef, shape.snapshot, shape.lane);
+         const plain = s.m.others[0];
+         for (const stored of [
+            new Set<string>(),
+            new Set([plain.sourceID]),
+            new Set(["unknown@m"]),
+         ]) {
+            const looked = recordedReads(facts, plain.name, stored, new Set());
+            expect(show(looked)).toBe(
+               show(gateReadsOfSource(plain, s.m.modelDef, stored, new Set())),
+            );
+         }
+      });
+   }
+
+   for (const col of COLUMNS) {
+      it(`[unreadable-walk/${col}] a source whose walk cannot be read looks up as undefined, as the walk reads`, async () => {
+         const s = shapes(3);
+         const hub = s.m.modelDef.contents.hub as unknown as {
+            fields: unknown[];
+         };
+         hub.fields.push({
+            ...table("broken"),
+            join: "one",
+            filterList: [REGION_US],
+            fields: 5,
+         });
+         const shape = s[col];
+         const facts = await record(s.m.modelDef, shape.snapshot, shape.lane);
+         for (const [stored, rerooted] of shape.pairs) {
+            expect(
+               gateReadsOfSource(hub, s.m.modelDef, stored, rerooted),
+            ).toBeUndefined();
+            expect(
+               recordedReads(facts, "hub", stored, rerooted),
+            ).toBeUndefined();
+         }
+      });
+   }
+
+   it("[gate-flags/tablename-nsets] a gated source is flagged, an ungated one is not", async () => {
+      const s = shapes(2);
+      const gated = {
+         ...table("gated"),
+         blockNotes: [{ text: "#(authorize) $USER_ROLE = 'admin'" }],
+      };
+      (s.m.modelDef.contents as Record<string, unknown>).gated = gated;
+      const shape = s["tablename-nsets"];
+      const facts = await record(s.m.modelDef, shape.snapshot, shape.lane);
+      expect(facts.flags.get("gated")?.carriesGate).toBe(true);
+      expect(facts.flags.get("t0")?.carriesGate).toBe(false);
+   });
+
+   it("[set-order-independence/tablename-nsets] the same IDs in another insertion order look up the same object", async () => {
+      const s = shapes(4);
+      const shape = s.lane;
+      const facts = await record(s.m.modelDef, shape.snapshot, shape.lane);
+      const fwd = [...shape.lane!.rerooted];
+      const rev = [...fwd].reverse();
+      for (const stored of [
+         ["stored@m"],
+         [s.m.others[1].sourceID],
+         ["stored@m", s.m.others[2].sourceID],
+      ]) {
+         const a = recordedReads(facts, "hub", new Set(stored), new Set(fwd));
+         const b = recordedReads(
+            facts,
+            "hub",
+            new Set([...stored].reverse()),
+            new Set(rev),
+         );
+         expect(a).toBe(b);
+      }
+   });
+
+   for (const col of COLUMNS) {
+      pin(`nondeterministic-walk/${col}`)(
+         `[nondeterministic-walk/${col}] a source whose walk reads state outside the model is never answered from the recording`,
+         async () => {
+            // A join whose source ID is drawn from a seeded sequence on every
+            // read: the walk is not a function of the model and its answers,
+            // so no recorded walk can stand for a live one.
+            const s = shapes(3);
+            let seed = 7;
+            const flip = {
+               ...table("flip"),
+               join: "one",
+               filterList: [REGION_US],
+            } as Record<string, unknown>;
+            const [a, b] = s.m.others;
+            Object.defineProperty(flip, "sourceID", {
+               get: () => {
+                  seed = (seed * 1103515245 + 12345) % 2147483648;
+                  return (seed >> 16) & 1 ? a.sourceID : b.sourceID;
+               },
+               enumerable: true,
+            });
+            const hub = {
+               ...table("hub"),
+               filterList: [REGION_US],
+               fields: [{ type: "string", name: "region" }, flip],
+            };
+            (s.m.modelDef.contents as Record<string, unknown>).hub = hub;
+            const shape = s[col];
+            const facts = await record(
+               s.m.modelDef,
+               shape.snapshot,
+               shape.lane,
+            );
+            // The case this guards: two live walks over one pair disagree.
+            const one = new Set([a.sourceID]);
+            const live = new Set(
+               Array.from({ length: 4 }, () =>
+                  show(gateReadsOfSource(hub, s.m.modelDef, one, new Set())),
+               ),
+            );
+            expect(live.size).toBeGreaterThan(1);
+            for (const [stored, rerooted] of shape.pairs) {
+               expect(recordedReads(facts, "hub", stored, rerooted)).toBe(
+                  "unrecorded",
+               );
+            }
+            // Other sources are unaffected.
+            expect(
+               recordedReads(facts, "stored", new Set(), new Set()),
+            ).not.toBe("unrecorded");
+         },
+      );
+   }
+
+   it("[query-pinned-other-snapshot/unrecorded-path] another snapshot reads nothing recorded; one rebuilt over the same tables reads all", async () => {
+      const s = shapes(2);
+      const shape = s["tablename-nsets"];
+      const runtime = {};
+      await recordScopeFacts(runtime, {
+         modelDef: s.m.modelDef,
+         snapshot: shape.snapshot,
+      });
+      expect(scopeFactsOf(runtime, makeSnapshot([]))).toBeUndefined();
+      const rebuilt = makeSnapshot(
+         shape.snapshot.bindings.map((b) => ({ ...(b as object) }) as never),
+      );
+      expect(scopeFactsOf(runtime, rebuilt)).toBeDefined();
+   });
+
+   pin("concurrent-recordings/tablename-nsets")(
+      "[concurrent-recordings/tablename-nsets] the newer snapshot's recording is kept when an older one finishes after it",
+      async () => {
+         // The older snapshot binds more tables, so its recording runs longer
+         // and finishes after the newer, smaller one started after it.
+         const big = shapes(30);
+         const runtime = {};
+         const older = big["tablename-nsets"].snapshot;
+         const newer = makeSnapshot([
+            { sourceIDs: ["stored@m"], virtualHandle: "n0" } as never,
+         ]);
+         const first = recordScopeFacts(runtime, {
+            modelDef: big.m.modelDef,
+            snapshot: older,
+         });
+         const second = recordScopeFacts(runtime, {
+            modelDef: big.m.modelDef,
+            snapshot: newer,
+         });
+         await Promise.all([first, second]);
+         expect(scopeFactsOf(runtime, newer)).toBeDefined();
+      },
+   );
+
+   for (const col of COLUMNS) {
+      it(`[scope-fallback-walks/${col}] admission walks no scope for any recorded pair after a bind`, async () => {
+         const s = shapes(4);
+         const shape = s[col];
+         const runtime = {};
+         await recordScopeFacts(runtime, {
+            modelDef: s.m.modelDef,
+            snapshot: shape.snapshot,
+            ...(shape.lane ? { lane: shape.lane } : {}),
+         });
+         clearQueryWalks();
+         for (const [stored, rerooted] of shape.pairs) {
+            const admission = new ReadAdmission(
+               {
+                  queryString: "run: hub -> v",
+                  givens: undefined,
+                  authorRunnable: {
+                     runtime,
+                     getPreparedQuery: async () => ({
+                        _query: { structRef: "hub" },
+                        _modelDef: s.m.modelDef,
+                     }),
+                  } as never,
+               },
+               shape.snapshot,
+            );
+            const gateReadsFor = (
+               admission as unknown as {
+                  gateReadsFor: (
+                     tables: readonly unknown[],
+                     onTables: ReadonlySet<string>,
+                  ) => Promise<unknown>;
+               }
+            ).gateReadsFor.bind(admission);
+            await gateReadsFor(
+               stored.size ? [{ tier: "storage", sourceIDs: [...stored] }] : [],
+               rerooted,
+            );
+         }
+         expect(queryWalks().get("scope") ?? 0).toBe(0);
+      });
+   }
+});
