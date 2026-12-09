@@ -117,4 +117,13 @@ describe("modelDocOf", () => {
          modelDocOf(undefined, "##|(doc)\nOrders\n|##\nsource: x is y"),
       ).toBe("Orders");
    });
+
+   it("ends a block only at a closer in the opener's column", () => {
+      expect(
+         modelDocOf(
+            undefined,
+            "##|(doc)\nOrders\n  |## example\nMore prose\n|##\nsource: x is y",
+         ),
+      ).toBe("Orders\n  |## example\nMore prose");
+   });
 });

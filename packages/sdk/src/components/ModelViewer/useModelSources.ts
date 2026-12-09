@@ -5,7 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { extractCompiledModelGivens, type GivenInfo } from "./modelGivens";
 import { extractSourceAccess, type SourceAccess } from "./sourceAccess";
-import { closesBlockNote, opensBlockNote } from "../../utils/annotationRoute";
+import { blockNoteCloser } from "../../utils/annotationRoute";
+import { closesBlock } from "../../utils/malloyText";
 import { getModelDocString } from "./docAnnotations";
 import { useServer } from "../ServerProvider";
 
@@ -90,12 +91,15 @@ export function modelDocOf(
       if (!lines[i].trim().startsWith("##")) continue;
       // A block note is one annotation: its lines up to its closer, as
       // Malloy's annotation value holds it.
+      // The closer sits at the opener's own column, as Malloy's lexer reads it.
       let end = i + 1;
-      const block = opensBlockNote(lines[i]);
+      const closer = blockNoteCloser(lines[i]);
+      const column = lines[i].length - lines[i].trimStart().length;
+      const block = closer !== undefined;
       while (
-         block &&
+         closer &&
          end < lines.length &&
-         !closesBlockNote(lines[i], lines[end])
+         !closesBlock(lines[end], column, closer)
       )
          end += 1;
       notes.push({ value: lines.slice(i, end).join("\n") });
