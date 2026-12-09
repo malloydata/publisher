@@ -21,6 +21,7 @@ import {
    quoteFilterLiterals,
    resolveDrillDestination,
    unwrapFilterLiteral,
+   type CompiledTileGivens,
    type ReportGivenDeclaration,
    type ReportModelFacts,
 } from "./report_manifest";
@@ -33,13 +34,21 @@ function facts(overrides: Partial<ReportModelFacts> = {}): ReportModelFacts {
       modelAnnotations: [],
       queries: [],
       givens: new Map(),
-      viewGivens: new Map(),
       viewAnnotations: new Map(),
       sourceFields: new Map(),
       drills: [],
       suggestGivens: { forSource: () => undefined, forQuery: () => undefined },
       ...overrides,
    };
+}
+
+/** What each `source -> view` tile's compiled query reads, as a fixture. */
+function viewReads(
+   entries: Iterable<readonly [string, string[]]>,
+): Map<string, CompiledTileGivens> {
+   return new Map(
+      Array.from(entries, ([tile, reads]) => [tile, { reads, gateReads: [] }]),
+   );
 }
 
 function given(
@@ -598,7 +607,9 @@ describe("service/report_manifest manifest (composite form)", () => {
             queries: [
                { name: "by_month", annotations: [], givens: ["MONTHLY"] },
             ],
-            viewGivens: new Map([["orders -> by_month", ["MONTHLY"]]]),
+            compiledTileGivens: viewReads([
+               ["orders -> by_month", ["MONTHLY"]],
+            ]),
             givens: new Map([
                given("BRAND", "filter<string>", []),
                given("MONTHLY", "filter<string>", []),
@@ -648,7 +659,7 @@ describe("service/report_manifest manifest (composite form)", () => {
                '## artifact { tiles=["orders -> by_brand", "orders->by_region", "orders -> plain"] }\n',
             ],
             // Written with irregular spacing above to pin normalization.
-            viewGivens: new Map([
+            compiledTileGivens: viewReads([
                ["orders -> by_brand", ["BRAND"]],
                ["orders -> by_region", ["REGION"]],
                ["orders -> plain", []],
@@ -703,7 +714,7 @@ describe("service/report_manifest manifest (composite form)", () => {
             modelAnnotations: [
                '## artifact { tiles=["orders -> by_brand", "orders -> by_region"] }\n',
             ],
-            viewGivens: new Map([
+            compiledTileGivens: viewReads([
                ["orders -> by_brand", ["BRAND"]],
                ["orders -> by_region", ["REGION"]],
             ]),
@@ -717,18 +728,19 @@ describe("service/report_manifest manifest (composite form)", () => {
       expect(manifest?.givens.map((s) => s.name)).toEqual(["BRAND"]);
    });
 
-   it("reads a tile's givens from its compiled query, in the static walk's order", () => {
+   it("reads a tile's givens from its compiled query, and leaves one that did not compile unanswered", () => {
       const manifest = build(
          facts({
             modelAnnotations: [
                '## artifact { tiles=["orders -> by_brand", "orders -> plain + { where: x = $CAT }", "orders -> broken"] }\n',
             ],
-            viewGivens: new Map([
-               ["orders -> by_brand", ["SCOPE", "BRAND"]],
-               ["orders -> broken", ["SCOPE"]],
+            viewAnnotations: new Map([
+               ["orders -> by_brand", []],
+               ["orders -> plain", []],
+               ["orders -> broken", []],
             ]),
             compiledTileGivens: new Map([
-               // The join's `where:` read REGION, which the static walk missed.
+               // The join's `where:` reads REGION.
                [
                   "orders -> by_brand",
                   { reads: ["REGION", "BRAND", "SCOPE"], gateReads: ["ORG"] },
@@ -751,22 +763,23 @@ describe("service/report_manifest manifest (composite form)", () => {
          {
             kind: "query",
             query: "orders -> by_brand",
-            givenNames: ["SCOPE", "BRAND", "REGION", "ORG"],
+            givenNames: ["REGION", "BRAND", "SCOPE", "ORG"],
          },
          {
             kind: "query",
             query: "orders -> plain + { where: x = $CAT }",
             givenNames: ["CAT"],
          },
-         // Did not compile: the static walk still answers.
-         { kind: "query", query: "orders -> broken", givenNames: ["SCOPE"] },
+         // Did not compile: what it reads is unknown, so it names none.
+         { kind: "query", query: "orders -> broken" },
       ]);
-      // ORG is read only by the gate: sent when a host injects it, never a viewer control.
+      // The unanswered tile widens the row to every given the file binds.
       expect(manifest?.givens.map((s) => s.name)).toEqual([
          "SCOPE",
          "BRAND",
          "REGION",
          "CAT",
+         "ORG",
       ]);
    });
 
@@ -774,7 +787,6 @@ describe("service/report_manifest manifest (composite form)", () => {
       const manifest = build(
          facts({
             modelAnnotations: ['## artifact { tiles=["orders -> by_org"] }\n'],
-            viewGivens: new Map([["orders -> by_org", ["ORG"]]]),
             compiledTileGivens: new Map([
                ["orders -> by_org", { reads: ["ORG"], gateReads: ["ORG"] }],
             ]),
@@ -787,7 +799,6 @@ describe("service/report_manifest manifest (composite form)", () => {
    it("does not lint an unimported gate given", () => {
       const f = facts({
          modelAnnotations: ['## artifact { tiles=["orders -> plain"] }\n'],
-         viewGivens: new Map([["orders -> plain", []]]),
          compiledTileGivens: new Map([
             ["orders -> plain", { reads: ["SCOPE"], gateReads: ["ORG"] }],
          ]),
@@ -802,7 +813,6 @@ describe("service/report_manifest manifest (composite form)", () => {
    it("lints an unimported given once when the compiled query reads it twice", () => {
       const f = facts({
          modelAnnotations: ['## artifact { tiles=["orders -> plain"] }\n'],
-         viewGivens: new Map([["orders -> plain", []]]),
          compiledTileGivens: new Map([
             ["orders -> plain", { reads: ["SCOPE", "SCOPE"], gateReads: [] }],
          ]),
@@ -842,7 +852,9 @@ describe("service/report_manifest per-tile layout", () => {
    ): ReportModelFacts =>
       facts({
          modelAnnotations: [annotation],
-         viewGivens: new Map(Object.keys(views).map((key) => [key, []])),
+         compiledTileGivens: viewReads(
+            Object.keys(views).map((key) => [key, []]),
+         ),
          viewAnnotations: new Map(Object.entries(views)),
          sourceFields: new Map([
             ["orders", new Set(["kpi", "by_month", "detail"])],
@@ -1023,7 +1035,9 @@ describe("service/report_manifest entry layout", () => {
    ): ReportModelFacts =>
       facts({
          modelAnnotations: [annotation],
-         viewGivens: new Map(Object.keys(views).map((key) => [key, []])),
+         compiledTileGivens: viewReads(
+            Object.keys(views).map((key) => [key, []]),
+         ),
          viewAnnotations: new Map(Object.entries(views)),
          sourceFields: new Map([["orders", new Set(["kpi", "by_month"])]]),
       });
@@ -1214,7 +1228,7 @@ describe("service/report_manifest artifact-tag enumeration", () => {
                modelAnnotations: [
                   '## artifact { titel="Typo" tiles=["orders -> overview"] }\n',
                ],
-               viewGivens: new Map([["orders -> overview", []]]),
+               compiledTileGivens: viewReads([["orders -> overview", []]]),
             }),
          ),
       ).toEqual([
@@ -1231,7 +1245,7 @@ describe("service/report_manifest artifact-tag enumeration", () => {
                modelAnnotations: [
                   '## artifact { whatever=1 tiles=["orders -> a"] }\n',
                ],
-               viewGivens: new Map([["orders -> a", []]]),
+               compiledTileGivens: viewReads([["orders -> a", []]]),
             }),
          )[0],
       ).toContain("does nothing in Publisher");
@@ -1246,7 +1260,7 @@ describe("service/report_manifest artifact-tag enumeration", () => {
                modelAnnotations: [
                   "## artifact { tiles=[\"orders -> a\"] givens { WHATEVER=f'x' } }\n",
                ],
-               viewGivens: new Map([["orders -> a", []]]),
+               compiledTileGivens: viewReads([["orders -> a", []]]),
                givens: new Map([given("WHATEVER", "filter<string>", [])]),
             }),
          ),
@@ -1260,7 +1274,7 @@ describe("service/report_manifest artifact-tag enumeration", () => {
                modelAnnotations: [
                   '## artifact { title="T" tiles=["orders -> a"] autorun=@false }\n',
                ],
-               viewGivens: new Map([["orders -> a", []]]),
+               compiledTileGivens: viewReads([["orders -> a", []]]),
             }),
          ),
       ).toEqual([]);
@@ -1277,7 +1291,7 @@ describe("service/report_manifest artifact-tag enumeration", () => {
                modelAnnotations: [
                   '## artifact { tiles=["orders -> a"] dashboard { columns=12 } }\n',
                ],
-               viewGivens: new Map([["orders -> a", []]]),
+               compiledTileGivens: viewReads([["orders -> a", []]]),
             }),
          ),
       ).toEqual([expect.stringContaining("close the artifact braces first")]);
@@ -1288,7 +1302,7 @@ describe("service/report_manifest artifact-tag enumeration", () => {
          lintOf(
             facts({
                modelAnnotations: ['## artifact { tiles=["orders -> a"] }\n'],
-               viewGivens: new Map([["orders -> a", []]]),
+               compiledTileGivens: viewReads([["orders -> a", []]]),
             }),
          ),
       ).toEqual([]);
@@ -1310,7 +1324,9 @@ describe("service/report_manifest lint", () => {
                modelAnnotations: [
                   '## artifact { tiles=["orders -> by_brand"] } dashboard { columns=2 }\n',
                ],
-               viewGivens: new Map([["orders -> by_brand", ["BRAND"]]]),
+               compiledTileGivens: viewReads([
+                  ["orders -> by_brand", ["BRAND"]],
+               ]),
                sourceFields: new Map([["orders", new Set(["by_brand"])]]),
                givens: new Map([given("BRAND", "filter<string>", [])]),
             }),
@@ -1336,7 +1352,7 @@ describe("service/report_manifest lint", () => {
                   '## artifact { tiles=["orders -> by_brand"] }\n',
                   "## note=@env.SLICE6_SIBLING_SECRET\n",
                ],
-               viewGivens: new Map([["orders -> by_brand", []]]),
+               compiledTileGivens: viewReads([["orders -> by_brand", []]]),
                sourceFields: new Map([["orders", new Set(["by_brand"])]]),
                givens: new Map(),
             }),
@@ -1355,7 +1371,7 @@ describe("service/report_manifest lint", () => {
                   '## artifact { tiles=["orders -> by_brand"] }\n',
                   "## note=@env.X\n",
                ],
-               viewGivens: new Map([["orders -> by_brand", []]]),
+               compiledTileGivens: viewReads([["orders -> by_brand", []]]),
                sourceFields: new Map([["orders", new Set(["by_brand"])]]),
             }),
          ),
@@ -1374,7 +1390,7 @@ describe("service/report_manifest lint", () => {
                modelAnnotations: [
                   "## artifact { tiles=[\"orders -> by_brand\"] givens { GHOST=f'Nike' } }\n",
                ],
-               viewGivens: new Map([["orders -> by_brand", []]]),
+               compiledTileGivens: viewReads([["orders -> by_brand", []]]),
                sourceFields: new Map([["orders", new Set(["by_brand"])]]),
                givens: new Map(),
             }),
@@ -1391,7 +1407,9 @@ describe("service/report_manifest lint", () => {
                modelAnnotations: [
                   "## artifact { tiles=[\"orders -> by_brand\"] givens { BRAND=f'Nike' } }\n",
                ],
-               viewGivens: new Map([["orders -> by_brand", ["BRAND"]]]),
+               compiledTileGivens: viewReads([
+                  ["orders -> by_brand", ["BRAND"]],
+               ]),
                sourceFields: new Map([["orders", new Set(["by_brand"])]]),
                givens: new Map([given("BRAND", "filter<string>", [])]),
             }),
@@ -1409,7 +1427,7 @@ describe("service/report_manifest lint", () => {
                   modelAnnotations: [
                      `## artifact { tiles=["orders -> a"] } dashboard { columns=${value} }\n`,
                   ],
-                  viewGivens: new Map([["orders -> a", []]]),
+                  compiledTileGivens: viewReads([["orders -> a", []]]),
                }),
             ),
          ).toEqual([
@@ -1426,7 +1444,7 @@ describe("service/report_manifest lint", () => {
             modelAnnotations: [
                '## artifact { tiles=["orders -> nope", "ghost -> x", "no_query"] }\n',
             ],
-            viewGivens: new Map([["orders -> by_brand", []]]),
+            compiledTileGivens: viewReads([["orders -> by_brand", []]]),
             sourceFields: new Map([["orders", new Set(["by_brand"])]]),
          }),
       );
@@ -1457,7 +1475,9 @@ describe("service/report_manifest lint", () => {
             modelAnnotations: [
                '## artifact { tiles=["orders -> by_region"] }\n',
             ],
-            viewGivens: new Map([["orders -> by_region", ["REGION"]]]),
+            compiledTileGivens: viewReads([
+               ["orders -> by_region", ["REGION"]],
+            ]),
             sourceFields: new Map([["orders", new Set(["by_region"])]]),
             givens: new Map(),
          }),
@@ -1475,7 +1495,9 @@ describe("service/report_manifest lint", () => {
             modelAnnotations: [
                '## artifact { title="Overview" tiles=["orders -> overview"] }\n',
             ],
-            viewGivens: new Map([["orders -> overview", ["A", "B", "C"]]]),
+            compiledTileGivens: viewReads([
+               ["orders -> overview", ["A", "B", "C"]],
+            ]),
             sourceFields: new Map([["orders", new Set(["region"])]]),
             givens: new Map([
                given("A", "filter<string>", [
@@ -1505,7 +1527,7 @@ describe("service/report_manifest lint", () => {
             modelAnnotations: [
                '## artifact { title="Overview" tiles=["orders -> overview"] }\n',
             ],
-            viewGivens: new Map([["orders -> overview", ["A", "B"]]]),
+            compiledTileGivens: viewReads([["orders -> overview", ["A", "B"]]]),
             sourceFields: new Map([
                ["orders", new Set(["region", "products.category"])],
             ]),
@@ -1792,7 +1814,7 @@ describe("service/report_manifest multi-line doc comment as a title", () => {
                ...twoLine,
                '## artifact { tiles=["orders -> totals"] }\n',
             ],
-            viewGivens: new Map([["orders -> totals", []]]),
+            compiledTileGivens: viewReads([["orders -> totals", []]]),
             sourceFields: new Map([["orders", new Set(["totals"])]]),
          }),
       );
@@ -1952,7 +1974,7 @@ describe("service/report_manifest suggest source lint", () => {
    ): ReportModelFacts =>
       facts({
          modelAnnotations: ['## artifact { tiles=["orders -> a"] }\n'],
-         viewGivens: new Map([["orders -> a", ["BRAND"]]]),
+         compiledTileGivens: viewReads([["orders -> a", ["BRAND"]]]),
          givens: new Map([
             given("BRAND", "filter<string>", [
                '# suggest { query="brand_suggest" dimension="brand" }\n',
@@ -2092,7 +2114,7 @@ describe("service/report_manifest grid width and hostile literals", () => {
    const composite = (annotation: string) =>
       facts({
          modelAnnotations: [annotation],
-         viewGivens: new Map([["orders -> totals", []]]),
+         compiledTileGivens: viewReads([["orders -> totals", []]]),
          sourceFields: new Map([["orders", new Set(["totals"])]]),
       });
 
@@ -2277,7 +2299,7 @@ describe("service/report_manifest inherits the annotation guards", () => {
                modelAnnotations: [
                   '## artifact { title=@env.SLICE6_PROBE_SECRET tiles=["orders -> overview"] }\n',
                ],
-               viewGivens: new Map([["orders -> overview", []]]),
+               compiledTileGivens: viewReads([["orders -> overview", []]]),
             }),
          );
          // Three assertions, because the obvious one proves nothing on its own.
@@ -2306,7 +2328,7 @@ describe("service/report_manifest inherits the annotation guards", () => {
                   modelAnnotations: [
                      '## artifact { title="Plain" tiles=["orders -> overview"] }\n',
                   ],
-                  viewGivens: new Map([["orders -> overview", []]]),
+                  compiledTileGivens: viewReads([["orders -> overview", []]]),
                }),
             )?.title,
          ).toBe("Plain");
@@ -2345,7 +2367,7 @@ describe("service/report_manifest inherits the annotation guards", () => {
             modelAnnotations: [
                '## artifact { title="Still fine" tiles=["orders -> overview"] }\n',
             ],
-            viewGivens: new Map([["orders -> overview", []]]),
+            compiledTileGivens: viewReads([["orders -> overview", []]]),
          }),
       );
       expect(after?.title).toBe("Still fine");
@@ -2423,7 +2445,7 @@ describe("service/report_manifest text tile entries", () => {
             .map((line) => `${line}\n`),
          ...blocks,
       ],
-      viewGivens: new Map([["orders -> kpis", []]]),
+      compiledTileGivens: viewReads([["orders -> kpis", []]]),
       viewAnnotations: new Map([["orders -> kpis", []]]),
       sourceFields: new Map([["orders", new Set(["kpis"])]]),
    });

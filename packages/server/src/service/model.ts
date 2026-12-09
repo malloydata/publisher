@@ -1541,11 +1541,11 @@ export class Model {
     * {@link getReportModelFacts} plus what each layout tile's compiled query
     * reads (`compiledTileGivens`), for the manifest discovery serves.
     *
-    * The static walk misses a given read through a joined source's `where:`, a
-    * dimension defined with `$X`, or a gate, and cannot resolve a refinement;
-    * Malloy's `givenUsage` has all of those. About a millisecond per tile, and
-    * cached for this Model's life. A tile that fails to compile keeps the
-    * static answer.
+    * What a view or a refinement reads is known only from its compile:
+    * Malloy's `PreparedQuery.givens` covers a given read through a joined
+    * source's `where:`, a dimension defined with `$X`, or a gate. About a
+    * millisecond per tile, and cached for this Model's life. A tile that fails
+    * to compile has no answer, so its report shows the whole control row.
     */
    public getCompiledReportModelFacts(): Promise<ReportModelFacts | undefined> {
       this.compiledReportFacts ??= this.compileReportModelFacts().then(
@@ -1569,11 +1569,8 @@ export class Model {
          // Discovery builds it again and reports the throw.
          return facts;
       }
-      const compiled = await compileTileGivens(
-         tiles,
-         materializer,
-         this.modelDef?.givens,
-         (source) => gateGivenSource(this.sources ?? [], source),
+      const compiled = await compileTileGivens(tiles, materializer, (source) =>
+         gateGivenSource(this.sources ?? [], source),
       );
       return { ...facts, compiledTileGivens: compiled };
    }
