@@ -41,7 +41,6 @@ import {
    payloadOfNote,
    payloadsOnRoute,
    publisherRouteOf,
-   sigilLineOpens,
    type AnnotationFinding,
 } from "./annotation_reader";
 import { annotationValue } from "./malloy_text";
@@ -159,7 +158,8 @@ function readRetired(text: string): Retired | undefined {
    }
    // `#@ …`, `#|@ … |#`, and `#@Preaggregate`, glued, which the registry
    // routes nowhere.
-   if (route !== "@" && !sigilLineOpens(trimmed, "@")) return undefined;
+   // Read from the text, not the route, so a glued one fails closed too.
+   if (route !== "@" && !trimmed.startsWith("#@")) return undefined;
    const payload = (
       route === "@" ? payloadOfNote(trimmed) : trimmed.slice("#@".length)
    ).replace(BLOCK_CLOSER, "");
