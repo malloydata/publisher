@@ -3833,9 +3833,10 @@ export class Environment {
                versionId: version.versionId,
                extracts: {
                   ...this.extractEnvironment(),
-                  // Only an already published version tolerates a managed
-                  // destination it has lost; a publish fails without one.
-                  ...(!strict && !publishing && settings.get("refuseOnDrift")
+                  // A load with strict=false (a placement through POST
+                  // included) tolerates a managed destination it has lost,
+                  // refusing only its readers; a strict one fails without it.
+                  ...(!strict && settings.get("refuseOnDrift")
                      ? { tolerant: true }
                      : {}),
                   ...(manifest
@@ -3857,7 +3858,12 @@ export class Environment {
                ...(refreshSchemas ? { refreshSchemas } : {}),
                ...(tolerantLoad
                   ? {
-                       tolerant: publishing
+                       // Keyed on strict, never on the route: strict=false
+                       // loads with reload semantics (drift is `origin`, a
+                       // version with nothing servable answers degraded);
+                       // a strict load keys on `model_text`, refusing the
+                       // version whole when nothing is servable.
+                       tolerant: strict
                           ? ("model_text" as const)
                           : ("origin" as const),
                        ...(compared ? { columnRecord: compared } : {}),
@@ -5106,7 +5112,12 @@ export class Environment {
          true,
          {
             dryRun: options.dryRun,
-            extracts: this.extractEnvironment(),
+            // A strict=false preview is the placement it previews: a lost
+            // managed destination refuses only its readers.
+            extracts: {
+               ...this.extractEnvironment(),
+               ...(options.tolerant ? { tolerant: true } : {}),
+            },
             ...(options.versionId !== undefined
                ? { versionId: options.versionId }
                : {}),
@@ -5114,7 +5125,8 @@ export class Environment {
             // are all explicit, so each reads its tables'
             // columns as the warehouse holds them now.
             refreshSchemas: true,
-            ...(options.tolerant ? { tolerant: "model_text" as const } : {}),
+            // strict=false previews reload semantics, as the publish would.
+            ...(options.tolerant ? { tolerant: "origin" as const } : {}),
          },
       );
       this.attachDeploymentFacts(pkg);

@@ -247,7 +247,7 @@ describe("publishing a new version", () => {
       });
    });
 
-   it("loads tolerantly under strictPublish=false, its findings model_text", async () => {
+   it("loads with reload semantics under strictPublish=false, its drift findings origin", async () => {
       await withSettings(
          { env: { PUBLISHER_STRICT_PUBLISH: "false" } },
          async () => {
@@ -255,7 +255,9 @@ describe("publishing a new version", () => {
             expect(
                loaded.getLoadFindings().map((f) => [f.code, f.cause]),
             ).toEqual([
-               ["load-compile-failed", "model_text"],
+               // Tolerance keys on strict, never on the route: strict=false
+               // loads as a reload does, so a drift is `origin`.
+               ["load-compile-failed", "origin"],
                // A tolerant publish is a placement; sent no record, its own
                // read is its baseline, and it says so.
                ["baseline-from-first-load", "origin"],

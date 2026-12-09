@@ -6780,6 +6780,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
  * `package`-scope finding first among its findings, so a re-check can bring
  * it back (the hosted service's decision D-B3).
  */
+/**
+ * Record the package-scope refusal, or throw it. A version's curation
+ * refused, or nothing servable under a strict load (its cause `model_text`,
+ * which only a strict load gives: docs/schema-drift.md), refuses the version
+ * whole; a load with strict=false keeps it loaded and degraded (D-B3).
+ */
 function settlePackageRefusal(
    refusals: Map<string, LoadFinding[]>,
    refusal: LoadFinding | undefined,

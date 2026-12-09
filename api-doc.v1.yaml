@@ -6148,7 +6148,11 @@ components:
         enters, joins or reads. `details` is the refusing finding as a `Problem`. The same query succeeds once the cause
         is fixed and the version reloads; a router does not rerun it elsewhere. VERSION_LOAD_REFUSED (422) means a load
         (a publish, a placement, a reload, a version check) refused its version whole (its `index.malloy`, or its own
-        text); `details.problems` lists its findings. It is never 404, which reads as a server that declined the load.
+        text, under a strict load); `details.problems` lists its findings. It is never 404, which reads as a server that
+        declined the load. 422 = the package's content cannot serve: republish. Degraded = the environment under it is
+        missing (a dropped table, a lost managed table or destination, a revoked grant): the version stays loaded,
+        answering 200 with `load-nothing-servable` when nothing in it can serve, and recovers on its own on the next
+        reload or re-check once that is back.
         COLUMN_RECORD_REFUSED (424) means a strict publish was sent a `columnRecord` that disagrees with what it reads
         or with the record already accepted for the version, which never changes; `details.problems` lists the
         findings."
@@ -9844,8 +9848,12 @@ components:
           readOnly: true
         loadErrors:
           type: array
-          description: Versions that did not load, or that serve a model older than their content (`stale`). A version that loaded
-            but is stale also says so in its own `VersionStatus` (`stale`, with `error`).
+          description: "Versions that did not load, or that serve a model older than their content (`stale`). A version that loaded
+            but is stale also says so in its own `VersionStatus` (`stale`, with `error`). A version a load refused whole
+            (422 `VERSION_LOAD_REFUSED`), `latest` included, is reported by its `versionId` with its findings on its own
+            `VersionStatus` and among the degraded versions; it is listed here, as absent, only when no version of its
+            package serves. A version loaded with `strict=false` whose every part is refused for drift is not refused
+            whole: it stays loaded, serving nothing, with `load-nothing-servable`."
           items:
             $ref: "#/components/schemas/LoadError"
         environments:
@@ -10913,8 +10921,8 @@ components:
             Only the host may send it: the record the version's accepting publish returned, unchanged, when placing
             the version on another server; a gateway removes it from any other caller's request. A sent record is
             compared with what the load reads in every mode (a strict publish it disagrees with is refused); a key
-            that is not `<connection>:<table>`, or names a table the version does not read, answers 400, and is never
-            run. Each table read that the record holds nothing for is taken from the load, listed in `firstLoad` and
+            that is not `<connection>:<table>` answers 400, one for a table the version does not read is ignored with a
+            `warn` finding `column-record-unused`, and no key is ever run. Each table read that the record holds nothing for is taken from the load, listed in `firstLoad` and
             reported as the `warn` finding `baseline-from-first-load`, until a placement (the same content again
             included) sends a record holding it. Immutable once accepted: only a new publish changes what a version
             is judged against, and a record that disagrees with the accepted one gets a `column-record-conflict`

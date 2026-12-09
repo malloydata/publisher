@@ -211,7 +211,8 @@ describe("a dry run's strict", () => {
          false,
       );
       expect(previewed.findings?.map((f) => [f.code, f.cause])).toEqual([
-         ["load-compile-failed", "model_text"],
+         // strict=false previews the placement, with a reload's semantics.
+         ["load-compile-failed", "origin"],
       ]);
       expect(
          (await env.getVersionService()!.listVersions(PKG)).versions,

@@ -119,8 +119,8 @@ load of the version against ([refused parts](package-versions.md#refused-parts))
 hide a change it was meant to catch, so only the host placing a version it accepted elsewhere may
 send it, copied unchanged from that publish's response. The gateway must remove `columnRecord` from
 every publish request an author or any other caller sends. Publisher still checks what it is sent: a
-key that is not `<connection>:<table>`, or that names a table the compiled version does not read, is
-refused (400); a key is only ever looked up, never run as SQL, and every collation read names only
+key that is not `<connection>:<table>` is refused (400), and one naming a table the compiled version
+does not read is ignored with a warning (`column-record-unused`); a key is only ever looked up, never run as SQL, and every collation read names only
 the tables the compiled model reads; and the record is compared with what the load reads in every
 mode, so a strict placement whose record disagrees is refused. A `publisher.columns.json` an author
 puts in the package's tree is never read as a baseline.

@@ -8,7 +8,8 @@
  * the same root with the destination gone from its config, and loads them
  * tolerantly. Only the extract's readers are refused; a version every source
  * of which reads it stays loaded as degraded, serving nothing; a strict
- * reload fails; and a publish, strict or not, fails without the destination.
+ * reload fails; a strict publish fails without the destination, and one
+ * with strict=false (a placement) loads as a reload does.
  * Skipped unless PUBLISHER_TEST_POSTGRES_URL names a server this test may
  * create databases on.
  */
@@ -302,27 +303,83 @@ describe.skipIf(!url)(
          ).toBe(200);
       });
 
-      it("fails a publish without the destination, strict or not", async () => {
-         const next = tempDir("lost-destination-next-");
+      async function publishVersion(
+         name: string,
+         text: string,
+         version: string,
+         strict: boolean,
+      ) {
+         const next = tempDir(`lost-destination-${name}-${version}-`);
          cleanups.push(next.cleanup);
-         fs.writeFileSync(path.join(next.dir, "mixed.malloy"), MIXED);
+         fs.writeFileSync(path.join(next.dir, `${name}.malloy`), text);
          fs.writeFileSync(
             path.join(next.dir, "publisher.json"),
-            JSON.stringify({ name: "mixed", version: "2.0.0" }),
+            JSON.stringify({ name, version }),
          );
-         for (const strict of [true, false]) {
-            const res = await fetch(
-               `${server.baseUrl}/api/v0/environments/${ENV}/packages?strict=${strict}`,
-               {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify({ name: "mixed", location: next.dir }),
-               },
-            );
-            const body = (await res.json()) as { message?: string };
-            expect([strict, res.status]).toEqual([strict, 400]);
-            expect(body.message).toContain("extract-destination-unconfigured");
-         }
+         const res = await fetch(
+            `${server.baseUrl}/api/v0/environments/${ENV}/packages?strict=${strict}`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({ name, location: next.dir }),
+            },
+         );
+         return {
+            status: res.status,
+            body: (await res.json()) as {
+               message?: string;
+               findings?: Finding[];
+            },
+         };
+      }
+
+      it("fails a strict publish without the destination (400 extract-destination-unconfigured)", async () => {
+         const res = await publishVersion("mixed", MIXED, "2.0.0", true);
+         expect(res.status).toBe(400);
+         expect(res.body.message).toContain("extract-destination-unconfigured");
+      });
+
+      it("places a version with strict=false through POST as a reload loads it: only the readers refused, the rest serves (200)", async () => {
+         const res = await publishVersion("mixed", MIXED, "2.0.0", false);
+         expect(res.status).toBe(200);
+         expect(
+            (res.body.findings ?? [])
+               .filter((f) => f.code !== "baseline-from-first-load")
+               .map((f) => [
+                  f.code,
+                  f.cause,
+                  f.location?.sourceName ?? f.location?.queryName,
+               ]),
+         ).toEqual([
+            ["load-connection-unavailable", "connection", "orders_extract"],
+            ["load-connection-unavailable", "connection", "copy"],
+         ]);
+         const plain = await fetch(
+            `${api("mixed")}/models/mixed.malloy/query`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({
+                  query: "run: plain -> { aggregate: n }",
+                  versionId: "2.0.0",
+                  compactJson: true,
+               }),
+            },
+         );
+         expect(plain.status).toBe(200);
+      });
+
+      it("places a version every part of which is refused with strict=false as degraded (200, load-nothing-servable)", async () => {
+         const res = await publishVersion(
+            "only_readers",
+            ONLY_READERS,
+            "2.0.0",
+            false,
+         );
+         expect(res.status).toBe(200);
+         expect((res.body.findings ?? []).map((f) => f.code)).toContain(
+            "load-nothing-servable",
+         );
       });
    },
 );

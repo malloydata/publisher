@@ -5560,10 +5560,17 @@ components:
             package and version. The package stays listed and serving under
             `environments`; only its refused parts answer 409
             (`MODEL_UNAVAILABLE`, `SOURCE_UNAVAILABLE`, `EXTRACT_REFUSED`).
-            A version other than the package's `latest` that is refused whole
-            (nothing in it may be served) is listed here too, by its
-            `versionId`, with its `package`-scope finding, until it loads again
-            or is deleted; a refused `latest` is under `loadErrors` instead.
+            A version refused whole (nothing in it may be served), `latest`
+            included, is listed here too, by its `versionId`, with its
+            `package`-scope finding, until it loads again or is deleted. The
+            package is also under `loadErrors`, as absent, only when no
+            version of it serves. A version loaded with `strict=false` whose
+            every part is refused for drift is not refused whole: it stays
+            loaded, serving nothing, with `load-nothing-servable` here. 422
+            `VERSION_LOAD_REFUSED` = the package's content cannot serve:
+            republish. Degraded = the environment under it is missing (a
+            table, a managed destination, a grant): it recovers on its own,
+            on the next reload or re-check once that is back.
             A version whose drift baseline is its first load's, because it was
             placed without a `columnRecord`, is listed too, with the `warn`
             finding `baseline-from-first-load`, on every load of it.
@@ -7112,9 +7119,10 @@ components:
             (docs/security-posture.md). A sent record is compared with what
             the load reads in every mode: a strict publish it disagrees with
             is refused (424, its findings), a tolerant one refuses the parts
-            that read what changed. A key that is not `<connection>:<table>`,
-            or names a table the version does not read, answers 400; a key is
-            only looked up, never run. Each table the version reads that the
+            that read what changed. A key that is not `<connection>:<table>`
+            answers 400; a well-formed key for a table the version does not
+            read is ignored with a `warn` finding `column-record-unused`; a
+            key is only looked up, never run. Each table the version reads that the
             record holds no types or collations for (or every table, with no
             record or an empty one) is taken from this load and named by a
             `warn` finding `baseline-from-first-load` on every load, until a
