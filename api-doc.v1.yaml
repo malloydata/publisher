@@ -6662,7 +6662,7 @@ components:
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
             * `catalog_unreadable`: the destination's catalog could not be read
-              here (a metadata read failed or timed out), and no generation was
+              here (a metadata read failed), and no generation was
               served here before; `problem` names the error. What the catalog
               holds is not known, so it is never reported as unbuilt. Readers
               fail 503, to retry. A target that served a generation here before
