@@ -36,7 +36,7 @@ All of it runs against a local server you start in step 1 and reach over MCP in 
 
 The MCP tools talk to a running server, so nothing works until it is up.
 
-**Requirements.** Node.js 24 or newer for `npx` and for a clone. Building from a clone also needs [Bun](https://bun.sh/) 1.4.4 or newer. The Docker image runs Publisher under Bun and needs neither, so the Node floor does not apply to it. The bundled example packages are all DuckDB-backed, so no database credentials are needed for anything in this file.
+**Requirements.** Node.js 24 or newer for `npx` and for a clone. Building from a clone also needs [Bun](https://bun.sh/) 1.4.4 or newer. The Docker image runs Publisher under Bun and needs neither, so the Node floor does not apply to it. The bundled example packages are all DuckDB-backed, so no database credentials are needed for anything in this file. If the user selected Node 24 with a version manager (`nvm use`, `mise`) in their own terminal, your shell does not inherit it: select it in your own shell too, for example by putting that version's `bin` directory first on `PATH` (`export PATH=$HOME/.nvm/versions/node/<version>/bin:$PATH`). The second terminal that runs `npm start` needs it as well.
 
 **Package names.** Everything here is scoped: the server is `@malloy-publisher/server`, the scaffolder `@malloy-publisher/create-malloy-package`, and the language itself `@malloydata/malloy`. The unscoped `malloy` on npm is an unrelated logging library, so `npm install malloy` installs nothing you want.
 

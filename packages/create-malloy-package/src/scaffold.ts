@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
    addPackage,
@@ -31,7 +32,23 @@ import { installSkills, isWithinDirectory } from "@malloy-publisher/skills";
 import { assertSkillsAvailable } from "./skills";
 import { renderTemplate, templatesDir } from "./templates";
 
-export type Host = "claude-code" | "cursor";
+/**
+ * The agent client the workspace is wired for: the value of --client. `none`
+ * wires none at all. It writes the package and what runs it (package.json,
+ * publisher.config.json, .gitignore) and no agent file: no MCP config, no
+ * AGENTS.md, no CLAUDE.md, no skills. That is for a folder inside a repository
+ * that already sets agents up, where a second set would be loaded beside the
+ * first by any session working under it.
+ */
+export type Host = "claude-code" | "cursor" | "none";
+
+/** The agent files a --client none run leaves out, as the output names them. */
+export const AGENT_FILES_LEFT_OUT = [
+   ".mcp.json",
+   "AGENTS.md",
+   "CLAUDE.md",
+   ".claude/skills/",
+];
 
 /**
  * A `start` or `reset` script already in the workspace's package.json that this
@@ -227,7 +244,10 @@ export interface ScaffoldResult {
    resetCommand: string;
    /** The `reset` script that was there and was not adopted, and why. */
    declinedResetScript?: DeclinedScript;
-   /** The host's MCP config, workspace-relative. */
+   /**
+    * The host's MCP config, workspace-relative. For `none` nothing is written
+    * there; it is the path a Claude Code run would have used.
+    */
    mcpConfigPath: string;
    /** True when that file now holds a `malloy` server pointing at this endpoint. */
    mcpWired: boolean;
@@ -250,6 +270,21 @@ export interface ScaffoldResult {
    /** The JSON to paste when we could not write the MCP config ourselves. */
    mcpPasteBlock?: string;
    skillsInstalled: number;
+   /**
+    * A directory above this one that already sets agents up (it has
+    * `.claude/skills/` or an `AGENTS.md`), with what was found there. Looked
+    * for only when this run wrote agent files, because that is when a session
+    * under that directory loads two sets. The run does not change course on it:
+    * the caller warns, and `--client none` is how the user opts out.
+    */
+   parentAgentWorkspace?: ParentAgentWorkspace;
+}
+
+export interface ParentAgentWorkspace {
+   /** Absolute path of the nearest such directory. */
+   dir: string;
+   /** What it holds, from `.claude/skills/` and `AGENTS.md`. */
+   found: string[];
 }
 
 const ENV_NAME = "default";
@@ -513,7 +548,10 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
    // Everything below writes files, so the reasons a finished scaffold could not
    // work go first.
    assertServablePath(options.cwd);
-   assertSkillsAvailable();
+   // A none run installs no skills, so a missing bundle is no reason to stop it.
+   if (options.host !== "none") {
+      assertSkillsAvailable();
+   }
    if (options.name === undefined && options.dataFile !== undefined) {
       throw new ScaffoldError(
          `--data seeds a new package, so it needs a package name: ` +
@@ -601,7 +639,58 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
    // Read off the config as it now stands, so it counts the package this run
    // registered and the ones that were already there alike.
    result.envPackageCount = environmentPackageCount(config, ENV_NAME);
+   if (options.host !== "none") {
+      result.parentAgentWorkspace = findParentAgentWorkspace(options.cwd);
+   }
    return result;
+}
+
+/**
+ * The nearest directory above cwd that already sets agents up: it has
+ * `.claude/skills/` or an `AGENTS.md`. The walk stops at the git root, which is
+ * checked, or at the filesystem root. cwd itself is not checked, because this
+ * run already handles its own AGENTS.md.
+ *
+ * The home directory is never counted. `~/.claude/skills/` is where Claude Code
+ * keeps a user's own skills, which every session loads wherever it starts, so
+ * reading it as a project's agent setup would warn on nearly every run outside
+ * a repository.
+ */
+export function findParentAgentWorkspace(
+   cwd: string,
+   home: string = os.homedir(),
+): ParentAgentWorkspace | undefined {
+   let dir = path.resolve(cwd);
+   const homeDir = path.resolve(home);
+   while (!fs.existsSync(path.join(dir, ".git"))) {
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+         return undefined;
+      }
+      dir = parent;
+      if (dir === homeDir) {
+         continue;
+      }
+      const found: string[] = [];
+      if (isDirectory(path.join(dir, ".claude", "skills"))) {
+         found.push(".claude/skills/");
+      }
+      if (fs.existsSync(path.join(dir, "AGENTS.md"))) {
+         found.push("AGENTS.md");
+      }
+      if (found.length > 0) {
+         return { dir, found };
+      }
+   }
+   return undefined;
+}
+
+function isDirectory(target: string): boolean {
+   try {
+      return fs.statSync(target).isDirectory();
+   } catch {
+      return false;
+   }
 }
 
 /** Create the package directory: publisher.json, the sample data, the model. */
@@ -773,15 +862,28 @@ function createPackage(options: ScaffoldOptions, result: ScaffoldResult): void {
  * lose nothing and be surprised, or keep a backup they never needed.
  */
 function forceDescription(name: string, modelFile: string, host: Host): string {
-   const agentFiles =
-      host === "cursor" ? "AGENTS.md" : "AGENTS.md and CLAUDE.md";
-   const mcpPath = mcpConfigPathFor(host);
-   return (
+   const packagePart =
       `--force does not empty the directory. It rewrites ${name}/publisher.json, ` +
       `${name}/malloy-config.json, ${name}/${modelFile}, ` +
       (modelFile === INDEX_MODEL_NAME ? `` : `${name}/${INDEX_MODEL_NAME} `) +
       `and the data file it ` +
-      `copies into ${name}/data/, and leaves anything else in there alone. ` +
+      `copies into ${name}/data/, and leaves anything else in there alone. `;
+   if (host === "none") {
+      // No agent file is written with --client none, so none is replaced.
+      return (
+         packagePart +
+         `Outside the package, in package.json it sets only the "start" and ` +
+         `"reset" scripts and keeps the rest of the file as it is. ` +
+         `publisher.config.json is extended, never rewritten, and .gitignore ` +
+         `only gains the lines it is missing. With --client none it writes no ` +
+         `agent files, so none are replaced.`
+      );
+   }
+   const agentFiles =
+      host === "cursor" ? "AGENTS.md" : "AGENTS.md and CLAUDE.md";
+   const mcpPath = mcpConfigPathFor(host);
+   return (
+      packagePart +
       `It also refreshes .claude/skills/ ` +
       `from the bundled copies, as every run does. Outside the package it ` +
       `replaces ${agentFiles}; in package.json it sets only the "start" and ` +
@@ -887,6 +989,12 @@ function wireWorkspace(
    result.resetScriptReadsDerivedFlags =
       !result.hasResetScript ||
       scriptReadsDerivedFlags(scripts?.reset as string);
+
+   if (options.host === "none") {
+      // The package and what runs it, and no agent file of any kind.
+      mergeGitignore(cwd, result);
+      return;
+   }
 
    // Before AGENTS.md, which tells the agent whether the endpoint is wired.
    writeMcpConfig(cwd, result.mcpConfigPath, result);
@@ -1141,18 +1249,18 @@ function assertWorkspacePathsContained(
    options: ScaffoldOptions,
    mcpConfigPath: string,
 ): void {
-   const relatives = [
-      "publisher.config.json",
-      "package.json",
-      ".gitignore",
-      "AGENTS.md",
-      // Written only when AGENTS.md is left alone, but checked always: a refusal
-      // here costs nothing, and finding out mid-run costs a half-written
-      // workspace.
-      MALLOY_AGENTS_FILE,
-      mcpConfigPath,
-   ];
-   if (options.host !== "cursor") {
+   const relatives = ["publisher.config.json", "package.json", ".gitignore"];
+   if (options.host !== "none") {
+      relatives.push(
+         "AGENTS.md",
+         // Written only when AGENTS.md is left alone, but checked always: a
+         // refusal here costs nothing, and finding out mid-run costs a
+         // half-written workspace.
+         MALLOY_AGENTS_FILE,
+         mcpConfigPath,
+      );
+   }
+   if (options.host === "claude-code") {
       relatives.push("CLAUDE.md");
    }
    if (options.name !== undefined) {

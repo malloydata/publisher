@@ -35,6 +35,23 @@ materialization write, such as `malloy-pub materialize`, answers 409 `SIMULATION
 without it, for instance to build a real local table, run `npm start -- --no-materialize-simulate`;
 the last flag wins. The `reset` script carries the same flag.
 
+## Inside a repository that already sets up agents
+
+If the folder you scaffold into sits inside a repository with its own `.claude/skills/`,
+`AGENTS.md` or `.mcp.json`, pass `--client none`:
+
+```bash
+npm create @malloy-publisher/malloy-package@latest sales -- --client none
+```
+
+It writes the package, `package.json`, `publisher.config.json` and `.gitignore`, and no agent files.
+Without it, an agent session working in that folder loads two sets of agent files, the repository's
+and the scaffolder's. A run without `--client none` warns when a folder above it (up to the git root)
+has `.claude/skills/` or an `AGENTS.md`, but still writes the files.
+
+Outside a git repository, the server writes a `.mcp.json` of its own when it starts. Run
+`npm start -- --no-mcp-config-file-enabled` to stop that.
+
 ## Sample data, or your own
 
 Run bare, the package comes with a small sample dataset, so there is something to query before you
