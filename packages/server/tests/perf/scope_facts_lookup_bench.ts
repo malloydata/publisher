@@ -3,9 +3,9 @@
 
 /**
  * What one recorded scope-facts lookup (`recordedReads`) costs, against the
- * gate-read walk it replaces. A lookup scans the source's recorded walks and
- * takes the held IDs of the query's sets for each, so its cost grows with
- * the set sizes and the walks a source keeps; this times it on a synthetic
+ * gate-read walk it replaces. A lookup asks the query's sets the questions
+ * on one path of the source's tree of walks, so its cost grows with the
+ * questions a walk asks, not with the walks kept; this times it on a synthetic
  * model: a scoped `hub` joining JOINS tables, a query-shaped source over a
  * scoped table, and JOINS + 1 single-table bound sets, re-rooted by a lane
  * (the shape a table-name manifest binds). Prints timings only; nothing
