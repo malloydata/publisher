@@ -45,6 +45,7 @@ import {
    attachesToOf,
    type AnnotationFinding,
    type Placement,
+   routeGroup,
 } from "./annotation_reader";
 import { hasEnvReference, parseBounded } from "./motly";
 
@@ -594,7 +595,7 @@ export function ownedTagFindings(
       }
       for (const [name, spec] of owned) {
          const keys = spec.keys;
-         const properties = tag.tag(name);
+         const properties = routeGroup(tag, name);
          if (!keys || spec.ownKeyCheck || !properties) continue;
          for (const [key] of properties.entries()) {
             if (keys.has(key)) continue;

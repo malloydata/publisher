@@ -73,6 +73,7 @@ import {
    routeDeclarations,
    routeDeletesKey,
    writesPath,
+   routeGroup,
 } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -609,7 +610,7 @@ function writtenKeys(own: readonly StorageNote[], route: string): WrittenKey[] {
    const deletedAfter = (i: number, path: string[]) =>
       tags.slice(i + 1).some((t) =>
          path.some((key, j) => {
-            const parent = j === 0 ? t : t?.tag(...path.slice(0, j));
+            const parent = j === 0 ? t : routeGroup(t, ...path.slice(0, j));
             return (
                parent !== undefined &&
                [...parent.entries()].some(([k]) => k === key) &&

@@ -37,6 +37,7 @@ import {
    unreadRouteKeys,
 } from "./annotation_reader";
 import { Environment } from "./environment";
+import { readReportModelFacts } from "./report_manifest";
 import { parsePackageName } from "./identity";
 import type { Package } from "./package";
 
@@ -227,6 +228,42 @@ describe("one -key policy on every route", () => {
                   }),
                ],
             ]);
+         }
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "a #@ query_metadata group deleted, then written into, carries its later keys",
+      async () => {
+         for (const op of ["=", ":="]) {
+            const model = `${HEADER}source: raw is ${ROWS}\n#@ persist query_metadata.a="x"\n#@ -query_metadata\n#@ query_metadata.b${op}"y"\nsource: daily is raw -> { group_by: category; aggregate: total is amount.sum() }\n`;
+            const pkg = await load(model);
+            expect([
+               op,
+               Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
+                  (s) => s.queryMetadata,
+               ),
+            ]).toEqual([op, [{ b: "y" }]]);
+         }
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "a # drill deleted, then written into, is read as the compiler reads it",
+      async () => {
+         for (const op of ["=", ":="]) {
+            const pkg = await load(
+               `${HEADER}source: orders is ${ROWS} extend {\n  # drill { to="a" }\n  # -drill\n  # drill.to${op}"b"\n  dimension: c is category\n}\n`,
+            );
+            const def = pkg.getModel("model.malloy")!.getModelDef()!;
+            expect([
+               op,
+               readReportModelFacts("model.malloy", def, []).drills.map(
+                  (d) => d.to,
+               ),
+            ]).toEqual([op, [["b"]]]);
          }
       },
       { timeout: 60000 },

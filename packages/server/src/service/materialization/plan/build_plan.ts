@@ -1381,7 +1381,7 @@ function addModelFreshnessFindings(
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
    for (const path of [["freshness"], ["materialization", "freshness"]]) {
-      const group = tag.tag(...path);
+      const group = routeGroup(tag, ...path);
       if (!group) continue;
       const problem = freshnessValueProblem(group);
       if (problem === undefined) continue;

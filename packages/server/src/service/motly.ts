@@ -9,6 +9,7 @@
  * reader of that contract needs the same parse. This module is that one parse.
  */
 
+import { routeGroup } from "./annotation_reader";
 import {
    Annotations,
    payloadOf,
@@ -660,7 +661,7 @@ export function readStartingGivens(
     */
    declaredType: (name: string) => string | undefined,
 ): Record<string, string> | undefined {
-   const entries = tag?.tag("givens");
+   const entries = routeGroup(tag, "givens");
    if (!entries) return undefined;
    const collected: Record<string, string> = {};
    for (const [name, value] of entries.entries()) {
@@ -699,5 +700,7 @@ export function experimentalFlagKeys(notes: readonly unknown[]): string[] {
       >[0]),
       "!",
    );
-   return [...(tag.tag("experimental")?.entries() ?? [])].map(([key]) => key);
+   return [...(routeGroup(tag, "experimental")?.entries() ?? [])].map(
+      ([key]) => key,
+   );
 }

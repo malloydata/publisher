@@ -181,22 +181,33 @@ export function routeDeclarations<T extends { text: string }>(
  */
 export function writesPath(tag: Tag, ...path: string[]): boolean {
    if (tag.has(...path)) return true;
-   return [...(routeGroup(tag, ...path)?.entries() ?? [])].some(([key]) =>
+   return [...(nodeAt(tag, path)?.entries() ?? [])].some(([key]) =>
       writesPath(tag, ...path, key),
    );
 }
 
-/**
- * The node at `path` of `tag`, deleted or not: `tag.tag()` answers nothing
- * for a group a `-freshness` deleted, though a later note writes keys into
- * it. Read each key of it by its full path ({@link writesPath}).
- */
-export function routeGroup(tag: Tag, ...path: string[]): Tag | undefined {
+/** The node at `path`, deleted or not. */
+function nodeAt(tag: Tag, path: readonly string[]): Tag | undefined {
    let node: Tag | undefined = tag;
    for (const key of path) {
       node = [...(node?.entries() ?? [])].find(([k]) => k === key)?.[1];
    }
    return node;
+}
+
+/**
+ * The group at `path` of `tag` (`freshness`, `query_metadata`, `# drill`),
+ * as the compiler applies it: present when it is set or a key below it is
+ * ({@link writesPath}), its keys read on it as written. Every reader of a
+ * nested group reads it here: `tag.tag()` answers nothing for a group a
+ * `-drill` deleted, though a later `drill.to=` writes into it, and the route
+ * ratchet allows no other group read.
+ */
+export function routeGroup(
+   tag: Tag | undefined,
+   ...path: string[]
+): Tag | undefined {
+   return tag && writesPath(tag, ...path) ? nodeAt(tag, path) : undefined;
 }
 
 /**
@@ -1643,7 +1654,7 @@ export function unreadRouteKeys(
       }
    }
    for (const under of spec?.valueKeys ?? []) {
-      const value = tag.tag(...under.split("."));
+      const value = routeGroup(tag, ...under.split("."));
       if (!value || !tag.has(...under.split("."))) continue;
       for (const key of written(value)) {
          out.push({ path: `${under}.${key}`, under });
@@ -1758,7 +1769,8 @@ export function persistKeysRetiredFindings(
       return [];
    }
    if (!tag.has("persist")) return [];
-   const nested = position === "source" ? undefined : tag.tag("persist");
+   const nested =
+      position === "source" ? undefined : routeGroup(tag, "persist");
    // `storage=` on a result is retired, as on `#(materialize)` there.
    const storage: AnnotationFinding[] =
       position !== "source" && (tag.has("storage") || !!nested?.has("storage"))

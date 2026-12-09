@@ -146,7 +146,12 @@ const KEPT: Record<string, number> = {
 };
 
 /** The calls that parse a tag: MOTLY directly, or Malloy's own route parse. */
-const TAG_PARSES = new Set(["parseAnnotation", "parseBounded", "parseAsTag"]);
+const TAG_PARSES = new Set([
+   "parseAnnotation",
+   "parseBounded",
+   "parseAsTag",
+   "motlyTag",
+]);
 
 /** MOTLY's statement parser, a deep import. */
 const STATEMENT_PARSER = "@malloydata/motly-ts-parser/build/parser/src/parser";
@@ -185,6 +190,31 @@ function tagParses(file: string): number {
    return n;
 }
 
+/**
+ * Group reads in one file: a `.tag(…)` call. A group is read through
+ * `routeGroup` (annotation_reader.ts), which finds a group a `-drill`
+ * deleted and a later `drill.to=` wrote into, as the compiler applies it;
+ * `tag.tag()` answers nothing for it, so no reader calls it.
+ */
+function groupReads(file: string): number {
+   const text = fs.readFileSync(file, "utf8");
+   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (
+         ts.isCallExpression(node) &&
+         ts.isPropertyAccessExpression(node.expression) &&
+         node.expression.name.text === "tag" &&
+         node.arguments.length > 0
+      ) {
+         n++;
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
 /** The tag parses kept on purpose, by file. */
 const KEPT_PARSES: Record<string, number> = {
    // The registry, and the MOTLY layer it reads routes through.
@@ -201,6 +231,14 @@ const KEPT_PARSES: Record<string, number> = {
    // tag loses.
    "service/old_key_forms.ts": 1,
    "service/retired_preaggregate.ts": 1,
+   // The `#` route read with the bare-filter-literal rescue (`motlyTag`),
+   // its groups read through `routeGroup`.
+   "service/entities/field_helpers.ts": 1,
+   "service/given.ts": 1,
+   "service/model.ts": 3,
+   "service/notebook_lint.ts": 3,
+   "service/report.ts": 1,
+   "service/report_manifest.ts": 9,
    // The frozen `#(filter)` reader, byte-identical by decision.
    "service/filter.ts": 1,
    "service/filter_binding_guard.ts": 1,
@@ -231,6 +269,19 @@ describe("the route ratchet", () => {
          if (n > 0) actual[rel.split(path.sep).join("/")] = n;
       }
       expect(actual).toEqual(KEPT_PARSES);
+   });
+
+   it("reads a nested group only through routeGroup", () => {
+      const actual: Record<string, number> = {};
+      for (const rel of fs.readdirSync(SRC_DIR, {
+         recursive: true,
+         encoding: "utf8",
+      })) {
+         if (!/\.tsx?$/.test(rel) || /\.spec\.tsx?$/.test(rel)) continue;
+         const n = groupReads(path.join(SRC_DIR, rel));
+         if (n > 0) actual[rel.split(path.sep).join("/")] = n;
+      }
+      expect(actual).toEqual({});
    });
 
    it("counts a note prefix however it is written", () => {
