@@ -902,8 +902,8 @@ export class ModelServing {
             { modelPath: this.host.modelPath },
          ),
          async () => {
-            // Cheap short-circuit for gate-free models. Safe, unlike
-            // `hasAuthorize()`: see `hasAnyAuthorizeNote`.
+            // Cheap short-circuit for gate-free models: see
+            // `anyAuthorizeNoteIn`.
             const governor = this.host.governor;
             if (
                ctx.privileges.bypassAuthorize ||
@@ -1021,8 +1021,8 @@ export class ModelServing {
     * unconditionally and its runnable MUST replace the routed one: for a
     * row-level gate the replacement IS the enforcement.
     *
-    * Do NOT guard on hasAuthorize(): it misses inherited gates. The recompile
-    * stays restricted, as the original compile was.
+    * Never guarded by a gate presence check, which can miss inherited gates.
+    * The recompile stays restricted, as the original compile was.
     */
    private async govern(
       ctx: QueryContext,

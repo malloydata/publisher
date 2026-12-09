@@ -1242,121 +1242,15 @@ export class QueryGovernor {
    private anyAuthorizeNote: boolean | undefined;
 
    /**
-    * Whether this model carries an `#(authorize)` annotation ANYWHERE, so an
-    * ungated deployment with pre-aggregation skips a per-query live compile
-    * (see `runQuery`'s routing pre-check).
-    *
-    * Deliberately wider than {@link hasAuthorize}, which reads only top-level
-    * sources' extracted gates and can miss an inherited one. This sweeps the
-    * IR — sources, fields and `annotations.inherits` chains across `contents`
-    * u `sourceRegistry` — and must be a superset of what
-    * {@link collectEntryPointGates} reaches. That requires following two links
-    * that land outside both collections ({@link derivedStructsReachable}):
-    *  - a `query_source`'s base imported from another file is an INLINE
-    *    `SourceDef` on `query.structRef`, not a name in `contents`;
-    *  - a composite's resolved member (`query.compositeResolvedSourceDef`) is
-    *    synthesized and in neither collection.
-    * Unreadable IR returns `true`, so inexactness errs toward walking.
+    * Whether this model carries a gate annotation ANYWHERE, so an ungated
+    * deployment with pre-aggregation skips a per-query live compile (see
+    * `runQuery`'s routing pre-check). See {@link anyAuthorizeNoteIn}.
     */
    public hasAnyAuthorizeNote(): boolean {
       if (this.anyAuthorizeNote !== undefined) return this.anyAuthorizeNote;
-      this.anyAuthorizeNote = ((): boolean => {
-         const modelDef = this.modelDef;
-         if (!modelDef) return false;
-         try {
-            for (const struct of this.reachableStructsForNoteSweep(modelDef)) {
-               // `annotationTexts` (whole chain), not `ownLevelNoteTexts`: a
-               // stray annotation on the deriving statement demotes the gate
-               // to `annotations.inherits`.
-               if (
-                  containsAuthorizeAnnotationTag(
-                     annotationTexts(struct.annotations) ?? [],
-                  )
-               ) {
-                  return true;
-               }
-               for (const field of struct.fields) {
-                  if (
-                     containsAuthorizeAnnotationTag(
-                        annotationTexts(field.annotations) ?? [],
-                     )
-                  ) {
-                     return true;
-                  }
-               }
-            }
-            return false;
-         } catch {
-            return true;
-         }
-      })();
-      return this.anyAuthorizeNote;
-   }
-
-   /**
-    * What the `#(authorize)` locks on `sourceName` decide for a caller holding
-    * `givens`, from the same gate shapes and the same {@link decideLock}
-    * {@link assertAuthorized} uses, so discovery and the query route cannot
-    * disagree. Row filters scope rows, not schema, and are skipped. A gate the
-    * load could not resolve is `"unresolvable"`, as the query would refuse it.
-    *
-    * `secureOnly`: a term on a given that is not `#(secure)` counts as
-    * admitted. Discovery passes it, since a caller can send any value for a
-    * plain given; it decides on what the trusted tier set.
-    */
-   public async lockOutcome(
-      sourceName: string,
-      givens: Readonly<Record<string, GivenValue>>,
-      options: { secureOnly?: boolean } = {},
-   ): Promise<LockOutcome> {
-      const gates = this.entryPointGatesBySource.get(sourceName);
-      if (!gates) return "admit";
       const modelDef = this.modelDef;
-      if (!modelDef) return "unresolvable";
-      const secure = new Set(
-         (this.givens ?? [])
-            .filter((g) => g.secure === true)
-            .map((g) => g.name),
-      );
-      const assumeAdmitted = options.secureOnly
-         ? (name: string) => !secure.has(name)
-         : undefined;
-      for (const entry of gates) {
-         const resolution = await this.resolveGateShape(
-            entry,
-            modelDef,
-            this.defaultGraftScope(),
-         );
-         if (resolution.shape === "row_level") continue;
-         if (resolution.shape === "rejected") return "unresolvable";
-         const outcome = decideLock(
-            resolution.condition.e,
-            (id) => resolution.givenNamesById.get(id),
-            givens,
-            assumeAdmitted,
-         );
-         if (outcome !== "admit") return outcome;
-      }
-      return "admit";
-   }
-
-   /**
-    * Every struct {@link hasAnyAuthorizeNote} sweeps: top-level sources,
-    * non-reference `sourceRegistry` entries, and everything reachable from
-    * them through a derivation hop.
-    */
-   private reachableStructsForNoteSweep(modelDef: ModelDef): SourceDef[] {
-      const structs: SourceDef[] = [];
-      for (const obj of Object.values(modelDef.contents)) {
-         if (isSourceDef(obj)) structs.push(obj);
-      }
-      for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
-         const entry = value.entry;
-         if (entry.type === "source_registry_reference") continue;
-         if (isSourceDef(entry)) structs.push(entry);
-      }
-      structs.push(...derivedStructsReachable(structs, modelDef));
-      return structs;
+      this.anyAuthorizeNote = modelDef ? anyAuthorizeNoteIn(modelDef) : false;
+      return this.anyAuthorizeNote;
    }
 
    /**
@@ -1408,6 +1302,53 @@ export class QueryGovernor {
    }
 
    /**
+    * What the `#(authorize)` locks on `sourceName` decide for a caller holding
+    * `givens`, from the same gate shapes and the same {@link decideLock}
+    * {@link assertAuthorized} uses, so discovery and the query route cannot
+    * disagree. Row filters scope rows, not schema, and are skipped. A gate the
+    * load could not resolve is `"unresolvable"`, as the query would refuse it.
+    *
+    * `secureOnly`: a term on a given that is not `#(secure)` counts as
+    * admitted. Discovery passes it, since a caller can send any value for a
+    * plain given; it decides on what the trusted tier set.
+    */
+   public async lockOutcome(
+      sourceName: string,
+      givens: Readonly<Record<string, GivenValue>>,
+      options: { secureOnly?: boolean } = {},
+   ): Promise<LockOutcome> {
+      const gates = this.entryPointGatesBySource.get(sourceName);
+      if (!gates) return "admit";
+      const modelDef = this.modelDef;
+      if (!modelDef) return "unresolvable";
+      const secure = new Set(
+         (this.givens ?? [])
+            .filter((g) => g.secure === true)
+            .map((g) => g.name),
+      );
+      const assumeAdmitted = options.secureOnly
+         ? (name: string) => !secure.has(name)
+         : undefined;
+      for (const entry of gates) {
+         const resolution = await this.resolveGateShape(
+            entry,
+            modelDef,
+            this.defaultGraftScope(),
+         );
+         if (resolution.shape === "row_level") continue;
+         if (resolution.shape === "rejected") return "unresolvable";
+         const outcome = decideLock(
+            resolution.condition.e,
+            (id) => resolution.givenNamesById.get(id),
+            givens,
+            assumeAdmitted,
+         );
+         if (outcome !== "admit") return outcome;
+      }
+      return "admit";
+   }
+
+   /**
     * Counter + audit line for one skipped gate evaluation. Both places a
     * bypass can be honoured ({@link assertAuthorized} and
     * {@link authorizeAndBindRunnable}) funnel here, so this is the complete
@@ -1440,8 +1381,8 @@ export class QueryGovernor {
     * has published it. A join the CALLER wrote is gated like an extra run
     * target when `options.callerRegion` locates caller text (`./caller_joins`).
     *
-    * Runs unconditionally — never guarded by {@link hasAuthorize}, which misses
-    * gates inherited from a non-top-level base.
+    * Runs unconditionally, so a gate inherited from a non-top-level base is
+    * never skipped.
     */
    public async assertAuthorizedForAllSources(
       runnable: { getPreparedQuery(): Promise<unknown> },
@@ -2106,7 +2047,6 @@ export class QueryGovernor {
 
    /**
     * Whether ANY source in this model carries an entry-point gate. Not
-    * {@link hasAuthorize} (misses inherited gates), and not
     * `entryPointGatesBySource.size > 0` (every source has a key).
     */
    public declaresAnyGate(): boolean {
@@ -4003,5 +3943,46 @@ export class QueryGovernor {
          });
          throw AccessDeniedError.forSource(declaringSourceName);
       }
+   }
+}
+
+/**
+ * Whether `modelDef` carries a gate annotation (`#(authorize)` or
+ * `#(access_filter)`) anywhere: sources, fields and `annotations.inherits`
+ * chains across `contents` and `sourceRegistry`, plus what a derivation hop
+ * reaches outside both collections ({@link derivedStructsReachable}):
+ *  - a `query_source`'s base imported from another file is an INLINE
+ *    `SourceDef` on `query.structRef`, not a name in `contents`;
+ *  - a composite's resolved member (`query.compositeResolvedSourceDef`) is
+ *    synthesized and in neither collection.
+ *
+ * It must answer `true` whenever `gatePlan` finds a gate on any entry point;
+ * `gate_walk_differential.spec.ts` checks that over the gate corpora.
+ * Unreadable IR returns `true`, so inexactness errs toward walking.
+ */
+export function anyAuthorizeNoteIn(modelDef: ModelDef): boolean {
+   try {
+      const structs: SourceDef[] = [];
+      for (const obj of Object.values(modelDef.contents)) {
+         if (isSourceDef(obj)) structs.push(obj);
+      }
+      for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
+         const entry = value.entry;
+         if (entry.type === "source_registry_reference") continue;
+         if (isSourceDef(entry)) structs.push(entry);
+      }
+      structs.push(...derivedStructsReachable(structs, modelDef));
+      // `annotationTexts` (whole chain), not `ownLevelNoteTexts`: a stray
+      // annotation on the deriving statement demotes the gate to
+      // `annotations.inherits`.
+      const gated = (annotations: Parameters<typeof annotationTexts>[0]) =>
+         containsAuthorizeAnnotationTag(annotationTexts(annotations) ?? []);
+      return structs.some(
+         (struct) =>
+            gated(struct.annotations) ||
+            struct.fields.some((field) => gated(field.annotations)),
+      );
+   } catch {
+      return true;
    }
 }

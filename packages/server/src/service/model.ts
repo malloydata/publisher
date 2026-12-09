@@ -804,15 +804,6 @@ export class Model {
    }
 
    /**
-    * Whether the model declares any `#(authorize)` gate at all, on any
-    * source. Lets callers cheaply skip authorize work for ungated models
-    * without compiling a probe.
-    */
-   public hasAuthorize(): boolean {
-      return this.sources?.some((s) => (s.authorize?.length ?? 0) > 0) ?? false;
-   }
-
-   /**
     * This model's authorization: every gate a query passes after the query
     * boundary (see {@link QueryGovernor}). Built once in the constructor,
     * after the state it reads is set.
