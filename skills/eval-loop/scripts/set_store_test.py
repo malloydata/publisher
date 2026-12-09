@@ -1,0 +1,310 @@
+"""set_store.py: a set goes into rows and comes back the same, and the
+revision, split, selection and review rules hold.
+
+  cd skills/eval-loop/scripts && python3 -m unittest set_store_test
+"""
+import json
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import set_store  # noqa: E402
+
+CASES = [
+    {"qid": "t-scalar", "question": "How many?", "questionSha": "s1", "split": "dev", "state": "selected",
+     "source": "authored", "tags": ["count"], "paraphrases": ["how many"], "goldenRevision": 2,
+     "golden": {"kind": "scalar", "value": {"n": 3}, "status": "verified", "canonicalQuery": "run: a",
+                "mustState": "3", "verification": {"verifyQuery": "run: b", "primaryAxis": "x", "variesAxis": "y"},
+                "verifiedBy": "verify_goldens.py --promote"}},
+    {"qid": "t-rows", "question": "Which?", "split": "holdout", "weight": 2,
+     "expectedEntities": {"required": ["dimension:s:x"]},
+     "golden": {"kind": "rows", "value": [{"a": 1}, {"a": 2}], "status": "provisional", "canonicalQuery": "run: c"}},
+    {"qid": "t-gap", "question": "In 2030?", "split": "test", "sourceNote": "not answerable",
+     "golden": {"kind": "unanswerable", "status": "verified", "rubric": "says no",
+                "evidence": [{"query": "q1", "result": "r"}, {"query": "q2", "result": "r"}]}},
+    {"qid": "t-bare", "question": "Best?", "split": "dev", "sourceNote": "two readings"},
+]
+RECORD = {"qid": "t-scalar", "truthQuery": "run: a", "verifyQuery": "run: b", "truthRows": [{"n": 3}],
+          "verifyRows": [{"n": 3}], "agreement": {"agree": True, "note": "same"},
+          "derivedAt": "2026-12-01T00:00:00Z", "truthPackage": "t-opt"}
+
+
+def make_set(d: pathlib.Path) -> None:
+    (d / "gold").mkdir(parents=True)
+    (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in CASES))
+    (d / "gold" / "t-scalar.json").write_text(json.dumps(RECORD))
+    (d / "set.json").write_text(json.dumps({"name": "t-quality", "targetPackage": "t", "conventions": ["c"]}))
+
+
+class RoundTrip(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_set_comes_back_the_same(self):
+        make_set(self.tmp / "a")
+        rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
+        self.assertEqual((len(rows["case"]), len(rows["golden"]), len(rows["set_meta"])), (4, 3, 1))
+        counts = set_store.write_set("t", rows, self.tmp / "b")
+        self.assertEqual((counts["cases"], counts["goldens"]), (4, 3))
+        back = {c["qid"]: c for c in set_store.read_cases(self.tmp / "b")}
+        for c in CASES:
+            got = dict(back[c["qid"]])
+            got.pop("caseRevision")
+            if "goldenRevision" not in c:
+                got.pop("goldenRevision", None)
+            if "state" not in c:
+                self.assertEqual(got.pop("state"), "selected")
+            self.assertEqual(got, c)
+        self.assertEqual(json.loads((self.tmp / "b" / "gold" / "t-scalar.json").read_text()), RECORD)
+        self.assertFalse((self.tmp / "b" / "gold" / "t-rows.json").exists())
+        self.assertEqual(json.loads((self.tmp / "b" / "set.json").read_text())["conventions"], ["c"])
+        sl = json.loads((self.tmp / "b" / "slices.json").read_text())
+        self.assertEqual(sorted(sl["half-a"]["qids"] + sl["half-b"]["qids"]), sorted(c["qid"] for c in CASES))
+
+    def test_a_stored_qid_that_would_leave_the_set_is_refused(self):
+        make_set(self.tmp / "a")
+        rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
+        for r in rows["case"] + rows["golden"]:
+            if r["qid"] == "t-scalar":
+                r["qid"] = "../../escaped"
+        with self.assertRaises(SystemExit) as e:
+            set_store.write_set("t", rows, self.tmp / "b" / "set")
+        self.assertIn("Invalid qid '../../escaped'", str(e.exception))
+        self.assertFalse((self.tmp / "escaped.json").exists())
+
+    def test_the_sets_own_slices_are_kept(self):
+        make_set(self.tmp / "a")
+        rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
+        b = self.tmp / "b"
+        b.mkdir()
+        mine = {"hard": {"qids": ["t-scalar"]}}
+        (b / "slices.json").write_text(json.dumps(mine))
+        set_store.write_set("t", rows, b)
+        self.assertEqual(json.loads((b / "slices.json").read_text()), mine)
+
+    def test_the_held_out_keys_are_sealed_and_read_back(self):
+        make_set(self.tmp / "a")
+        (self.tmp / "a" / "gold" / "t-gap.json").write_text(json.dumps({"qid": "t-gap", "truthQuery": "run: g"}))
+        rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
+        b = self.tmp / "b"
+        set_store.write_set("t", rows, b)
+        working = {json.loads(l)["qid"]: json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()}
+        # The working copy holds every question, and the dev keys only.
+        self.assertEqual(sorted(working), sorted(c["qid"] for c in CASES))
+        self.assertIn("golden", working["t-scalar"])
+        for q in ("t-rows", "t-gap"):
+            self.assertNotIn("golden", working[q])
+            self.assertTrue(working[q]["keySealed"])
+            self.assertEqual(working[q]["question"], next(c["question"] for c in CASES if c["qid"] == q))
+        self.assertNotIn("says no", (b / "cases.jsonl").read_text())
+        self.assertTrue((b / "gold" / "t-scalar.json").is_file())
+        self.assertFalse((b / "gold" / "t-gap.json").exists())
+        self.assertTrue((b / "held-out" / "gold" / "t-gap.json").is_file())
+        self.assertIn("says no", (b / "held-out" / "cases.jsonl").read_text())
+        # A reader that scores puts them back, and the set's version is the
+        # unsealed file's.
+        back = {c["qid"]: c for c in set_store.read_cases(b)}
+        self.assertEqual(back["t-gap"]["golden"]["rubric"], "says no")
+        self.assertNotIn("keySealed", back["t-gap"])
+        self.assertEqual(set_store.ledger.gold_record(b, "t-gap"), b / "held-out" / "gold" / "t-gap.json")
+        unsealed = "".join(set_store.ledger.json.dumps(c, ensure_ascii=False) + "\n" for c in set_store.read_cases(b))
+        self.assertEqual(set_store.ledger.cases_bytes(b), unsealed.encode())
+        # Sealing again changes nothing.
+        before = (b / "cases.jsonl").read_bytes()
+        self.assertEqual(set_store.ledger.seal_set(b), 0)
+        self.assertEqual((b / "cases.jsonl").read_bytes(), before)
+
+    def test_sealing_a_hand_written_set_keeps_its_version(self):
+        d = self.tmp / "hand"
+        d.mkdir()
+        (d / "set.json").write_text('{"name": "s"}')
+        # Written by hand: spaced, keys in no particular order, non-ASCII escaped.
+        text = ('{ "qid":"d1", "split":"dev", "question":"caf\\u00e9?", "golden":{"value":1} }\n'
+                '{"golden": {"value": 2}, "question": "how many?", "split": "holdout", "qid": "h1"}\n')
+        (d / "cases.jsonl").write_text(text)
+        led = set_store.ledger
+        before = led.dataset_sha(d)
+        self.assertGreater(led.seal_set(d), 0)
+        self.assertNotIn('"value": 2', (d / "cases.jsonl").read_text())
+        self.assertEqual(led.cases_bytes(d), text.encode())
+        self.assertEqual(led.dataset_sha(d), before)
+        self.assertEqual(led.seal_set(d), 0)
+        self.assertEqual(led.dataset_sha(d), before)
+
+    def test_a_held_out_question_moved_to_dev_gets_its_key_back(self):
+        make_set(self.tmp / "a")
+        (self.tmp / "a" / "gold" / "t-gap.json").write_text(json.dumps({"qid": "t-gap", "truthQuery": "run: g"}))
+        b = self.tmp / "b"
+        set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "x"), b)
+        (b / "held-out" / "goldens").mkdir()
+        (b / "held-out" / "goldens" / "t-gap.json").write_text("[]")
+        lines = [json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()]
+        for c in lines:
+            if c["qid"] == "t-gap":
+                c["split"] = "dev"
+        keys = [json.loads(l) for l in (b / "held-out" / "cases.jsonl").read_text().splitlines()]
+        for k in keys:
+            if k["qid"] == "t-gap":
+                k["golden"]["path"] = "goldens/t-gap.json"
+        (b / "held-out" / "cases.jsonl").write_text("".join(json.dumps(k) + "\n" for k in keys))
+        (b / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in lines))
+        self.assertGreater(set_store.ledger.seal_set(b), 0)
+        working = {json.loads(l)["qid"]: json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()}
+        self.assertEqual(working["t-gap"]["golden"]["rubric"], "says no")
+        self.assertNotIn("keySealed", working["t-gap"])
+        self.assertTrue((b / "gold" / "t-gap.json").is_file())
+        self.assertFalse((b / "held-out" / "gold" / "t-gap.json").exists())
+        self.assertTrue((b / "goldens" / "t-gap.json").is_file())
+        self.assertNotIn("t-gap", (b / "held-out" / "cases.jsonl").read_text())
+        # t-rows is still held out and still sealed.
+        self.assertTrue(working["t-rows"]["keySealed"])
+        self.assertIn("t-rows", (b / "held-out" / "cases.jsonl").read_text())
+
+    def test_a_sealed_key_a_working_line_still_names_is_never_dropped(self):
+        make_set(self.tmp / "a")
+        b = self.tmp / "b"
+        set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "x"), b)
+        # A dev line that still says keySealed and also carries a key of its
+        # own: the sealed key it named stays where it is.
+        lines = [json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()]
+        for c in lines:
+            if c["qid"] == "t-gap":
+                c["split"] = "dev"
+                c["golden"] = {"kind": "unanswerable", "status": "provisional", "rubric": "other"}
+        (b / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in lines))
+        set_store.ledger.seal_set(b)
+        self.assertIn("says no", (b / "held-out" / "cases.jsonl").read_text())
+
+    def test_eval_toml_is_kept(self):
+        make_set(self.tmp / "a")
+        (self.tmp / "b").mkdir()
+        (self.tmp / "b" / "eval.toml").write_text("[model]\n")
+        set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "x"), self.tmp / "b")
+        self.assertEqual((self.tmp / "b" / "eval.toml").read_text(), "[model]\n")
+
+    def test_an_unknown_golden_status_is_refused(self):
+        with self.assertRaises(ValueError):
+            set_store.golden_row({"qid": "x", "golden": {"status": "suspect"}}, None, "t", "w", "x")
+
+    def test_no_set_meta_is_refused_with_a_fix(self):
+        with self.assertRaises(SystemExit) as e:
+            set_store.write_set("t", {"case": [], "golden": [], "set_meta": []}, self.tmp / "b")
+        self.assertIn("Fix:", str(e.exception))
+
+
+class Rules(unittest.TestCase):
+    def rows(self):
+        meta = [{"target": "t", "revision": 1, "set_json": json.dumps({"name": "n"})}]
+        return {"set_meta": meta, "case": [], "golden": [], "review": []}
+
+    def case(self, qid, rev, **kw):
+        return {"target": "t", "qid": qid, "revision": rev, "question": f"{qid} r{rev}", "split": "dev",
+                "state": "selected", **kw}
+
+    def golden(self, qid, rev, status, value):
+        return {"target": "t", "qid": qid, "revision": rev, "kind": "scalar", "status": status,
+                "value_json": json.dumps(value)}
+
+    def written(self, rows):
+        d = pathlib.Path(tempfile.mkdtemp())
+        counts = set_store.write_set("t", rows, d)
+        cases = {json.loads(l)["qid"]: json.loads(l) for l in (d / "cases.jsonl").read_text().splitlines()}
+        shutil.rmtree(d)
+        return counts, cases
+
+    def test_the_highest_revision_wins_in_any_order(self):
+        r = self.rows()
+        r["case"] = [self.case("a", 2), self.case("a", 1), self.case("a", 3), self.case("a", 1)]
+        r["golden"] = [self.golden("a", 2, "verified", {"n": 2}), self.golden("a", 1, "verified", {"n": 1})]
+        _, cases = self.written(r)
+        self.assertEqual(cases["a"]["question"], "a r3")
+        self.assertEqual((cases["a"]["golden"]["value"], cases["a"]["goldenRevision"]), ({"n": 2}, 2))
+
+    def test_a_split_never_moves(self):
+        r = self.rows()
+        r["case"] = [self.case("a", 2, split="test"), self.case("a", 1, split="holdout")]
+        _, cases = self.written(r)
+        self.assertEqual(cases["a"]["split"], "holdout")
+
+    def test_only_selected_cases_are_written(self):
+        r = self.rows()
+        r["case"] = [self.case("a", 1), self.case("b", 1, state="candidate"), self.case("c", 1),
+                     self.case("c", 2, state="retired")]
+        counts, cases = self.written(r)
+        self.assertEqual((set(cases), counts["not_selected"]), ({"a"}, 2))
+
+    def test_another_targets_rows_are_not_read(self):
+        r = self.rows()
+        r["case"] = [self.case("a", 1), {**self.case("b", 1), "target": "other"}]
+        _, cases = self.written(r)
+        self.assertEqual(set(cases), {"a"})
+
+    def test_a_repaired_key_is_scored_until_a_review_rejects_it(self):
+        r = self.rows()
+        r["case"] = [self.case(q, 1) for q in "abc"]
+        r["golden"] = [self.golden(q, 1, "repaired", 1) for q in "abc"]
+        r["review"] = [{"target": "t", "qid": "b", "revision": 1, "decision": "accept", "at": "1"},
+                       {"target": "t", "qid": "c", "revision": 1, "decision": "reject", "at": "1"}]
+        _, cases = self.written(r)
+        self.assertEqual({q: c["golden"]["status"] for q, c in cases.items()},
+                         {"a": "repaired", "b": "verified", "c": "invalid"})
+
+    def test_a_review_counts_only_for_the_content_it_saw(self):
+        r = self.rows()
+        r["case"] = [self.case(q, 1) for q in "ab"]
+        r["golden"] = [{**self.golden(q, 1, "needs_review", 1), "content_sha": "new"} for q in "ab"]
+        r["review"] = [{"target": "t", "qid": "a", "revision": 1, "decision": "accept", "at": "1", "golden_sha": "old"},
+                       {"target": "t", "qid": "b", "revision": 1, "decision": "accept", "at": "1", "golden_sha": "new"}]
+        _, cases = self.written(r)
+        self.assertEqual({q: c["golden"]["status"] for q, c in cases.items()}, {"a": "needs_review", "b": "verified"})
+        self.assertEqual(cases["b"]["goldenSha"], "new")
+
+    def test_a_key_that_needs_review_is_scored_only_after_an_accept(self):
+        r = self.rows()
+        r["case"] = [self.case(q, 1) for q in "abcd"]
+        r["golden"] = [self.golden("a", 1, "needs_review", 1), self.golden("b", 1, "needs_review", 1),
+                       self.golden("c", 2, "needs_review", 1), self.golden("d", 1, "needs_review", 1)]
+        r["review"] = [{"target": "t", "qid": "b", "revision": 1, "decision": "accept", "at": "1"},
+                       # an accept of an older revision does not carry to a new one
+                       {"target": "t", "qid": "c", "revision": 1, "decision": "accept", "at": "1"},
+                       {"target": "t", "qid": "d", "revision": 1, "decision": "accept", "at": "1"},
+                       {"target": "t", "qid": "d", "revision": 1, "decision": "reject", "at": "2"}]
+        counts, cases = self.written(r)
+        self.assertEqual({q: c["golden"]["status"] for q, c in cases.items()},
+                         {"a": "needs_review", "b": "verified", "c": "needs_review", "d": "invalid"})
+        self.assertEqual((counts["needs_review"], counts["verified"], counts["invalid"]), (2, 1, 1))
+
+    def test_a_tie_goes_to_the_row_read_last(self):
+        self.assertEqual(set_store.latest([{"target": "t", "qid": "a", "revision": 1, "v": "stored"},
+                                           {"target": "t", "qid": "a", "revision": 1, "v": "local"}])
+                         [("t", "a")]["v"], "local")
+
+    def test_a_set_stored_with_a_per_target_history_package_reads_the_shared_one(self):
+        """Its truth model moved from <target>-opt's truth/ to the shared
+        package's truth/<target>/."""
+        import record  # it imports check_contamination's HISTORY_PACKAGE
+        self.assertEqual(set_store.HISTORY_PACKAGE, record.HISTORY_PACKAGE)
+        old = {"name": "n", "truthPackage": "t-opt", "truthModel": "truth/truth.malloy"}
+        self.assertEqual(set_store.moved_truth("t", old),
+                         {"name": "n", "truthPackage": "optimization", "truthModel": "truth/t/truth.malloy"})
+        self.assertEqual(set_store.moved_truth("t", {"truthPackage": "t-opt"})["truthModel"], "truth/t/truth.malloy")
+        for kept in ({"truthPackage": "other", "truthModel": "truth/x.malloy"}, {"name": "n"},
+                     {"truthPackage": "optimization", "truthModel": "truth/t/truth.malloy"}):
+            self.assertEqual(set_store.moved_truth("t", kept), kept)
+        meta = [{"target": "t", "revision": 1, "set_json": json.dumps(old)}]
+        with tempfile.TemporaryDirectory() as d:
+            set_store.write_set("t", {"set_meta": meta, "case": [], "golden": [], "review": []}, pathlib.Path(d))
+            self.assertEqual(json.loads((pathlib.Path(d) / "set.json").read_text())["truthModel"],
+                             "truth/t/truth.malloy")
+
+
+if __name__ == "__main__":
+    unittest.main()

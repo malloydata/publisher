@@ -35,9 +35,12 @@ WHAT IT PRODUCES
                      ... }` -- joined from an `extend` in the canonical query.
                      A raw aggregate by key is not semantics, and the
                      Publisher refuses a join declared inline in a query.
-  data/ (a link)     a relative file ref resolves against the SERVED copy of
-                     this package, so the model's data directory is linked in
-                     and the ref keeps its relative form. A ref outside the
+  data/ (a copy)     a relative file ref resolves against the SERVED copy of
+                     this package, so the model's data directory is copied in
+                     (each file hard-linked where the disk allows) and the ref
+                     keeps its relative form. Never a symlink: Publisher's
+                     DuckDB sandbox refuses a file reached through a symlink
+                     that leads outside the package. A ref outside the
                      package becomes an absolute path.
   publisher.json     the truth package, named, with the standard description.
   publisher.config.json  (--publisher-config) a Publisher server config
@@ -54,10 +57,13 @@ the hand-added scope filters are the valuable part and a rerun must not erase
 them.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import json
+import os
 import pathlib
+import shutil
 import re
 import sys
 
@@ -65,18 +71,155 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import config  # noqa: E402
 
 TABLE_REF = re.compile(r"""(?P<conn>[A-Za-z_][\w]*)\.table\(\s*['"](?P<ref>[^'"]+)['"]\s*\)""")
+# A `<connection>.sql(...)` source: its SQL in triple, double or single quotes.
+SQL_REF = re.compile(r"""(?P<conn>[A-Za-z_]\w*)\.sql\(\s*(?:\"\"\"(?P<tq>.*?)\"\"\"|"(?P<dq>(?:[^"\\]|\\.)*)"|'(?P<sq>(?:[^'\\]|\\.)*)')\s*\)""",
+                     re.S)
+# SQL that only reads one table whole: safe to carry into the truth model as
+# it is, since it adds no filter, join or expression (no semantics). A
+# wildcard table (`dataset.events_2*`), which table() refuses, reads this way.
+SELECT_STAR = re.compile(r"^\s*select\s+\*\s+from\s+(?P<ref>[`\w.*\-\"]+)\s*;?\s*$", re.I)
+# The JSON parses detected, by dialect (reference/setting-up-a-set.md lists
+# them for a reader). A function is found anywhere, called raw with `!` in
+# Malloy (`json_value!(col, '$.a')`) or by name in SQL; an operator only
+# inside a sql() source's SQL, since `->` is Malloy's own pipeline arrow.
+JSON_FUNCTIONS = {
+    "bigquery": ("json_value", "json_query", "json_extract", "json_extract_scalar", "json_extract_array",
+                 "json_extract_string_array", "json_value_array", "json_query_array", "parse_json",
+                 "to_json_string"),
+    "postgres": ("jsonb_extract_path_text", "jsonb_extract_path", "json_extract_path_text",
+                 "json_extract_path", "jsonb_path_query", "jsonb_path_query_first", "jsonb_array_elements",
+                 "jsonb_array_elements_text", "json_array_elements", "json_array_elements_text",
+                 "jsonb_to_record", "jsonb_each", "jsonb_each_text"),
+    "snowflake": ("parse_json", "try_parse_json", "get_path", "json_extract_path_text", "flatten"),
+    "duckdb": ("json_extract", "json_extract_string", "json_extract_path", "json_extract_path_text",
+               "json_value", "json_keys", "json_transform"),
+}
+JSON_OPERATORS = ("#>>", "#>", "->>", "->")  # Postgres and DuckDB, in SQL
+JSON_CALL = re.compile(
+    r"""\b(?P<fn>""" + "|".join(sorted({f for fs in JSON_FUNCTIONS.values() for f in fs}, key=len, reverse=True))
+    + r""")(?:!\w*)?\s*\(\s*(?:input\s*=>\s*)?(?P<col>[A-Za-z_][\w.]*)(?:\s*,\s*['"](?P<path>[^'"]*)['"])?""",
+    re.I)
+JSON_OPERATOR = re.compile(r"""(?P<col>[A-Za-z_][\w.]*)\s*(?P<op>#>>|#>|->>|->)\s*['"](?P<path>[^'"]*)['"]""")
+# Snowflake's path syntax, `payload:geo.country`: a single colon, never `::`.
+SNOWFLAKE_PATH = re.compile(r"""(?<![:\w])(?P<col>[A-Za-z_][\w.]*?):(?![:\s])(?P<path>[A-Za-z_"][\w."\[\]]*)""")
+
+
+def json_columns(text: str, dialects: dict[str, str] | None = None) -> list[tuple[str, str, str | None]]:
+    """(function or operator, column, JSON path or None) for every JSON parse
+    in a model's text, comments stripped, in order, each once. Inside each
+    sql() source's SQL the operators count too, and Snowflake's `col:path`
+    when `dialects` (connection name -> type) says that connection is
+    Snowflake."""
+    text = re.sub(r"//[^\n]*", "", text)
+    seen: list[tuple[str, str, str | None]] = []
+
+    def add(item: tuple[str, str, str | None]) -> None:
+        if item not in seen:
+            seen.append(item)
+    for m in JSON_CALL.finditer(text):
+        add((m.group("fn").lower(), m.group("col"), m.group("path")))
+    for m in SQL_REF.finditer(text):
+        body = m.group("tq") if m.group("tq") is not None else (m.group("dq") or m.group("sq") or "")
+        for o in JSON_OPERATOR.finditer(body):
+            add((o.group("op"), o.group("col"), o.group("path")))
+        if (dialects or {}).get(m.group("conn")) == "snowflake":
+            plain = re.sub(r"'[^']*'", "''", body)  # never a colon inside a string literal
+            for o in SNOWFLAKE_PATH.finditer(plain):
+                add((":", o.group("col"), o.group("path")))
+    return seen
+
+
+def connection_dialects(package: pathlib.Path) -> dict[str, str]:
+    """Connection name -> type (bigquery, postgres, snowflake, duckdb, ...)
+    from the publisher.config.json beside the package or above it; empty when
+    there is none to read. Only Snowflake's path syntax needs it."""
+    out: dict[str, str] = {}
+    for cfg in (package / "publisher.config.json", package.parent / "publisher.config.json"):
+        try:
+            data = json.loads(cfg.read_text())
+        except (OSError, ValueError):
+            continue
+        conns = list(data.get("connections") or [])
+        for env in data.get("environments") or []:
+            conns += list(env.get("connections") or [])
+        for c in conns:
+            if isinstance(c, dict) and c.get("name") and c.get("type"):
+                out.setdefault(str(c["name"]), str(c["type"]).lower())
+    return out
+
+
+# The tables a SQL statement reads, after FROM or JOIN; a subquery is not one.
+SQL_FROM = re.compile(r"""\b(?:from|join)\s+(?!\()(?P<ref>[`"\w][`"\w.*\-]*)(?![`"\w.*\-])(?!\s*\()""", re.I)
+
+
+def one_table(body: str) -> str | None:
+    """The one table a SQL statement reads, quoted as the SQL quotes it, or
+    None when it reads none or several (a join, a second FROM, a subquery
+    over another table). A function after FROM (`unnest(params)`) is not a
+    table."""
+    tables = {m.group("ref") for m in SQL_FROM.finditer(re.sub(r"'[^']*'", "''", body))}
+    if re.search(r"\bjoin\b", body, re.I) or len({t.strip('`"') for t in tables}) != 1:
+        return None
+    return tables.pop()
+
+
+def sql_refs(package: pathlib.Path) -> tuple[list[tuple[str, str, pathlib.Path]], list[tuple[str, str, str]],
+                                             list[tuple[str, str, str]]]:
+    """The sql() sources a truth model can carry (connection, the SQL, its
+    file), those it cannot (connection, the file and a short excerpt, why),
+    and, for a source not carried that reads exactly one table, that raw
+    table (connection, the table, the file and excerpt of the source behind
+    it), which the truth model can read whole."""
+    carry: list[tuple[str, str, pathlib.Path]] = []
+    skipped: list[tuple[str, str, str]] = []
+    behind: list[tuple[str, str, str]] = []
+    for f in config.malloy_files(package):
+        text = re.sub(r"//[^\n]*", "", f.read_text())
+        for m in SQL_REF.finditer(text):
+            body = m.group("tq") if m.group("tq") is not None else (m.group("dq") or m.group("sq") or "")
+            rel = f.relative_to(package).as_posix()
+            if SELECT_STAR.match(body):
+                if (m.group("conn"), body.strip()) not in [(c, b) for c, b, _ in carry]:
+                    carry.append((m.group("conn"), body.strip(), f))
+                continue
+            excerpt = " ".join(body.split())[:80]
+            skipped.append((m.group("conn"), f"{rel}: {excerpt}",
+                            "a sql() source that does more than read one table whole (a filter, a "
+                            "join or an expression is semantics a truth model must not copy)"))
+            table = one_table(body)
+            if table and (m.group("conn"), table) not in [(c, t) for c, t, _ in behind]:
+                behind.append((m.group("conn"), table, f"{rel}: {excerpt}"))
+    return carry, skipped, behind
 
 
 def table_refs(package: pathlib.Path) -> list[tuple[str, str, pathlib.Path]]:
     """(connection, table ref, the file it is in) for every distinct table read."""
     seen: dict[tuple[str, str], pathlib.Path] = {}
-    for f in sorted(package.rglob("*.malloy")):
+    for f in config.malloy_files(package):
         text = f.read_text()
         # Strip comments so a commented-out table does not become a source.
         text = re.sub(r"//[^\n]*", "", text)
         for m in TABLE_REF.finditer(text):
             seen.setdefault((m.group("conn"), m.group("ref")), f)
     return [(conn, ref, f) for (conn, ref), f in seen.items()]
+
+
+def copy_data_dir(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """Copy a model's data directory into the truth package, hard-linking each
+    file where the disk allows and copying it where it does not.
+
+    Not a symlink: Publisher confines a package's DuckDB to its own directory
+    (`allowed_directories`), and DuckDB refuses a file reached through a
+    symlinked directory whose target is outside it, so every truth source
+    failed to load with "file system operations are disabled by
+    configuration". A hard link is the file itself, so the check passes and
+    no data is duplicated."""
+    def link_or_copy(s: str, d: str) -> None:
+        try:
+            os.link(s, d)
+        except OSError:
+            shutil.copy2(s, d)
+    shutil.copytree(src, dst, copy_function=link_or_copy, symlinks=False)
 
 
 def place_ref(package: pathlib.Path, src: pathlib.Path,
@@ -87,8 +230,8 @@ def place_ref(package: pathlib.Path, src: pathlib.Path,
     (Publisher serves a copy under publisher_data/), not against where the
     model's file sits, so copied verbatim it finds nothing, and `../` out of
     the package finds nothing either. A ref under a data directory of the
-    model package keeps its relative form and that directory is linked in; a
-    symlink with an absolute target survives the copy. Anything else becomes
+    model package keeps its relative form and that directory is copied in
+    (`copy_data_dir`). Anything else becomes
     an absolute path. A directory holding .malloy files is never linked: the
     truth server would load those models too.
     """
@@ -145,6 +288,24 @@ def stem(ref: str) -> str:
     return "t_" + re.sub(r"\W+", "_", last).strip("_").lower()
 
 
+def skipped_notes(skipped: list[tuple[str, str, str]],
+                  parsed: list[tuple[str, str, str, str | None]]) -> str:
+    """The README's account of what the truth model does not cover yet."""
+    out = ""
+    if skipped:
+        out += ("\n## Sources not carried over\n\nQuestions over these cannot be derived here until "
+                "you add a raw source for each by hand:\n\n"
+                + "".join(f"- `{conn}`, {where}: {why}.\n" for conn, where, why in skipped))
+    if parsed:
+        out += ("\n## JSON columns to add\n\nThe model parses these JSON (or JSON-in-STRING) "
+                "columns. The truth server refuses JSON functions in an ad-hoc query, so a key that "
+                "needs one fails until the truth model has a dimension for that path. Add them "
+                "before deriving keys:\n\n"
+                + "".join(f"- `{col}` with `{fn}`" + (f" at `{path}`" if path else "") + f" ({where})\n"
+                          for where, fn, col, path in parsed))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -159,6 +320,9 @@ def main(argv: list[str] | None = None) -> int:
                          "truth package, to this path")
     ap.add_argument("--environment", default="truth",
                     help="environment name in the generated server config")
+    ap.add_argument("--set", dest="set_dir", type=pathlib.Path, default=None,
+                    help="the eval set this truth package is for: the closing line then gives "
+                         "[truth] package_dir as a path from it")
     a = ap.parse_args(argv)
 
     if not (a.package / "publisher.json").exists():
@@ -177,6 +341,15 @@ def main(argv: list[str] | None = None) -> int:
                          f"start over")
 
     found = table_refs(a.package)
+    carried, skipped, behind = sql_refs(a.package)
+    # A table a reshaping sql() source reads is still a raw table: read it
+    # whole, unless the truth model already has it.
+    have = ({(c, r) for c, r, _ in found}
+            | {(c, SELECT_STAR.match(b).group("ref").strip('`"')) for c, b, _ in carried})
+    behind = [(c, t, where) for c, t, where in behind if (c, t.strip('`"')) not in have]
+    dialects = connection_dialects(a.package)
+    parsed = [(f.relative_to(a.package).as_posix(), fn, col, path)
+              for f in config.malloy_files(a.package) for fn, col, path in json_columns(f.read_text(), dialects)]
     links: set[str] = set()
     refs: list[tuple[str, str]] = []
     for conn, ref, src in found:
@@ -185,8 +358,10 @@ def main(argv: list[str] | None = None) -> int:
             links.add(link)
         if (conn, served) not in refs:
             refs.append((conn, served))
-    if not refs:
-        raise SystemExit(f"no <connection>.table('...') references found under {a.package}")
+    if not refs and not carried and not behind:
+        raise SystemExit(f"no <connection>.table('...') references found under {a.package}"
+                         + (f"; {len(skipped)} sql() source(s) were not carried (they do more than "
+                            f"read one table)" if skipped else ""))
     names: dict[str, int] = {}
     lines = [
         f"// Truth sources for the {a.name} eval set. GENERATED by init_truth_package.py",
@@ -217,12 +392,42 @@ def main(argv: list[str] | None = None) -> int:
         else:
             names[n] = 1
         lines.append(f"source: {n} is {conn}.table('{ref}')")
+    for conn, body, _ in carried:
+        ref = SELECT_STAR.match(body).group("ref").strip('`"')
+        n = stem(ref.replace("*", ""))
+        if n in names:
+            names[n] += 1
+            n = f"{n}_{names[n]}"
+        else:
+            names[n] = 1
+        # Read whole, as the model's own sql() source does: a wildcard table
+        # cannot be a table() ref.
+        lines.append(f'source: {n} is {conn}.sql("""{body}""")')
+    for conn, table, where in behind:
+        n = stem(table.strip('`"').replace("*", ""))
+        if n in names:
+            names[n] += 1
+            n = f"{n}_{names[n]}"
+        else:
+            names[n] = 1
+        lines.append(f"// raw table behind a not-carried source ({where})")
+        lines.append(f'source: {n} is {conn}.sql("""select * from {table}""")')
+    if skipped or parsed:
+        lines.append("")
+    if skipped:
+        lines.append("// NOT CARRIED (see README.md): add a raw source for each by hand, or")
+        lines.append("// questions over it cannot be derived here.")
+        lines += [f"//   {conn}: {where}" for conn, where, _ in skipped]
+    if parsed:
+        lines.append("// JSON COLUMNS the model parses: the truth server refuses json_value! and the")
+        lines.append("// like in an ad-hoc query, so add a dimension per path a key needs, e.g.")
+        lines += [f"//   dimension: {col.split('.')[-1]}_{re.sub(r'[^A-Za-z0-9]+', '_', path or 'value').strip('_').lower()}"
+                  f" is {fn}!({col}{', ' + repr(path) if path else ''})" for _, fn, col, path in parsed]
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "truth.malloy").write_text("\n".join(lines) + "\n")
     for name in sorted(links):
-        link = a.out / name
-        if not link.exists():
-            link.symlink_to(a.package.resolve() / name, target_is_directory=True)
+        if not (a.out / name).exists():
+            copy_data_dir(a.package.resolve() / name, a.out / name)
 
     # No "explores" and no index.malloy: the package has one model file, so
     # there is nothing to curate, and goldens address truth.malloy directly
@@ -254,7 +459,7 @@ Two rules:
 
 Every golden's `canonicalQuery` runs here. `verify_goldens.py --set <set>`
 re-derives them before each run.
-""")
+""" + skipped_notes(skipped, parsed))
 
     if a.publisher_config:
         cfg: dict = {"frozenConfig": False,
@@ -274,22 +479,47 @@ re-derives them before each run.
         a.publisher_config.parent.mkdir(parents=True, exist_ok=True)
         a.publisher_config.write_text(json.dumps(cfg, indent=2) + "\n")
 
-    print(f"{a.out}/truth.malloy  ({len(refs)} raw table sources)")
+    print(f"{a.out}/truth.malloy  ({len(refs) + len(carried) + len(behind)} raw table sources)")
     for conn, ref in refs:
         print(f"  {conn}.table('{ref}')")
+    for conn, body, _ in carried:
+        print(f"  {conn}.sql(\"\"\"{body}\"\"\")  (read whole, as the model reads it)")
+    for conn, table, where in behind:
+        print(f"  {conn}.sql(\"\"\"select * from {table}\"\"\")  (the raw table behind a not-carried "
+              f"source: {where})")
+    for conn, where, why in skipped:
+        print(f"  ! not carried: {conn} {where}\n      why: {why}. Questions over it cannot be "
+              f"derived here until you add a raw source for it by hand.")
+    for where, fn, col, path in parsed:
+        print(f"  ! {where} parses JSON column `{col}` with {fn}{' at ' + path if path else ''}: the truth "
+              f"server refuses JSON functions in an ad-hoc query, so add a JSON-path dimension for it "
+              f"to the truth model before deriving keys (truth.malloy's notes have one per parse)")
     print(f"{a.out}/publisher.json  {a.out}/README.md")
     if a.publisher_config:
         print(f"{a.publisher_config}  (serve with: eval-loop/scripts/serve.py "
               f"--server-root <root> --port 4881 --mcp-port 4882 --allow-proxy)")
     for name in sorted(links):
-        print(f"  {a.out / name} -> {(a.package / name).resolve()}  (linked: a "
+        print(f"  {a.out / name}  copied from {(a.package / name).resolve()} (a "
               f"relative ref resolves against the served copy, so the data "
-              f"has to be inside the package. The link is this machine's "
-              f"path; to commit the package, copy the data in instead)")
+              f"has to be inside the package; files are hard-linked where the "
+              f"disk allows. Copy it again when the model's data changes)")
     print(f"\nNext: add scope filters and raw dimensions by hand (see the header), "
-          f"then set `\"truthPackage\": \"{a.name}\"` in set.json and "
-          f"`[truth] package_dir = \"{a.out.resolve()}\"` in the set's eval.toml.")
+          f"then set `\"truthPackage\": \"{a.name}\"` in set.json and {truth_dir_line(a.out, a.set_dir)}")
     return 0
+
+
+def truth_dir_line(out: pathlib.Path, set_dir: pathlib.Path | None) -> str:
+    """What to write in the set's eval.toml for `out`. A path in eval.toml
+    resolves from the folder eval.toml is in, so it is written relative to
+    the set: an absolute one names one person's machine and breaks for
+    everyone who clones the set."""
+    if set_dir is None:
+        return ("`[truth] package_dir` in the set's eval.toml, as the path to "
+                f"{out} from the set's folder (a path there resolves from the folder eval.toml is in).")
+    rel = pathlib.Path(os.path.relpath(out.resolve(), pathlib.Path(set_dir).resolve())).as_posix()
+    if rel == "truth-package":
+        return "nothing in eval.toml: `truth-package` beside the set is the default `[truth] package_dir`."
+    return f"`[truth] package_dir = \"{rel}\"` in the set's eval.toml."
 
 
 if __name__ == "__main__":
