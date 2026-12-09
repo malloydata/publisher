@@ -3763,6 +3763,27 @@ class RedactTest(Base):
         self.assertEqual((got["q1"]["answer_text"], got["q1"]["final_query"], got["q1"]["outcome"]), ("", "", "pass"))
         self.assertEqual(got["q2"]["answer_text"], "the total is 42")
 
+    def test_backfill_keeps_a_redacted_answer_redacted(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+
+        def transcript():
+            for d in (self.work / "runs").iterdir():
+                art = d / "artifacts" / "q1"
+                art.mkdir(parents=True, exist_ok=True)
+                (art / "answerer.jsonl").write_text(json.dumps(
+                    {"type": "assistant", "message": {"content": [{"type": "text", "text": "SECRET 42"}]}}) + "\n")
+        self.fake.after_run = transcript
+        self.R("measure")
+        self.assertTrue(any("SECRET" in r["text"] for r in record.read_rows(self.out, "message", qid="q1")))
+        self.R("redact", "--target", TARGET, "--qid", "q1", "--rows", str(self.out))
+        self.R("backfill", "--target", TARGET, "--rows", str(self.out))
+        # Whichever batch a reader takes last, the text is blank.
+        texts = [r["text"] for r in record.read_rows(self.out, "message", qid="q1")]
+        self.assertTrue(texts)
+        self.assertEqual(set(texts), {""})
+        for f in self.out.glob(f"{record.PREFIX}message__*bf*.csv"):
+            self.assertNotIn("SECRET", f.read_text())
+
 
 class MaterializeTest(unittest.TestCase):
     def test_materialize_marks_each_named_source_once(self):

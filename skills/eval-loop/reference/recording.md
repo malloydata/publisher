@@ -120,7 +120,8 @@ and tables added since it was recorded (`timing`'s path-report columns,
 `timing_call`, and host builds from a `host_builds.json`; a quality run's search tables, scored against the set's cases
 as they are now, and its transcripts). Each keeps its workflow run and its keys, so a load
 replaces the stored rows. A run whose folder is not on this machine is named
-and left as it was. It
+and left as it was. An answer `R redact` blanked keeps its text blank: the
+run folder still holds it, and backfill does not put it back. It
 reads local storage and the set's `runs/` by itself; otherwise pass `--rows`
 and `--runs`.
 

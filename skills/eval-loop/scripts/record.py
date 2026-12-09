@@ -2306,10 +2306,16 @@ def search_tables(base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict
 
 
 def write_searches(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict],
-                   batch: str | None = None) -> int:
-    """Write a quality run's search tables; returns the tool_call rows written."""
+                   batch: str | None = None, blank: set[tuple[str, str]] = frozenset()) -> int:
+    """Write a quality run's search tables; returns the tool_call rows written.
+    The (run, qid) pairs in `blank` were redacted (`R redact`): their text
+    columns (REDACTED) are written blank again, never from the run folder."""
     tables = search_tables(base, rid, run, cases)
+    cols = dict(REDACTED)
     for t, rows in tables.items():
+        if blank and t in cols:
+            rows = [{**r, **{c: "" for c in cols[t]}} if (r.get("run_id"), r.get("qid")) in blank else r
+                    for r in rows]
         write(out, t, batch or rid, rows)
     return len(tables["tool_call"])
 
@@ -4353,7 +4359,9 @@ def cmd_backfill(a) -> int:
     `timing_call`, and its host builds when its folder has host_builds.json. A quality run: its search tables (tool_call,
     search_target, search_hit, retrieval_need), scored against the set's
     cases as they are now. A run keeps its workflow run; one whose folder is
-    not here is listed and left as it was."""
+    not here is listed and left as it was. An answer `R redact` blanked
+    (its stored answer text is all blank) keeps its text blank in every
+    table backfill writes again."""
     st = State.load(a.out)
     rows_dir = a.rows
     if rows_dir is None:
@@ -4372,8 +4380,14 @@ def cmd_backfill(a) -> int:
     n = int(st.get("backfill_n", 0)) + 1
     done, missing, calls, hosted = [], [], 0, 0
     answered: dict[str, dict] = {}
+    # An answer `R redact` blanked: its pair's text stays blank here, or the
+    # run folder would put it back.
+    redacted: set[tuple[str, str]] = set()
+    answer_cols = dict(REDACTED)["answer"]
     for r in read_rows(rows_dir, "answer", target=a.target):
         answered.setdefault(r["run_id"], r)
+        if all(not r.get(c) for c in answer_cols):
+            redacted.add((r["run_id"], r.get("qid")))
     import set_store
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)} if a.set_dir else {}
     searched, tool_rows = [], 0
@@ -4383,7 +4397,8 @@ def cmd_backfill(a) -> int:
             missing.append(rid)
             continue
         tool_rows += write_searches(a.out, {"workflow_run_id": r.get("workflow_run_id") or None,
-                                            "target": a.target}, rid, run, cases, f"{rid}_bf{n}")
+                                            "target": a.target}, rid, run, cases, f"{rid}_bf{n}",
+                                 blank=redacted)
         searched.append(rid)
     for rid, r in sorted(stored.items()):
         run = runs / rid
