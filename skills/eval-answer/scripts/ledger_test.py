@@ -22,6 +22,14 @@ RUN = {"runId": "set-baseline-01", "target": "local", "answererModel": "m",
        "phase": "baseline", "started": "2026-09-03T00:00:00Z"}
 
 
+class PublicUrl(unittest.TestCase):
+    def test_a_token_in_the_url_is_not_recorded(self):
+        self.assertEqual(ledger.public_url("https://me:pw@h.example:8443/mcp?token=x#f"),
+                         "https://h.example:8443/mcp")
+        self.assertEqual(ledger.public_url("http://127.0.0.1:4040/mcp"), "http://127.0.0.1:4040/mcp")
+        self.assertIsNone(ledger.public_url(None))
+
+
 class Contaminated(unittest.TestCase):
     """`contaminated` is `bool or "unknown"` (the `attempt` and `score` events of
     ledger-schema-events.md).

@@ -5116,7 +5116,7 @@ def main(argv: list[str] | None = None) -> int:
         answererManifest=a.answerer_manifest if a.answerer_skills else None,
         answererSkills=a.answerer_skills or [],
         judgeSkills=a.judge_skills or [],
-        mcpUrl=a.mcp_url, publisher=a.publisher,
+        mcpUrl=ledger.public_url(a.mcp_url), publisher=ledger.public_url(a.publisher),
         evalConfig=cfg.summary(),
         predictionsReExecuted=reexec,
         goldenCheck=golden_check,

@@ -666,7 +666,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "datasetVersion": a.set_meta.get("datasetVersion"),
         "datasetSha": ledger.dataset_sha(a.set_dir),
         "environment": a.environment, "package": a.package, "modelPath": a.model_path,
-        "mcpUrl": a.mcp_url, "getContextUrl": a.get_context_url,
+        "mcpUrl": ledger.public_url(a.mcp_url), "getContextUrl": ledger.public_url(a.get_context_url),
         "caseScopes": bool(a.case_scopes), "mcpHeaderNames": sorted(a.mcp_headers),
         "retrievalMode": mode, "retrievalCalls": calls, "retrievalGate": gate,
         "harnessVersion": ledger.skills_git_sha(),

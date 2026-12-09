@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 from typing import Any, Callable, Iterable
 
 # --- field specs -------------------------------------------------------------
@@ -496,6 +497,19 @@ def safe_name(value: Any, what: str) -> str:
     raise ValueError(f"Invalid {what} {value!r}: expected one file name (no '/', '\\', "
                      f"leading '.', or control character, at most 200 characters). "
                      f"Fix: rename it, e.g. 'orders-by-month'")
+
+
+def public_url(url: str | None) -> str | None:
+    """A URL as a run file may record it: no user, password, query string or
+    fragment, where a token rides. run.json is shared through the run store."""
+    if not url:
+        return url
+    p = urllib.parse.urlsplit(url)
+    if not p.scheme or not p.netloc:
+        return url.split("?", 1)[0].split("#", 1)[0]
+    host = p.hostname or ""
+    host = f"[{host}]" if ":" in host else host
+    return urllib.parse.urlunsplit((p.scheme, host + (f":{p.port}" if p.port else ""), p.path, "", ""))
 
 
 def gold_record(set_dir: pathlib.Path, qid: str) -> pathlib.Path:

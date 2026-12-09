@@ -451,6 +451,14 @@ class EndToEnd(unittest.TestCase):
                          (2, 1, 0.5, 1 / 6))
         self.assertEqual(len(ledger.read_jsonl(out / "events.jsonl")), 2)
 
+    def test_run_json_keeps_no_token_from_the_url(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = rr.main(["--set", str(self.d), "--mcp-url", self.url + "?token=s3cret", "--label", "r1", "--ready-pause", "0"])
+        self.assertEqual(code, 0)
+        run = (self.d / "work" / "runs" / "r1" / "run.json").read_text()
+        self.assertEqual(json.loads(run)["mcpUrl"], self.url)
+        self.assertNotIn("s3cret", run)
+
     def test_a_rest_endpoint_takes_the_request_as_its_body_with_no_gate_and_each_cases_scope(self):
         cases = [dict(a_case("q1", required=[SALES]), scope={"environment": "org", "package": "pk", "source": "order_items"})]
         (self.d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))

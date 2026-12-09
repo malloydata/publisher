@@ -1431,7 +1431,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "workloadSha": hashlib.sha256(pathlib.Path(a.queries).read_bytes()).hexdigest()
         if a.queries and pathlib.Path(a.queries).is_file() else None,
         "environment": a.environment, "package": a.package, "modelPath": default_model,
-        "asOf": getattr(a, "as_of", None), "publisher": a.publisher,
+        "asOf": getattr(a, "as_of", None), "publisher": ledger.public_url(a.publisher),
         # The release that ran the queries: a null byte count from an older
         # server is traced to it here. Behind a proxy that is the host's
         # release (None when the host does not say), never the local one;
