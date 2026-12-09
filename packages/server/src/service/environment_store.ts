@@ -70,11 +70,15 @@ import {
    type PackageListingOptions,
 } from "./environment";
 import {
-   assertNotBuiltinEnvironment,
+   builtinDirectoryOwner,
    builtinNameTakenWarning,
    isBuiltinEnvironment,
    LOGS_ENVIRONMENT,
+   noLogsStore,
+   refuseBuiltinEnvironment,
+   releaseBuiltinDirectory,
    setUpLogsEnvironment,
+   takesBuiltinName,
 } from "./logs/builtin_environment";
 import { formatPublishRejections } from "./publish_checks";
 import type { TransientFailure } from "./transient_retry";
@@ -617,6 +621,8 @@ export class EnvironmentStore
    private failedEnvironments = new Map<string, string>();
    /** Whether the config declares an environment with the built-in one's name; the config's wins. */
    private configTakesBuiltinName = false;
+   /** Set during restore when a stored environment a user created has the built-in one's name. */
+   private storedTakesBuiltinName = false;
    /**
     * Why this server booted empty because no config was found (set by
     * logUnconfiguredNotice). Reported as `emptyReason` only while no
@@ -1151,14 +1157,22 @@ export class EnvironmentStore
       environmentManifest: ProcessedPublisherConfig,
       repository: ResourceRepository,
    ) {
-      // Set up afresh on every boot instead (setUpBuiltinEnvironment),
-      // unless the config declares an environment of that name.
-      if (
-         dbEnvironment.name === LOGS_ENVIRONMENT &&
-         settings.get("logs.enabled") &&
-         !this.configTakesBuiltinName
-      ) {
-         return;
+      if (takesBuiltinName(dbEnvironment.name)) {
+         const owner = await builtinDirectoryOwner(dbEnvironment.path);
+         if (owner === "builtin") {
+            // The server's own row: set up afresh on every boot instead
+            // (setUpBuiltinEnvironment), and never restored, logs on or off.
+            // A configured environment of that name replaces it.
+            await this.replaceBuiltinRowWithConfigured(
+               dbEnvironment,
+               environmentManifest,
+            );
+            return;
+         }
+         // Someone else's `logs`: restored as any environment is, and the
+         // built-in environment steps aside for it. A row whose directory is
+         // gone is left to the restore below, which reports it.
+         if (owner === "other") this.storedTakesBuiltinName = true;
       }
       try {
          const environmentExists = await fs.promises
@@ -1291,7 +1305,7 @@ export class EnvironmentStore
                this.serverRootPath,
             );
          this.configTakesBuiltinName = environmentManifest.environments.some(
-            (e) => e.name === LOGS_ENVIRONMENT,
+            (e) => takesBuiltinName(e.name),
          );
 
          await this.cleanupAndCreatePublisherPath();
@@ -1383,18 +1397,55 @@ export class EnvironmentStore
    }
 
    /**
+    * A stored row the built-in environment wrote, met during restore. With
+    * no configured environment of its name it is skipped: setup writes it
+    * again. With one, the configured environment replaces it, as it would on
+    * a fresh server: the row and the bundled package copies go, and the
+    * store's file stays in the directory.
+    */
+   private async replaceBuiltinRowWithConfigured(
+      dbEnvironment: DbEnvironment,
+      environmentManifest: ProcessedPublisherConfig,
+   ): Promise<void> {
+      const configured = environmentManifest.environments.find((e) =>
+         takesBuiltinName(e.name),
+      );
+      if (!configured) return;
+      try {
+         await this.deleteEnvironmentFromDatabase(dbEnvironment.name);
+         await releaseBuiltinDirectory(dbEnvironment.path);
+      } catch (error) {
+         this.recordEnvironmentInitializationFailure(configured.name, error);
+         return;
+      }
+      await this.addConfiguredEnvironment(configured);
+   }
+
+   /**
     * The built-in `logs` environment, set up after the configured ones and
     * before the store reports ready (logs/builtin_environment.ts). A failure
     * unloads it and is reported as its load error; the server still serves.
     */
    private async setUpBuiltinEnvironment(): Promise<void> {
-      if (!settings.get("logs.enabled") || settings.get("check")) return;
-      if (this.configTakesBuiltinName) {
-         logger.warn(builtinNameTakenWarning());
+      if (!settings.get("logs.enabled") || settings.get("check")) {
+         noLogsStore();
+         return;
+      }
+      if (this.configTakesBuiltinName || this.storedTakesBuiltinName) {
+         logger.warn(
+            builtinNameTakenWarning(
+               this.configTakesBuiltinName ? "config" : "stored",
+            ),
+         );
+         noLogsStore();
          return;
       }
       try {
-         await setUpLogsEnvironment(this, this.serverRootPath);
+         const outcome = await setUpLogsEnvironment(this, this.serverRootPath);
+         if (outcome === "directory_taken") {
+            logger.warn(builtinNameTakenWarning("directory"));
+            noLogsStore();
+         }
       } catch (error) {
          const environment = this.environments.get(LOGS_ENVIRONMENT);
          this.environments.delete(LOGS_ENVIRONMENT);
@@ -2661,7 +2712,8 @@ export class EnvironmentStore
          await this.finishedInitialization;
       }
       if (!skipInitialization) {
-         assertNotBuiltinEnvironment(
+         await refuseBuiltinEnvironment(
+            this,
             environment.name,
             "creating or changing it",
          );
@@ -2797,8 +2849,7 @@ export class EnvironmentStore
       assertSafePackageName(environmentName);
       assertBodyNamesPath("environment", environmentName, payload);
       const environment: ApiEnvironment = { ...payload, name: environmentName };
-      assertNotBuiltinEnvironment(environmentName, "updating it");
-      await this.finishedInitialization;
+      await refuseBuiltinEnvironment(this, environmentName, "updating it");
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -2822,8 +2873,7 @@ export class EnvironmentStore
    public async deleteEnvironment(
       environmentName: string,
    ): Promise<Environment | undefined> {
-      assertNotBuiltinEnvironment(environmentName, "deleting it");
-      await this.finishedInitialization;
+      await refuseBuiltinEnvironment(this, environmentName, "deleting it");
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }

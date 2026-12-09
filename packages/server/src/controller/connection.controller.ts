@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { assertNotBuiltinEnvironment } from "../service/logs/builtin_environment";
+import { refuseBuiltinEnvironment } from "../service/logs/builtin_environment";
 import {
    lazyCounter,
    lazyHistogram,
@@ -1215,7 +1215,11 @@ export class ConnectionController {
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiSqlSource> {
-      assertNotBuiltinEnvironment(environmentName, "raw SQL on its connection");
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // A managed database runs one SELECT and nothing else (single_select.ts).
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
@@ -1280,7 +1284,11 @@ export class ConnectionController {
       connectionName: string,
       body: unknown,
    ): Promise<ExtractDescription> {
-      assertNotBuiltinEnvironment(environmentName, "raw SQL on its connection");
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       let request;
       try {
          request = extractDescribeRequestOf(body);
@@ -1742,7 +1750,11 @@ export class ConnectionController {
       metadata?: { queryMetadata?: unknown; queryClass?: unknown },
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiQueryData> {
-      assertNotBuiltinEnvironment(environmentName, "raw SQL on its connection");
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // Express parses repeated query parameters (?sqlStatement=a&sqlStatement=b)
       // and array-shaped JSON bodies as `string[]`, not `string`. The route
       // handlers up-cast for TypeScript's benefit, so re-validate here at the
@@ -2036,7 +2048,11 @@ export class ConnectionController {
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiTemporaryTable> {
-      assertNotBuiltinEnvironment(environmentName, "raw SQL on its connection");
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // Re-validated for the same reason as in getConnectionQueryData.
       if (typeof sqlStatement !== "string") {
          throw new BadRequestError("sqlStatement must be a string");

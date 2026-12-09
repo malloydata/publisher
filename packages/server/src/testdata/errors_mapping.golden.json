@@ -2811,6 +2811,39 @@
       ]
     }
   },
+  "BuiltinEnvironmentError": {
+    "class": "BuiltinEnvironmentError",
+    "http": {
+      "status": 403,
+      "json": {
+        "code": 403,
+        "message": "The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "SimulationActiveError": {
     "class": "SimulationActiveError",
     "http": {

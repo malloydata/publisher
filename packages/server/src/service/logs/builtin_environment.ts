@@ -10,16 +10,21 @@
  * same add path every environment takes, and are never restored from.
  *
  * The decided behaviour:
- * - `logs.enabled` off: no environment, no store, nothing written.
+ * - `logs.enabled` off (the default): no environment, no store, nothing
+ *   written. A row an earlier boot stored for it is skipped, not restored.
  * - `--init` deletes `publisher_data/`, the store's file with it.
  * - frozen config: still set up (the server, not the config, owns it), and
  *   every API write to it is refused, frozen or not.
  * - watch mode: never watched; its packages are the server's own.
  * - `--check`: not set up. A check covers the packages the config names;
  *   the bundled package is the server's own, and its specs compile it.
- * - a configured environment named `logs`: the config wins. The built-in
+ * - a configured environment named `logs` (in any case, since `Logs` shares
+ *   its directory on macOS and Windows): the config wins. The built-in
  *   environment is not set up, nothing is stored, and a warning says how to
  *   get it back. Refusing the boot instead would break a config that worked.
+ * - an environment named `logs` that someone created over the API before
+ *   this release: the same. Its directory has no {@link BUILTIN_MARKER}, so
+ *   it is the user's, restored as before and never written to.
  */
 
 import * as fs from "fs";
@@ -28,7 +33,7 @@ import { fileURLToPath } from "url";
 import type { components } from "../../api";
 import { environmentResource } from "../../api_resource";
 import { PUBLISHER_DATA_DIR } from "../../constants";
-import { FrozenConfigError } from "../../errors";
+import { BuiltinEnvironmentError, FrozenConfigError } from "../../errors";
 import { logger } from "../../logger";
 import { safeJoinUnderRoot } from "../../path_safety";
 import { settings } from "../../settings";
@@ -62,6 +67,56 @@ export interface BuiltinEnvironmentHost {
 
 /** The built-in environment's name. While it is served, no other environment may take it. */
 export const LOGS_ENVIRONMENT = "logs";
+
+/**
+ * Whether `name` is the built-in environment's name, ignoring case: `Logs`
+ * and `logs` share one directory on a case-insensitive file system.
+ */
+export function takesBuiltinName(name: string | undefined): boolean {
+   return name?.toLowerCase() === LOGS_ENVIRONMENT;
+}
+
+/**
+ * The file the built-in environment writes in its directory, first thing on
+ * every setup. Its presence is how a later boot tells the server's own
+ * directory (and its stored row) from an environment a user named `logs`.
+ */
+export const BUILTIN_MARKER = ".publisher-builtin";
+
+/**
+ * Who owns the environment directory at `directory`: nobody (it does not
+ * exist), the built-in environment (it holds the marker), or someone else.
+ * An existing directory without the marker is someone else's even when
+ * empty: a user's `logs` environment with no packages has one.
+ */
+export async function builtinDirectoryOwner(
+   directory: string,
+): Promise<"none" | "builtin" | "other"> {
+   let entries: string[];
+   try {
+      entries = await fs.promises.readdir(directory);
+   } catch {
+      return "none";
+   }
+   return entries.includes(BUILTIN_MARKER) ? "builtin" : "other";
+}
+
+/**
+ * Turn a directory the built-in environment owned into a plain one, for a
+ * configured environment that takes the name: the marker and the bundled
+ * package copies go, and the store's file stays.
+ */
+export async function releaseBuiltinDirectory(
+   directory: string,
+): Promise<void> {
+   for (const pkg of BUILTIN_PACKAGES) {
+      await fs.promises.rm(safeJoinUnderRoot(directory, pkg.name), {
+         recursive: true,
+         force: true,
+      });
+   }
+   await fs.promises.rm(path.join(directory, BUILTIN_MARKER), { force: true });
+}
 
 /** Its DuckDB connection, the logs store, which every package in it reads. */
 export const LOGS_CONNECTION = "logs";
@@ -114,43 +169,76 @@ export function logsConnection(): ApiConnection {
    } as ApiConnection;
 }
 
-/** A write the built-in environment refuses: 403, as a frozen config's writes are. */
-export class BuiltinEnvironmentError extends FrozenConfigError {
-   constructor(action: string) {
-      super(
-         `The '${LOGS_ENVIRONMENT}' environment is built into Publisher and cannot be changed: ${action} is refused. ` +
-            `Its store is written only by the server; read it through the '${LOGS_ENVIRONMENT}' package.`,
-      );
-      this.name = "BuiltinEnvironmentError";
-   }
-}
-
 /** Set once the built-in environment is serving: off when logs are off, or a configured environment took the name. */
 let builtinServing = false;
 
-/** Whether `environmentName` names the built-in environment, and it is serving. */
+/**
+ * Whether `environmentName` names the built-in environment, and it is
+ * serving. Decided during boot: a caller that may run before boot finishes
+ * awaits the store's initialization first, as {@link refuseBuiltinEnvironment}
+ * does.
+ */
 export function isBuiltinEnvironment(
    environmentName: string | undefined,
 ): boolean {
-   return environmentName === LOGS_ENVIRONMENT && builtinServing;
+   return builtinServing && takesBuiltinName(environmentName);
 }
 
-/** The warning when a configured environment has the built-in one's name. */
-export function builtinNameTakenWarning(): string {
+/** The warning when another environment has the built-in one's name. */
+export function builtinNameTakenWarning(
+   by: "config" | "stored" | "directory",
+): string {
+   const who = {
+      config: `publisher.config.json declares an environment named '${LOGS_ENVIRONMENT}'`,
+      stored: `an environment named '${LOGS_ENVIRONMENT}' was created over the API`,
+      directory: `the directory publisher_data/${LOGS_ENVIRONMENT} exists and Publisher did not create it`,
+   }[by];
    return (
-      `publisher.config.json declares an environment named '${LOGS_ENVIRONMENT}', so the built-in logs environment is off and no events are stored. ` +
-      `Fix: rename that environment to get the logs store back, or set PUBLISHER_LOGS_ENABLED=false to silence this warning.`
+      `${who}, so the built-in logs environment is off and no events are stored. ` +
+      `Fix: rename or remove that environment to get the logs store back, or unset PUBLISHER_LOGS_ENABLED to silence this warning.`
    );
 }
 
-/** Refuse `action` (a write, or raw SQL) when it targets the built-in environment. */
-export function assertNotBuiltinEnvironment(
+/** What the write checks need of the environment store. */
+export interface WriteCheckHost {
+   readonly publisherConfigIsFrozen: boolean;
+   /** Settles when boot has finished; absent on a store that has none. */
+   readonly finishedInitialization?: Promise<unknown>;
+}
+
+/**
+ * Refuse `action` (a write, or raw SQL) on the built-in environment. Waits
+ * for boot first: whether the built-in environment serves is decided there,
+ * and a request that arrives before must not slip past the check.
+ */
+export async function refuseBuiltinEnvironment(
+   host: WriteCheckHost,
    environmentName: string | undefined,
    action: string,
-): void {
+): Promise<void> {
+   await host.finishedInitialization;
    if (isBuiltinEnvironment(environmentName)) {
-      throw new BuiltinEnvironmentError(action);
+      throw new BuiltinEnvironmentError(LOGS_ENVIRONMENT, action);
    }
+}
+
+/**
+ * The one check every API write to an environment makes: refused on a frozen
+ * config, then refused on the built-in environment. The frozen refusal comes
+ * first and waits for nothing, so a write during a slow or failed boot is
+ * refused at once (environment_store_frozen_boot.spec.ts). `frozenMessage`
+ * replaces its default message.
+ */
+export async function assertEnvironmentWritable(
+   host: WriteCheckHost,
+   environmentName: string | undefined,
+   action: string,
+   frozenMessage?: string,
+): Promise<void> {
+   if (host.publisherConfigIsFrozen) {
+      throw new FrozenConfigError(frozenMessage);
+   }
+   await refuseBuiltinEnvironment(host, environmentName, action);
 }
 
 const RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -193,6 +281,20 @@ export function startRetention(
    };
 }
 
+/** Stop the retention timer, if one runs: at shutdown, before connections close. */
+export function stopRetention(): void {
+   if (retentionTimer) clearInterval(retentionTimer);
+   retentionTimer = undefined;
+}
+
+/**
+ * Tell the exporter no store opens in this process, so it drops rows rather
+ * than holding them. Every path that does not set the environment up calls it.
+ */
+export function noLogsStore(): void {
+   logStoreExporter().discard();
+}
+
 /**
  * Set up the built-in environment, open the store and give it to the
  * exporter, then load each enabled bundled package. Called by the
@@ -203,13 +305,18 @@ export function startRetention(
 export async function setUpLogsEnvironment(
    store: BuiltinEnvironmentHost,
    serverRootPath: string,
-): Promise<void> {
-   if (!settings.get("logs.enabled") || settings.get("check")) return;
+): Promise<"serving" | "directory_taken"> {
    const environmentPath = safeJoinUnderRoot(
       serverRootPath,
       PUBLISHER_DATA_DIR,
       LOGS_ENVIRONMENT,
    );
+   // A directory the server did not create is never removed or reused.
+   if ((await builtinDirectoryOwner(environmentPath)) === "other") {
+      return "directory_taken";
+   }
+   await fs.promises.mkdir(environmentPath, { recursive: true });
+   await fs.promises.writeFile(path.join(environmentPath, BUILTIN_MARKER), "");
    registerPublisherOwnedDuckDBFile(
       path.join(environmentPath, `${LOGS_CONNECTION}.duckdb`),
    );
@@ -229,16 +336,17 @@ export async function setUpLogsEnvironment(
       },
       true,
    );
-   // Its tables exist before any package compiles against them.
-   const connection = await environment.getMalloyConnection(LOGS_CONNECTION);
-   const sink = await LocalSink.open(connection as unknown as SqlRunner);
-   await logStoreExporter().attach(sink);
-   const retention = startRetention(sink);
    // Never cleared once set, so the name stays reserved for this boot even
-   // if the setup below throws. Freeing it would let a POST create a `logs`
-   // environment that the next boot skips (it sets this one up instead).
+   // if the setup below throws: a POST must not create a `logs` environment
+   // in the directory this one holds.
    builtinServing = true;
+   let retention: { stop: () => void } | undefined;
    try {
+      // Its tables exist before any package compiles against them.
+      const connection = await environment.getMalloyConnection(LOGS_CONNECTION);
+      const sink = await LocalSink.open(connection as unknown as SqlRunner);
+      await logStoreExporter().attach(sink);
+      retention = startRetention(sink);
       for (const pkg of BUILTIN_PACKAGES) {
          await mountBuiltinPackage(store, environment, environmentPath, pkg);
       }
@@ -248,13 +356,19 @@ export async function setUpLogsEnvironment(
       await store.addEnvironmentToDatabase(environment, { syncPath: "boot" });
    } catch (error) {
       // The caller unloads the environment and closes its connection, so
-      // stop writing to it. Later rows are held, up to MAX_HELD_ROWS.
-      logStoreExporter().detach();
-      retention.stop();
+      // nothing writes to it or prunes it again.
+      noLogsStore();
+      retention?.stop();
       throw error;
    }
+   return "serving";
 }
 
+/**
+ * Copy one bundled package into the environment and register it. A copy
+ * that fails is that package's load error: its partial copy goes, and the
+ * store is still written.
+ */
 async function mountBuiltinPackage(
    store: BuiltinEnvironmentHost,
    environment: Environment,
@@ -266,10 +380,26 @@ async function mountBuiltinPackage(
       await store.deletePackageFromDatabase(LOGS_ENVIRONMENT, pkg.name);
       return;
    }
-   await fs.promises.cp(
-      pkg.directory,
-      safeJoinUnderRoot(environmentPath, pkg.name),
-      { recursive: true },
-   );
+   const target = safeJoinUnderRoot(environmentPath, pkg.name);
+   try {
+      await fs.promises.cp(pkg.directory, target, { recursive: true });
+   } catch (error) {
+      await fs.promises
+         .rm(target, { recursive: true, force: true })
+         .catch(() => {});
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error(
+         "Bundled logs package not copied; the store is still written",
+         {
+            package: pkg.name,
+            error: message,
+         },
+      );
+      environment.recordPackageAddFailure(
+         pkg.name,
+         `The bundled '${pkg.name}' package could not be copied from ${pkg.directory}: ${message}`,
+      );
+      return;
+   }
    environment.registerConfiguredPackage(pkg.name);
 }

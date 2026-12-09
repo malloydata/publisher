@@ -1912,6 +1912,25 @@ export class FrozenConfigError extends Error {
 }
 
 /**
+ * A write (or raw SQL) refused because it targets the built-in `logs`
+ * environment, which only the server writes. 403, like a frozen config's
+ * refusal, but its own kind: the config is not what refused it.
+ */
+export class BuiltinEnvironmentError extends Error {
+   get kind(): "builtin_environment" {
+      return "builtin_environment";
+   }
+
+   constructor(environmentName: string, action: string) {
+      super(
+         `The '${environmentName}' environment is built into Publisher and cannot be changed: ${action} is refused. ` +
+            `Its store is written only by the server; read it through the '${environmentName}' package.`,
+      );
+      this.name = "BuiltinEnvironmentError";
+   }
+}
+
+/**
  * A materialization write refused because simulated materialization is on
  * (`materialize.simulate`): 409 `SIMULATION_ACTIVE`. A simulating server is an
  * authoring server and makes no materialization write on any path, so the
@@ -3008,6 +3027,7 @@ interface ErrorByKind {
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
+   builtin_environment: BuiltinEnvironmentError;
    simulation_active: SimulationActiveError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
@@ -3121,6 +3141,7 @@ const ERROR_CLASSES: {
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
+   builtin_environment: BuiltinEnvironmentError,
    simulation_active: SimulationActiveError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
@@ -3457,6 +3478,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    frozen_config: { status: 403, mcp: { advice: "internal" } },
+   builtin_environment: { status: 403, mcp: { advice: "internal" } },
    simulation_active: {
       status: 409,
       reason: "SIMULATION_ACTIVE",

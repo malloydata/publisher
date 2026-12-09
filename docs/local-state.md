@@ -33,7 +33,8 @@ it serves, so nothing here is deleted under a running server.
       .legacy/<package>-<uuid>/         an unversioned tree held during a first versioned publish
       .install-records/<package>.json   where a package was installed from
       .storage-destinations/<name>.duckdb   a DuckLake destination's local DuckDB file
-    logs/                               the built-in logs environment (see below)
+    logs/                               the built-in logs environment, when logs are on (see below)
+      .publisher-builtin                marks the directory as the built-in environment's
       logs.duckdb                       the logs store
       logs/                             the bundled logs package, copied at each boot
 ```
@@ -56,12 +57,15 @@ it serves, so nothing here is deleted under a running server.
 
 ## The logs store
 
-`publisher_data/logs/logs.duckdb` holds this server's own events, one row each, written within a
-few seconds of the event. Publisher owns the file; nothing else should write to it.
+With `PUBLISHER_LOGS_ENABLED=true` (off by default), `publisher_data/logs/logs.duckdb` holds this
+server's own events, one row each, written within a few seconds of the event. Publisher owns the
+file; nothing else should write to it. Anyone who can reach the server can read it, over REST and
+over MCP ([security-posture.md](security-posture.md)), so turn it on only where every caller may see
+every environment's activity.
 
 | Table               | One row per                                                                                                                                                       |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server.query`      | Query: the [access record](access-record.md), without `#(secure)` given values and with the error's quoted literals and numbers replaced by `?`.                    |
+| `server.query`      | Query: the [access record](access-record.md), without `#(secure)` given values and without the error's message. The `error` column holds the error's code (`errorCode`). |
 | `server.tool_call`  | MCP tool call: the tool, its outcome and duration, the caller, and its arguments. Arguments hold what a user searched for and the queries an agent wrote; given and filter values are replaced by `?`. |
 | `server.build`      | Source a materialization run built, failed, cancelled or refused.                                                                                                 |
 | `server.build_run`  | Materialization run start and finish, and each simulated build.                                                                                                  |
@@ -71,21 +75,25 @@ it was written in, `server_id`, and `origin` (`local`). A query an MCP tool ran 
 `span_id`. The built-in `logs` environment serves the file through its `logs` connection, with the
 bundled `logs` package (`queries`, `tool_calls`, `builds` and `build_runs`) on top. Raw SQL on that
 connection is refused, and the environment cannot be created, changed or deleted through the API.
-A `publisher.config.json` that declares its own environment named `logs` keeps it: the built-in
-environment is then off, nothing is stored, and a startup warning says so.
+An environment of your own named `logs` (in any case) keeps it: one `publisher.config.json`
+declares, or one created over the API before this release. The built-in environment is then off,
+nothing is stored, and a startup warning says so. Publisher tells its own directory from yours by
+the `.publisher-builtin` file in it, and never removes or reuses files it did not put there.
 
 - **Retention.** Rows older than `PUBLISHER_LOGS_RETENTION_DAYS` (30) are deleted at startup and
   every six hours. Only the `server.*` tables are pruned; a table in another schema of the file is
   left alone.
-- **Turning it off.** `PUBLISHER_LOGS_ENABLED=false` writes nothing and serves no `logs`
-  environment; the file stays. `PUBLISHER_LOGS_PACKAGE_ENABLED=false` keeps the store and drops the
-  package. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false` keeps tool calls without their arguments.
-  The Docker image turns the store off.
+- **Turning it off.** Off is the default. Off writes nothing to the store and serves no `logs`
+  environment; a file an earlier boot wrote stays, and so does its stored row, which is skipped.
+  A collector set with `OTEL_EXPORTER_OTLP_ENDPOINT` still receives every event.
+  `PUBLISHER_LOGS_PACKAGE_ENABLED=false` keeps the store and drops the package.
+  `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false` keeps tool calls without their arguments.
 - **On restart.** The environment and its package are set up again on every boot; the file is
   opened and kept. A boot with `--init` deletes it, with the rest of `publisher_data/`.
-- **Upgrades.** A newer server adds the columns it needs. An older server refuses a store a newer
-  one wrote, names both versions, and leaves the file alone; the environment is reported as a load
-  error and the server still serves.
+- **Upgrades.** A newer server adds the columns it needs. An older server opens a store a newer one
+  wrote when the newer one only added tables or columns. Otherwise it refuses the store, names the
+  versions, and leaves the file alone; the environment is reported as a load error and the server
+  still serves.
 - **Safe to delete.** Yes, with the server stopped. It is recreated empty.
 - **In a backup.** Only if you want the history.
 

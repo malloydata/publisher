@@ -158,6 +158,17 @@ export async function performGracefulShutdownAfterDrain(
    ]);
 
    try {
+      // No prune may run its DELETEs against the logs store while it closes.
+      // Lazy-imported to keep the logs service out of this module's graph.
+      const { stopRetention } = await import(
+         "./service/logs/builtin_environment"
+      );
+      stopRetention();
+   } catch (_error) {
+      /* do nothing: stopping a timer never fails a shutdown */
+   }
+
+   try {
       // No build-plan retry may fire against an environment while the process
       // exits. Lazy-imported to keep the environment out of this module's graph.
       const { Environment } = await import("./service/environment");

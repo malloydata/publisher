@@ -65,7 +65,7 @@ async function start(
       config: options.config,
       env: {
          PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
-         // The test preload turns the store off; these specs are about it.
+         // The store is off by default; these specs are about it.
          PUBLISHER_LOGS_ENABLED: "true",
          ...options.env,
       },
@@ -124,7 +124,10 @@ async function storedRows(root: string, sql: string) {
    }
 }
 
-describe("logs store", () => {
+// Most cases read the store after a SIGTERM stop, which relies on the
+// shutdown flush; a clean stop is SIGTERM, which Windows has no graceful form
+// of (as the durability specs note).
+describe.skipIf(process.platform === "win32")("logs store", () => {
    it("writes a REST and an MCP query and the tool call, reads them through logs.malloy, and keeps them through a graceful stop", async () => {
       const { dir: root, cleanup } = tempDir("logs-component-");
       cleanups.push(cleanup);
@@ -320,7 +323,11 @@ describe("logs store", () => {
          root,
          "SELECT key FROM main.logs_meta ORDER BY key",
       );
-      expect(meta.map((r) => r.key)).toEqual(["schema_version", "server_id"]);
+      expect(meta.map((r) => r.key)).toEqual([
+         "compatible_with",
+         "schema_version",
+         "server_id",
+      ]);
    }, 300_000);
 
    it("stores a refused query with its outcome and status, and no decision or source", async () => {
@@ -457,6 +464,113 @@ describe("logs store", () => {
             path.join(root, "publisher_data", "logs", "logs.duckdb"),
          ),
       ).toBe(false);
+   }, 300_000);
+
+   it("keeps an environment named logs that was created over the API before the store was on", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-user-");
+      cleanups.push(cleanup);
+      const first = await start(root, {
+         config: config(source()),
+         env: { PUBLISHER_LOGS_ENABLED: "false" },
+      });
+      const created = await fetch(`${first.baseUrl}/api/v0/environments`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: "logs" }),
+      });
+      expect(created.status).toBeLessThan(300);
+      const published = await fetch(
+         `${first.baseUrl}/api/v0/environments/logs/packages`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: "logs", location: source() }),
+         },
+      );
+      expect(published.status).toBeLessThan(300);
+      await stopGracefully(first);
+
+      const second = await start(root, { config: config(source()) });
+      expect(second.output()).toContain(
+         "an environment named 'logs' was created over the API, so the built-in logs environment is off",
+      );
+      // The user's package, not the bundled one: it serves `nums`, and the
+      // built-in environment removed nothing and opened no store.
+      const answered = await restQuery(
+         second,
+         "logs",
+         "logs",
+         "nums.malloy",
+         "run: nums -> { aggregate: c }",
+      );
+      expect(answered.status).toBe(200);
+      expect(answered.rows).toEqual([{ c: 2 }]);
+      expect(
+         fs.existsSync(
+            path.join(root, "publisher_data", "logs", "logs.duckdb"),
+         ),
+      ).toBe(false);
+      await stopGracefully(second);
+   }, 300_000);
+
+   it("restarted with logs off, skips the built-in row and reports no load error", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-turned-off-");
+      cleanups.push(cleanup);
+      const location = source();
+      await stopGracefully(await start(root, { config: config(location) }));
+      const second = await start(root, {
+         config: config(location),
+         env: { PUBLISHER_LOGS_ENABLED: "false" },
+      });
+      const status = await fetch(`${second.baseUrl}/api/v0/status`).then(
+         (r) => r.json() as Promise<{ loadErrors?: unknown[] }>,
+      );
+      expect(status.loadErrors).toBeUndefined();
+      const ready = await fetch(
+         `${second.baseUrl}/health/readiness?strict=true`,
+      );
+      expect(ready.status).toBe(200);
+      const environments = await fetch(
+         `${second.baseUrl}/api/v0/environments`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(environments.map((e) => e.name)).toEqual([ENV]);
+      await stopGracefully(second);
+      // The file an earlier boot wrote is kept.
+      expect(
+         fs.existsSync(
+            path.join(root, "publisher_data", "logs", "logs.duckdb"),
+         ),
+      ).toBe(true);
+   }, 300_000);
+
+   it("loads a logs environment the config gains after a built-in boot, keeping the store's file", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-config-later-");
+      cleanups.push(cleanup);
+      const location = source();
+      await stopGracefully(await start(root, { config: config(location) }));
+      const second = await start(root, {
+         config: config(location, [
+            {
+               name: "logs",
+               packages: [{ name: PKG, location: source() }],
+               connections: [],
+            },
+         ]),
+      });
+      const packages = await fetch(
+         `${second.baseUrl}/api/v0/environments/logs/packages`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(packages.map((p) => p.name)).toEqual([PKG]);
+      const status = await fetch(`${second.baseUrl}/api/v0/status`).then(
+         (r) => r.json() as Promise<{ loadErrors?: unknown[] }>,
+      );
+      expect(status.loadErrors).toBeUndefined();
+      await stopGracefully(second);
+      const logsDir = path.join(root, "publisher_data", "logs");
+      expect(fs.existsSync(path.join(logsDir, "logs.duckdb"))).toBe(true);
+      expect(fs.existsSync(path.join(logsDir, ".publisher-builtin"))).toBe(
+         false,
+      );
    }, 300_000);
 
    it("rejects creating an environment named logs over the API", async () => {
