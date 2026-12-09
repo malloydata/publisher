@@ -299,7 +299,9 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       await w.run(
          `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
       );
-      await w.run("CREATE SCHEMA credible.extracts");
+      // Named as a managed database's: a keyword DuckLake quotes when a
+      // snapshot names a table in it.
+      await w.run("CREATE SCHEMA credible.materialized");
       w.closeSync();
       instance.closeSync();
       for (const [name, text] of [
@@ -370,7 +372,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                         ducklakeConnection: {
                            catalog,
                            storage: { bucketUrl: dataPath },
-                           destinationSchema: "extracts",
+                           destinationSchema: "materialized",
                         },
                      },
                   ],
@@ -520,7 +522,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
             );
             const columns = (await (
-               await w.run(`DESCRIBE credible.extracts.${address}__g1`)
+               await w.run(`DESCRIBE credible.materialized.${address}__g1`)
             ).getRowObjectsJson()) as { column_name: string }[];
             expect(columns.map((c) => c.column_name)).toEqual([
                "id",
@@ -735,7 +737,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       ["empty", "empty.malloy", ["quiet"]],
       ["emptyduck", "emptyduck.malloy", ["quiet_duck", "quiet_duck_full"]],
    ] as const) {
-      it(`F-57: ${pkg}: an extract over a window with no rows confirms each generation and answers 0 rows, never 409`, async () => {
+      it(`F-57: ${pkg}: an extract over a window with no rows, in a schema named materialized, confirms each generation and answers 0 rows, never 409`, async () => {
          const generations: number[][] = [];
          for (let i = 0; i < 2; i++) {
             const settled = await run(pkg);

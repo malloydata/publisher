@@ -40,28 +40,39 @@ describe("the snapshots that changed each extract table", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   for (const schema of ["extracts", "my-extracts"]) {
-      it(`F-57: finds the commit of a generation with no rows, in a schema named ${schema}`, async () => {
-         await lake.runSQL(`CREATE SCHEMA lake."${schema}"`);
+   // Each as a managed database names it, or as DuckLake quotes it: a
+   // keyword, a character no bare identifier holds, mixed case, and an
+   // embedded quote.
+   for (const [schema, table] of [
+      ["extracts", "e__g1"],
+      ["materialized", "e__g1"],
+      ["my-extracts", "e__g1"],
+      ["MixedCase", "e__g1"],
+      ["plain", 'odd-"name"__g1'],
+   ]) {
+      it(`F-57: finds the commit of a generation with no rows: ${schema}.${table}`, async () => {
+         const q = (part: string) => `"${part.replace(/"/g, '""')}"`;
+         await lake.runSQL(`CREATE SCHEMA IF NOT EXISTS lake.${q(schema)}`);
          // No row inserted: the commit names the table only by its name,
          // quoted as DuckLake quotes it.
          await lake.runSQL(
-            `CREATE TABLE lake."${schema}".e__g1 AS SELECT 1::BIGINT AS id WHERE false`,
+            `CREATE TABLE lake.${q(schema)}.${q(table)} AS SELECT 1::BIGINT AS id WHERE false`,
          );
          const empty = await latest();
+         const full = `f_${schema.replace(/\W/g, "")}__g1`;
          await lake.runSQL(
-            `CREATE TABLE lake."${schema}".f__g1 AS SELECT 1::BIGINT AS id`,
+            `CREATE TABLE lake.${q(schema)}.${q(full)} AS SELECT 1::BIGINT AS id`,
          );
-         const full = await latest();
+         const filled = await latest();
          const changing = await snapshotsChangingTables(
             run,
             "lake",
             undefined,
             schema,
-            ["e__g1", "f__g1", "missing__g1"],
+            [table, full, "missing__g1"],
          );
-         expect(changing.get("e__g1")).toEqual([empty]);
-         expect(changing.get("f__g1")).toEqual([full]);
+         expect(changing.get(table)).toEqual([empty]);
+         expect(changing.get(full)).toEqual([filled]);
          expect(changing.has("missing__g1")).toBe(false);
       });
    }
