@@ -141,11 +141,20 @@ forecast beside each version's actual days, which is step 7's comparison.
 **Where the query and build history comes from.** Each row `ingest` takes is
 one access record (a query) or one table a materialization run built:
 
-- **A Publisher on this machine** (`eval.py local-history --log
-  <server root>/publisher.log`): its log's `Access record` lines (one per
-  query) and `materialization.build.finished` lines (one per table built),
-  the rotated `publisher.log.1` first. A line in the readable format has no
-  time of its own, so it takes its session's start. `--builds` adds each run's
+- **A Publisher on this machine.** When it has the logs store (`GET
+  /api/v0/environments` lists `logs`), read that: `eval.py local-history
+  --set <set> --publisher http://localhost:<port> --out <dir>`. It queries the
+  server's `logs` package over REST, one row per query and one per table a
+  run built, each with the store's own id and time, so a pull that overlaps
+  an earlier one adds nothing twice. For an older release, or a server with
+  the store or its package off (serve.py turns the package off on its
+  servers), read its log instead: `--log <server root>/publisher.log`. That
+  reads its `Access record` lines (one per query) and
+  `materialization.build.finished` lines (one per table built), the rotated
+  `publisher.log.1` first. A line in the readable format has no time of its
+  own, so it takes its session's start, and after the log rotates twice in
+  one long session some lines lose their session and are dropped as
+  repeats. The store path has neither problem. `--builds` adds each run's
   manifest from the running server.
 - **A hosted deployment**: your host's own skill or CLI covers this step. It
   writes the same rows from the host's logs, as JSONL, and `eval.py ingest
