@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, changeMark, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -307,4 +307,78 @@ test('a list cut to its newest rows says so, with the total', () => {
   assert.equal(listedOf(500, '501', 'candidate'), 'Showing the newest 500 of 501 candidates; the older ones are not listed.')
   assert.equal(listedOf(12, 12, 'run'), null)
   assert.equal(listedOf(12, null, 'run'), null)
+})
+
+test('the glossary needs no invented word: no domain, option, selection or slice', () => {
+  for (const g of GLOSSARY) {
+    assert.doesNotMatch(`${g.term} ${g.plain}`, /\b(domain|option|selection|slice)s?\b/i, g.term)
+    assert.ok(g.plain.split(/(?<=\.) /).length <= 3, `${g.term}: three sentences at most`)
+  }
+})
+test('the Overview tells traffic, then quality, then latency, each in one sentence', () => {
+  assert.equal(trafficLine({ queries: 18, runs: 104, sources: 3, asks: 0 }), 'People ran 18 different queries 104 times, on 3 sources.')
+  assert.equal(trafficLine({ queries: 1, runs: 1, sources: 1, asks: 12 }), 'People ran 1 different query once, on 1 source, and asked 12 questions.')
+  assert.equal(trafficLine({}), null)
+  assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 50, entities_found: 42 }), '18 of 20 answers right (90%). Search found 84% of what they needed.')
+  assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 0 }), '18 of 20 answers right (90%).')
+  assert.equal(qualityNow({ scored: 0 }), null)
+  assert.equal(latencyNow({ p50_ms: 840, p95_ms: 3200, share_instant: 0.78 }), 'Typical query 0.84 s, slowest 5% 3.20 s; 22% of runs take over 1 second.')
+  assert.equal(latencyNow({ p50_ms: null }), null)
+})
+test('a change is marked on the last point measured at or before it', () => {
+  assert.equal(changeMark({ kind: 'quality', status_label: 'Rejected' }), 'Edit rejected')
+  assert.equal(changeMark({ kind: 'latency', status_label: 'Proposed' }), 'Tables proposed')
+  assert.equal(changeMark({ kind: 'quality', status_label: 'Void: an agent of its run read a held-out answer key' }), 'Edit void')
+  const times = ['2026-12-09T07:00:00Z', '2026-12-09T08:00:00+00:00']
+  assert.deepEqual(marksOn(times, [{ at: '2026-12-09T09:00:00Z', text: 'Edit rejected' }, { at: '2026-12-09T06:00:00Z', text: 'Edit kept' }]),
+    [{ index: 0, text: 'Edit kept' }, { index: 1, text: 'Edit rejected' }])
+  assert.deepEqual(marksOn(times, [{ at: '2026-12-09T08:30:00Z', text: 'a' }, { at: '2026-12-09T08:40:00Z', text: 'b' }]), [{ index: 1, text: '2 changes tried' }])
+  assert.deepEqual(marksOn([], [{ at: '2026-12-09T08:30:00Z', text: 'a' }]), [])
+  assert.deepEqual(marksOn(times, [{ at: null, text: 'a' }]), [])
+})
+test('the rules are read from the recorded run, and a value not recorded is left out', () => {
+  const rules = latencyRules({ slow_query_ms: 1000, max_build_ms_per_day: 3600000, refreshes_per_day: 1 }, [{ freshness_hours: 24, tail_ms: 1000 }, { freshness_hours: 24, tail_ms: 1000 }])
+  assert.deepEqual(rules, [
+    'Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over 1 second.',
+    'Answers must not change: a change that alters any query’s rows is rejected.',
+    'Build budget: at most 1 hour of table builds a day.',
+    'Freshness: tables refresh once a day, so data is at most 24 hours old.',
+    'Each source’s target: its slowest 5% of runs under 1 second.',
+    'Priority: queries that run more often are fixed first.'])
+  const bare = latencyRules(null, [])
+  assert.equal(bare.length, 3)
+  assert.ok(!bare.some((r) => /budget|Freshness|target/.test(r)))
+  assert.match(latencyRules({ max_build_ms_per_day: 7200000, refreshes_per_day: 24 }, [{ tail_ms: 1000 }, { tail_ms: 2000 }]).join(' '), /2 hours.*every hour.*its own target/)
+  assert.equal(cadenceWords(null), null)
+  assert.equal(hoursWords(2700000), '45 min 0 s')
+  assert.equal(workloadLine({ queries: 18, runs: 104 }), '18 different queries, 104 runs a day. Each is timed 3 times, cold (no result cache).')
+  assert.equal(workloadLine({ queries: 0 }), null)
+  const q = qualityRules({ live: 12, scorable: 10, splits: [{ split: 'dev', n: 6 }, { split: 'holdout', n: 3 }, { split: 'test', n: 3 }] })
+  assert.equal(q[0], 'Questions: 12 questions, 10 with a key that can be scored. A key is the right answer, found by two queries that agree.')
+  assert.equal(q[1], '6 dev questions are read to choose an edit. 3 holdout questions catch an edit that breaks something else. 3 test questions are never used to decide, so theirs is the honest number.')
+  assert.equal(q.at(-1), 'A rate is never shown over fewer than 10 questions.')
+})
+test('bytes read are shown only where the database reported them', () => {
+  // A database that reports none (DuckDB never does): the columns go, and one line says why.
+  assert.equal(bytesKnown([null, '', undefined]), 'none')
+  assert.equal(bytesKnown([]), 'none')
+  assert.equal(bytesKnown([0, 12400]), 'all')
+  assert.equal(bytesKnown([12400, null]), 'some')
+  assert.equal(noBytesNote(), 'This database doesn’t report how much data a query reads, so cost here is time only.')
+  assert.equal(noBytesNote('DuckDB'), 'DuckDB doesn’t report how much data a query reads, so cost here is time only.')
+  // Some rows with and some without: a dash, and one note under the table.
+  assert.equal(bytesCell(null), '–')
+  assert.equal(bytesCell(0), '0 bytes')
+  assert.match(SOME_BYTES_NOTE, /dash/)
+  // No page repeats "not reported" on every row.
+  return import('node:fs').then(({ readFileSync }) => assert.doesNotMatch(readFileSync(new URL('./app.js', import.meta.url), 'utf8'), /not reported|NO_BYTES/))
+})
+test('the pages are Overview, Quality and Latency, and the old addresses still open', async () => {
+  const { readFileSync } = await import('node:fs')
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
+  const tabs = [...app.matchAll(/page\('(\w+)', '[^']+', \w+(?:, \{([^}]*)\})?\)/g)].filter((m) => !/hidden|entity/.test(m[2] || '')).map((m) => m[1])
+  assert.deepEqual(tabs, ['overview', 'quality', 'latency'])
+  for (const old of ['set', 'questions', 'use', 'domains', 'runs', 'candidates', 'glossary', 'run', 'candidate', 'question']) assert.match(app, new RegExp(`page\\('${old}'`), old)
+  // One word for a local run.
+  assert.doesNotMatch(app, /'Local'/)
 })
