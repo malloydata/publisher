@@ -156,6 +156,7 @@ export function extractFailureOf(
               message: reason,
               why: BUILD_FAILURE_WHY[code] ?? reason,
               fix: [],
+              into: extractIntoOf(planned),
            });
    return {
       sourceEntityId: planned.sourceEntityId,

@@ -237,7 +237,7 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 - **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.
 - **Keys:** `freshness`, `grain`, `name`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Retired keys** (`rollup-retired-key`, which fails the load):
-  - `namespace=`: write name="<namespace>.by_<grain>" in its place; the table is renamed, rebuilt once under the new name, and the old one dropped once the new one serves.
+  - `namespace=`: write name="<namespace>.by_<grain>" in its place; the table is renamed and rebuilt once under the new name, and an auto-run reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): never after a host-instructed run, nor while another run names it.
 - **Does not parse:** `rollup-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `rollup-invalid`, which fails the load.
 

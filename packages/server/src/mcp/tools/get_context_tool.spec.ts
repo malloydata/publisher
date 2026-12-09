@@ -857,6 +857,22 @@ describe("get_context discovery tiers", () => {
       expect(payload.warnings).toBeUndefined();
    });
 
+   it("a package with sources but no named queries is not reported as a curation gap for a query target", async () => {
+      const handler = captureHandler({
+         getEnvironment: async () => envWith(async () => mockPackage),
+      });
+      const payload = parse(
+         await handler({
+            search_targets: [{ target_type: "query" }],
+            scopes: [{ environment: "malloy-samples", package: "ecommerce" }],
+         }),
+      );
+      expect(payload.sources).toEqual([]);
+      const warnings = (payload.warnings ?? []).join(" ");
+      expect(warnings).not.toContain("curation gap");
+      expect(warnings).toContain("publishes sources but no query matches");
+   });
+
    it("an unsearchable target type is not reported as a curation gap", async () => {
       // `dimensional_value` selects no kinds, so the listing is empty for a
       // reason that has nothing to do with curation -- and the package here
@@ -1972,7 +1988,7 @@ describe("get_context discovery under a lock (secure givens)", () => {
       );
       expect(payload.sources).toEqual([]);
       const warnings = payload.warnings.join(" ");
-      expect(warnings).toContain("curation gap");
+      expect(warnings).toContain("publishes sources but no dimension matches");
       expect(warnings).not.toContain("admits the givens");
    });
 

@@ -44,9 +44,10 @@ export function rollupNoteFindings(
       .map((item) => item.text())
       .filter((g): g is string => g !== undefined);
    const findings: AnnotationFinding[] = [];
+   // A `-namespace` deletion declares nothing, as on every route.
    const namespaceKey = [...tag.entries()]
       .map(([key]) => key)
-      .find((key) => key.toLowerCase() === "namespace");
+      .find((key) => key.toLowerCase() === "namespace" && tag.has(key));
    if (namespaceKey !== undefined) {
       findings.push(
          finding(

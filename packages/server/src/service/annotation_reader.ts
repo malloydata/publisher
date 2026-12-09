@@ -1250,7 +1250,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       // the exact `name=` for the rollup's grain.
       retiredKeys: {
          namespace:
-            'write name="<namespace>.by_<grain>" in its place; the table is renamed, rebuilt once under the new name, and the old one dropped once the new one serves',
+            'write name="<namespace>.by_<grain>" in its place; the table is renamed and rebuilt once under the new name, and an auto-run reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): never after a host-instructed run, nor while another run names it',
       },
       declarationPerNote: true,
    },

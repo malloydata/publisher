@@ -1001,7 +1001,9 @@ function diffFindings(
          continue;
       }
       if (
-         f.code === "incremental-shared-address" &&
+         // The base is an older build, which still spells it with `persist-`.
+         (f.code === "incremental-shared-address" ||
+            f.code === "persist-incremental-shared-address") &&
          sharedWithInheritedOnly(base, f, e1Addresses)
       ) {
          rows.push({

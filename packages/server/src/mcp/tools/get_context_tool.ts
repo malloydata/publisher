@@ -318,6 +318,14 @@ function runListing(
    // unsupportedTargetWarnings has already explained it. Counted before
    // paging, so an offset past the end is not mistaken for one.
    if (inScope.length === 0 && !sourceName && request.kinds.size > 0) {
+      // A package that publishes sources but none of the kinds asked for (no
+      // named queries, say) is not a curation gap.
+      const publishesSources = Array.from(byId.values()).some(
+         (e) =>
+            e.kind === "source" &&
+            matchesScope(e, request) &&
+            !droppedSources.has(cardKey(e)),
+      );
       return jsonResource(uri, {
          sources,
          ...listingEnvelope,
@@ -330,7 +338,9 @@ function runListing(
             scoped.length > 0 &&
                scoped.every((e) => pkgIndex.lockedSources?.has(cardKey(e)))
                ? "No source in this package admits the givens sent: each one's #(authorize) lock refuses them, or reads a #(secure) given that was not sent. Nothing is wrong with the package; send the givens this caller holds."
-               : "This package loaded but exposes no sources. That is a curation gap, not an empty database: check what the package's index.malloy exports (its export { ... }), and call get_status for load errors and stale packages.",
+               : publishesSources
+                 ? `This package publishes sources but no ${[...request.kinds].join(" or ")} matches. Nothing is wrong with the package: list its sources and their views with a source or view target.`
+                 : "This package loaded but exposes no sources. That is a curation gap, not an empty database: check what the package's index.malloy exports (its export { ... }), and call get_status for load errors and stale packages.",
          ),
       });
    }

@@ -14,7 +14,10 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { components } from "../../../api";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import type { PlannedExtract } from "../domain/extract_generation";
+import {
+   extractIntoOf,
+   type PlannedExtract,
+} from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
@@ -651,7 +654,11 @@ describe("a commit whose reply was lost", () => {
          );
          expect(failed.failure).toMatchObject({
             code: "extract_finding",
-            extractFinding: { code: "extract-build-conflict", fix: [] },
+            extractFinding: {
+               code: "extract-build-conflict",
+               fix: [],
+               into: extractIntoOf(planned()),
+            },
             retryable: true,
          });
       } finally {

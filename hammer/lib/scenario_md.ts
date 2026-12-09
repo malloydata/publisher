@@ -793,6 +793,15 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                         `a part-way failure, or drop \`(failed)\` to assert the whole run fails.`,
                   );
                }
+               // A successful run records no prose to cite, so `cites:` there
+               // would assert nothing and let the step pass regardless.
+               const cites = firstKey(sec.body, "cites");
+               if (!refused && cites !== undefined) {
+                  throw new Error(
+                     `${sec.header}: \`cites:\` reads a refusal; a build that succeeds ` +
+                        `records no reason to cite. Add \`refused\` or drop \`cites:\`.`,
+                  );
+               }
                steps.push({
                   kind: "orchestratedBuild",
                   pub,
@@ -801,7 +810,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   refused,
                   sources,
                   references,
-                  cites: firstKey(sec.body, "cites"),
+                  cites,
                   excludes: firstKey(sec.body, "excludes"),
                });
             } else {
@@ -2317,7 +2326,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                      bindings.some(
                         (x) =>
                            x.name === b.source &&
-                           x.state === "built" &&
+                           x.state === "bound" &&
                            x.destination === b.conn,
                      );
                   let bindings: Binding[] = [];

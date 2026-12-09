@@ -21,6 +21,7 @@ import { tempBuildPlanPackages } from "../test_helpers/incremental_test_harness"
 import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 import type { FinishedBuildPlan } from "./materialization/plan/build_plan";
 import { deriveSelfInstructions } from "./materialization/run/run_instructions";
+import { rollupNoteFindings } from "./rollup_note";
 
 const packages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
@@ -134,6 +135,19 @@ describe("a rollup's name= places its table", () => {
       expect(message).toContain(
          "the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves",
       );
+   });
+
+   it("reads a -namespace deletion as declaring nothing, as on every route", () => {
+      expect(
+         rollupNoteFindings('#(rollup) grain=["x"] -namespace').map(
+            (f) => f.code,
+         ),
+      ).toEqual([]);
+      expect(
+         rollupNoteFindings('#(rollup) grain=["x"] namespace="n"').map(
+            (f) => f.code,
+         ),
+      ).toEqual(["rollup-retired-key"]);
    });
 
    it("builds the namespace= rewrite in its schema, under the new leaf", async () => {
