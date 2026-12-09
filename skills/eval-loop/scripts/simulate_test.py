@@ -806,6 +806,25 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
             sim.check(self.sim(), rows, option="A")
         self.assertIn("measured a different build", str(e.exception))
 
+    def test_a_simulated_replay_is_refused_as_against(self):
+        import shutil
+        import tempfile
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "set").mkdir()
+        (root / "set" / "eval.toml").write_text(f'[paths]\nworkdir = "{root / "w"}"\n')
+        (root / "w" / "simulations" / "s1").mkdir(parents=True)
+        (root / "w" / "simulations" / "s1" / "options.json").write_text(json.dumps(self.sim()))
+        d = root / "w" / "runs" / "perf-sim"
+        d.mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps({"phase": "query-replay", "materializationMode": "simulated"}))
+        (d / "results.jsonl").write_text(json.dumps(
+            {"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40,
+             "served_by": {"kind": "rollup", "mode": "simulated"}}) + "\n")
+        with self.assertRaises(SystemExit) as e:
+            sim.main(["--set", str(root / "set"), "--check", "s1", "--against", "perf-sim"])
+        self.assertIn("simulated materialization", str(e.exception))
+
     def test_a_table_the_replay_never_built_is_left_out_not_wrong(self):
         rows = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "rollup"}},
                 {"qid": "q2", "source": "fw", "median_ms": 900, "served_by": {"kind": "live"}}]
@@ -901,6 +920,32 @@ class OwnReplaysOnly(unittest.TestCase):
             (d / "results.jsonl").write_text(json.dumps({"qid": "a", "served_by": {"kind": "rollup"}}) + "\n")
         self.assertEqual(sim.replays_newest_first(runs, "p"), ["mine", "old"])
         self.assertEqual(sim.replays_newest_first(runs), ["other", "mine", "old"])
+
+    def test_a_simulated_replay_measured_no_table_read(self):
+        import shutil
+        import tempfile
+        runs = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, runs, ignore_errors=True)
+        row = {"qid": "a", "served_by": {"kind": "rollup", "tableId": "t"}, "min_ms": 5, "median_ms": 6}
+        for name, mode, at in (("real", None, "1"), ("simmed", "simulated", "2")):
+            d = runs / name
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({"phase": "query-replay", "package": "p", "started": at,
+                                                    "materializationMode": mode}))
+            (d / "results.jsonl").write_text(json.dumps(row) + "\n")
+        self.assertEqual(sim.replays_newest_first(runs, "p"), ["real"])
+        # A table timed on live measured nothing either.
+        import costmodel
+        self.assertEqual(list(costmodel.measured_reads([row, {**row, "qid": "b", "table_time": False}])), ["a"])
+        # A check made against a simulated replay does not calibrate.
+        f = runs / "check-simmed.json"
+        f.write_text(json.dumps({"calibration": {"table_read_ms": 1}}))
+        with self.assertRaises(SystemExit) as e:
+            sim.calibrate({}, f, runs)
+        self.assertIn("simulated materialization", str(e.exception))
+        f2 = runs / "check-real.json"
+        f2.write_text(json.dumps({"calibration": {"table_read_ms": 1}}))
+        self.assertEqual(sim.calibrate({}, f2, runs)["table_read_ms"], 1)
 
 
 

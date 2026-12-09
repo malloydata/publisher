@@ -286,7 +286,10 @@ python3 eval.py simulate --set <set> --from <replay> --candidate <next pick> \
     --calibrate <workdir>/simulations/<sim>/check-<replay>.json
 ```
 
-The check compares each query's time and each table's build time with what
+The replay must be of the built pick with simulation off: a replay under
+simulated materialization times every table on live, so `--against` and
+`--calibrate` refuse it, and the forecast's own list of measured replays
+leaves it out. The check compares each query's time and each table's build time with what
 was measured, prints the router's own reason for every query it routed
 differently than predicted, and keeps any field the router refused on a built
 table (a stored type that cannot hold the live one) as `refused_fields`, which

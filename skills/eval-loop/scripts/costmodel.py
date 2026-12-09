@@ -434,11 +434,13 @@ def measured_here(m: dict[str, Any], table: dict[str, Any]) -> bool:
 def measured_reads(replay_rows: list[dict[str, Any]], run: str | None = None) -> dict[str, dict[str, Any]]:
     """What a replay of built tables measured, per query a table answered:
     the warm (fastest) call and the median, the table that answered and its
-    source, the query's text, and the replay (`run`)."""
+    source, the query's text, and the replay (`run`). A query whose table
+    was timed on live (`table_time` False, as under simulated
+    materialization) measured no table read and is skipped."""
     out = {}
     for r in replay_rows:
         sb = r.get("served_by") or {}
-        if sb.get("kind") in ("live", None) or r.get("min_ms") is None:
+        if sb.get("kind") in ("live", None) or r.get("min_ms") is None or r.get("table_time") is False:
             continue
         out[r["qid"]] = {"warm_ms": r["min_ms"], "median_ms": r.get("median_ms"),
                          "table": sb.get("tableId"), "kind": sb.get("kind"),

@@ -78,7 +78,9 @@ table. Without a log, a stored read no replay checked says "collation unknown".
 design's `compare` in miniature: a prediction against the measured build. Each predicted
 query is compared with what the replay measured: which table answered it, and
 its time. The gaps are what to correct: `table_read_ms`, the build estimate,
-or the coverage rule.
+or the coverage rule. A replay under simulated materialization measured no
+table read, so `--against` and `--calibrate` refuse one, and the measured
+replays a forecast reads leave it out.
 
 Writes `<workdir>/simulations/<label>/`: `options.json` (the options, every
 prediction and the assumptions), `options.csv` and `predictions.csv` (for the
@@ -166,7 +168,8 @@ def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list
     """Every query replay in the workdir that a table answered a query in,
     newest first; with `package`, only replays of that package (a workdir
     shared by several targets holds others' replays, whose read speeds are
-    not this target's)."""
+    not this target's). A replay under simulated materialization timed its
+    tables on live, so it measured no table read and is left out."""
     out = []
     for d in runs.iterdir() if runs.is_dir() else []:
         meta, res = d / "run.json", d / "results.jsonl"
@@ -177,7 +180,10 @@ def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list
             continue
         if package and m.get("package") not in (None, package):
             continue
-        if any(rules.kind(r) not in (rules.LIVE, None) for r in ledger.read_jsonl(res)):
+        rows = ledger.read_jsonl(res)
+        if simulated_replay(rows, m):
+            continue
+        if any(rules.kind(r) not in (rules.LIVE, None) for r in rows):
             out.append((m.get("started") or "", d.name))
     return [n for _, n in sorted(out, reverse=True)]
 
@@ -2154,9 +2160,20 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
             "guesses": guesses, "calibration": calibration, "per_query": out}
 
 
-def calibrate(obj: dict[str, Any], path: pathlib.Path) -> dict[str, Any]:
-    """The objective with what a check measured in place of the guesses."""
-    cal = json.loads(path.read_text()).get("calibration") or {}
+def calibrate(obj: dict[str, Any], path: pathlib.Path,
+              runs: pathlib.Path | None = None) -> dict[str, Any]:
+    """The objective with what a check measured in place of the guesses. A
+    check against a simulated replay measured nothing, so it is refused: the
+    replay is the one the check names (`against`), or its file name says."""
+    got = json.loads(path.read_text())
+    against = got.get("against") or (path.stem[len("check-"):] if path.stem.startswith("check-") else None)
+    if runs is not None and against and (runs / against / "run.json").is_file():
+        meta = json.loads((runs / against / "run.json").read_text())
+        if simulated_replay(read_replay(runs / against), meta):
+            raise SystemExit(f"Invalid --calibrate {path}: its check was against {against}, a replay "
+                             f"under simulated materialization, which measured no table read. Fix: "
+                             f"check against a replay of the built option with simulation off")
+    cal = got.get("calibration") or {}
     return {**obj, **{k: v for k, v in cal.items() if v is not None},
             "calibratedFrom": str(path)}
 
@@ -2866,8 +2883,15 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("--check needs --against <replay label>")
         sim = json.loads((sims / a.check / "options.json").read_text())
         meta = json.loads((runs / a.against / "run.json").read_text())
-        got = check(sim, read_replay(runs / a.against),
+        against_rows = read_replay(runs / a.against)
+        if simulated_replay(against_rows, meta):
+            raise SystemExit(f"Invalid --against {a.against}: it is a replay under simulated "
+                             f"materialization, which times every table on live, so it measured no "
+                             f"table read to check a forecast against. Fix: build the option and "
+                             f"replay it with simulation off, then --against that replay")
+        got = check(sim, against_rows,
                     (meta.get("materialization") or {}).get("builds"), a.option)
+        got["against"] = a.against
         if a.reconcile_jobs:
             # Optional, read-only: the bytes the calls reported beside what
             # BigQuery's job log says they processed and billed. Every query
@@ -2918,7 +2942,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--from <replay label> is required")
     obj = objective(cfg)
     if a.calibrate:
-        obj = calibrate(obj, a.calibrate)
+        obj = calibrate(obj, a.calibrate, runs)
     rows = read_replay(runs / a.from_run)
     missing = [str(p_) for p_ in a.server_log if not p_.is_file()]
     if missing:
