@@ -30,43 +30,27 @@ export interface QueryRecord {
    shape?: { key?: string };
    givenNames?: string[];
    error?: string;
+   errorCode?: string;
    secureGivens?: unknown;
 }
 
 /**
- * An error's text with every quoted string and number replaced by `?`, so a
- * literal the driver quoted back (a secure given's value in a row filter)
- * is not kept. Both quote styles go: BigQuery quotes a value with double
- * quotes. A Malloy position (`line 1:30`) outside a quoted string is kept:
- * it says where the error is, not what a value was.
- */
-export function redactErrorLiterals(text: string): string {
-   return text
-      .replace(/'(?:[^']|'')*'/g, "?")
-      .replace(/"(?:[^"\\]|\\.)*"/g, "?")
-      .replace(
-         /(\bline \d+:\d+\b)|\b\d+(?:\.\d+)?\b/g,
-         (_match, position: string | undefined) => position ?? "?",
-      );
-}
-
-/**
  * The record as the logs store keeps it, and as the event record carries it
- * to a collector: without the `#(secure)` given values, and with the error's
- * literals redacted. The `Access record` log line keeps both, for audit.
+ * to a collector: without the `#(secure)` given values, and with the error
+ * as its code only. A driver can quote a value back in its message (a secure
+ * given's value in a row filter) in any quoting, so no message is kept; the
+ * `Access record` log line keeps it, for audit.
  */
 export function storedRecordOf<R extends QueryRecord>(
    record: R,
-): Omit<R, "secureGivens"> {
-   const { secureGivens: _secure, ...kept } = record;
-   return kept.error === undefined
-      ? kept
-      : { ...kept, error: redactErrorLiterals(kept.error) };
+): Omit<R, "secureGivens" | "error"> {
+   const { secureGivens: _secure, error: _error, ...kept } = record;
+   return kept;
 }
 
 /**
  * The `publisher.query` event's attributes: one per `server.query` column,
- * from the stored record (no secure given values, error literals redacted).
+ * from the stored record (no secure given values, the error as its code).
  * Absent is not zero: a field the record lacks is left out.
  */
 export function queryEventAttributes(
@@ -97,7 +81,7 @@ export function queryEventAttributes(
       "publisher.access.decision": stored.decision,
       "publisher.access.shape_key": stored.shape?.key,
       "publisher.access.given_names": stored.givenNames,
-      "publisher.access.error": stored.error,
+      "publisher.access.error": stored.errorCode,
       "publisher.access.record": jsonAttribute(stored),
    };
 }

@@ -37,6 +37,7 @@ import {
    internalErrorToHttpError,
    type ErrorKind,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger, traceIdOf } from "../logger";
 import { emitEvent } from "./logs/events";
 import { queryEventAttributes } from "./logs/query_event";
@@ -559,6 +560,8 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    storageReadUnavailable?: StorageReadUnavailable;
    /** The refusal's message, on a non-ok outcome. Never a gate's detail: the route already redacts those. */
    error?: string;
+   /** The refusal's code on a non-ok outcome (error_code.ts): its kind, a driver's code, or its class. Never its message, so it is what the logs store keeps. */
+   errorCode?: string;
 }
 
 /**
@@ -568,13 +571,14 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
  * without its `#(secure)` given values (logs/query_event.ts).
  */
 export function emitAccessRecord(record: AccessRecord): void {
-   logAccessRecord(record);
    setAccessSpanAttributes(record);
-   emitEvent("publisher.query", queryEventAttributes(record));
+   writeAccessRecord(record);
 }
 
-function logAccessRecord(record: AccessRecord): void {
+/** The record's log line and its `publisher.query` event: everything but the span. */
+function writeAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
+   emitEvent("publisher.query", queryEventAttributes(record));
 }
 
 /** The `publisher.access.*` attributes of `record`, on the active span. */
@@ -742,6 +746,7 @@ export async function withAccessRecord<T>(
                : { outcome: outcomeOf(error, status), status }),
             durationMs: durationMs(),
             error: recordedErrorText(error, json.message),
+            errorCode: errorCodeOf(error),
          };
       });
       throw error;
@@ -788,11 +793,11 @@ export async function withAccessRecord<T>(
       const written = Promise.race([pending, timedOut]).then(
          (outcome) => {
             clearTimeout(timer);
-            emitBestEffort(() => okRecord(outcome), logAccessRecord);
+            emitBestEffort(() => okRecord(outcome), writeAccessRecord);
          },
          () => {
             clearTimeout(timer);
-            emitBestEffort(() => okRecord(), logAccessRecord);
+            emitBestEffort(() => okRecord(), writeAccessRecord);
          },
       );
       pendingRecords.add(written);

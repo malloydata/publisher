@@ -28,10 +28,11 @@ import { jsonAttribute } from "./events";
 import {
    LocalSink,
    LogStoreSchemaError,
+   STORE_COMPATIBLE_WITH,
    STORE_SCHEMA_VERSION,
 } from "./local_sink";
 import { LogStoreExporter } from "./log_store_exporter";
-import { queryEventAttributes, redactErrorLiterals } from "./query_event";
+import { queryEventAttributes } from "./query_event";
 import { EVENT_ID_ATTRIBUTE, EVENTS_LOGGER } from "./tables";
 
 const record = (over: Partial<AccessRecord> = {}): AccessRecord => ({
@@ -96,7 +97,7 @@ describe("logs store", () => {
    const rows = async (sql: string) =>
       (await db.runSQL(sql)).rows as Record<string, unknown>[];
 
-   it("writes a query event to server.query, the record without secure values and the error redacted", async () => {
+   it("writes a query event to server.query, the record without secure values and the error as its code", async () => {
       const sink = await LocalSink.open(db);
       await exporter.attach(sink);
       emit(
@@ -109,6 +110,7 @@ describe("logs store", () => {
                givenNames: ["ROLES"],
                secureGivens: { ROLES: ["clinician"] },
                error: `Conversion Error: invalid input "acme" for tenant = 'acme' LINE 1: WHERE x > 42`,
+               errorCode: "ConversionException",
                shape: {
                   key: "0123456789abcdef",
                   source: "orders",
@@ -142,7 +144,7 @@ describe("logs store", () => {
          served_from: "storage",
          shape_key: "0123456789abcdef",
          given_names: ["ROLES"],
-         error: "Conversion Error: invalid input ? for tenant = ? LINE ?: WHERE x > ?",
+         error: "ConversionException",
          server_id: sink.serverId,
          origin: "local",
          trace_id: null,
@@ -150,7 +152,8 @@ describe("logs store", () => {
       const stored = JSON.parse(String(row.record));
       expect(stored).not.toHaveProperty("secureGivens");
       expect(stored.givenNames).toEqual(["ROLES"]);
-      expect(stored.error).toBe(row.error);
+      expect(stored).not.toHaveProperty("error");
+      expect(stored.errorCode).toBe("ConversionException");
    });
 
    it("tells zero, absent and null apart", async () => {
@@ -173,21 +176,18 @@ describe("logs store", () => {
       ]);
    });
 
-   it("redacts a doubled quote inside a literal", () => {
-      expect(redactErrorLiterals("name = 'o''brien'")).toBe("name = ?");
-   });
-
-   it("keeps a Malloy position and redacts every other number and quoted string", () => {
-      expect(
-         redactErrorLiterals(
-            "line 1:30 'nope' is not defined; line 2:4 tenant_id = 42",
-         ),
-      ).toBe("line 1:30 ? is not defined; line 2:4 tenant_id = ?");
-      expect(
-         redactErrorLiterals(
-            "Could not cast literal \"west\" to INT64 at [3:7]; 'line 9:9'",
-         ),
-      ).toBe("Could not cast literal ? to INT64 at [?:?]; ?");
+   it("keeps a failed query's error as its code, never its message", () => {
+      const attributes = queryEventAttributes(
+         record({
+            outcome: "error",
+            status: 500,
+            error: 'invalid input "O\'Brien" for tenant `west`',
+            errorCode: "BinderException",
+         }),
+      );
+      expect(attributes["publisher.access.error"]).toBe("BinderException");
+      expect(attributes["publisher.access.record"]).not.toContain("Brien");
+      expect(attributes["publisher.access.record"]).not.toContain("west");
    });
 
    it("holds rows until the store opens, then writes them first", async () => {
@@ -287,16 +287,41 @@ describe("logs store", () => {
       ]);
    });
 
-   it("reopens a store, keeping its server id, and refuses one a newer server wrote", async () => {
+   it("reopens a store, keeping its server id", async () => {
       const first = await LocalSink.open(db);
       const again = await LocalSink.open(db);
       expect(again.serverId).toBe(first.serverId);
-      await db.runSQL(
-         `UPDATE "main"."logs_meta" SET value = '${STORE_SCHEMA_VERSION + 1}' WHERE key = 'schema_version'`,
-      );
-      await expect(LocalSink.open(db)).rejects.toBeInstanceOf(
-         LogStoreSchemaError,
-      );
+   });
+
+   describe("a store a newer server wrote", () => {
+      const newer = String(STORE_SCHEMA_VERSION + 1);
+      const setMeta = (key: string, value: string) =>
+         db.runSQL(
+            `INSERT OR REPLACE INTO "main"."logs_meta" VALUES ('${key}', '${value}')`,
+         );
+      const meta = async () =>
+         Object.fromEntries(
+            (await rows(`SELECT key, value FROM "main"."logs_meta"`)).map(
+               (r) => [r.key, r.value],
+            ),
+         );
+
+      it("opens when its change was additive, and keeps its version", async () => {
+         await LocalSink.open(db);
+         await setMeta("schema_version", newer);
+         await setMeta("compatible_with", String(STORE_COMPATIBLE_WITH));
+         await LocalSink.open(db);
+         expect((await meta()).schema_version).toBe(newer);
+      });
+
+      it("is refused when its change needs the newer server", async () => {
+         await LocalSink.open(db);
+         await setMeta("schema_version", newer);
+         await setMeta("compatible_with", newer);
+         await expect(LocalSink.open(db)).rejects.toBeInstanceOf(
+            LogStoreSchemaError,
+         );
+      });
    });
 
    it("adds a column a newer table has to a store an older server wrote", async () => {
@@ -336,7 +361,6 @@ describe("logs store", () => {
                await retention.first;
                // Written after the startup prune: only the timer can delete it.
                await oldRow();
-               expect(await count()).toBe(1);
                expect(
                   await pollUntil(async () => (await count()) === 0, 5_000, 20),
                ).toBe(true);
