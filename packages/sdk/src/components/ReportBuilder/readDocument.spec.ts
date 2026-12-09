@@ -401,6 +401,25 @@ source: a is one extend {
       ]);
    });
 
+   it("reads a drill or a control only from a tag, never from a doc note", async () => {
+      const doc = await read(`## artifact { title="T" tiles=["a -> x"] }
+import "../m.malloy"
+
+#(doc) label="Not a label"
+given: REGION :: string is "US"
+
+source: a is one extend {
+  #(doc) Click to drill into region
+  dimension: region is products.region
+  #" drill { to="elsewhere" }
+  dimension: cat is products.category
+
+  view: x is vx
+}`);
+      expect(doc.drills ?? []).toEqual([]);
+      expect(doc.givens?.[0]?.label).toBeUndefined();
+   });
+
    it("reads the givens an extension's own where: reads, compound or not", async () => {
       const doc =
          await read(`## artifact { title="T" tiles=["a -> x", "b -> y"] }
