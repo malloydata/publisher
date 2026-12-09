@@ -320,6 +320,9 @@ def main(argv: list[str] | None = None) -> int:
                          "truth package, to this path")
     ap.add_argument("--environment", default="truth",
                     help="environment name in the generated server config")
+    ap.add_argument("--set", dest="set_dir", type=pathlib.Path, default=None,
+                    help="the eval set this truth package is for: the closing line then gives "
+                         "[truth] package_dir as a path from it")
     a = ap.parse_args(argv)
 
     if not (a.package / "publisher.json").exists():
@@ -501,9 +504,22 @@ re-derives them before each run.
               f"has to be inside the package; files are hard-linked where the "
               f"disk allows. Copy it again when the model's data changes)")
     print(f"\nNext: add scope filters and raw dimensions by hand (see the header), "
-          f"then set `\"truthPackage\": \"{a.name}\"` in set.json and "
-          f"`[truth] package_dir = \"{a.out.resolve()}\"` in the set's eval.toml.")
+          f"then set `\"truthPackage\": \"{a.name}\"` in set.json and {truth_dir_line(a.out, a.set_dir)}")
     return 0
+
+
+def truth_dir_line(out: pathlib.Path, set_dir: pathlib.Path | None) -> str:
+    """What to write in the set's eval.toml for `out`. A path in eval.toml
+    resolves from the folder eval.toml is in, so it is written relative to
+    the set: an absolute one names one person's machine and breaks for
+    everyone who clones the set."""
+    if set_dir is None:
+        return ("`[truth] package_dir` in the set's eval.toml, as the path to "
+                f"{out} from the set's folder (a path there resolves from the folder eval.toml is in).")
+    rel = pathlib.Path(os.path.relpath(out.resolve(), pathlib.Path(set_dir).resolve())).as_posix()
+    if rel == "truth-package":
+        return "nothing in eval.toml: `truth-package` beside the set is the default `[truth] package_dir`."
+    return f"`[truth] package_dir = \"{rel}\"` in the set's eval.toml."
 
 
 if __name__ == "__main__":

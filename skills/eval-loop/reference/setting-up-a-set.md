@@ -91,7 +91,7 @@ Publisher serves every `.malloy` under a package directory:
 
 ```bash
 python3 skills/eval-answer/scripts/init_truth_package.py \
-    --package <model package> --out <outside it>/<set>-truth --name <set>-truth
+    --package <model package> --out <outside it>/<set>-truth --name <set>-truth --set <set>
 ```
 
 It writes one source per raw table and copies the model's data directory in
@@ -100,7 +100,9 @@ Publisher serves its copy of the package. It is never a symlink: Publisher's
 DuckDB sandbox refuses a file reached through a link that leads outside the
 package. Copy it again when the model's data changes. Add the package's scope
 filters by hand, as its header says, and nothing else. Then set
-`"truthPackage": "<set>-truth"` in `set.json`.
+`"truthPackage": "<set>-truth"` in `set.json`, and `[truth] package_dir` in
+`eval.toml` to the path it prints. That path is relative to the set, so the
+file works on every clone.
 
 It also says what it could not carry:
 

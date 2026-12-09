@@ -115,6 +115,22 @@ class RefsWorkOnceServed(unittest.TestCase):
         self.assertIn("duckdb.table('data/u.parquet')", (out / "truth.malloy").read_text())
 
 
+class TheTruthDirIsRelativeToTheSet(unittest.TestCase):
+    """eval.toml is committed with the set: an absolute package_dir names one
+    person's machine. The closing line gives a path from the set."""
+
+    def test_a_path_from_the_set(self):
+        sets = pathlib.Path("/work/repo/evals")
+        self.assertEqual(itp.truth_dir_line(sets / "truth", sets / "tour"),
+                         '`[truth] package_dir = "../truth"` in the set\'s eval.toml.')
+        self.assertIn("nothing in eval.toml", itp.truth_dir_line(sets / "tour" / "truth-package", sets / "tour"))
+
+    def test_with_no_set_it_says_how_to_write_one_and_never_an_absolute_path(self):
+        line = itp.truth_dir_line(pathlib.Path("/work/truth"), None)
+        self.assertIn("from the set's folder", line)
+        self.assertNotIn('package_dir = "/', line)
+
+
 class OutMustBeOutsideThePackage(unittest.TestCase):
     """A truth package inside the model package is served by the model server."""
 
