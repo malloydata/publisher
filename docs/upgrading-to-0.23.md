@@ -24,8 +24,7 @@ merged to `main`.
 
 | Pull request | What it changes | Status |
 | --- | --- | --- |
-| #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2393, #2394 | Annotation, extract, materialization and API changes below | Merged |
-| #2392 | Annotation routes decided as the compiler decides them | **Pending** |
+| #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394, #2399 | Annotation, extract, materialization and API changes below | Merged |
 | #2372 | Schema drift: a published version refuses only its broken parts | **Pending** |
 | #2400 | One name, one casing and one status per API value: renames and deletions | **Pending** |
 | Branch `agent-hidden-no-effect` | `#(agent-hidden)` has no effect | **Pending**: no pull request yet |
@@ -64,20 +63,20 @@ same table name, so nothing rebuilds. The full mapping is in
 **`query_metadata` on `#(extract)` is new in 0.23.0** (#2382). A value it cannot read fails as
 `query-metadata-invalid`, the same as on every other layer (#2389).
 
-### Fails the load, pending
+### Fails the load: annotation routes read as the compiler reads them
 
 | Written on 0.22.x | Code | Write instead | Example | PR |
 | --- | --- | --- | --- | --- |
-| An `#(extract)`, or a retired `storage=`, built on a source whose field is classified in a bracket, block or near-miss spelling (`#[classification]`, `#\|(classification) … \|#`, `#( classification )`) | `extract-invalid` | Do not extract a classified field (its copy holds columns only, so the class would be lost), as already required for `#(classification)` | | **Pending #2392** |
-| A block-form `#\|(rollup)` or `#\|@ preaggregate` inside a definition that declares `#(extract)` | `extract-and-stored` | Remove one: a definition is extracted or stored, not both, as the line form already required | | **Pending #2392** |
-| A `#(carries)` or `#(classification)` in a spaced or cased spelling (`#( carries )`, `#(Classification)`) on a source that exposes a field off its `#(carries)` list | The leak check's failure, as for the exact spelling | Fix the leak; spell the note `#(carries)` or `#(classification)` (a near-miss spelling also warns `annotation-near-miss` with the spelling to write) | `#( classification ) phi` → `#(classification) phi` | **Pending #2392** |
+| An `#(extract)`, or a retired `storage=`, built on a source whose field is classified in a bracket, block or near-miss spelling (`#[classification]`, `#\|(classification) … \|#`, `#( classification )`) | `extract-invalid` | Do not extract a classified field (its copy holds columns only, so the class would be lost), as already required for `#(classification)` | | #2392 |
+| A block-form `#\|(rollup)` inside a definition that declares `#(extract)` | `extract-and-stored` | Remove one: a definition is extracted or stored, not both, as the line form already required | | #2392 |
+| A `#(carries)` or `#(classification)` in a spaced or cased spelling (`#( carries )`, `#(Classification)`) on a source that exposes a field off its `#(carries)` list | The leak check's failure, as for the exact spelling | Fix the leak; spell the note `#(carries)` or `#(classification)` (a near-miss spelling also warns `annotation-near-miss` with the spelling to write) | `#( classification ) phi` → `#(classification) phi` | #2392 |
 
 ### Changes behaviour without failing
 
 | Written | 0.22.x | 0.23.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| `#@ name="t" -persist` or `#\|@ -persist \|#` on a source | Served from its stored table | Opts out of `#@ persist`, served live, as Malloy deletes `persist` wherever it is written on the `@` route | Remove the `-persist` if you want the table served | **Pending #2392** |
-| `#@-persist` (glued) on a source | Opted out | No longer an opt-out: Malloy routes it nowhere, so the source is served from its stored table; the load keeps warning the prefix is malformed | Write `#@ -persist` | **Pending #2392** |
+| `#@ name="t" -persist` or `#\|@ -persist \|#` on a source | Served from its stored table | Opts out of `#@ persist`, served live, as Malloy deletes `persist` wherever it is written on the `@` route | Remove the `-persist` if you want the table served | #2392 |
+| `#@-persist` (glued) on a source | Opted out | No longer an opt-out: Malloy routes it nowhere, so the source is served from its stored table; the load keeps warning the prefix is malformed | Write `#@ -persist` | #2392 |
 | `#(agent-hidden)`, `##(agent-hidden)` | Hid the source from agent retrieval and the agent catalog | **No effect.** The note is parsed and warns `deprecated-agent-hidden`; nothing else reads it, so the source is retrieved and listed like any other | Where a source must stay out of agents' view, leave it out of `index.malloy`'s `export { … }` (it then answers 404 by name). Otherwise remove the note | **Pending** (branch `agent-hidden-no-effect`) |
 
 ### Deprecated: still read, warns
@@ -168,7 +167,7 @@ client with closed enums needs the new values (#2390).
 | `agentHidden` in responses, from `#(agent-hidden)` | Stays in responses but is always `false` until 0.24.0 or later. A host that stored the flag stops honouring it at the upgrade | **Pending** (branch `agent-hidden-no-effect`) |
 | `persist-reads-current-time` on a `#(materialize)` view or query | `materialize-reads-current-time` | #2373 |
 | A refused persisted view's or query's `*-not-built` `subject`: its build source (`<source>__<view>__view`, `<query>__query`) | `<source> -> <view>`, or the query's name | #2373 |
-| n/a | New, glued `#(secure)x` and other near-miss governance spellings: `annotation-near-miss` (a warning; it never refuses) | **Pending #2392** |
+| n/a | New, glued `#(secure)x` and other near-miss governance spellings: `annotation-near-miss` (a warning; it never refuses) | #2392 |
 | n/a | New load-finding codes: `load-compile-failed`, `load-table-missing`, `load-table-unreadable`, `load-connection-unavailable`, `load-import-refused`, `load-dependency-refused`, `load-gate-compare-changed`, `load-type-changed`, `load-refusal-unbounded`, `load-curation-refused`, `load-nothing-servable`; `baseline-from-first-load`, `column-record-conflict`, `column-record-unused` (each a `warn` finding); package warning `column-record-ignored`. The finding codes are as listed. A load-refused source stays in `refusedSources` with `reason: load_refused` (v1 `LOAD_REFUSED`) and the finding's own code in `loadFinding` | **Pending #2372** |
 
 ### New fields and routes (pending #2372)
