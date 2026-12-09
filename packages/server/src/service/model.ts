@@ -1,11 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { isOnRoute } from "./annotation_reader";
-import { runOnStandIn, StandInRunStopped } from "./stand_in_connection";
-import { unrecordedAudit } from "./access_record";
-import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
-import { definitionNotesIn, lexAll } from "./malloy_lexer_core";
+import { readPreparedQuery } from "./governance/ir/prepared_query";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -132,7 +128,6 @@ import {
 } from "./event_loop_yield";
 import {
    buildDerivationBaseMap,
-   UNREADABLE_BASE,
    buildJoinBaseMap,
    extractRunTargetSourceNames,
    lastRunStatementText,
@@ -558,7 +553,7 @@ export class Model {
            model?: LoadFinding;
            parts: ReadonlyMap<string, LoadFinding>;
            exported: ReadonlySet<string>;
-           declarations: ReadonlyMap<string, string>;
+           fileGated?: ReadonlyMap<string, string>;
         }
       | undefined;
    /** Why the reader refused this linear report's cells; the model itself still compiled and serves. */
@@ -2854,8 +2849,12 @@ export class Model {
       findings: readonly LoadFinding[],
       /** The refused names this file's exports reached, which a caller may be told of. */
       exported: ReadonlySet<string> = new Set(),
-      /** Each refused source's own declaration text, by name. */
-      declarations: ReadonlyMap<string, string> = new Map(),
+      /**
+       * For a file refused whole whose text declares a gate: the source each
+       * named query of it runs on (empty when it has none); undefined when
+       * it declares no gate.
+       */
+      fileGated?: ReadonlyMap<string, string>,
    ): void {
       const parts = new Map<string, LoadFinding>();
       let model: LoadFinding | undefined;
@@ -2873,7 +2872,7 @@ export class Model {
          ...(model ? { model } : {}),
          parts,
          exported,
-         declarations,
+         ...(fileGated ? { fileGated } : {}),
       };
    }
 
@@ -2887,9 +2886,21 @@ export class Model {
    }
 
    /** The 409 a query on this file answers when its load refused the whole file. */
-   public refusedModelError(): RefusedPartError | LoadRefusedError | undefined {
+   public refusedModelError(
+      subject?: string,
+      privileges?: { bypassAuthorize?: boolean },
+   ): RefusedPartError | LoadRefusedError | AccessDeniedError | undefined {
       const refusals = this.refusals;
       if (!refusals?.model) return undefined;
+      // A file refused whole has no compiled gates to decide: one that
+      // declares a gate answers every caller the healthy denial, byte for
+      // byte, so what it holds never leaks (fail closed).
+      if (refusals.fileGated && !privileges?.bypassAuthorize && subject) {
+         return AccessDeniedError.forSource(
+            refusals.fileGated.get(subject) ?? subject,
+            "lock",
+         );
+      }
       // Refused with its package (its curation): a query hears what it hears
       // of a package that is not there, never which files exist.
       if (refusals.model.scope === "package") {
@@ -2902,200 +2913,161 @@ export class Model {
    }
 
    /**
-    * What a query on this file answers when its package's load refused parts
-    * of it, decided by the version's stand-in (stand_in.ts): the query runs
-    * on the stand-in up to its statement, so every compile, import, given and
-    * gate answer is the healthy version's own. A query whose statement reads
-    * a stubbed table is refused (409, the finding of what it reached); one
-    * that reads none, or a package with nothing refused, proceeds
-    * (`undefined`). Without a stand-in (none could be built), a refused part
-    * the query names answers {@link refusedPartError}.
+    * The refusal (409) for a governed query whose compiled plan reaches a
+    * definition its version's load refused for drift: its root source, a
+    * join, a base it extends, or the source a named query runs on, matched
+    * by compiled identity (`sourceID`), never by name. Asked after the gates,
+    * so a caller the healthy version denies hears that 403 first; a refused
+    * definition stays compiled from the accepted record, so every other
+    * answer is the healthy version's own. Undefined when it reaches none.
     */
-   public async standInAnswer(
-      request: QueryRequest,
-      privileges: QueryPrivileges,
-      names: readonly string[],
-   ): Promise<Error | undefined> {
-      const host = this.standInHost;
-      if (!host || host.refusals().length === 0) return undefined;
-      const standIn = (await host.standIn())?.getModel(this.modelPath);
-      if (!standIn) {
-         for (const name of names) {
-            const refused = this.refusedPartError(name, {
-               bypassAuthorize: privileges.bypassAuthorize,
-            });
-            if (refused) return refused;
-         }
+   public async refusedReached(
+      runnable: { getPreparedQuery(): Promise<unknown> },
+      /** A named query of the model run by its name, refused by that name. */
+      queryName?: string,
+   ): Promise<RefusedPartError | undefined> {
+      const refused = this.refusedSources?.();
+      if (!refused || refused.size === 0) return undefined;
+      const named =
+         queryName !== undefined
+            ? this.refusals?.parts.get(queryName)
+            : undefined;
+      if (named && named.location?.queryName === queryName) {
+         return new RefusedPartError(named, {
+            environment: this.refusals!.environment,
+            package: this.packageName,
+         });
+      }
+      let view: Awaited<ReturnType<typeof readPreparedQuery>>;
+      try {
+         view = await readPreparedQuery(runnable);
+      } catch {
          return undefined;
       }
-      const { error, sql } = await runOnStandIn(() =>
-         standIn.runQuery(unrecordedAudit(), request, privileges),
-      );
-      if (sql !== undefined) {
-         const stubbed = [...host.stubs()].filter(([sentinel]) =>
-            sql.includes(sentinel),
-         );
-         if (stubbed.length === 0) return undefined;
-         return this.reachedRefusal(
-            names,
-            new Set(stubbed.map(([, table]) => table)),
-            host.refusals(),
-         );
+      // The definition the query runs on, and the bases it extends: a join
+      // it never reads refuses nothing (`refusedTableRead` judges the
+      // statement it would run).
+      const ids = new Set<string>();
+      const contents = (view.modelDef ?? this.modelDef)?.contents ?? {};
+      const follow = (node: unknown, depth = 0) => {
+         if (depth > 32) return;
+         if (typeof node === "string") {
+            follow(contents[node], depth + 1);
+            return;
+         }
+         if (!node || typeof node !== "object") return;
+         const def = node as {
+            sourceID?: unknown;
+            extends?: unknown;
+            type?: unknown;
+            structRef?: unknown;
+            query?: { structRef?: unknown };
+         };
+         if (typeof def.sourceID === "string") ids.add(def.sourceID);
+         if (typeof def.extends === "string") ids.add(def.extends);
+         if (def.type === "query") follow(def.structRef, depth + 1);
+         if (def.type === "query_source") {
+            follow(def.query?.structRef, depth + 1);
+         }
+      };
+      follow(view.structRef);
+      // This file's own refusal first: an export of an imported one names
+      // this file, never the file curation hides.
+      const own = this.refusedSourceIDs();
+      for (const id of ids) {
+         const hit = own.get(id) ?? refused.get(id);
+         if (hit) {
+            return new RefusedPartError(hit.finding, {
+               environment: hit.environment,
+               package: this.packageName,
+            });
+         }
       }
-      return error instanceof Error && !(error instanceof StandInRunStopped)
-         ? error
-         : undefined;
+      return undefined;
    }
 
    /**
-    * The 409 for a query whose statement reads `tables` (stubbed): the
-    * finding of the refused part it names, else of one that reads them.
+    * The refusal (409) for the statement a query would run when it reads a
+    * table the load found lost, or a changed column of one, through a join
+    * or anything else its root does not declare: read from the statement,
+    * so a join it never reads refuses nothing.
     */
-   private reachedRefusal(
-      names: readonly string[],
-      tables: ReadonlySet<string>,
-      findings: readonly LoadFinding[],
-   ): RefusedPartError {
-      const named = findings.find((f) => {
-         const part = f.location?.sourceName ?? f.location?.queryName;
-         return part !== undefined && names.includes(part);
-      });
-      const reading = findings.find(
-         (f) =>
-            f.detail?.connection !== undefined &&
-            tables.has(`${f.detail.connection}:${f.detail.table}`),
-      );
-      const finding = named ?? reading ?? findings[0];
-      return new RefusedPartError(finding, {
-         environment: this.refusals?.environment ?? "",
-         package: this.packageName,
-      });
+   public refusedTableRead(prepared: {
+      sql: string;
+      connectionName: string;
+   }): RefusedPartError | undefined {
+      for (const hit of this.refusedTables?.() ?? []) {
+         if (hit.connection !== prepared.connectionName) continue;
+         if (!prepared.sql.includes(hit.table)) continue;
+         if (
+            hit.column !== undefined &&
+            !new RegExp(
+               `\\b${hit.column.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
+            ).test(prepared.sql)
+         ) {
+            continue;
+         }
+         return new RefusedPartError(hit.finding, {
+            environment: hit.environment,
+            package: this.packageName,
+         });
+      }
+      return undefined;
    }
 
-   /** The package's refused parts and stand-in; set by the package. */
-   private standInHost:
-      | {
-           refusals: () => readonly LoadFinding[];
-           standIn: () => Promise<
-              | {
-                   getModel(path: string): Model | undefined;
-                }
-              | undefined
-           >;
-           stubs: () => ReadonlyMap<string, string>;
-           declarationGated: (name: string) => boolean;
-        }
+   /** The package's refused tables; set by the package. */
+   private refusedTables:
+      | (() => readonly {
+           connection: string;
+           table: string;
+           column?: string;
+           finding: LoadFinding;
+           environment: string;
+        }[])
       | undefined;
 
-   /** Whether this file declares `name` and its load refused it. */
-   public declaresRefused(name: string): boolean {
-      return this.refusals?.declarations.has(name) === true;
+   /** See {@link refusedTables}. */
+   public setRefusedTables(tables: NonNullable<Model["refusedTables"]>): void {
+      this.refusedTables = tables;
    }
 
-   /** {@link mayBeGated} for this file's own refused definition `name`. */
-   public refusedGated(name: string): boolean {
-      return this.mayBeGated(name, new Set());
+   /** The package's refused definitions by compiled identity; set by the package. */
+   private refusedSources:
+      | (() => ReadonlyMap<
+           string,
+           { finding: LoadFinding; environment: string }
+        >)
+      | undefined;
+
+   /** See {@link refusedSources}. */
+   public setRefusedSources(
+      refused: NonNullable<Model["refusedSources"]>,
+   ): void {
+      this.refusedSources = refused;
    }
 
-   /** See {@link standInHost}. */
-   public setStandInHost(host: NonNullable<Model["standInHost"]>): void {
-      this.standInHost = host;
-   }
-
-   /**
-    * A refused part of this file, when no stand-in could be built for its
-    * version: a part a gate may apply to (on its own definition, or on a
-    * source it is built from here, or one this file cannot tell) answers the
-    * gate's 403, byte for byte what a denied caller of the healthy source
-    * hears, so its existence never leaks; any other answers its refusal
-    * (409). Under a query boundary only a name the package surface reaches
-    * is told of: any other answers as the boundary answers it (404).
-    */
-   public refusedPartError(
-      name: string,
-      access: { bypassAuthorize?: boolean } = {},
-   ): RefusedPartError | AccessDeniedError | undefined {
+   /** This file's refused definitions by compiled identity (`sourceID`). */
+   public refusedSourceIDs(): Map<
+      string,
+      { finding: LoadFinding; environment: string }
+   > {
+      const out = new Map<
+         string,
+         { finding: LoadFinding; environment: string }
+      >();
       const refusals = this.refusals;
-      const finding = refusals?.parts.get(name);
-      if (!finding) return undefined;
-      if (!this.boundaryInert() && !this.refusedNameOnSurface(name)) {
-         return undefined;
+      if (!refusals) return out;
+      for (const [name, finding] of refusals.parts) {
+         const id = (
+            this.modelDef?.contents?.[name] as
+               | { sourceID?: unknown }
+               | undefined
+         )?.sourceID;
+         if (typeof id === "string") {
+            out.set(id, { finding, environment: refusals.environment });
+         }
       }
-      if (!access.bypassAuthorize && this.mayBeGated(name, new Set())) {
-         return AccessDeniedError.forSource(name, "lock");
-      }
-      return new RefusedPartError(finding, {
-         environment: refusals!.environment,
-         package: this.packageName,
-      });
-   }
-
-   /** Whether a gate may apply to refused `name` (fail closed: unknown is gated). */
-   private mayBeGated(name: string, seen: Set<string>): boolean {
-      if (seen.has(name)) return false;
-      seen.add(name);
-      const declaration = this.refusals?.declarations.get(name);
-      if (declaration === undefined) {
-         const live = this.governor.gatesOfSource(name);
-         if (live) return live.lock || live.givens.size > 0;
-         // Refused here as an import: as the file that declares it says.
-         return this.standInHost?.declarationGated(name) ?? true;
-      }
-      const tokens = lexAll(declaration);
-      if (!tokens) return true;
-      const head = tokens[0]?.start ?? declaration.length;
-      const notes = definitionNotesIn(
-         declaration,
-         tokens,
-         0,
-         head,
-         declaration.length,
-         name,
-      );
-      if (notes === undefined) return true;
-      if (
-         notes.some(
-            (n) =>
-               isOnRoute(n, AUTHORIZE_ROUTE) ||
-               isOnRoute(n, ACCESS_FILTER_ROUTE),
-         )
-      ) {
-         return true;
-      }
-      return [...(buildDerivationBaseMap(declaration).get(name) ?? [])].some(
-         (base) =>
-            base === UNREADABLE_BASE ||
-            (!tokens.some(
-               (t, i) => t.text === base && tokens[i + 1]?.text === ".",
-            ) &&
-               this.mayBeGated(base, seen)),
-      );
-   }
-
-   /** The names of this file's refused sources and named queries. */
-   public refusedPartNames(): string[] {
-      return [...(this.refusals?.parts.keys() ?? [])].filter(
-         (name) => this.boundaryInert() || this.refusedNameOnSurface(name),
-      );
-   }
-
-   /**
-    * Whether the package surface reaches refused `name`, so a caller may be
-    * told it is refused: this file is on the surface and exports it, and a
-    * served report's own source was built on curated sources, read from its
-    * refused declaration. Anything else answers as it would healthy (404).
-    */
-   private refusedNameOnSurface(name: string): boolean {
-      const refusals = this.refusals;
-      if (!refusals || !this.fileOnSurface() || !refusals.exported.has(name)) {
-         return false;
-      }
-      if (this.queryBoundary.layout === undefined) return true;
-      const declaration = refusals.declarations.get(name);
-      return (
-         declaration !== undefined &&
-         this.derivesFromCurated(name, undefined, declaration)
-      );
+      return out;
    }
 
    /** The file-level boundary only: a refused file answers 404 off the surface, 409 on it. */
@@ -3995,10 +3967,11 @@ export class Model {
          modelPath: this.modelPath,
          governor: this.governor,
          compilationError: () => this.compilationError,
-         refusedModelError: () => this.refusedModelError(),
-         standInAnswer: (request, privileges, names) =>
-            this.standInAnswer(request, privileges, names),
-         refusedPartNames: () => this.refusedPartNames(),
+         refusedModelError: (subject, privileges) =>
+            this.refusedModelError(subject, privileges),
+         refusedReached: (runnable, queryName) =>
+            this.refusedReached(runnable, queryName),
+         refusedTableRead: (prepared) => this.refusedTableRead(prepared),
          assertFileQueryable: () => this.assertFileQueryable(),
          modelMaterializer: () => this.modelMaterializer,
          modelDef: () => this.modelDef,

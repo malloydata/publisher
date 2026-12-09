@@ -17,13 +17,6 @@ export function modelInfoOf(modelDef: ModelDef): Malloy.ModelInfo {
    try {
       return modelDefToModelInfo(modelDef);
    } catch (err) {
-      // A refused version's stand-in (stand_in.ts) reads its stubs as
-      // virtual sources, which compiling a query's SQL cannot resolve with
-      // no virtual map: the schema is the same read as a table, and the SQL
-      // is discarded.
-      if (hasVirtualSource(modelDef)) {
-         return modelInfoOf(virtualAsTable(modelDef) as ModelDef);
-      }
       // Malloy compiles a parameter default it cannot describe (a computed
       // one, or a negated number) and throws a bare error that would answer
       // 500: a compile error naming the parameter instead.
@@ -152,31 +145,4 @@ function negatedNumber(value: DefaultNode): string | undefined {
       typeof value.e.literal === "string"
       ? value.e.literal
       : undefined;
-}
-
-/** Whether `value` holds a virtual source anywhere. */
-function hasVirtualSource(value: unknown): boolean {
-   if (Array.isArray(value)) return value.some(hasVirtualSource);
-   if (!value || typeof value !== "object") return false;
-   const node = value as Record<string, unknown>;
-   if (node.type === "virtual" && typeof node.connection === "string") {
-      return true;
-   }
-   return Object.values(node).some(hasVirtualSource);
-}
-
-/** `value` with each virtual source read as a table of its name. */
-function virtualAsTable(value: unknown): unknown {
-   if (Array.isArray(value)) return value.map(virtualAsTable);
-   if (!value || typeof value !== "object") return value;
-   const node = value as Record<string, unknown>;
-   const out: Record<string, unknown> = {};
-   for (const [key, child] of Object.entries(node)) {
-      out[key] = virtualAsTable(child);
-   }
-   if (node.type === "virtual" && typeof node.connection === "string") {
-      out.type = "table";
-      out.tablePath = String(node.name ?? "");
-   }
-   return out;
 }

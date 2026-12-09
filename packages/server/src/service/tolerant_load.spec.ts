@@ -26,7 +26,7 @@ import type { LoadFinding } from "./load_findings";
 import type { ColumnRecord } from "./column_record";
 import { MODEL_RECOMPILE_FAILED, Package } from "./package";
 import { PackageLoadPool } from "../package_load/package_load_pool";
-import { REFUSAL_BOUND } from "../package_load/source_refusal";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -34,7 +34,8 @@ afterEach(async () => {
 });
 
 async function load(
-   files: Record<string, string>,
+   /** `undefined` leaves a default table out. */
+   files: Record<string, string | undefined>,
    options: {
       tolerant?: boolean;
       manifest?: Record<string, unknown>;
@@ -43,7 +44,13 @@ async function load(
    } = {},
 ): Promise<Package> {
    const { dir, cleanup } = writeTempPackage(
-      { "data/t.csv": CSV, ...files },
+      Object.fromEntries(
+         Object.entries({
+            "data/t.csv": CSV,
+            "data/x.csv": XCSV,
+            ...files,
+         }).filter((e): e is [string, string] => e[1] !== undefined),
+      ),
       {
          name: "pkg",
          ...(options.manifest ? { manifest: options.manifest } : {}),
@@ -82,28 +89,68 @@ async function loadDrifted(
          types[table.replace("data/t.csv", "data/gone.csv")] = columns;
       }
    }
-   const pkg = await load(files, { columnRecord: { types } });
-   if (process.env.DBG_STANDIN) {
-      console.log(
-         "DBG keys",
-         Object.keys(types),
-         JSON.stringify(pkg.getRefusalFindings().map((f) => f.detail)),
-      );
-      const standIn = await pkg.getStandIn();
-      console.log(
-         "DBG standin",
-         !!standIn,
-         standIn
-            ? JSON.stringify(
-                 standIn.getRefusalFindings().map((f) => [f.code, f.message]),
-              )
-            : "",
-      );
-   }
+   // `data/x.csv` drifted too: its `extra` column dropped.
+   const pkg = await load(
+      { "data/x.csv": CSV, ...files },
+      { columnRecord: { types } },
+   );
    return pkg;
 }
 
 const CSV = "id,name,region\n1,a,x\n2,b,y\n";
+/** A table drift tests lose, or drop the `extra` column of. */
+const X = "duckdb.table('data/x.csv')";
+const XCSV = "id,name,region,extra\n1,a,x,e1\n2,b,y,e2\n";
+
+/**
+ * `files` loaded as a version accepted while `data/x.csv` held `extra`,
+ * then loaded again after the table drifted: lost (`gone`, the default) or
+ * its `extra` column dropped. Its baseline is the accepted load's record.
+ */
+async function loadLost(
+   files: Record<string, string>,
+   drift: "gone" | "dropped" = "dropped",
+): Promise<Package> {
+   const accepted = await load(files);
+   const record = await accepted.getReadColumnRecord();
+   const drifted = await load(
+      { ...files, "data/x.csv": drift === "dropped" ? CSV : undefined },
+      { columnRecord: record },
+   );
+   healthyLoads.set(drifted, accepted);
+   return drifted;
+}
+
+/** The accepted (undrifted) load behind each {@link loadLost}. */
+const healthyLoads = new WeakMap<Package, Package>();
+
+/**
+ * `request`'s answer from a drifted load beside the healthy one's: the
+ * healthy denial exactly, or 409 where the healthy version answers rows.
+ */
+async function expectHealthyParity(
+   drifted: Package,
+   modelPath: string,
+   request: Parameters<
+      NonNullable<ReturnType<Package["getModel"]>>["runQuery"]
+   >[1],
+   privileges?: QueryPrivileges,
+) {
+   const ask = (pkg: Package) =>
+      pkg
+         .getModel(modelPath)!
+         .runQuery(unrecordedAudit(), request, privileges)
+         .then(
+            () => ({ status: 200 }) as { status: number; json?: unknown },
+            (e: unknown) =>
+               internalErrorToHttpError(e as Error, { log: false }),
+         );
+   const expected = await ask(healthyLoads.get(drifted)!);
+   const answer = await ask(drifted);
+   if (expected.status === 200) expect(answer.status).toBe(409);
+   else expect(answer).toEqual(expected);
+   return expected.status;
+}
 const T = "duckdb.table('data/t.csv')";
 
 /** Each finding as `scope code subject`, in order. */
@@ -133,10 +180,10 @@ async function refusal(promise: Promise<unknown>) {
 
 describe("a tolerant load refuses only what no longer compiles", () => {
    it("refuses the source reading a dropped column and what extends, joins or queries it; the rest serves", async () => {
-      const pkg = await load({
+      const pkg = await loadLost({
          "a.malloy": [
-            `source: orders is ${T} extend {`,
-            "  dimension: d is discount",
+            `source: orders is ${X} extend {`,
+            "  dimension: d is extra",
             "}",
             `source: ok is ${T}`,
             "source: dep is orders extend {}",
@@ -145,13 +192,15 @@ describe("a tolerant load refuses only what no longer compiles", () => {
             "",
          ].join("\n"),
       });
+      // A join to a refused source refuses nothing at load: a query that
+      // reads through it is refused when it runs, one that never does
+      // answers as the healthy version would.
       expect(summary(pkg.getLoadFindings())).toEqual([
          "source load-compile-failed orders",
          "source load-dependency-refused dep",
-         "source load-dependency-refused joiner",
          "source load-dependency-refused q",
       ]);
-      const [orders, dep, joiner, q] = pkg.getLoadFindings();
+      const [orders, dep, q] = pkg.getLoadFindings();
       expect(orders).toMatchObject({
          cause: "origin",
          severity: "error",
@@ -159,13 +208,13 @@ describe("a tolerant load refuses only what no longer compiles", () => {
          location: {
             file: "a.malloy",
             line: 0,
-            character: 0,
+            character: 8,
             sourceName: "orders",
          },
          detail: {
-            compilerCode: "field-not-found",
-            tableColumn: "discount",
-            at: { line: 1, character: 18 },
+            connection: "duckdb",
+            table: "data/x.csv",
+            tableColumn: "extra",
          },
       });
       // Model names only: never the column, its table or the file.
@@ -173,7 +222,7 @@ describe("a tolerant load refuses only what no longer compiles", () => {
          "source orders reads a column its table no longer has",
       );
       expect(dep.detail).toMatchObject({ dependsOn: "orders", via: "extend" });
-      expect(joiner.detail).toMatchObject({ dependsOn: "orders", via: "join" });
+      expect(await count(pkg, "a.malloy", "joiner")).toBe(2);
       expect(q.detail).toMatchObject({ dependsOn: "orders", via: "query" });
       expect(q.location?.queryName).toBe("q");
       // A dependent's message names only the refused part, never what it reads.
@@ -192,16 +241,34 @@ describe("a tolerant load refuses only what no longer compiles", () => {
       expect((await refusal(count(pkg, "a.malloy", "dep"))).json.reason).toBe(
          "SOURCE_UNAVAILABLE",
       );
-      // Text that reads a refused source anywhere answers the same.
+      // Text that joins a refused source answers as the healthy version
+      // would while the plan never reads it, and is refused once it does;
+      // never a 400.
+      expect(
+         await count(
+            pkg,
+            "a.malloy",
+            "ok extend { join_one: o is orders on id = o.id }",
+         ),
+      ).toBe(2);
       expect(
          (
             await refusal(
                pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), {
-                  query: `run: ok extend { join_one: o is orders on id = o.id } -> { aggregate: c is count() }`,
+                  query: `run: ok extend { join_one: o is orders on id = o.id } -> { group_by: o.d }`,
                }),
             )
-         ).json.reason,
-      ).toBe("SOURCE_UNAVAILABLE");
+         ).status,
+      ).toBe(409);
+      expect(
+         (
+            await refusal(
+               pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), {
+                  query: `run: joiner -> { group_by: o.d }`,
+               }),
+            )
+         ).status,
+      ).toBe(409);
       // A named query of a refused source is refused by its name.
       expect(
          (
@@ -215,30 +282,148 @@ describe("a tolerant load refuses only what no longer compiles", () => {
    });
 
    it("refuses a source whose table is gone, naming the table only in detail", async () => {
-      const pkg = await load({
+      const pkg = await loadLost(
+         {
+            "a.malloy": [
+               `source: gone is ${X}`,
+               `source: ok is ${T}`,
+               // Its base named, with nothing of its own a field could place.
+               "source: over is gone extend {",
+               "  join_one: k is ok on id = k.id",
+               "}",
+               "",
+            ].join("\n"),
+         },
+         "gone",
+      );
+      const [gone, over] = pkg.getLoadFindings();
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-table-missing gone",
+         "source load-dependency-refused over",
+      ]);
+      expect(over.detail).toMatchObject({ dependsOn: "gone", via: "extend" });
+      expect(gone.detail).toMatchObject({
+         connection: "duckdb",
+         table: "data/x.csv",
+      });
+      expect(gone.message).not.toContain("x.csv");
+      expect((await refusal(count(pkg, "a.malloy", "gone"))).status).toBe(409);
+      expect(await count(pkg, "a.malloy", "ok")).toBe(2);
+   });
+
+   it("refuses a source whose connection is lost as load-connection-unavailable; the rest serves", async () => {
+      const files = {
+         "a.malloy": [`source: lost is ${X}`, `source: ok is ${T}`, ""].join(
+            "\n",
+         ),
+      };
+      const accepted = await load(files);
+      const record = await accepted.getReadColumnRecord();
+      // The warehouse behind `data/x.csv` stops answering.
+      const fetch = DuckDBConnection.prototype.fetchSchemaForTables;
+      const spy = spyOn(
+         DuckDBConnection.prototype,
+         "fetchSchemaForTables",
+      ).mockImplementation(async function (
+         this: DuckDBConnection,
+         tables: Record<string, string>,
+         options: Parameters<typeof fetch>[1],
+      ) {
+         const lost = Object.entries(tables).filter(([, t]) =>
+            t.includes("x.csv"),
+         );
+         const rest = Object.fromEntries(
+            Object.entries(tables).filter(([, t]) => !t.includes("x.csv")),
+         );
+         const answered = await fetch.call(this, rest, options);
+         return {
+            schemas: answered.schemas,
+            errors: {
+               ...answered.errors,
+               ...Object.fromEntries(
+                  lost.map(([key]) => [
+                     key,
+                     "could not connect to server: Connection refused",
+                  ]),
+               ),
+            },
+         };
+      });
+      let pkg: Package;
+      try {
+         pkg = await load(files, { columnRecord: record });
+      } finally {
+         spy.mockRestore();
+      }
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-connection-unavailable lost",
+      ]);
+      expect(await count(pkg, "a.malloy", "ok")).toBe(2);
+      expect((await refusal(count(pkg, "a.malloy", "lost"))).status).toBe(409);
+   });
+
+   it("records a table's columns, never a view, and serves a view of a source the drift leaves alone", async () => {
+      const pkg = await loadLost({
          "a.malloy": [
-            "source: gone is duckdb.table('data/missing.csv')",
+            `source: plain is ${X} extend {`,
+            "  view: pv is { group_by: name }",
+            "}",
+            `source: reads is ${X} extend {`,
+            "  dimension: d is extra",
+            "  view: rv is { group_by: d }",
+            "}",
+            "",
+         ].join("\n"),
+      });
+      const record = await healthyLoads.get(pkg)!.getReadColumnRecord();
+      for (const columns of Object.values(record.types)) {
+         expect(Object.values(columns)).not.toContain("turtle");
+         expect(Object.keys(columns)).not.toContain("pv");
+         expect(Object.keys(columns)).not.toContain("rv");
+      }
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-compile-failed reads",
+      ]);
+      const view = (p: Package) =>
+         p
+            .getModel("a.malloy")!
+            .runQuery(unrecordedAudit(), {
+               sourceName: "plain",
+               queryName: "pv",
+            })
+            .then(
+               (r) =>
+                  (r as unknown as { compactResult: unknown[] }).compactResult,
+            );
+      expect(await view(pkg)).toEqual(await view(healthyLoads.get(pkg)!));
+      await expectHealthyParity(pkg, "a.malloy", {
+         sourceName: "reads",
+         queryName: "rv",
+      });
+   });
+
+   it("keeps a caller's experimental flag refused as the healthy version does", async () => {
+      const pkg = await loadLost({
+         "a.malloy": [
+            `source: orders is ${X} extend { dimension: d is extra }`,
             `source: ok is ${T}`,
             "",
          ].join("\n"),
       });
-      const [gone] = pkg.getLoadFindings();
-      expect(summary([gone])).toEqual(["source load-table-missing gone"]);
-      expect(gone.detail).toMatchObject({
-         connection: "duckdb",
-         table: "data/missing.csv",
-         compilerCode: "failed-to-fetch-table-schema",
-      });
-      expect(gone.message).not.toContain("missing.csv");
-      expect(await count(pkg, "a.malloy", "ok")).toBe(2);
+      for (const source of ["ok", "orders"]) {
+         const status = await expectHealthyParity(pkg, "a.malloy", {
+            query: `##! experimental.virtual_source\nrun: ${source} -> { aggregate: c is count() }`,
+         });
+         expect(status).not.toBe(200);
+      }
    });
 
    it("keeps every later position true: a refused source's file still points at the text as written", async () => {
-      const pkg = await load({
+      const pkg = await loadLost({
          "a.malloy": [
             "// a comment",
             "#(doc) refused",
-            `source: broken is ${T} extend { dimension: d is nope }`,
+            `source: broken is ${X} extend { dimension: d is extra }`,
             "",
             `source: after is ${T} extend {`,
             "  dimension: n is name",
@@ -249,9 +434,10 @@ describe("a tolerant load refuses only what no longer compiles", () => {
       expect(summary(pkg.getLoadFindings())).toEqual([
          "source load-compile-failed broken",
       ]);
+      // Where the compiler places the definition: its name.
       expect(pkg.getLoadFindings()[0].location).toMatchObject({
          line: 2,
-         character: 0,
+         character: 8,
       });
       const def = pkg.getModel("a.malloy")!.getModelDef()!.contents[
          "after"
@@ -289,36 +475,6 @@ describe("model-file refusal", () => {
       );
    });
 
-   it("refuses the whole file, its first error carried, when refusal does not converge within the bound", async () => {
-      const maxRounds = REFUSAL_BOUND.maxRounds;
-      // One round removes the broken source; its dependent needs a second.
-      REFUSAL_BOUND.maxRounds = 1;
-      try {
-         const pkg = await load({
-            "chain.malloy": [
-               `source: s0 is ${T} extend { dimension: d is nope }`,
-               "source: s1 is s0 extend {}",
-               `source: s2 is ${T}`,
-               "",
-            ].join("\n"),
-            "fine.malloy": `source: f is ${T}\n`,
-         });
-         expect(summary(pkg.getLoadFindings())).toEqual([
-            "model load-refusal-unbounded chain.malloy",
-         ]);
-         expect(pkg.getLoadFindings()[0].detail?.compilerCode).toBe(
-            "field-not-found",
-         );
-         // Never served half-edited: s2, which compiled, is refused with it.
-         expect(
-            (await refusal(count(pkg, "chain.malloy", "s2"))).json.reason,
-         ).toBe("MODEL_UNAVAILABLE");
-         expect(await count(pkg, "fine.malloy", "f")).toBe(2);
-      } finally {
-         REFUSAL_BOUND.maxRounds = maxRounds;
-      }
-   });
-
    it("keeps a package refused whole for drift loaded, degraded and serving nothing (load-nothing-servable)", async () => {
       const pkg = await load({
          "a.malloy": 'import "nowhere.malloy"\n',
@@ -336,9 +492,9 @@ describe("model-file refusal", () => {
 
 describe("imports and curation", () => {
    it("drops a refused name from a selective import and refuses what reads it", async () => {
-      const pkg = await load({
+      const pkg = await loadLost({
          "base.malloy": [
-            `source: orders is ${T} extend { dimension: d is nope }`,
+            `source: orders is ${X} extend { dimension: d is extra }`,
             `source: users is ${T}`,
             "",
          ].join("\n"),
@@ -357,10 +513,37 @@ describe("imports and curation", () => {
       expect(await count(pkg, "reader.malloy", "u2")).toBe(2);
    });
 
+   it("refuses only what reads a refused name an import renames; the importer serves the rest", async () => {
+      const pkg = await loadLost({
+         "base.malloy": [
+            `source: orders is ${X} extend { dimension: d is extra }`,
+            `source: users is ${T}`,
+            "",
+         ].join("\n"),
+         "reader.malloy": [
+            'import { o is orders, users } from "base.malloy"',
+            "source: o2 is o extend {}",
+            "source: u2 is users extend {}",
+            "",
+         ].join("\n"),
+      });
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-compile-failed orders",
+         "source load-import-refused o2",
+      ]);
+      expect(await count(pkg, "reader.malloy", "u2")).toBe(2);
+      expect(await count(pkg, "reader.malloy", "users")).toBe(2);
+      for (const source of ["o", "o2"]) {
+         expect(
+            (await refusal(count(pkg, "reader.malloy", source))).status,
+         ).toBe(409);
+      }
+   });
+
    it("refuses an export of a refused source: a caller curation lets see it hears 409, not 404", async () => {
-      const pkg = await load({
+      const pkg = await loadLost({
          "orders.malloy": [
-            `source: orders is ${T} extend { dimension: d is nope }`,
+            `source: orders is ${X} extend { dimension: d is extra }`,
             `source: users is ${T}`,
             "",
          ].join("\n"),
@@ -388,9 +571,9 @@ describe("imports and curation", () => {
    });
 
    it("never tells a caller of a refused source curation hides: it answers 404 as if it were not there", async () => {
-      const pkg = await load({
+      const pkg = await loadLost({
          "index.malloy": [
-            `source: hidden_secret is ${T} extend { dimension: d is nope }`,
+            `source: hidden_secret is ${X} extend { dimension: d is extra }`,
             `source: shown is ${T}`,
             "export { shown }",
             "",
@@ -421,9 +604,9 @@ describe("imports and curation", () => {
    });
 
    it("answers 404, not 409, for a refused source in a file off the surface, whatever that file exports", async () => {
-      const pkg = await load({
+      const pkg = await loadLost({
          "orders.malloy": [
-            `source: orders is ${T} extend { dimension: d is nope }`,
+            `source: orders is ${X} extend { dimension: d is extra }`,
             `source: users is ${T}`,
             "",
          ].join("\n"),
@@ -451,7 +634,7 @@ describe("imports and curation", () => {
 
    it("answers a report's own source over an off-surface source the same 404 whether its base is healthy or refused", async () => {
       const files = (broken: boolean) => ({
-         "hidden.malloy": `source: hidden is ${T}${broken ? " extend { dimension: d is nope }" : ""}\n`,
+         "hidden.malloy": `source: hidden is ${X}${broken ? " extend { dimension: d is extra }" : ""}\n`,
          "shown.malloy": `source: shown is ${T}\n`,
          "index.malloy": ['import "shown.malloy"', "export { shown }", ""].join(
             "\n",
@@ -465,7 +648,7 @@ describe("imports and curation", () => {
       });
       const answers: unknown[] = [];
       for (const broken of [false, true]) {
-         const pkg = await load(files(broken));
+         const pkg = await loadLost(files(broken));
          const error = await pkg
             .getModel("r.malloy")!
             .runQuery(unrecordedAudit(), { sourceName: "mine", queryName: "v" })
@@ -525,9 +708,13 @@ describe("imports and curation", () => {
       );
    });
 
-   it("refuses the whole file when every name it exports is refused, since an empty export list would expose everything", async () => {
-      const pkg = await load({
-         "orders.malloy": `source: orders is ${T} extend { dimension: d is nope }\n`,
+   it("refuses the curation when every name it exports is refused: the package serves nothing, degraded", async () => {
+      const pkg = await loadLost({
+         "orders.malloy": [
+            `source: orders is ${X} extend { dimension: d is extra }`,
+            `source: users is ${T}`,
+            "",
+         ].join("\n"),
          "index.malloy": [
             'import "orders.malloy"',
             "export { orders }",
@@ -535,10 +722,18 @@ describe("imports and curation", () => {
          ].join("\n"),
       });
       expect(summary(pkg.getLoadFindings()).sort()).toEqual([
-         "model load-compile-failed index.malloy",
          "package load-curation-refused ",
          "source load-compile-failed orders",
+         "source load-import-refused orders",
       ]);
+      for (const source of ["orders", "users"]) {
+         const error = await count(pkg, "index.malloy", source).catch(
+            (e: unknown) => e,
+         );
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(404);
+      }
    });
 });
 
@@ -556,10 +751,10 @@ describe("refusing never widens access", () => {
    ])(
       "a %s source over a refused base is refused, never served without its gate",
       async (_kind, gate) => {
-         const pkg = await load({
+         const pkg = await loadLost({
             "a.malloy": [
                ...GIVEN,
-               `source: base is ${T} extend { dimension: d is nope }`,
+               `source: base is ${X} extend { dimension: d is extra }`,
                gate,
                "source: gated is base extend {}",
                gate,
@@ -569,26 +764,59 @@ describe("refusing never widens access", () => {
                "",
             ].join("\n"),
          });
+         // A join refuses nothing at load: a query reads through it or not.
          expect(summary(pkg.getLoadFindings())).toEqual([
             "source load-compile-failed base",
             "source load-dependency-refused gated",
-            "source load-dependency-refused gated_join",
          ]);
-         // Never a row, whatever the caller passes. A lock (#(authorize))
-         // answers its 403, since it cannot be decided; a row filter hides
-         // nothing, so the refusal answers.
-         const denied403 = await pkg
-            .getModel("a.malloy")!
-            .runQuery(unrecordedAudit(), {
-               query: "run: gated -> { aggregate: c is count() }",
-               givens: { REGIONS: ["x"] },
-            })
-            .catch((e: unknown) => e);
-         expect(
-            internalErrorToHttpError(denied403 as Error, { log: false }).status,
-            // No stand-in (no recorded baseline): a gated refused source
-            // answers the gate's 403, fail closed.
-         ).toBe(403);
+         // Never a row, whatever the caller passes: the gate is decided as
+         // the healthy version decides it, and an admitted caller hears 409.
+         const statuses = [];
+         for (const givens of [
+            undefined,
+            { REGIONS: ["x"] },
+            { REGIONS: [] },
+         ]) {
+            for (const query of [
+               "run: gated -> { aggregate: c is count() }",
+               "run: gated_join -> { group_by: b.d }",
+            ]) {
+               statuses.push(
+                  await expectHealthyParity(pkg, "a.malloy", {
+                     query,
+                     ...(givens ? { givens } : {}),
+                  }),
+               );
+            }
+            // A plan that never reads the join answers as the healthy one.
+            const healthyRows = await healthyLoads
+               .get(pkg)!
+               .getModel("a.malloy")!
+               .runQuery(unrecordedAudit(), {
+                  query: "run: gated_join -> { aggregate: c is count() }",
+                  ...(givens ? { givens } : {}),
+               })
+               .then(
+                  () => 200,
+                  (e: unknown) =>
+                     internalErrorToHttpError(e as Error, { log: false })
+                        .status,
+               );
+            const driftedRows = await pkg
+               .getModel("a.malloy")!
+               .runQuery(unrecordedAudit(), {
+                  query: "run: gated_join -> { aggregate: c is count() }",
+                  ...(givens ? { givens } : {}),
+               })
+               .then(
+                  () => 200,
+                  (e: unknown) =>
+                     internalErrorToHttpError(e as Error, { log: false })
+                        .status,
+               );
+            expect(driftedRows).toBe(healthyRows);
+         }
+         expect(statuses).toContain(200);
          const answer = await refusal(
             pkg
                .getModel("a.malloy")!
@@ -613,9 +841,18 @@ describe("refusing never widens access", () => {
    );
 
    it("a #(carries) source over a refused base is refused with it", async () => {
-      const pkg = await load({
+      const pkg = await loadLost({
          "a.malloy": [
-            `source: base is ${T} extend { dimension: d is nope }`,
+            "##! experimental.access_modifiers",
+            `source: base is ${X} include {`,
+            '  #(classification) "none"',
+            "  public: id",
+            '  #(classification) "none"',
+            "  public: extra",
+            "} extend {",
+            '  #(classification) "none"',
+            "  dimension: d is extra",
+            "}",
             '#(carries) ["none"]',
             "source: carried is base extend {}",
             `source: fine is ${T}`,
@@ -626,16 +863,19 @@ describe("refusing never widens access", () => {
          "source load-compile-failed base",
          "source load-dependency-refused carried",
       ]);
+      await expectHealthyParity(pkg, "a.malloy", {
+         query: "run: carried -> { aggregate: c is count() }",
+      });
    });
 });
 
 describe("findings", () => {
    it("keep one id across loads", async () => {
       const files = {
-         "a.malloy": `source: orders is ${T} extend { dimension: d is nope }\nsource: ok is ${T}\n`,
+         "a.malloy": `source: orders is ${X} extend { dimension: d is extra }\nsource: ok is ${T}\n`,
       };
-      const first = (await load(files)).getLoadFindings();
-      const second = (await load(files)).getLoadFindings();
+      const first = (await loadLost(files)).getLoadFindings();
+      const second = (await loadLost(files)).getLoadFindings();
       expect(first[0].id).toMatch(/^[0-9a-f]{16}$/);
       expect(second.map((f) => f.id)).toEqual(first.map((f) => f.id));
       expect(second[0].detectedAt).toBeDefined();
@@ -687,8 +927,8 @@ describe("findings", () => {
    });
 
    it("ride the package resource with their detail", async () => {
-      const pkg = await load({
-         "a.malloy": `source: orders is ${T} extend { dimension: d is nope }\nsource: ok is ${T}\n`,
+      const pkg = await loadLost({
+         "a.malloy": `source: orders is ${X} extend { dimension: d is extra }\nsource: ok is ${T}\n`,
       });
       expect(pkg.getPackageMetadata().findings).toEqual(pkg.getLoadFindings());
       expect(pkg.getPackageMetadata().findings?.[0].detail).toBeDefined();
@@ -718,23 +958,26 @@ describe("a strict load", () => {
 
 describe("a stored source whose definition no longer compiles", () => {
    it("is refused with its rollup, never answered from a table, and the rest of its file still plans and serves", async () => {
-      const pkg = await load({
-         "m.malloy": [
-            "##! experimental.persistence",
-            '#(materialize) name="gone_summary"',
-            "source: gone is duckdb.table('data/gone.csv') -> {",
-            "  group_by: a",
-            "  aggregate: n is count()",
-            "}",
-            "source: over_gone is gone extend {}",
-            '#(materialize) name="kept_summary"',
-            `source: kept is ${T} -> {`,
-            "  group_by: name",
-            "  aggregate: n is count()",
-            "}",
-            "",
-         ].join("\n"),
-      });
+      const pkg = await loadLost(
+         {
+            "m.malloy": [
+               "##! experimental.persistence",
+               '#(materialize) name="gone_summary"',
+               `source: gone is ${X} -> {`,
+               "  group_by: region",
+               "  aggregate: n is count()",
+               "}",
+               "source: over_gone is gone extend {}",
+               '#(materialize) name="kept_summary"',
+               `source: kept is ${T} -> {`,
+               "  group_by: name",
+               "  aggregate: n is count()",
+               "}",
+               "",
+            ].join("\n"),
+         },
+         "gone",
+      );
       expect(summary(pkg.getLoadFindings())).toEqual([
          "source load-table-missing gone",
          "source load-dependency-refused over_gone",
@@ -770,8 +1013,8 @@ describe("a refused source a gate locks", () => {
          "#(authorize) $ROLE = 'admin'",
          `source: locked is duckdb.table('${table}') extend {}`,
          "#(authorize) $ROLE = 'admin'",
-         `source: gated_base is ${T}`,
-         "source: child is gated_base extend { dimension: d is nope }",
+         `source: gated_base is ${X}`,
+         "source: child is gated_base extend { dimension: d is extra }",
          `source: ok is ${T}`,
          "",
       ].join("\n");
@@ -797,6 +1040,7 @@ describe("a refused source a gate locks", () => {
             () => undefined,
             (e: unknown) => e,
          );
+      if (error === undefined) return { status: 200 };
       const http = internalErrorToHttpError(error as Error, { log: false });
       return {
          status: http.status,
@@ -824,12 +1068,16 @@ describe("a refused source a gate locks", () => {
       }
       const unrefused = await answer(healthy, "locked");
       expect(await answer(drifted, "locked")).toEqual(unrefused);
-      // Admitted, the caller still cannot tell (the gate is undecidable
-      // without the source); past the gates, the refusal answers.
+      // Admitted, as the healthy version admits it: past the gates, the
+      // refusal answers.
+      expect(
+         (await answer(healthy, "locked", { givens: { ROLE: "admin" } }))
+            .status,
+      ).toBe(200);
       expect(
          (await answer(drifted, "locked", { givens: { ROLE: "admin" } }))
             .status,
-      ).toBe(403);
+      ).toBe(409);
       const bypassed = await answer(drifted, "locked", { bypass: true });
       expect([bypassed.status, bypassed.reason]).toEqual([
          409,
@@ -1134,7 +1382,7 @@ describe("a refused name resolves as the compiler resolves it for the file queri
       }
    });
 
-   it("denies a refused source whose base cannot be read (fail closed)", async () => {
+   it("refuses the whole file when a base cannot be read and no baseline answers it (fail closed)", async () => {
       const drifted = await load({
          "m.malloy": [
             "source: unreadable is f'x' extend {}",
@@ -1143,9 +1391,16 @@ describe("a refused name resolves as the compiler resolves it for the file queri
          ].join("\n"),
       });
       expect(summary(drifted.getLoadFindings())).toEqual([
-         "source load-compile-failed unreadable",
+         "package load-nothing-servable ",
+         "model load-compile-failed m.malloy",
       ]);
-      expect((await ask(drifted, "m.malloy", "unreadable")).status).toBe(403);
+      for (const source of ["unreadable", "ok"]) {
+         const answer = await ask(drifted, "m.malloy", source);
+         expect([answer.status, answer.reason]).toEqual([
+            409,
+            "MODEL_UNAVAILABLE",
+         ]);
+      }
    });
 
    it("answers a gate reading a defaulted given as the healthy version does", async () => {
@@ -1240,6 +1495,7 @@ describe("a refused name resolves as the compiler resolves it for the file queri
             `source: locked is duckdb.table('${table}') extend {}`,
             `source: ungated is duckdb.table('${table}') extend {}`,
             `source: ok is ${T}`,
+            "query: lq is locked -> { aggregate: c is count() }",
             "",
          ].join("\n");
       const healthy = await load({ "m.malloy": model("data/t.csv") });
@@ -1257,11 +1513,24 @@ describe("a refused name resolves as the compiler resolves it for the file queri
       const healthyDenial = await denied(healthy);
       expect(healthyDenial.status).toBe(403);
       expect(await denied(drifted)).toEqual(healthyDenial);
+      // A named query of it, run by its name: the healthy denial names the
+      // source it runs on, never the query.
+      const byName = async (pkg: Package) => {
+         const error = await pkg
+            .getModel("m.malloy")!
+            .runQuery(unrecordedAudit(), { queryName: "lq" })
+            .catch((e: unknown) => e);
+         return internalErrorToHttpError(error as Error, { log: false });
+      };
+      const healthyNamed = await byName(healthy);
+      expect(healthyNamed.status).toBe(403);
+      expect(await byName(drifted)).toEqual(healthyNamed);
+      // The file is refused whole and its text declares a gate, so no name
+      // in it can be told ungated from its IR: each answers a 403, fail
+      // closed, never a row.
       const ungated = await ask(drifted, "m.malloy", "ungated");
-      expect([ungated.status, ungated.reason]).toEqual([
-         409,
-         "SOURCE_UNAVAILABLE",
-      ]);
+      expect([ungated.status, ungated.reason]).toEqual([403, "ACCESS_DENIED"]);
+      expect(ungated.message).toBe('Access denied for source "ungated".');
    });
 });
 
@@ -1282,9 +1551,15 @@ describe("a rollup on a refused source", () => {
          .filter((n) => n?.includes("__rollup__"));
       expect(planned).toHaveLength(1);
       // Same model text, its table gone: the rollup is listed, refused.
-      const drifted = await load({
-         "m.malloy": model("data/t.csv").replace("data/t.csv", "data/gone.csv"),
-      });
+      const drifted = await loadDrifted(
+         {
+            "m.malloy": model("data/t.csv").replace(
+               "data/t.csv",
+               "data/gone.csv",
+            ),
+         },
+         healthy,
+      );
       expect(summary(drifted.getLoadFindings())).toEqual([
          "source load-table-missing sales",
       ]);

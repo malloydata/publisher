@@ -60,6 +60,13 @@ describe.skipIf(!POSTGRES_URL)(
       let repo: ResourceRepository;
       let env: Environment;
 
+      /** `by_user`'s join, read through (`o.d`, or any row of `o`) or not. */
+      async function joined(pkg: Package, read: string) {
+         return pkg.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+            query: `run: by_user -> { ${read} }`,
+         });
+      }
+
       async function count(pkg: Package, source: string): Promise<number> {
          const result = await pkg
             .getModel("model.malloy")!
@@ -162,16 +169,21 @@ describe.skipIf(!POSTGRES_URL)(
          if (root) await disposeTempStorage({ db, root });
       });
 
-      it("a column dropped: refuses the source reading it and the source joining it; the rest serves", async () => {
+      it("a column dropped: refuses the source reading it, and a query reading it through a join; the rest serves", async () => {
          await published();
          await admin.query(`ALTER TABLE ${SCHEMA}.orders DROP COLUMN discount`);
          const pkg = await recheck();
+         // A join refuses nothing at load: a query reads through it or not.
          expect(
             pkg.getLoadFindings().map((f) => [f.code, f.location?.sourceName]),
-         ).toEqual([
-            ["load-compile-failed", "orders"],
-            ["load-dependency-refused", "by_user"],
-         ]);
+         ).toEqual([["load-compile-failed", "orders"]]);
+         expect(await count(pkg, "by_user")).toBe(2);
+         await expect(
+            joined(pkg, "aggregate: n is o.count()"),
+         ).resolves.toBeDefined();
+         await expect(joined(pkg, "group_by: o.d")).rejects.toBeInstanceOf(
+            RefusedPartError,
+         );
          expect(pkg.getLoadFindings()[0].detail?.tableColumn).toBe("discount");
          expect(await count(pkg, "users")).toBe(2);
          await expect(count(pkg, "orders")).rejects.toBeInstanceOf(
@@ -179,7 +191,7 @@ describe.skipIf(!POSTGRES_URL)(
          );
       });
 
-      it("a column renamed: refuses the source reading it and the source joining it; the rest serves", async () => {
+      it("a column renamed: refuses the source reading it, and a query reading it through a join; the rest serves", async () => {
          await published();
          await admin.query(
             `ALTER TABLE ${SCHEMA}.orders RENAME COLUMN discount TO discount_pct`,
@@ -187,10 +199,10 @@ describe.skipIf(!POSTGRES_URL)(
          const pkg = await recheck();
          expect(
             pkg.getLoadFindings().map((f) => [f.code, f.location?.sourceName]),
-         ).toEqual([
-            ["load-compile-failed", "orders"],
-            ["load-dependency-refused", "by_user"],
-         ]);
+         ).toEqual([["load-compile-failed", "orders"]]);
+         await expect(joined(pkg, "group_by: o.d")).rejects.toBeInstanceOf(
+            RefusedPartError,
+         );
          expect(await count(pkg, "users")).toBe(2);
          // Renamed back, the next reload serves it again.
          await admin.query(
@@ -201,16 +213,17 @@ describe.skipIf(!POSTGRES_URL)(
          expect(await count(reloaded, "orders")).toBe(3);
       });
 
-      it("a table dropped: refuses the sources on it and what joins it", async () => {
+      it("a table dropped: refuses the sources on it, and a query reading it through a join", async () => {
          await published();
          await admin.query(`DROP TABLE ${SCHEMA}.orders`);
          const pkg = await recheck();
          expect(
             pkg.getLoadFindings().map((f) => [f.code, f.location?.sourceName]),
-         ).toEqual([
-            ["load-table-missing", "orders"],
-            ["load-dependency-refused", "by_user"],
-         ]);
+         ).toEqual([["load-table-missing", "orders"]]);
+         expect(await count(pkg, "by_user")).toBe(2);
+         await expect(
+            joined(pkg, "aggregate: n is o.count()"),
+         ).rejects.toBeInstanceOf(RefusedPartError);
          expect(pkg.getLoadFindings()[0]).toMatchObject({
             cause: "origin",
             detail: { connection: "warehouse", table: "drift_fixture.orders" },
@@ -226,10 +239,10 @@ describe.skipIf(!POSTGRES_URL)(
             pkg
                .getLoadFindings()
                .map((f) => [f.code, f.cause, f.location?.sourceName]),
-         ).toEqual([
-            ["load-table-unreadable", "connection", "orders"],
-            ["load-dependency-refused", "origin", "by_user"],
-         ]);
+         ).toEqual([["load-table-unreadable", "connection", "orders"]]);
+         await expect(
+            joined(pkg, "aggregate: n is o.count()"),
+         ).rejects.toBeInstanceOf(RefusedPartError);
          expect(await count(pkg, "users")).toBe(2);
          // Restored, a reload re-checks it and it serves again.
          await admin.query(`GRANT SELECT ON ${SCHEMA}.orders TO ${ROLE}`);

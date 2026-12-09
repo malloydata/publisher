@@ -58,7 +58,8 @@ import { fileURLToPath, pathToFileURL } from "url";
 
 import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { findingSeverity } from "./annotation_reader";
+import { findingSeverity, isOnRoute } from "./annotation_reader";
+import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import {
    Connection,
    ConnectionRuntime,
@@ -127,19 +128,14 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
-import { standInConnection } from "./stand_in_connection";
-import { standInPlan, type StandInPlan } from "./stand_in";
-import { refusedStoredDeclarations } from "./refused_declarations";
 import { loadFindingId, type LoadFinding } from "./load_findings";
 import {
    confirmUnreadableTables,
    exportedRefusals,
    packageRefusal,
-   refusedDeclarations,
    refusalFindings,
    strictFindings,
 } from "./load_refusals";
-import { REFUSAL_BOUND } from "../package_load/source_refusal";
 import {
    collationDrift,
    type RecordConflict,
@@ -1406,11 +1402,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * type changed since (`load-type-changed`).
           */
          columnRecord?: ColumnRecord;
-         /**
-          * Load as a refused version's stand-in (stand_in.ts): its files with
-          * these texts, its stubs mapped, and no statement it runs executed.
-          */
-         standIn?: StandInPlan;
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -1437,7 +1428,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.extracts,
                   options.tolerant,
                   options.columnRecord,
-                  options.standIn,
                ),
             ),
       );
@@ -1456,7 +1446,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       extracts?: ExtractEnvironment,
       tolerant?: "origin" | "model_text",
       columnRecord?: ColumnRecord,
-      standIn?: StandInPlan,
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1473,18 +1462,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // Built on the main thread: it owns the native connection handles
          // that serve queries, which cannot cross the isolate boundary. The
          // worker proxies non-duckdb lookups back through it during compile.
-         const environmentConfig =
-            typeof environmentMalloyConfig === "function"
-               ? environmentMalloyConfig
-               : () => Package.toMalloyConfig(environmentMalloyConfig);
          malloyConfig = Package.buildPackageMalloyConfig(
             packagePath,
-            environmentConfig,
+            typeof environmentMalloyConfig === "function"
+               ? environmentMalloyConfig
+               : () => Package.toMalloyConfig(environmentMalloyConfig),
             extracts ? { packageName, environment: extracts } : undefined,
-            standIn?.virtualMap,
          );
 
-         const loaded = await Package.loadViaWorker(
+         return await Package.loadViaWorker(
             environmentName,
             packageName,
             packagePath,
@@ -1497,21 +1483,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             refreshSchemas,
             tolerant,
             columnRecord,
-            undefined,
-            standIn?.rewrites,
-            standIn?.virtualMap,
          );
-         // What its refused parts answer a caller comes from a stand-in of
-         // it (stand_in.ts), built on first use; a stand-in has none.
-         if (!standIn) {
-            loaded.standInSource = {
-               environmentConfig,
-               tolerant: tolerant !== undefined,
-            };
-         } else {
-            loaded.standInPlan = standIn;
-         }
-         return loaded;
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own
          // connections (the package DuckDB the load opened) close here; the
@@ -1973,10 +1945,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
        * them; undefined on the first pass.
        */
       collationChanged?: string[],
-      /** A stand-in's texts, in place of its files' (stand_in.ts). */
-      rewrites?: { modelPath: string; source: string }[],
-      /** A stand-in's stubs (stand_in.ts). */
-      standInMap?: StandInPlan["virtualMap"],
    ): Promise<Package> {
       const pool = getPackageLoadPool();
       const tolerantJob = tolerant
@@ -2000,18 +1968,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
             ...(tolerantJob ? { tolerant: tolerantJob } : {}),
-            ...(rewrites && rewrites.length > 0 ? { rewrites } : {}),
-            ...(standInMap
-               ? {
-                    standInVirtualMap: Object.entries(standInMap).map(
-                       ([connection, stubs]) =>
-                          [connection, Object.entries(stubs)] as [
-                             string,
-                             [string, string][],
-                          ],
-                    ),
-                 }
-               : {}),
             adoptExtracts: true,
          }),
       );
@@ -2210,8 +2166,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                tolerant,
                columnRecord,
                changed,
-               rewrites,
-               standInMap,
             );
          }
       }
@@ -2231,11 +2185,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.dryRun = dryRun;
       pkg.columnRecord = columnRecord;
       pkg.collationChanged = collationChanged ?? [];
+      pkg.gatedFiles = await Package.gatedFilesOf(packagePath, refusals);
       pkg.installRefusals(refusals, outcome);
-      pkg.refusedDeclarations = await Package.refusedDeclarationsOf(
-         packagePath,
-         refusals,
-      );
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.persistNameProblems = nameProblems;
@@ -2661,12 +2612,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          [...models.values()].map((model) => model.getModelDef()),
       );
       const gated = [...models.values()].flatMap((model) =>
-         gatedTables(
-            model.getModelDef(),
-            model.isNotebook()
-               ? model.getNotebookCodeText()
-               : model.getIndexedSourceText(),
-         ),
+         gatedTables(model.getModelDef()),
       );
       return gated.length > 0
          ? readCollations(gated, types, (name) =>
@@ -2693,15 +2639,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * A tolerant load's worker job: the refusal bound, with the column record
-    * it compares and the columns whose collation changed since.
+    * A tolerant load's worker job: the column record its drifted tables are
+    * answered from, and the columns whose collation changed since.
     */
    private static tolerantJob(
       columnRecord: ColumnRecord | undefined,
       collationChanged: string[],
    ): NonNullable<LoadPackageRequest["tolerant"]> {
-      if (!columnRecord) return REFUSAL_BOUND;
-      return { ...REFUSAL_BOUND, columnRecord, collationChanged };
+      return columnRecord ? { columnRecord, collationChanged } : {};
    }
 
    /**
@@ -2713,16 +2658,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       outcome: Pick<LoadPackageOutcome, "models">,
    ): void {
       this.loadFindings = [...refusals.values()].flat();
-      this.dropStandIn();
-      // What a query on a refused part answers comes from the stand-in.
-      for (const model of this.models.values()) {
-         model.setStandInHost({
-            refusals: () => this.getRefusalFindings(),
-            declarationGated: (name) => this.refusedDeclarationGated(name),
-            standIn: () => this.getStandIn(),
-            stubs: () => this.standInStubsOfBuilt(),
-         });
-      }
       // Its curation refused for drift: nothing may be served uncurated, so
       // every file is kept as one that serves nothing, answering a query as
       // a package that is not there (404) and listing nothing, until a load
@@ -2752,9 +2687,95 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                this.environmentName,
                findings,
                wire ? exportedRefusals(wire) : new Set(),
-               wire ? refusedDeclarations(wire) : new Map(),
+               this.gatedFiles.get(modelPath),
             );
       }
+      // A plan reaching a refused definition is refused when it would run,
+      // wherever it was declared: matched by compiled identity.
+      const refusedSources = () => {
+         const all = new Map<
+            string,
+            { finding: LoadFinding; environment: string }
+         >();
+         for (const model of this.models.values()) {
+            for (const [id, hit] of model.refusedSourceIDs()) {
+               // The declaring file's own refusal over an importer's.
+               const kept = all.get(id);
+               if (kept && kept.finding.code !== "load-import-refused")
+                  continue;
+               all.set(id, hit);
+            }
+         }
+         return all;
+      };
+      // A statement that reads a lost table, or a changed column, through a
+      // join is refused when it would run.
+      const refusedTables = this.loadFindings.flatMap((finding) => {
+         const { connection, table, tableColumn } = finding.detail ?? {};
+         if (!connection || !table || finding.cause === "model_text") return [];
+         return [
+            {
+               connection,
+               table,
+               // A lost table refuses any read of it; a changed or dropped
+               // column, a read of that column.
+               ...(tableColumn ? { column: tableColumn } : {}),
+               finding,
+               environment: this.environmentName,
+            },
+         ];
+      });
+      for (const model of this.models.values()) {
+         model.setRefusedSources(refusedSources);
+         model.setRefusedTables(() => refusedTables);
+      }
+   }
+
+   /** The files refused whole whose text declares a gate (see {@link gatedFilesOf}). */
+   private gatedFiles: ReadonlyMap<string, ReadonlyMap<string, string>> =
+      new Map();
+
+   /**
+    * The files a load refused whole whose text carries an `#(authorize)` or
+    * `#(access_filter)` note, read line by line through the registry: no
+    * compiled gate of theirs can be decided, so a query on one answers the
+    * healthy denial, fail closed.
+    */
+   private static async gatedFilesOf(
+      packagePath: string,
+      refusals: ReadonlyMap<string, LoadFinding[]>,
+   ): Promise<Map<string, Map<string, string>>> {
+      const gated = new Map<string, Map<string, string>>();
+      for (const [modelPath, findings] of refusals) {
+         if (!findings.some((f) => f.scope === "model")) continue;
+         let text: string;
+         try {
+            text = await fs.readFile(path.join(packagePath, modelPath), "utf8");
+         } catch {
+            gated.set(modelPath, new Map());
+            continue;
+         }
+         const lines = text.split("\n");
+         if (
+            !lines.some(
+               (line) =>
+                  isOnRoute(line.trim(), AUTHORIZE_ROUTE) ||
+                  isOnRoute(line.trim(), ACCESS_FILTER_ROUTE),
+            )
+         ) {
+            continue;
+         }
+         // A named query's denial names the source it runs on, as the
+         // healthy gate does: each `query: q is base` of the file.
+         const bases = new Map<string, string>();
+         for (const match of text.matchAll(
+            /(?:^|\n)\s*query:\s*([A-Za-z_]\w*)\s+is\s+([A-Za-z_]\w*)/g,
+         )) {
+            bases.set(match[1], match[2]);
+         }
+         gated.set(modelPath, bases);
+      }
+      return gated;
    }
 
    /** See `BuildPlanPackage.extractReaderStored`. */
@@ -2895,206 +2916,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      const plan = this.mz.getServedBuildPlan();
-      if (Object.keys(this.refusedDeclarations).length === 0) return plan;
-      // A declaration the load refused with its source stays listed, so a
-      // host never reads it as removed and retires its table. Served only:
-      // nothing builds from these.
-      return {
-         ...plan,
-         refusedSources: {
-            ...this.refusedDeclarations,
-            ...(plan.refusedSources ?? {}),
-         },
-      };
-   }
-
-   /** How to build this version's stand-in (stand_in.ts); set by its load. */
-   private standInSource:
-      | { environmentConfig: () => MalloyConfig; tolerant: boolean }
-      | undefined;
-
-   /** Set on a stand-in: the plan it was built from. */
-   private standInPlan: StandInPlan | undefined;
-
-   /** The stand-in, once built (or `null` when none could be). */
-   private standIn: Promise<Package | null> | undefined;
-
-   /**
-    * This version's stand-in (stand_in.ts): its files with each table the
-    * load found gone or changed read as a stub of its accepted schema, so a
-    * query is answered as the healthy version would answer it. Built on
-    * first use; undefined when this copy refused nothing, or no stand-in
-    * could be built (a table with no recorded schema or a nested column, a
-    * connection that cannot be opened).
-    */
-   public async getStandIn(): Promise<Package | undefined> {
-      if (!this.standInSource || this.getRefusalFindings().length === 0) {
-         return undefined;
-      }
-      this.standIn ??= this.buildStandIn(this.standInSource)
-         .then((built) => {
-            this.builtStandIn = built ?? undefined;
-            return built;
-         })
-         .catch((error: unknown) => {
-            logger.warn("A refused version's stand-in could not be built", {
-               packageName: this.packageName,
-               versionId: this.getVersionId(),
-               error: errMessage(error),
-            });
-            return null;
-         });
-      return (await this.standIn) ?? undefined;
-   }
-
-   /** Release the stand-in, if one was built; the next use builds it again. */
-   private dropStandIn(): void {
-      const built = this.standIn;
-      this.standIn = undefined;
-      this.builtStandIn = undefined;
-      void built
-         ?.then((standIn) => standIn?.releaseConnections())
-         .catch(() => undefined);
-   }
-
-   /** The stand-in's stubbed tables, by the sentinel table each reads. */
-   public standInStubs(): ReadonlyMap<string, string> {
-      return this.standInPlan?.stubs ?? new Map();
-   }
-
-   /** {@link standInStubs} of this version's built stand-in. */
-   private standInStubsOfBuilt(): ReadonlyMap<string, string> {
-      return this.builtStandIn?.standInStubs() ?? new Map();
-   }
-
-   /** The stand-in once its build settled, for {@link standInStubsOfBuilt}. */
-   private builtStandIn: Package | undefined;
-
-   private async buildStandIn(source: {
-      environmentConfig: () => MalloyConfig;
-   }): Promise<Package | null> {
-      const tables = new Set<string>();
-      for (const finding of this.getRefusalFindings()) {
-         const { connection, table } = finding.detail ?? {};
-         if (!connection || !table) continue;
-         // As the record keys it: a file path quoted, as its IR holds it.
-         const keys = [`${connection}:${table}`, `${connection}:'${table}'`];
-         tables.add(
-            keys.find((key) => this.columnRecord?.types[key]) ?? keys[0],
-         );
-      }
-      const files = new Map<string, string>();
-      for (const modelPath of this.models.keys()) {
-         try {
-            files.set(
-               modelPath,
-               await fs.readFile(
-                  path.join(this.packagePath, modelPath),
-                  "utf8",
-               ),
-            );
-         } catch {
-            // Unread: compiled as it is on disk.
-         }
-      }
-      // Nothing to stub: the stand-in would refuse what this copy refused.
-      if (!this.columnRecord || tables.size === 0) return null;
-      const plan = standInPlan(files, this.columnRecord, tables);
-      if (plan.unstubbed.length > 0) {
-         logger.info(
-            "A refused version has no stand-in: a table it lost has no recorded schema it can stub",
-            {
-               packageName: this.packageName,
-               versionId: this.getVersionId(),
-               tables: plan.unstubbed,
-            },
-         );
-         return null;
-      }
-      const standIn = await Package.create(
-         this.environmentName,
-         this.packageName,
-         this.packagePath,
-         source.environmentConfig,
-         false,
-         {
-            ...(this.getVersionId() !== undefined
-               ? { versionId: this.getVersionId() }
-               : {}),
-            // A part whose own text no longer compiles is refused in the
-            // stand-in too, as the healthy version would refuse it.
-            tolerant: "model_text",
-            standIn: plan,
-         },
-      );
-      // A part this copy refused for drift that the stand-in refuses too
-      // (what it read is not a stubbed table: a dropped column, a lost
-      // connection) cannot be answered from it.
-      const drifted = new Set(
-         this.getRefusalFindings()
-            .filter((f) => f.cause !== "model_text")
-            .map(
-               (f) =>
-                  `${f.location?.file}:${f.location?.sourceName ?? f.location?.queryName ?? ""}`,
-            ),
-      );
-      const stillRefused = standIn
-         .getRefusalFindings()
-         .some((f) =>
-            drifted.has(
-               `${f.location?.file}:${f.location?.sourceName ?? f.location?.queryName ?? ""}`,
-            ),
-         );
-      if (stillRefused) {
-         await standIn.releaseConnections();
-         return null;
-      }
-      return standIn;
-   }
-
-   /**
-    * Whether a gate may apply to `name` as declared by the package file that
-    * refused it: asked of an importer that refused it in turn. Fail closed
-    * (true) when no single file declares it.
-    */
-   public refusedDeclarationGated(name: string): boolean {
-      const declaring = [...this.models.values()].filter((m) =>
-         m.declaresRefused(name),
-      );
-      return declaring.length !== 1 || declaring[0].refusedGated(name);
-   }
-
-   /** The stored-table declarations the load refused with their source, by sourceID. */
-   private refusedDeclarations: Record<
-      string,
-      NonNullable<BuildPlan["refusedSources"]>[string]
-   > = {};
-
-   private static async refusedDeclarationsOf(
-      packagePath: string,
-      refusals: ReadonlyMap<string, LoadFinding[]>,
-   ): Promise<
-      Record<string, NonNullable<BuildPlan["refusedSources"]>[string]>
-   > {
-      const out: Record<
-         string,
-         NonNullable<BuildPlan["refusedSources"]>[string]
-      > = {};
-      for (const [modelPath, findings] of refusals) {
-         if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
-         let text: string;
-         try {
-            text = await fs.readFile(path.join(packagePath, modelPath), "utf8");
-         } catch {
-            continue;
-         }
-         Object.assign(
-            out,
-            refusedStoredDeclarations(packagePath, modelPath, text, findings),
-         );
-      }
-      return out;
+      return this.mz.getServedBuildPlan();
    }
 
    /**
@@ -5051,7 +4873,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.released = true;
       this.cancelUpstreamReread();
       this.mz.dispose();
-      this.dropStandIn();
       return closeMalloyConfig(this.malloyConfig);
    }
 
@@ -5273,13 +5094,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const discoveryStarted = performance.now();
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
-      const refusedDeclarations = await Package.refusedDeclarationsOf(
-         this.packagePath,
-         refusals,
-      );
+      const gatedFiles = await Package.gatedFilesOf(this.packagePath, refusals);
       this.models = nextModels;
+      this.gatedFiles = gatedFiles;
       this.installRefusals(refusals, outcome);
-      this.refusedDeclarations = refusedDeclarations;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
       this.modelPolicy = nextModelPolicy;
@@ -6649,8 +6467,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
       extracts?: { packageName: string; environment: ExtractEnvironment },
-      /** A stand-in's stubs: mapped, and no statement it runs executed. */
-      standInMap?: StandInPlan["virtualMap"],
    ): MalloyConfig {
       let unbound: ((name?: string) => Promise<Connection>) | undefined;
       const binder = extracts
@@ -6660,10 +6476,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               (name) => unbound!(name),
            )
          : undefined;
-      const malloyConfig = new MalloyConfig({
-         connections: {},
-         ...(standInMap ? { virtualMap: standInMap } : {}),
-      });
+      const malloyConfig = new MalloyConfig({ connections: {} });
       // One sandbox per package config, built on its first lookup.
       let sandbox: DuckDBConnection | undefined;
       // Set when the sandbox's own session setup crashes its engine: a fresh one would crash the same way, so no lookup of this package load builds another.
@@ -6767,7 +6580,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   (binder && name && name !== "duckdb"
                      ? await binder.lookup(name)
                      : undefined) ?? (await lookup(name));
-               return standInMap ? standInConnection(connection) : connection;
+               return connection;
             },
          };
       });

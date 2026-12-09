@@ -29,7 +29,6 @@ export const LOAD_FINDING_CODES = [
    "load-dependency-refused",
    "load-gate-compare-changed",
    "load-type-changed",
-   "load-refusal-unbounded",
    "load-curation-refused",
    "load-nothing-servable",
 ] as const;

@@ -74,6 +74,44 @@ interface EligibilityPlan {
    accessReads?: readonly string[];
    /** See `CompiledBuildPlan.versionScoped` ({@link persistTableTarget}). */
    versionScoped?: boolean;
+   /** See `CompiledBuildPlan.driftRefused`. */
+   driftRefused?: Readonly<Record<string, { reason: string; message: string }>>;
+}
+
+/**
+ * The drift refusal of a table, keyed by `sourceID`, that is or reads a
+ * refused definition, if any.
+ */
+export function driftRefusalOf(
+   compiled: Pick<EligibilityPlan, "driftRefused">,
+   sourceID: string,
+   source: unknown,
+): { reason: string; message: string } | undefined {
+   const refused = compiled.driftRefused;
+   if (!refused || Object.keys(refused).length === 0) return undefined;
+   if (Object.hasOwn(refused, sourceID)) return refused[sourceID];
+   let hit: { reason: string; message: string } | undefined;
+   const walk = (node: unknown) => {
+      if (hit) return;
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      if (!node || typeof node !== "object") return;
+      for (const [key, value] of Object.entries(node)) {
+         if (
+            (key === "sourceID" || key === "extends") &&
+            typeof value === "string" &&
+            Object.hasOwn(refused, value)
+         ) {
+            hit = refused[value];
+            return;
+         }
+         if (key !== "location") walk(value);
+      }
+   };
+   walk(source);
+   return hit;
 }
 
 /**
@@ -757,6 +795,41 @@ export function planVerdicts(
    const verdicts = new Map<string, TableVerdict>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       const { source } = table;
+      // A stored table on or over a definition drift refused: refused, its
+      // reason the finding's code, never built.
+      const drift = driftRefusalOf(compiled, sourceID, source);
+      if (drift) {
+         const err = new MaterializationEligibilityError({
+            message: drift.message,
+            reason: drift.reason as MaterializationEligibilityError["reason"],
+         });
+         let annotationFields: AnnotationFields;
+         try {
+            annotationFields = deriveAnnotationFields(source);
+         } catch (failed) {
+            verdicts.set(sourceID, { wire: { failed }, database: err });
+            continue;
+         }
+         verdicts.set(sourceID, {
+            wire: {
+               annotationFields,
+               refused: {
+                  name: source.name,
+                  sourceID: source.sourceID,
+                  modelPath: table.modelPath,
+                  tier: "database",
+                  reason: err.reason!,
+                  message: drift.message,
+                  ...neverLiveField(false),
+               },
+               refusal: err,
+               inPlan: false,
+            },
+            database: err,
+            counted: err.reason,
+         });
+         continue;
+      }
       let database: unknown;
       try {
          assertTierEligible(source, gateInputs);

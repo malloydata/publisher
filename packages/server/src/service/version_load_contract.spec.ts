@@ -212,7 +212,10 @@ describe("a dry run's strict", () => {
          false,
       );
       expect(previewed.findings?.map((f) => [f.code, f.cause])).toEqual([
-         // strict=false previews the placement, with a reload's semantics.
+         // strict=false previews the placement, with a reload's semantics:
+         // text that does not compile, and no record to answer its tables
+         // from, refuses its file whole.
+         ["load-nothing-servable", "origin"],
          ["load-compile-failed", "origin"],
       ]);
       expect(
@@ -657,7 +660,7 @@ describe("a placement's columnRecord", () => {
       }
    });
 
-   it("places back a record a publish with a dependency refusal produced, with no 400 and no warning", async () => {
+   it("places back an accepted record where a table it holds is lost, refusing what reads it, with no 400 and no warning", async () => {
       const files = {
          "model.malloy": [
             "source: orders is duckdb.table('data/t.csv') extend {",
@@ -671,10 +674,9 @@ describe("a placement's columnRecord", () => {
       const first = await newEnvironment();
       const { loaded } = await publish(
          first.env,
-         source(first.root, STRINGS, files),
-         false,
+         source(first.root, STRINGS, { ...files, "data/gone.csv": STRINGS }),
       );
-      expect(codes(loaded)).toContain("load-dependency-refused");
+      expect(codes(loaded)).toEqual([]);
       const record = await loaded.getColumnRecord();
       const { env, root } = await newEnvironment();
       const placed = await place(env, source(root, STRINGS, files), {

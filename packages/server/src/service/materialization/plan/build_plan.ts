@@ -244,6 +244,7 @@ import {
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
+   driftRefusalOf,
    collectDatabaseSourceEligibility,
    EligibilityCheckFailed,
    planVerdicts,
@@ -2640,6 +2641,7 @@ export function finishBuildPlan(
    return applyRefusals<Full>(full, [
       rewrittenNames,
       collidingMaterialize,
+      driftRefusedTables,
       (p) => extractReaderStored(p, ctx.extractReaderStored ?? []),
       upstreamUnread,
       (p) => missingContainers(p, ctx.targetContainers),
@@ -3501,6 +3503,34 @@ function upstreamUnread(
                     ", so its table's address is not known; it is planned " +
                     "once a reload, or a plan refresh, reads them",
               ),
+      );
+   }
+   return { findings, dropped };
+}
+
+/**
+ * Every table still planned over a definition the load refused for drift
+ * (`CompiledBuildPlan.driftRefused`), a rollup's included: refused under the
+ * finding's code, never built and never answered from a table.
+ */
+function driftRefusedTables(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
+   if (!compiled.driftRefused) return NO_REFUSALS;
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
+      const drift = driftRefusalOf(compiled, sourceID, source);
+      if (!drift) continue;
+      dropped.add(sourceID);
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            drift.reason as RefusedReason,
+            drift.message,
+            "and a query that reads it is refused (409)",
+         ),
       );
    }
    return { findings, dropped };

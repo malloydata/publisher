@@ -53,6 +53,7 @@ import type {
 } from "../service/package_manifest";
 import type { PackageRetrievalSettings } from "../service/package_retrieval_settings";
 import type { ApiPackageWarning } from "../service/classification";
+import type { ColumnRecord } from "../service/column_record";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type { ModelEntitiesPlan } from "../service/entities/plan";
 import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
@@ -196,12 +197,6 @@ export interface LoadPackageRequest {
     */
    rewrites?: { modelPath: string; source: string }[];
    /**
-    * A refused version's stand-in (service/stand_in.ts): each stub's
-    * sentinel table, by connection then stub name, so a named query over a
-    * stub compiles as it would over the table it stands in for.
-    */
-   standInVirtualMap?: [string, [string, string][]][];
-   /**
     * Set when the package has an extract binding: the files its extract scan
     * read, each with its text's digest (extracts/extract_scan.ts,
     * `boundExtractFiles`). The compile refuses any other text it reads that
@@ -280,20 +275,19 @@ export interface LoadPackageRequest {
    readWorkflows?: { bundledSkillNames: readonly string[] };
    /**
     * Load tolerantly, as a published version loads (docs/schema-drift.md,
-    * section 4): a `.malloy` file that does not compile has its failing
-    * statements removed and compiles again (source_refusal.ts), and one that
-    * cannot be reduced so is refused whole, as is a notebook that does not
-    * compile. Each model reports what was refused as `refused`. Absent, a
-    * compile failure is reported as it is.
+    * section 4): each file compiles its text as written, a drifted table
+    * answered from `columnRecord`, and what reads a drifted table is refused
+    * from the compiled IR (service/column_record.ts, `driftRefusals`). A file
+    * whose own text does not compile is refused whole. Each model reports
+    * what was refused as `refused`. Absent, a compile failure is reported as
+    * it is.
     */
    tolerant?: {
-      maxRounds: number;
-      budgetMs: number;
       /**
        * The column record the version was published with
-       * (service/column_record.ts): a compiled source reading a column whose
-       * Malloy type changed since, or whose gate compares one, is removed
-       * like a statement that does not compile, so what reads it goes too.
+       * (service/column_record.ts): each table it records is answered as
+       * recorded where the warehouse lost or changed it, so the version
+       * compiles as accepted, and what reads a drifted table is refused.
        */
       columnRecord?: ColumnRecord;
       /**
@@ -306,26 +300,21 @@ export interface LoadPackageRequest {
 
 /**
  * One part a tolerant load refused in a model file: the whole file
- * (`scope: model`), or one removed statement (`scope: source`). Model names
- * and positions only; `compilerMessage` is logged by the main thread and
- * never reaches a caller.
+ * (`scope: model`), or one definition (`scope: source`). Model names and
+ * positions only; `compilerMessage` is logged by the main thread and never
+ * reaches a caller.
  */
-import type { ColumnRecord } from "../service/column_record";
-
 export interface WireRefusedPart {
    scope: "model" | "source";
    /** A `load-*` code. */
    code: string;
-   /** The names the removed statement declared (a `run:` declares none). */
+   /** The refused definition's name (none for a whole file). */
    names: string[];
-   /** The removed statement's keyword (`source`, `query`, `run`, `export`). */
+   /** The definition's keyword (`source`, `query`). */
    keyword?: string;
-   /** 0-based position of the statement's keyword. */
+   /** 0-based position of the definition, as the compiler places it. */
    line?: number;
    character?: number;
-   /** Where the declaring statement ends (exclusive). */
-   endLine?: number;
-   endCharacter?: number;
    compilerCode?: string;
    compilerMessage?: string;
    /** The compiler error's 0-based position. */
@@ -334,11 +323,9 @@ export interface WireRefusedPart {
    table?: string;
    tableColumn?: string;
    dependsOn?: string;
-   via?: "join" | "extend" | "query" | "gate";
-   /** The file's export list named it, and refusal dropped it from that list. */
+   via?: "join" | "extend" | "query";
+   /** The file's export list names it (or the file has none). */
    exported?: boolean;
-   /** The removed statement's own text, its notes included, which the query boundary reads its bases from. */
-   declaration?: string;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -389,8 +376,8 @@ export interface SerializedModel {
    /**
     * What a tolerant load refused in this file (see
     * LoadPackageRequest.tolerant): one `scope: model` part beside
-    * `compilationError` when the file is refused whole, else each statement
-    * removed before it compiled.
+    * `compilationError` when the file is refused whole, else each definition
+    * a drifted table refused.
     */
    refused?: WireRefusedPart[];
    /**

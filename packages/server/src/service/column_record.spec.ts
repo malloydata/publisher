@@ -17,6 +17,7 @@ import {
    placedColumnRecord,
    unknownTables,
    type ColumnRecord,
+   lostTableCode,
 } from "./column_record";
 
 const T = "warehouse:public.t";
@@ -130,15 +131,13 @@ describe("gateComparedColumns", () => {
          { name: "region", type: "string" },
          { name: "id", type: "number" },
       ],
-      annotation: {
+      annotations: {
          notes: notes.map((text) => ({ text })),
          blockNotes: blockNotes.map((text) => ({ text })),
       },
    });
    const region = (s: unknown) =>
-      [...gateComparedColumns(s as never, "", "")].map(
-         (k) => k.split("\u0000")[1],
-      );
+      [...gateComparedColumns(s as never)].map((k) => k.split("\u0000")[1]);
 
    it.each([
       ["on the definition itself", source(["#(authorize) region = 'x'\n"])],
@@ -151,5 +150,22 @@ describe("gateComparedColumns", () => {
 
    it("reads no gate from a note on another route", () => {
       expect(region(source(["#(doc) region = 'x'\n"]))).toEqual([]);
+   });
+});
+
+describe("lostTableCode", () => {
+   it("names a lost connection, an unreadable table and a missing one by what the warehouse said", () => {
+      expect(lostTableCode('password authentication failed for user "x"')).toBe(
+         "load-connection-unavailable",
+      );
+      expect(lostTableCode("connect ECONNREFUSED 127.0.0.1:5432")).toBe(
+         "load-connection-unavailable",
+      );
+      expect(lostTableCode("permission denied for table t")).toBe(
+         "load-table-unreadable",
+      );
+      expect(lostTableCode('relation "t" does not exist')).toBe(
+         "load-table-missing",
+      );
    });
 });

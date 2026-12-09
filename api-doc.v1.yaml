@@ -9281,7 +9281,6 @@ components:
         - load-dependency-refused
         - load-type-changed
         - load-gate-compare-changed
-        - load-refusal-unbounded
       description: "Why the eligibility check refused a persisted source at compile time. A `load-*` code (`load-table-missing`,
         `load-type-changed`, `load-gate-compare-changed` and the other source- and model-scope codes of a load finding)
         means the declaration's source, or its model file, was refused when the version loaded; the reason is that

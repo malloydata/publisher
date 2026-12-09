@@ -40,6 +40,13 @@ export type { SourceBuild } from "./package_plan";
  * `PackageAnnotationFinding`, which the run never reads.
  */
 export interface CompiledBuildPlan<Finding = unknown> {
+   /**
+    * Definitions a published version's load refused because a table they
+    * read drifted (service/column_record.ts, `driftRefusals`), by sourceID:
+    * each stored table declared on or over one is refused, with the
+    * finding's code as its reason, never built.
+    */
+   driftRefused?: Readonly<Record<string, { reason: string; message: string }>>;
    builds: SourceBuild[];
    /**
     * sourceID -> the table planned for it, one per planned source, with its

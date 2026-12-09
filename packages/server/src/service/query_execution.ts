@@ -120,6 +120,11 @@ export async function prepareAndRun(
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       /** Emit a usage record when the executing connection is metered. */
       usage?: StatementUsageHook;
+      /** Asked once the statement is prepared (its givens bound), before it runs. */
+      beforeExecute?: (statement: {
+         sql: string;
+         connectionName: string;
+      }) => void;
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
@@ -155,6 +160,10 @@ async function prepareAndRunUntraced(
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       usage?: StatementUsageHook;
+      beforeExecute?: (statement: {
+         sql: string;
+         connectionName: string;
+      }) => void;
    },
 ): Promise<PreparedRun> {
    // Never undefined: Malloy reads an undefined `buildManifest` as "use the
@@ -167,6 +176,10 @@ async function prepareAndRunUntraced(
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    };
    const prepared = await runnable.getPreparedResult(options);
+   run.beforeExecute?.({
+      sql: prepared.sql,
+      connectionName: prepared.connectionName,
+   });
    const preparedLimit = prepared.resultExplore.limit;
    const rowLimitSource = queryRowLimitSource(preparedLimit);
    const rowLimit = resolveModelQueryRowLimit(preparedLimit, {

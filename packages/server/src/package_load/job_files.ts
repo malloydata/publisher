@@ -65,15 +65,6 @@ export interface JobFiles {
    imported: Set<string>;
    /** Translations stored, and handed to importers, during the load. */
    stats: { stored: number; reused: number };
-   /**
-    * The text source-level refusal left each file it edited, by
-    * {@link urlKey} (source_refusal.ts): read in place of the file, by the
-    * file's own recompile and by every importer after it. Each also stands in
-    * `compiledTexts`, which the IR's locations index.
-    */
-   edits: Map<string, string>;
-   /** Every name source-level refusal removed from a file of this load. */
-   refusedNames: Set<string>;
 }
 
 export function jobFiles(inner: TextReader): JobFiles {
@@ -81,12 +72,9 @@ export function jobFiles(inner: TextReader): JobFiles {
    const compiledTexts = new Map<string, string>();
    const stylesByUrl = new Map<string, DataStyles>();
    const reads = new Map<string, Promise<string>>();
-   const edits = new Map<string, string>();
    const reader: TextReader = {
       readURL: (url: URL): Promise<string> => {
          const key = url.toString();
-         const edited = edits.get(urlKey(key));
-         if (edited !== undefined) return Promise.resolve(edited);
          let read = reads.get(key);
          if (!read) {
             read = (async () => {
@@ -118,8 +106,6 @@ export function jobFiles(inner: TextReader): JobFiles {
       models: new Map<string, CachedModel>(),
       imported: new Set<string>(),
       stats: { stored: 0, reused: 0 },
-      edits,
-      refusedNames: new Set<string>(),
    };
 }
 

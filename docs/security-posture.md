@@ -128,7 +128,7 @@ puts in the package's tree is never read as a baseline.
 **A query parameter only the host may set.** A publish's `strict` (`POST …/packages?strict=`, and the v1
 publish's) is a host or gateway control, like `columnRecord`. `strict=false` loads a version as a
 placement: it accepts a version whose managed destination is missing (its readers refused) and text
-that does not compile (those parts refused, the rest served degraded with a 200). An author must not
+that does not compile (each such file refused whole, the rest served degraded with a 200). An author must not
 be able to send it: the gateway strips `strict` from an author's publish, or forces `strict=true`.
 An operator who turns `strictPublish` off changes what an absent `strict` means, to `false`, for every
 publish that does not name it.

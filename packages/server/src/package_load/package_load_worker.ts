@@ -55,8 +55,8 @@ import { overlayKey } from "../service/overlay_key";
 import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
-import { columnChangeError, compileWithRefusal } from "./source_refusal";
-import { columnChanges } from "../service/column_record";
+import { wholeFileRefusal } from "./source_refusal";
+import { driftRefusals, type DeclaredAt } from "../service/column_record";
 import {
    compileOrder,
    dataStylesForModel,
@@ -328,12 +328,17 @@ class ProxyConnection {
    private readonly cacheScope: string;
    private readonly refresh: SchemaRefresh | undefined;
 
+   /** A published version's accepted schemas, answering what drifted (see {@link Baseline}). */
+   private readonly baseline: Baseline | undefined;
+
    constructor(
       metadata: ConnectionMetadata,
       jobId: string,
       environmentScope: string,
       refresh?: SchemaRefresh,
+      baseline?: Baseline,
    ) {
+      this.baseline = baseline;
       this.name = metadata.name;
       this.dialectName = metadata.dialectName;
       this.digest = metadata.digest;
@@ -354,7 +359,30 @@ class ProxyConnection {
       return this.digest;
    }
 
+   /**
+    * The tables' schemas, as the warehouse holds them, except that a
+    * published version (with an accepted column record) reads each table it
+    * recorded as its accepted publish did: a table gone, unreadable or behind
+    * a connection that cannot be opened answers its recorded schema, and one
+    * whose columns changed answers its recorded types. So the version
+    * compiles as it was accepted, and what changed is noted (`baseline.drift`)
+    * for the load to refuse what reads it. Never cached: the cache holds
+    * what the warehouse answered.
+    */
    async fetchSchemaForTables(
+      tables: Record<string, string>,
+      options: FetchSchemaOptions,
+   ): Promise<{
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   }> {
+      const fetched = await this.fetchWarehouseSchemas(tables, options);
+      return this.baseline
+         ? answerFromBaseline(this, tables, fetched, this.baseline)
+         : fetched;
+   }
+
+   private async fetchWarehouseSchemas(
       tables: Record<string, string>,
       options: FetchSchemaOptions,
    ): Promise<{
@@ -735,6 +763,193 @@ function makeUnrewrittenReader(
 }
 
 // ──────────────────────────────────────────────────────────────────────
+// A published version's accepted schemas (its column record)
+// ──────────────────────────────────────────────────────────────────────
+
+/** What a load of a published version noted drifted, per table key (`connection:table`). */
+export interface Drift {
+   /** Tables the warehouse could not answer, with what it said. */
+   lost: Map<string, string>;
+   /** Tables answered, with the columns whose type or collation changed. */
+   changed: Map<string, Set<string>>;
+   /** Tables answered, with the recorded columns they no longer hold. */
+   dropped: Map<string, Set<string>>;
+   /** The definitions the drift refused, by sourceID, for the build plan. */
+   refusedIDs: Map<string, { reason: string; message: string }>;
+   /** Where each refused definition is declared, by sourceID, for lineage. */
+   refusedAt: Map<string, DeclaredAt>;
+}
+
+/** A published version's accepted schemas, and what its load finds drifted. */
+interface Baseline {
+   types: Record<string, Record<string, string>>;
+   collationChanged: ReadonlySet<string>;
+   drift: Drift;
+}
+
+/** The Malloy types a recorded column may be answered as. */
+const BASELINE_TYPES = new Set([
+   "string",
+   "number",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+]);
+
+/** Each job's drift, by job id, read once its models compiled. */
+const jobDrift = new Map<string, Drift>();
+
+/** The drift a job's loads noted, created on first ask. */
+export function driftOf(jobId: string): Drift {
+   let drift = jobDrift.get(jobId);
+   if (!drift) {
+      drift = {
+         lost: new Map(),
+         changed: new Map(),
+         dropped: new Map(),
+         refusedIDs: new Map(),
+         refusedAt: new Map(),
+      };
+      jobDrift.set(jobId, drift);
+   }
+   return drift;
+}
+
+/** `plan` with the definitions drift refused (see `CompiledBuildPlan.driftRefused`). */
+function withDriftRefused<T extends object>(plan: T, drift: Drift): T {
+   return drift.refusedIDs.size === 0
+      ? plan
+      : { ...plan, driftRefused: Object.fromEntries(drift.refusedIDs) };
+}
+
+/** Forget a job's drift once its outcome is built. */
+export function forgetDrift(jobId: string): void {
+   jobDrift.delete(jobId);
+}
+
+function baselineOf(
+   job: Pick<LoadPackageRequest, "requestId"> &
+      Partial<Pick<LoadPackageRequest, "tolerant">>,
+): Baseline | undefined {
+   const record = job.tolerant?.columnRecord;
+   if (!record) return undefined;
+   return {
+      types: record.types,
+      collationChanged: new Set(job.tolerant?.collationChanged ?? []),
+      drift: driftOf(job.requestId),
+   };
+}
+
+/** The record's key for `tablePath` on `connection`, as it was recorded. */
+function recordKey(
+   baseline: Baseline,
+   connection: string,
+   tablePath: string,
+): string | undefined {
+   return [`${connection}:${tablePath}`, `${connection}:'${tablePath}'`].find(
+      (key) => baseline.types[key] !== undefined,
+   );
+}
+
+function baselineField(name: string, type: string): Record<string, unknown> {
+   return { name, type };
+}
+
+/** `fetched`, each recorded table answered as its accepted publish read it. */
+function answerFromBaseline(
+   connection: { name: string; dialectName: string },
+   tables: Record<string, string>,
+   fetched: {
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   },
+   baseline: Baseline,
+): {
+   schemas: Record<string, TableSourceDef>;
+   errors: Record<string, string>;
+} {
+   const schemas = { ...fetched.schemas };
+   const errors = { ...fetched.errors };
+   for (const [key, tablePath] of Object.entries(tables)) {
+      const recorded = recordKey(baseline, connection.name, tablePath);
+      if (!recorded) continue;
+      // A view a record written before views were left out is no column.
+      const types = Object.fromEntries(
+         Object.entries(baseline.types[recorded]).filter(
+            ([, type]) => type !== "turtle",
+         ),
+      );
+      if (Object.values(types).some((type) => !BASELINE_TYPES.has(type))) {
+         continue;
+      }
+      const real = schemas[key];
+      if (!real) {
+         baseline.drift.lost.set(recorded, errors[key] ?? "not answered");
+         delete errors[key];
+         schemas[key] = {
+            type: "table",
+            name: tablePath,
+            tablePath,
+            connection: connection.name,
+            dialect: connection.dialectName,
+            fields: Object.entries(types).map(([name, type]) =>
+               baselineField(name, type),
+            ),
+         } as unknown as TableSourceDef;
+         continue;
+      }
+      const fields = (real.fields ?? []) as unknown as {
+         name: string;
+         type: string;
+      }[];
+      const byName = new Map(fields.map((f) => [f.name, f]));
+      const changed = new Set<string>();
+      const dropped = new Set<string>();
+      for (const [column, type] of Object.entries(types)) {
+         const now = byName.get(column);
+         if (!now) {
+            dropped.add(column);
+         } else if (
+            now.type !== type ||
+            baseline.collationChanged.has(`${recorded}\u0000${column}`)
+         ) {
+            changed.add(column);
+         }
+      }
+      // A column the record holds no type for is unknown, never trusted:
+      // what reads it is refused as for a changed one (fail closed). It is
+      // answered as the warehouse has it.
+      const unrecorded = fields
+         .map((f) => f.name)
+         .filter((name) => !(name in types));
+      if (changed.size === 0 && dropped.size === 0 && unrecorded.length === 0) {
+         continue;
+      }
+      if (changed.size > 0 || unrecorded.length > 0) {
+         baseline.drift.changed.set(
+            recorded,
+            new Set([...changed, ...unrecorded]),
+         );
+      }
+      if (dropped.size > 0) baseline.drift.dropped.set(recorded, dropped);
+      for (const column of dropped) changed.add(column);
+      schemas[key] = {
+         ...real,
+         fields: [
+            ...fields
+               .filter((f) => !changed.has(f.name))
+               .map((f) => f as unknown),
+            ...[...changed].map((column) =>
+               baselineField(column, types[column]),
+            ),
+         ],
+      } as unknown as TableSourceDef;
+   }
+   return { schemas, errors };
+}
+
+// ──────────────────────────────────────────────────────────────────────
 // MalloyConfig assembly inside the worker
 // ──────────────────────────────────────────────────────────────────────
 
@@ -749,28 +964,14 @@ function buildWorkerMalloyConfig(
       LoadPackageRequest,
       "packagePath" | "requestId" | "defaultConnectionName" | "environmentName"
    > &
-      Partial<Pick<LoadPackageRequest, "standInVirtualMap">>,
+      Partial<Pick<LoadPackageRequest, "tolerant">>,
    refresh?: SchemaRefresh,
 ): MalloyConfig {
    const proxies = new Map<string, ProxyConnection>();
    const inflight = new Map<string, Promise<ProxyConnection>>();
 
    const config = new MalloyConfig(
-      {
-         connections: {},
-         // A stand-in's stubs (service/stand_in.ts), for every runtime the
-         // job builds over this config.
-         ...(job.standInVirtualMap
-            ? {
-                 virtualMap: Object.fromEntries(
-                    job.standInVirtualMap.map(([connection, stubs]) => [
-                       connection,
-                       Object.fromEntries(stubs),
-                    ]),
-                 ),
-              }
-            : {}),
-      },
+      { connections: {} },
       { config: contextOverlay({ rootDirectory: job.packagePath }) },
    );
    config.wrapConnections(
@@ -799,6 +1000,7 @@ function buildWorkerMalloyConfig(
                         job.requestId,
                         job.environmentName,
                         refresh,
+                        baselineOf(job),
                      ),
                      response.metadata.connectionType,
                      {
@@ -1158,26 +1360,14 @@ function jobRuntime(
 function buildRuntimeForModel(
    job: LoadPackageRequest,
    malloyConfig: MalloyConfig,
-   /** A tolerant load's refusal edits, by `urlKey`, read in place of their files. */
-   edits?: ReadonlyMap<string, string>,
 ): {
    runtime: Runtime;
    urlReader: HackyDataStylesAccumulator;
    textFor: (url: URL) => string | undefined;
    fileTexts: () => Map<string, string>;
 } {
-   const disk = makeWorkerUrlReader(job);
    const { reader, textFor, fileTexts } = captureReadText(
-      edits
-         ? {
-              readURL: (url: URL) => {
-                 const edited = edits.get(urlKey(url.toString()));
-                 return edited !== undefined
-                    ? Promise.resolve(edited)
-                    : disk.readURL(url);
-              },
-           }
-         : disk,
+      makeWorkerUrlReader(job),
    );
    const urlReader = new HackyDataStylesAccumulator(reader);
    const runtime = jobRuntime(job, malloyConfig, urlReader);
@@ -1567,11 +1757,7 @@ async function compileNotebookModel(
    const modelURL = pathToFileURL(fullPath);
    const importBaseURL = new URL(".", modelURL);
 
-   const { runtime, urlReader } = buildRuntimeForModel(
-      job,
-      malloyConfig,
-      job.tolerant ? files.edits : undefined,
-   );
+   const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
    const fileContents = await readPackageURL(job.packagePath, modelURL);
    files.notebookShas.set(
       urlKey(modelURL.href),
@@ -1661,15 +1847,7 @@ async function compileOneModel(
             files,
          );
          return job.tolerant?.columnRecord
-            ? await refuseColumnChanges(
-                 job,
-                 job.tolerant,
-                 malloyConfig,
-                 modelPath,
-                 load,
-                 files,
-                 compiled,
-              )
+            ? withDriftRefusals(job, modelPath, compiled)
             : compiled;
       }
       if (modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
@@ -1680,7 +1858,7 @@ async function compileOneModel(
             files,
          );
          return job.tolerant?.columnRecord
-            ? refuseNotebookColumnChanges(job.tolerant, modelPath, notebook)
+            ? withDriftRefusals(job, modelPath, notebook)
             : notebook;
       }
       return {
@@ -1693,9 +1871,8 @@ async function compileOneModel(
       };
    } catch (error) {
       if (job.tolerant) {
-         return refuseInModel(
+         return refuseWholeFile(
             job,
-            job.tolerant,
             malloyConfig,
             modelPath,
             load,
@@ -1748,90 +1925,114 @@ function failedModel(
 }
 
 /**
- * A compiled model's sources that read a column whose type changed since the
- * version was published, or whose gate compares a column whose type or
- * collation changed, removed as a statement that did not compile would be,
- * so every definition reading them is refused by construction.
+ * A compiled model of a published version, with the definitions it declares
+ * that a drifted table or column refuses (service/column_record.ts,
+ * `driftRefusals`). They stay compiled: a query that reaches one is refused
+ * when it runs, after its gates are decided as for the healthy version.
  */
-async function refuseColumnChanges(
+function withDriftRefusals(
    job: LoadPackageRequest,
-   bound: NonNullable<LoadPackageRequest["tolerant"]>,
-   malloyConfig: MalloyConfig,
    modelPath: string,
-   load: LoadContext,
-   files: JobFiles,
    compiled: SerializedModel,
-): Promise<SerializedModel> {
-   const changes = columnChanges(
-      modelPath,
-      compiled.modelDef,
-      compiled.modelCompiledText ?? compiled.modelSourceText,
-      bound.columnRecord!,
-      new Set(bound.collationChanged ?? []),
-   );
-   if (changes.length === 0) return compiled;
-   return refuseInModel(
-      job,
-      bound,
-      malloyConfig,
-      modelPath,
-      load,
-      files,
-      columnChangeError(changes),
-   );
+): SerializedModel {
+   if (compiled.modelType === "notebook") {
+      return withNotebookDriftRefusal(job, modelPath, compiled);
+   }
+   if (!compiled.modelDef) return compiled;
+   const drift = driftOf(job.requestId);
+   const refusals = driftRefusals(modelPath, compiled.modelDef, drift);
+   if (refusals.length === 0) return compiled;
+   const contents =
+      (
+         compiled.modelDef as {
+            contents?: Record<string, { sourceID?: unknown }>;
+         }
+      ).contents ?? {};
+   for (const r of refusals) {
+      const id = contents[r.name]?.sourceID;
+      const declared = (contents[r.name] as { location?: DeclaredAt })
+         ?.location;
+      if (typeof id === "string" && declared) drift.refusedAt.set(id, declared);
+      if (typeof id === "string") {
+         drift.refusedIDs.set(id, {
+            reason: r.code,
+            message: `What ${r.keyword} ${r.name} declares is not built here: the ${r.keyword} was refused when this version loaded (${r.code}).`,
+         });
+      }
+   }
+   const exports = (compiled.modelDef as { exports?: unknown }).exports;
+   const exported = (name: string) =>
+      !Array.isArray(exports) || exports.length === 0 || exports.includes(name);
+   return {
+      ...compiled,
+      refused: refusals.map((r) => ({
+         scope: "source" as const,
+         code: r.code,
+         names: [r.name],
+         keyword: r.keyword,
+         ...(r.at ? { line: r.at.line, character: r.at.character } : {}),
+         ...(r.connection !== undefined ? { connection: r.connection } : {}),
+         ...(r.table !== undefined ? { table: r.table } : {}),
+         ...(r.column !== undefined ? { tableColumn: r.column } : {}),
+         ...(r.dependsOn !== undefined ? { dependsOn: r.dependsOn } : {}),
+         ...(r.via !== undefined ? { via: r.via } : {}),
+         exported: exported(r.name),
+      })),
+   };
 }
 
 /**
- * A compiled notebook whose own sources read a column whose type changed
- * since the version was published (or whose gate compares one whose type or
- * collation changed) is refused whole: a notebook's cells are not
- * statements refusal can remove one by one.
+ * A notebook that declares a definition drift refuses, or reaches one it
+ * imports: refused whole (`scope: model`), under its own refusal's code, else
+ * `load-import-refused`. Its model (or its last code cell's) holds every
+ * definition.
  */
-function refuseNotebookColumnChanges(
-   bound: NonNullable<LoadPackageRequest["tolerant"]>,
+function withNotebookDriftRefusal(
+   job: LoadPackageRequest,
    modelPath: string,
    notebook: SerializedModel,
 ): SerializedModel {
-   if (!notebook.modelDef) return notebook;
-   const [change] = columnChanges(
-      modelPath,
-      notebook.modelDef,
-      (notebook.notebookCells ?? [])
-         .filter((cell) => cell.type === "code")
-         .map((cell) => cell.text)
-         .join("\n"),
-      bound.columnRecord!,
-      new Set(bound.collationChanged ?? []),
-      false,
+   const modelDef =
+      notebook.modelDef ??
+      [...(notebook.notebookCells ?? [])]
+         .reverse()
+         .find((cell) => cell.cellModelDef !== undefined)?.cellModelDef;
+   if (!modelDef) return notebook;
+   const drift = driftOf(job.requestId);
+   const own = driftRefusals(modelPath, modelDef, drift)[0];
+   const contents =
+      (modelDef as { contents?: Record<string, { sourceID?: unknown }> })
+         .contents ?? {};
+   const imported = Object.values(contents).some(
+      (def) =>
+         typeof def?.sourceID === "string" &&
+         drift.refusedIDs.has(def.sourceID),
    );
-   if (!change) return notebook;
-   return failedModel(
-      modelPath,
-      new Error(`${change.sourceName} reads ${change.column}, which changed`),
-      [
+   if (!own && !imported) return notebook;
+   return {
+      ...notebook,
+      refused: [
          {
             scope: "model",
-            code: change.code,
+            code: own?.code ?? "load-import-refused",
             names: [],
-            connection: change.connection,
-            table: change.table,
-            tableColumn: change.column,
-            compilerMessage: `${change.sourceName} reads ${change.column}, which changed since the version was published`,
+            ...(own?.connection !== undefined
+               ? { connection: own.connection }
+               : {}),
+            ...(own?.table !== undefined ? { table: own.table } : {}),
+            ...(own?.column !== undefined ? { tableColumn: own.column } : {}),
          },
       ],
-   );
+   };
 }
 
 /**
- * A tolerant load's answer to a model that did not compile: a `.malloy` file
- * has its failing statements removed and compiles again; what cannot be
- * reduced so (a notebook, an error outside every removable statement, the
- * bound reached) is refused whole, and left out of the build plan rather
- * than failing it.
+ * A tolerant load's answer to a model file whose own text does not compile:
+ * refused whole (a drifted table never fails a published version's
+ * compile), and left out of the build plan rather than failing it.
  */
-async function refuseInModel(
+async function refuseWholeFile(
    job: LoadPackageRequest,
-   bound: NonNullable<LoadPackageRequest["tolerant"]>,
    malloyConfig: MalloyConfig,
    modelPath: string,
    load: LoadContext,
@@ -1839,37 +2040,17 @@ async function refuseInModel(
    error: unknown,
 ): Promise<SerializedModel> {
    const modelURL = pathToFileURL(path.join(job.packagePath, modelPath));
-   const first = translatorMalloyError(error) ?? error;
-   const outcome = modelPath.endsWith(MODEL_FILE_SUFFIX)
-      ? await compileWithRefusal({
-           url: modelURL,
-           first,
-           files,
-           bound,
-           refusedFiles: load.refusedFiles,
-           compile: () =>
-              compileMalloyModel(job, malloyConfig, modelPath, load, files),
-        })
-      : undefined;
-   if (outcome !== undefined && "compiled" in outcome) {
-      return { ...outcome.compiled, refused: outcome.parts };
-   }
-   load.refusedFiles.add(urlKey(modelURL.toString()));
-   const message = error instanceof Error ? error.message : String(error);
-   // A notebook that reads a name refusal removed from a file it imports.
-   const readsRefused = [...files.refusedNames].some((name) =>
-      message.includes(`'${name}'`),
+   const part = wholeFileRefusal(
+      modelURL.toString(),
+      translatorMalloyError(error) ?? error,
+      load.refusedFiles,
+      urlKey,
    );
-   const whole = outcome ?? {
-      scope: "model" as const,
-      code: readsRefused ? "load-import-refused" : "load-compile-failed",
-      names: [],
-      compilerMessage: error instanceof Error ? error.message : String(error),
-   };
+   load.refusedFiles.add(urlKey(modelURL.toString()));
    return failedModel(
       modelPath,
       await explainedError(error, malloyConfig, files),
-      [whole],
+      [part],
    );
 }
 
@@ -2153,7 +2334,9 @@ async function finishWorkerBuildPlan(
          mergeBuildPlanParts(parts, own);
       }
       const finished = await collectPlanDiagnostics(diagnostics, () =>
-         finishPackagePlan(parts, {
+         // Before the refusal passes, so a table over a drift-refused
+         // definition is refused for drift, never for its unread upstream.
+         finishPackagePlan(withDriftRefused(parts, driftOf(jobId)), {
             getMalloyConnection: (name: string) =>
                malloyConfig.connections.lookupConnection(name),
             versionScoped,
@@ -2192,7 +2375,7 @@ async function finishWorkerBuildPlan(
          ok: true,
          packagePlan: collectPlanDiagnostics(diagnostics, () =>
             derivePackagePlan(
-               finished,
+               withDriftRefused(finished, driftOf(jobId)),
                materializationConfig,
                eligibilityRefused,
             ),
@@ -2345,6 +2528,7 @@ async function runJob(job: LoadPackageRequest): Promise<void> {
       port.postMessage(errMsg);
    } finally {
       jobEnded(job.requestId);
+      forgetDrift(job.requestId);
    }
 }
 

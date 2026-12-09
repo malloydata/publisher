@@ -2,7 +2,7 @@
   "loadResponse": {
     "findings": [
       {
-        "id": "644c96b451ce6168",
+        "id": "68f9b2b0df48a805",
         "scope": "source",
         "cause": "origin",
         "code": "load-compile-failed",
@@ -12,22 +12,19 @@
         "location": {
           "file": "orders.malloy",
           "line": 0,
-          "character": 0,
+          "character": 8,
           "sourceName": "orders"
         },
         "phase": "load",
         "detectedAt": "2026-12-08T14:02:11.000Z",
         "detail": {
-          "tableColumn": "discount",
-          "compilerCode": "field-not-found",
-          "at": {
-            "line": 1,
-            "character": 18
-          }
+          "table": "data/orders.csv",
+          "connection": "duckdb",
+          "tableColumn": "discount"
         }
       },
       {
-        "id": "f49058ad08dc86aa",
+        "id": "1bf662f13bbb890c",
         "scope": "source",
         "cause": "origin",
         "code": "load-dependency-refused",
@@ -37,17 +34,12 @@
         "location": {
           "file": "orders.malloy",
           "line": 3,
-          "character": 0,
+          "character": 8,
           "sourceName": "regional"
         },
         "phase": "load",
         "detectedAt": "2026-12-08T14:02:11.000Z",
         "detail": {
-          "compilerCode": "source-not-found",
-          "at": {
-            "line": 3,
-            "character": 20
-          },
           "dependsOn": "orders",
           "via": "extend"
         }
@@ -65,7 +57,7 @@
     ],
     "findings": [
       {
-        "id": "644c96b451ce6168",
+        "id": "68f9b2b0df48a805",
         "scope": "source",
         "cause": "origin",
         "code": "load-compile-failed",
@@ -75,22 +67,19 @@
         "location": {
           "file": "orders.malloy",
           "line": 0,
-          "character": 0,
+          "character": 8,
           "sourceName": "orders"
         },
         "phase": "load",
         "detectedAt": "2026-12-08T14:02:11.000Z",
         "detail": {
-          "tableColumn": "discount",
-          "compilerCode": "field-not-found",
-          "at": {
-            "line": 1,
-            "character": 18
-          }
+          "table": "data/orders.csv",
+          "connection": "duckdb",
+          "tableColumn": "discount"
         }
       },
       {
-        "id": "f49058ad08dc86aa",
+        "id": "1bf662f13bbb890c",
         "scope": "source",
         "cause": "origin",
         "code": "load-dependency-refused",
@@ -100,17 +89,12 @@
         "location": {
           "file": "orders.malloy",
           "line": 3,
-          "character": 0,
+          "character": 8,
           "sourceName": "regional"
         },
         "phase": "load",
         "detectedAt": "2026-12-08T14:02:11.000Z",
         "detail": {
-          "compilerCode": "source-not-found",
-          "at": {
-            "line": 3,
-            "character": 20
-          },
           "dependsOn": "orders",
           "via": "extend"
         }

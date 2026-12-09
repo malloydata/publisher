@@ -16,10 +16,8 @@
  */
 import { isOnRoute, payloadOfNote } from "./annotation_reader";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
-import { annotationNotesIn, lexAll } from "./malloy_lexer_core";
 import { boundedRows } from "./bounded_sql";
-import { buildDerivationBaseMap, malloyPaths } from "./query_text";
-import { topLevelStatements } from "./refusal_text";
+import { malloyPaths } from "./query_text";
 
 /**
  * What a publish records of the columns its text reads: by `connection:table`,
@@ -70,6 +68,8 @@ function tablesOf(
          if (
             typeof field.name === "string" &&
             typeof field.type === "string" &&
+            // A view is no column of the table.
+            field.type !== "turtle" &&
             field.e === undefined &&
             field.join === undefined
          ) {
@@ -126,113 +126,454 @@ export function columnRecordOf(modelDefs: Iterable<unknown>): ColumnRecord {
    return { types };
 }
 
-/** A source that reads a column whose Malloy type, or (for a gate) collation, changed. */
-export interface ColumnChange {
-   sourceName: string;
-   code: "load-type-changed" | "load-gate-compare-changed";
-   column: string;
-   connection: string;
-   table: string;
-}
-
-/** The key of a column in {@link ColumnRecord.collations} and a changed-collation set. */
+/** A table column's key: its table's record key, then the column. */
 export function columnKey(table: string, column: string): string {
    return `${table}\u0000${column}`;
 }
 
+/** What a drifted table or column refuses, by a definition its version declares. */
+export interface DriftRefusal {
+   name: string;
+   keyword: "source" | "query";
+   code: string;
+   connection?: string;
+   table?: string;
+   column?: string;
+   /** For a dependent: the refused definition it reads, and how. */
+   dependsOn?: string;
+   via?: "join" | "extend" | "query";
+   /** The definition's declaration, 0-based. */
+   at?: { line: number; character: number };
+}
+
+/** What the warehouse said of a lost table, as a `load-*` code. */
+export function lostTableCode(message: string): string {
+   const lower = message.toLowerCase();
+   if (UNREADABLE_PHRASES.some((p) => lower.includes(p))) {
+      return "load-table-unreadable";
+   }
+   if (CONNECTION_PHRASES.some((p) => lower.includes(p))) {
+      return "load-connection-unavailable";
+   }
+   return "load-table-missing";
+}
+
+const UNREADABLE_PHRASES = [
+   "permission denied",
+   "access denied",
+   "not authorized",
+   "insufficient privilege",
+   "42501",
+   "does not have privilege",
+];
+
+const CONNECTION_PHRASES = [
+   "password authentication",
+   "authentication failed",
+   "could not connect",
+   "connection refused",
+   "econnrefused",
+   "unknown database",
+   "could not open",
+   "extract-destination-unconfigured",
+];
+
+/** A compiled definition's location: its file, and the range it spans. */
+export interface DeclaredAt {
+   url: string;
+   range: {
+      start: { line: number; character: number };
+      end: { line: number; character: number };
+   };
+}
+
+/** Whether `inner` lies in `outer`'s file and range. */
+function within(inner: DeclaredAt, outer: DeclaredAt): boolean {
+   const before = (
+      a: { line: number; character: number },
+      b: { line: number; character: number },
+   ) => a.line < b.line || (a.line === b.line && a.character <= b.character);
+   return (
+      inner.url === outer.url &&
+      before(outer.range.start, inner.range.start) &&
+      before(inner.range.end, outer.range.end)
+   );
+}
+
+/** Whether two locations are one: the same file and range. */
+function sameRange(a: DeclaredAt, b: DeclaredAt): boolean {
+   return (
+      a.url === b.url &&
+      a.range.start.line === b.range.start.line &&
+      a.range.start.character === b.range.start.character &&
+      a.range.end.line === b.range.end.line &&
+      a.range.end.character === b.range.end.character
+   );
+}
+
+/** A table path as written, without the quotes a record key keeps. */
+function unquoted(table: string): string {
+   return /^'.*'$/s.test(table) ? table.slice(1, -1) : table;
+}
+
+function declaredIn(def: unknown, modelPath: string): boolean {
+   const url = (def as { location?: { url?: string } })?.location?.url;
+   if (url === undefined) return true;
+   // A notebook's cells compile under the runtime's own URLs.
+   if (url.startsWith("internal://")) return modelPath.endsWith(".malloynb");
+   return decodeURI(url).endsWith(`/${modelPath}`);
+}
+
+function startOf(
+   def: unknown,
+): { line: number; character: number } | undefined {
+   const start = (
+      def as {
+         location?: { range?: { start?: { line: number; character: number } } };
+      }
+   )?.location?.range?.start;
+   return start ? { line: start.line, character: start.character } : undefined;
+}
+
+/** Every `sourceID`-like reference (`sourceID`, `extends`) below `def`, but its own. */
+function referencedSourceIDs(def: unknown): Set<string> {
+   const out = new Set<string>();
+   const own = (def as { sourceID?: unknown })?.sourceID;
+   const walk = (node: unknown, top: boolean) => {
+      if (Array.isArray(node)) {
+         for (const item of node) walk(item, false);
+         return;
+      }
+      if (!node || typeof node !== "object") return;
+      const record = node as Record<string, unknown>;
+      for (const key of ["sourceID", "extends"]) {
+         const value = record[key];
+         if (typeof value === "string" && !(top && key === "sourceID")) {
+            if (value !== own || key === "extends") out.add(value);
+         }
+      }
+      for (const [key, value] of Object.entries(record)) {
+         if (key !== "location") walk(value, false);
+      }
+   };
+   walk(def, true);
+   return out;
+}
+
 /**
- * Each source `modelPath` declares that reads a column whose Malloy type
- * changed since `record` was taken, or whose own gate compares a column whose
- * type or collation changed (`collationChanged`, by {@link columnKey}). A
- * column counts as read when the text of the source's statement, or of a
- * source it extends in this file, names it; what reaches it through another
- * definition is refused with that definition, by construction.
+ * The definitions `modelPath` declares that a drifted table or column
+ * refuses, read from its compiled IR (a load answered drifted tables from
+ * the accepted record, so every definition compiled): one over a table the
+ * warehouse lost; one whose own fields, views, joins or filters read a
+ * column that changed, or whose gate compares one; and each definition that
+ * extends, joins or queries a refused one. The rest serves.
  */
-export function columnChanges(
+export function driftRefusals(
    modelPath: string,
    modelDef: unknown,
-   text: string | undefined,
-   record: ColumnRecord,
-   collationChanged: ReadonlySet<string>,
-   /** Only the sources `modelPath` declares itself; false takes every source it holds. */
-   declaredOnly = true,
-): ColumnChange[] {
-   const statements = text !== undefined ? topLevelStatements(text) : undefined;
-   const bases = text !== undefined ? buildDerivationBaseMap(text) : undefined;
-   const statementOf = (name: string) =>
-      statements?.find((st) => st.names.includes(name));
-   const names = (body: string, column: string) =>
-      new RegExp(`(^|[^\\w.])${escapeRegExp(column)}\\b`).test(body);
-   /** Whether the text of `name`'s statement, or of a source it extends, names `column`. */
-   const reads = (
-      name: string,
-      column: string,
-      seen = new Set<string>(),
-   ): boolean => {
-      if (text === undefined || !statements) return true;
-      if (seen.has(name)) return false;
-      seen.add(name);
-      const own = statementOf(name);
-      if (own && names(text.slice(own.from, own.end), column)) return true;
-      return [...(bases?.get(name) ?? [])].some((base) =>
-         reads(base, column, seen),
-      );
+   drift: {
+      lost: ReadonlyMap<string, string>;
+      changed: ReadonlyMap<string, ReadonlySet<string>>;
+      /** Recorded columns a table no longer holds. */
+      dropped?: ReadonlyMap<string, ReadonlySet<string>>;
+      /** Definitions refused earlier in the load, in any file, by sourceID. */
+      refusedIDs?: ReadonlyMap<string, unknown>;
+      /** Where each of those is declared, by sourceID. */
+      refusedAt?: ReadonlyMap<string, DeclaredAt>;
+   },
+): DriftRefusal[] {
+   const contents =
+      (modelDef as { contents?: Record<string, unknown> })?.contents ?? {};
+   const refused = new Map<string, DriftRefusal>();
+   // Refused definitions by compiled identity: this file's so far, and every
+   // earlier file's, so an import's refused source is found by what it is.
+   const refusedName = (id: unknown): string | undefined => {
+      if (typeof id !== "string") return undefined;
+      for (const [name] of refused) {
+         if ((contents[name] as { sourceID?: unknown })?.sourceID === id) {
+            return name;
+         }
+      }
+      return drift.refusedIDs?.has(id) ? id.split("@")[0] : undefined;
    };
-   const changes: ColumnChange[] = [];
-   for (const [name, source] of sourcesOf(modelDef)) {
-      const declaredAt = (source as { location?: { url?: string } }).location
-         ?.url;
-      if (
-         declaredOnly &&
-         declaredAt !== undefined &&
-         !decodeURI(declaredAt).endsWith(`/${modelPath}`)
-      ) {
+   // Each source a declaration names, as the compiler resolved it.
+   const references = (
+      ((modelDef as { references?: unknown })?.references ?? []) as {
+         type?: unknown;
+         location?: DeclaredAt;
+         definition?: { location?: DeclaredAt };
+      }[]
+   ).flatMap((ref) =>
+      ref.type === "exploreReference" &&
+      ref.location &&
+      ref.definition?.location
+         ? [{ location: ref.location, definition: ref.definition.location }]
+         : [],
+   );
+   // The refused definition a source extends, by what the compiler kept of
+   // the extension: `extends`, the `referenceID` of a bare rename, or a
+   // field it inherited, whose location lies in that definition's own.
+   const inherited = (def: FieldLike): string | undefined => {
+      for (const key of ["extends", "referenceID"]) {
+         const name = refusedName((def as Record<string, unknown>)[key]);
+         if (name) return name;
+      }
+      // The nearest first: an earlier file's, then this file's in order,
+      // searched from the latest.
+      const declarations: [string, DeclaredAt][] = [];
+      for (const [id, at] of drift.refusedAt ?? []) {
+         declarations.push([refusedName(id) ?? id.split("@")[0], at]);
+      }
+      for (const [name] of refused) {
+         const at = (contents[name] as { location?: DeclaredAt })?.location;
+         if (at) declarations.push([name, at]);
+      }
+      const fields = Array.isArray(def.fields)
+         ? (def.fields as FieldLike[])
+         : [];
+      const placed = fields
+         .map((field) => (field as { location?: DeclaredAt }).location)
+         .filter((at): at is DeclaredAt => at !== undefined);
+      declarations.reverse();
+      const byField = declarations.find(([, d]) =>
+         placed.some((at) => within(at, d)),
+      )?.[0];
+      if (byField) return byField;
+      // The source it names as its base, as the compiler resolved it: a
+      // reference in its declaration that no join of it holds.
+      const own = (def as { location?: DeclaredAt }).location;
+      if (!own) return undefined;
+      const joins = fields
+         .filter((f) => f.join !== undefined)
+         .map((f) => (f as { location?: DeclaredAt }).location)
+         .filter((at): at is DeclaredAt => at !== undefined);
+      for (const ref of references) {
+         if (!within(ref.location, own)) continue;
+         if (joins.some((j) => within(ref.location, j))) continue;
+         const base = declarations.find(([, d]) =>
+            sameRange(d, ref.definition),
+         );
+         if (base) return base[0];
+      }
+      return undefined;
+   };
+   // In declaration order: Malloy has no forward reference, so a
+   // definition's bases and joins are decided before it.
+   for (const [name, def] of Object.entries(contents)) {
+      if (!declaredIn(def, modelPath)) continue;
+      const type = (def as { type?: unknown })?.type;
+      if (type === "given" || type === "connection") continue;
+      const at = startOf(def);
+      const dependent = (dependsOn: string, via: "join" | "extend" | "query") =>
+         refused.set(name, {
+            name,
+            keyword: type === "query" ? "query" : "source",
+            // What it reads was refused in a file it imports.
+            code: refused.has(dependsOn)
+               ? "load-dependency-refused"
+               : "load-import-refused",
+            dependsOn,
+            via,
+            ...(at ? { at } : {}),
+         });
+      if (type === "query") {
+         const reads = queryReads(def)
+            .map(
+               (ref) =>
+                  refusedName(ref) ?? (refused.has(ref) ? ref : undefined),
+            )
+            .find((n) => n !== undefined);
+         if (reads) dependent(reads, "query");
          continue;
       }
-      const own = statementOf(name);
-      const notes =
-         text !== undefined && own ? text.slice(own.from, own.head) : "";
-      const compared = gateComparedColumns(
-         source,
-         notes,
-         text !== undefined && own ? text.slice(own.head, own.end) : "",
-      );
-      const gated = (table: string, column: string) =>
-         compared.has(columnKey(table, column));
-      let change: ColumnChange | undefined;
-      for (const [table, columns] of tablesOf(source)) {
-         const recorded = record.types[table];
-         if (recorded === undefined) continue;
-         for (const [column, now] of Object.entries(columns)) {
-            // A column the record holds no type for, on a table it records,
-            // is a change: fail closed rather than pass what was never seen.
-            const was = recorded[column];
-            const typeChanged = was !== now;
-            const collation = collationChanged.has(columnKey(table, column));
-            if (!typeChanged && !collation) continue;
-            const [connection, ...rest] = table.split(":");
-            const at = { column, connection, table: rest.join(":") };
-            if ((typeChanged || collation) && gated(table, column)) {
-               change = {
-                  sourceName: name,
-                  code: "load-gate-compare-changed",
-                  ...at,
-               };
-               break;
-            }
-            if (typeChanged && reads(name, column)) {
-               change ??= {
-                  sourceName: name,
-                  code: "load-type-changed",
-                  ...at,
-               };
-            }
-         }
-         if (change?.code === "load-gate-compare-changed") break;
+      if (!Array.isArray((def as FieldLike).fields)) continue;
+      const source = def as FieldLike;
+      // A base it extends that is refused.
+      const base = inherited(def as FieldLike);
+      if (base) {
+         dependent(base, "extend");
+         continue;
       }
-      if (change) changes.push(change);
+      // Its own table, lost or changed under it: for a source derived from
+      // a query of a table, that table, and what its query reads of it.
+      const inline = (def as { query?: { structRef?: unknown } }).query
+         ?.structRef;
+      const subject =
+         source.type === "query_source" && inline && typeof inline === "object"
+            ? (inline as FieldLike)
+            : source;
+      const reads = () =>
+         subject === source
+            ? readColumns(source)
+            : [
+                 ...readColumns(subject),
+                 ...pipelineColumns(
+                    subject,
+                    (def as { query?: { pipeline?: unknown } }).query?.pipeline,
+                 ),
+              ];
+      const own = relationKey(subject);
+      const viaQuery =
+         source.type === "query_source"
+            ? refusedName(
+                 (
+                    (def as { query?: { structRef?: { sourceID?: unknown } } })
+                       .query?.structRef as { sourceID?: unknown } | undefined
+                 )?.sourceID,
+              )
+            : undefined;
+      if (viaQuery) {
+         dependent(viaQuery, "query");
+         continue;
+      }
+      const tables = tablesOf(source);
+      const lost =
+         own && drift.lost.has(own)
+            ? own
+            : [...tables.keys()].find((t) => t === own && drift.lost.has(t));
+      if (lost) {
+         const [connection, ...rest] = lost.split(":");
+         refused.set(name, {
+            name,
+            keyword: "source",
+            code: lostTableCode(drift.lost.get(lost)!),
+            connection,
+            table: unquoted(rest.join(":")),
+            ...(at ? { at } : {}),
+         });
+         continue;
+      }
+      // A join to a refused definition, or a lost table it joins, refuses
+      // nothing here: a query that reads through it is refused when it runs
+      // (Model.refusedReached), one that never does answers as healthy.
+      // Every drifted column, its own table's or a joined one's: what the
+      // source itself declares (its fields, views, join conditions and
+      // gates) reads only what it names, so a join it never reads through
+      // refuses nothing here (a query that does is refused when it runs,
+      // Model.refusedTableRead).
+      const changedKeys = new Set<string>();
+      const droppedKeys = new Set<string>();
+      for (const [kind, into] of [
+         [drift.changed, changedKeys],
+         [drift.dropped ?? new Map(), droppedKeys],
+      ] as const) {
+         for (const [table, columns] of kind) {
+            for (const column of columns) into.add(columnKey(table, column));
+         }
+      }
+      // A column it reads that its table no longer holds: as the healthy
+      // compile would fail (`load-compile-failed`, the column in detail).
+      const missing = reads().find((k) => droppedKeys.has(k));
+      if (missing) {
+         const [table, column] = missing.split("\u0000");
+         const [connection, ...rest] = table.split(":");
+         refused.set(name, {
+            name,
+            keyword: "source",
+            code: "load-compile-failed",
+            connection,
+            table: unquoted(rest.join(":")),
+            column,
+            ...(at ? { at } : {}),
+         });
+         continue;
+      }
+      if (changedKeys.size === 0) continue;
+      const gated = [...gateComparedColumns(source)].find((k) =>
+         changedKeys.has(k),
+      );
+      const read = gated ?? reads().find((k) => changedKeys.has(k));
+      if (!read) continue;
+      const [table, column] = read.split("\u0000");
+      const [connection, ...rest] = table.split(":");
+      refused.set(name, {
+         name,
+         keyword: "source",
+         code: gated ? "load-gate-compare-changed" : "load-type-changed",
+         connection,
+         table: unquoted(rest.join(":")),
+         column,
+         ...(at ? { at } : {}),
+      });
    }
-   return changes;
+   // A refused definition this file imports and exports by name: refused
+   // here too, so a caller its curation lets see it hears this file's 409.
+   const exports = (modelDef as { exports?: unknown })?.exports;
+   for (const name of Array.isArray(exports) ? exports : []) {
+      const def = contents[name];
+      if (typeof name !== "string" || refused.has(name)) continue;
+      if (def === undefined || declaredIn(def, modelPath)) continue;
+      const original = refusedName((def as { sourceID?: unknown }).sourceID);
+      if (!original) continue;
+      refused.set(name, {
+         name,
+         keyword: "source",
+         code: "load-import-refused",
+         dependsOn: original,
+      });
+   }
+   return [...refused.values()];
+}
+
+/** What a named query reads: its run target's name or identity, and below it. */
+function queryReads(def: unknown): string[] {
+   const structRef = (def as { structRef?: unknown })?.structRef;
+   const out = [...referencedSourceIDs(def)];
+   if (typeof structRef === "string") out.push(structRef);
+   return out;
+}
+
+/**
+ * The table columns, by {@link columnKey}, a source's own definitions read:
+ * every field path its fields, views, joins and filters reference, and each
+ * column it renames, followed to the table column it reaches. Fail closed:
+ * a path that cannot be followed reads every column.
+ */
+function readColumns(source: FieldLike): string[] {
+   const keys = new Set<string>();
+   const all = () => {
+      for (const [table, columns] of tablesOf(source)) {
+         for (const column of Object.keys(columns)) {
+            keys.add(columnKey(table, column));
+         }
+      }
+   };
+   const fields = Array.isArray(source.fields)
+      ? (source.fields as FieldLike[])
+      : [];
+   for (const field of fields) {
+      // A renamed column reads the column it renames.
+      if (
+         typeof field.as === "string" &&
+         field.as !== field.name &&
+         field.e === undefined &&
+         field.join === undefined
+      ) {
+         const reached = columnsReached(source, [field.as], new Set());
+         if (reached) reached.forEach((k) => keys.add(k));
+      }
+   }
+   const paths = fieldReferences({
+      ...(source as Record<string, unknown>),
+      // A column itself references nothing; its definitions do. A join
+      // reads what its `on` reads, never what the joined source declares.
+      fields: fields.flatMap((f) =>
+         f.join !== undefined
+            ? [{ onExpression: (f as { onExpression?: unknown }).onExpression }]
+            : f.e !== undefined || f.type === "turtle"
+              ? [f]
+              : [],
+      ),
+   });
+   for (const path of paths) {
+      const reached = columnsReached(source, path, new Set());
+      if (reached === undefined) {
+         all();
+         break;
+      }
+      reached.forEach((k) => keys.add(k));
+   }
+   return [...keys];
 }
 
 /**
@@ -240,29 +581,17 @@ export function columnChanges(
  * source carries, as the compiler attached them: its statement's notes and
  * its own definition's (`source:\n  #(authorize) …\n  s is …`), in any
  * spelling the registry routes there (a bracket, a block). Read from the
- * compiled source's annotation; `notes` (the statement's notes as text) only
- * when it carries none.
+ * compiled source's `annotations` (`blockNotes` the statement's, `notes` its
+ * own).
  */
-function gatePayloads(source: FieldLike, notes: string): string[] {
-   const annotation = (
-      source as {
-         annotation?: {
-            notes?: { text?: unknown }[];
-            blockNotes?: { text?: unknown }[];
-         };
-      }
-   ).annotation;
-   const compiled = [
-      ...(annotation?.blockNotes ?? []),
-      ...(annotation?.notes ?? []),
-   ].flatMap((note) => (typeof note.text === "string" ? [note.text] : []));
-   const texts =
-      compiled.length > 0
-         ? compiled
-         : annotationNotesIn(notes, lexAll(notes) ?? [], 0, notes.length).map(
-              (n) => n.text,
-           );
-   return texts
+function gatePayloads(source: FieldLike): string[] {
+   type Notes = {
+      notes?: { text?: unknown }[];
+      blockNotes?: { text?: unknown }[];
+   };
+   const annotation = (source as { annotations?: Notes }).annotations;
+   return [...(annotation?.blockNotes ?? []), ...(annotation?.notes ?? [])]
+      .flatMap((note) => (typeof note.text === "string" ? [note.text] : []))
       .filter(
          (text) =>
             isOnRoute(text, AUTHORIZE_ROUTE) ||
@@ -271,8 +600,13 @@ function gatePayloads(source: FieldLike, notes: string): string[] {
       .map((text) => payloadOfNote(text));
 }
 
-function escapeRegExp(text: string): string {
-   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Whether a compiled expression reads a given (or a parameter). */
+function readsGiven(expression: unknown): boolean {
+   if (Array.isArray(expression)) return expression.some(readsGiven);
+   if (!expression || typeof expression !== "object") return false;
+   const node = (expression as { node?: unknown }).node;
+   if (node === "given" || node === "parameter") return true;
+   return Object.values(expression).some(readsGiven);
 }
 
 /** A connection as the collation read asks it: its dialect, and a raw read. */
@@ -290,18 +624,14 @@ type CollationConnection = Parameters<typeof boundedRows>[0] & {
  * column the source reads, through its whole chain, counts as compared:
  * precise resolution only ever narrows what a change refuses.
  */
-export function gateComparedColumns(
-   source: FieldLike,
-   notes: string,
-   body: string,
-): Set<string> {
-   const expressions = gatePayloads(source, notes);
+export function gateComparedColumns(source: FieldLike): Set<string> {
+   const expressions = gatePayloads(source);
    if (expressions.length === 0) return new Set();
    const keys = new Set<string>();
    let complete =
       source.type === "table" &&
       // A `where:` reading a given scopes rows as a gate does.
-      !/\$[A-Za-z_]/.test(stripNotes(body));
+      !readsGiven((source as { filterList?: unknown }).filterList);
    for (const expression of expressions) {
       for (const path of malloyPaths(expression)) {
          const reached = columnsReached(source, path, new Set());
@@ -317,14 +647,6 @@ export function gateComparedColumns(
       }
    }
    return all;
-}
-
-/** `text` without its `#` annotation lines. */
-function stripNotes(text: string): string {
-   return text
-      .split("\n")
-      .filter((line) => !/^\s*#/.test(line))
-      .join("\n");
 }
 
 /** Malloy's words a gate expression names that are no field. */
@@ -382,6 +704,45 @@ function columnsReached(
       : undefined;
 }
 
+/**
+ * The table columns, by {@link columnKey}, a query pipeline over `struct`
+ * reads: each field it references, followed to its column. Fail closed: a
+ * path that cannot be followed reads every column.
+ */
+function pipelineColumns(struct: FieldLike, pipeline: unknown): string[] {
+   const paths: string[][] = [];
+   const walk = (node: unknown) => {
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      if (!node || typeof node !== "object") return;
+      const record = node as { type?: unknown; node?: unknown; path?: unknown };
+      if (
+         (record.type === "fieldref" || record.node === "field") &&
+         Array.isArray(record.path)
+      ) {
+         paths.push(record.path as string[]);
+      }
+      for (const value of Object.values(node)) walk(value);
+   };
+   walk(pipeline);
+   const keys = new Set<string>();
+   for (const path of paths) {
+      const reached = columnsReached(struct, path, new Set());
+      if (reached === undefined) {
+         for (const [table, columns] of tablesOf(struct)) {
+            for (const column of Object.keys(columns)) {
+               keys.add(columnKey(table, column));
+            }
+         }
+         break;
+      }
+      reached.forEach((k) => keys.add(k));
+   }
+   return [...keys];
+}
+
 /** Every field path a compiled expression references. */
 function fieldReferences(expression: unknown): string[][] {
    const out: string[][] = [];
@@ -406,21 +767,10 @@ function fieldReferences(expression: unknown): string[][] {
  * their collations are recorded, since only a gate's comparison refuses on
  * a collation change.
  */
-export function gatedTables(
-   modelDef: unknown,
-   text: string | undefined,
-): string[] {
-   const statements = text !== undefined ? topLevelStatements(text) : undefined;
-   if (!statements) return [];
+export function gatedTables(modelDef: unknown): string[] {
    const tables = new Set<string>();
-   for (const [name, source] of sourcesOf(modelDef)) {
-      const own = statements.find((st) => st.names.includes(name));
-      if (!own) continue;
-      for (const key of gateComparedColumns(
-         source,
-         text!.slice(own.from, own.head),
-         text!.slice(own.head, own.end),
-      )) {
+   for (const [, source] of sourcesOf(modelDef)) {
+      for (const key of gateComparedColumns(source)) {
          tables.add(key.split("\u0000")[0]);
       }
    }

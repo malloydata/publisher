@@ -13617,7 +13617,6 @@ components:
               load-dependency-refused,
               load-type-changed,
               load-gate-compare-changed,
-              load-refusal-unbounded,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
@@ -16415,8 +16414,8 @@ components:
             `load-table-unreadable`, `load-connection-unavailable`,
             `load-import-refused`, `load-dependency-refused`,
             `load-gate-compare-changed`, `load-type-changed`,
-            `load-refusal-unbounded`, `load-curation-refused`,
-            `load-nothing-servable`), an `extract-*` code, or a code that
+            `load-curation-refused`, `load-nothing-servable`), an
+            `extract-*` code, or a code that
             already fails a load.
         severity:
           type: string

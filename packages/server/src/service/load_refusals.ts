@@ -45,7 +45,6 @@ const VIA_PHRASE: Record<NonNullable<WireRefusedPart["via"]>, string> = {
    join: "a join",
    extend: "its base",
    query: "its query's base",
-   gate: "its gate",
 };
 
 /**
@@ -90,10 +89,7 @@ function wording(
       case "load-dependency-refused":
          return {
             message: `${what} is refused: ${VIA_PHRASE[part.via ?? "extend"]} reads a definition that is refused`,
-            why:
-               part.via === "gate"
-                  ? `A gated source is never served without its gate. It answers again once what its gate reads does.`
-                  : `A part that reads a refused part is refused with it. It answers again once what it reads does.`,
+            why: `A part that reads a refused part is refused with it. It answers again once what it reads does.`,
          };
       case "load-type-changed":
          return {
@@ -104,11 +100,6 @@ function wording(
          return {
             message: `${what} is refused: its gate compares a column whose type or collation changed since this version was published`,
             why: `A gate that compares another type, or by another collation, may match what it did not when it was published, so the source is never served without its gate meaning what was published. Restore the column, or publish a version written for it. ${reload}`,
-         };
-      case "load-refusal-unbounded":
-         return {
-            message: `${what} could not be reduced to the parts that still compile within the refusal bound, so the whole file is refused`,
-            why: `Its parts depend on each other in a chain longer than a load follows. Fix what no longer compiles, or publish a version that does not read it. ${reload}`,
          };
       default:
          if (cause === "model_text") {
@@ -239,18 +230,6 @@ export function exportedRefusals(model: {
    );
 }
 
-/** Each refused source's own declaration text, by the names it declared. */
-export function refusedDeclarations(model: {
-   refused?: WireRefusedPart[];
-}): Map<string, string> {
-   const out = new Map<string, string>();
-   for (const part of model.refused ?? []) {
-      if (part.declaration === undefined) continue;
-      for (const name of part.names) out.set(name, part.declaration);
-   }
-   return out;
-}
-
 /**
  * The `package`-scope finding that fails a tolerant load, or undefined when
  * it may serve: `load-curation-refused` when the root `index.malloy` is
@@ -261,13 +240,23 @@ export function packageRefusal(
    models: Pick<LoadPackageOutcome, "models">["models"],
    context: LoadContextForFindings,
 ): LoadFinding | undefined {
-   // Refused whole, or left declaring nothing once its refused parts went.
-   const refusedWhole = (m: (typeof models)[number]) =>
-      m.refused?.some((part) => part.scope === "model") === true ||
-      (m.refused !== undefined &&
-         m.refused.length > 0 &&
-         (m.sources ?? []).length === 0 &&
-         (m.queries ?? []).length === 0);
+   // Refused whole, or left serving nothing: every name it exports (its
+   // export list, or what it declares) is refused.
+   const refusedWhole = (m: (typeof models)[number]) => {
+      if (m.refused?.some((part) => part.scope === "model")) return true;
+      if (!m.refused || m.refused.length === 0) return false;
+      const refused = new Set(m.refused.flatMap((part) => part.names));
+      const exports = (m.modelDef as { exports?: unknown } | undefined)
+         ?.exports;
+      const exposed = Array.isArray(exports)
+         ? exports
+         : [...(m.sources ?? []), ...(m.queries ?? [])].map(
+              (entry) => (entry as { name?: unknown } | undefined)?.name,
+           );
+      return exposed.every(
+         (name) => typeof name === "string" && refused.has(name),
+      );
+   };
    const index = models.find((m) => m.modelPath === INDEX_MODEL_NAME);
    let code: "load-curation-refused" | "load-nothing-servable" | undefined;
    if (index !== undefined && refusedWhole(index)) {

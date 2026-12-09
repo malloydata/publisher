@@ -158,7 +158,8 @@ describe("a load finding's id", () => {
 describe("a tolerant load's response and /status degraded entry", () => {
    const { dir, cleanup } = writeTempPackage(
       {
-         "data/orders.csv": "id,region\n1,x\n",
+         // Accepted with `discount`; the column is dropped below.
+         "data/orders.csv": "id,region,discount\n1,x,0.1\n",
          "orders.malloy": [
             "source: orders is duckdb.table('data/orders.csv') extend {",
             "  dimension: d is discount",
@@ -171,17 +172,30 @@ describe("a tolerant load's response and /status degraded entry", () => {
       { name: "sales" },
    );
    const { malloyConfig, duckdb } = duckdbMalloyConfig();
+   let accepted: Package | undefined;
    let pkg: Package | undefined;
    afterAll(async () => {
+      await accepted?.releaseConnections();
       await pkg?.releaseConnections();
       await duckdb.close();
       cleanup();
    });
 
    it("match api-doc.yaml and the committed fixture", async () => {
+      accepted = await Package.create(
+         "prod",
+         "sales",
+         dir,
+         malloyConfig,
+         false,
+         { versionId: "1.4.0", tolerant: "origin" },
+      );
+      const columnRecord = await accepted.getReadColumnRecord();
+      writeFileSync(resolve(dir, "data/orders.csv"), "id,region\n1,x\n");
       pkg = await Package.create("prod", "sales", dir, malloyConfig, false, {
          versionId: "1.4.0",
          tolerant: "origin",
+         columnRecord,
       });
       // `detectedAt` is this process's time; the fixture fixes it.
       const fixed = (pkg.getPackageMetadata().findings ?? []).map((f) => ({

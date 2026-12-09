@@ -257,13 +257,15 @@ describe("publishing a new version", () => {
                loaded.getLoadFindings().map((f) => [f.code, f.cause]),
             ).toEqual([
                // Tolerance keys on strict, never on the route: strict=false
-               // loads as a reload does, so a drift is `origin`.
+               // loads as a reload does, so a finding is `origin`. Text that
+               // does not compile against its tables, with no record to
+               // answer them from, refuses its file whole.
+               ["load-nothing-servable", "origin"],
                ["load-compile-failed", "origin"],
-               // A tolerant publish is a placement; sent no record, its own
-               // read is its baseline, and it says so.
-               ["baseline-from-first-load", "origin"],
             ]);
-            expect(await count(loaded, "names")).toBe(2);
+            await expect(count(loaded, "names")).rejects.toBeInstanceOf(
+               RefusedPartError,
+            );
          },
       );
    });
@@ -271,8 +273,8 @@ describe("publishing a new version", () => {
    it("takes a request's strict over the setting, either way", async () => {
       const { loaded } = await publish(source("1.0.0", WITHOUT_REGION), false);
       expect(loaded.getLoadFindings().map((f) => f.code)).toEqual([
+         "load-nothing-servable",
          "load-compile-failed",
-         "baseline-from-first-load",
       ]);
       await withSettings(
          { env: { PUBLISHER_STRICT_PUBLISH: "false" } },
@@ -375,9 +377,16 @@ describe("a column whose type changes under a published version", () => {
             .getModel("model.malloy")!
             .runQuery(unrecordedAudit(), { queryName: "q" }),
       ).rejects.toBeInstanceOf(RefusedPartError);
+      // A caller's join answers as the healthy version would while its plan
+      // never reads the refused source, and is refused once it does.
       await expect(
          rechecked.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
             query: "run: names extend { join_one: o is orders on id = o.id } -> { aggregate: c is count() }",
+         }),
+      ).resolves.toBeDefined();
+      await expect(
+         rechecked.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+            query: "run: names extend { join_one: o is orders on id = o.id } -> { group_by: o.r }",
          }),
       ).rejects.toBeInstanceOf(RefusedPartError);
       expect(await count(rechecked, "names")).toBe(2);

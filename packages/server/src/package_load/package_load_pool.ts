@@ -344,8 +344,6 @@ export interface LoadPackageJob {
    overlay?: { modelPath: string; source: string }[];
    /** See {@link LoadPackageRequest.rewrites}. */
    rewrites?: { modelPath: string; source: string }[];
-   /** See {@link LoadPackageRequest.standInVirtualMap}. */
-   standInVirtualMap?: LoadPackageRequest["standInVirtualMap"];
    /** See {@link LoadPackageRequest.extractReaderStored}. */
    extractReaderStored?: LoadPackageRequest["extractReaderStored"];
    /** See {@link LoadPackageRequest.extractBound}. */
@@ -776,9 +774,6 @@ export class PackageLoadPool {
          replacement: qj.request.replacement,
          overlay: qj.request.overlay,
          ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
-         ...(qj.request.standInVirtualMap
-            ? { standInVirtualMap: qj.request.standInVirtualMap }
-            : {}),
          ...(qj.request.extractReaderStored
             ? { extractReaderStored: qj.request.extractReaderStored }
             : {}),

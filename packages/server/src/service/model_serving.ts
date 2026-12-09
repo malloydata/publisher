@@ -76,12 +76,9 @@ import {
    ModelCompilationError,
    PayloadTooLargeError,
    type LoadRefusedError,
-   type RefusedPartError,
+   RefusedPartError,
 } from "../errors";
-import {
-   collectIdentifierNames,
-   extractRunTargetSourceNames,
-} from "./query_text";
+import { extractRunTargetSourceNames } from "./query_text";
 import { logger } from "../logger";
 import {
    accessPathOf,
@@ -347,15 +344,20 @@ export interface ModelServingHost {
    readonly governor: QueryGovernor;
    compilationError(): MalloyError | Error | undefined;
    /** The 409 every query on the model answers when its load refused the file. */
-   refusedModelError(): RefusedPartError | LoadRefusedError | undefined;
-   /** What a query on a version its load refused parts of answers (Model.standInAnswer). */
-   standInAnswer(
-      request: QueryRequest,
-      privileges: QueryPrivileges,
-      names: readonly string[],
-   ): Promise<Error | undefined>;
-   /** The names of the model's refused sources and named queries. */
-   refusedPartNames(): string[];
+   refusedModelError(
+      subject: string | undefined,
+      privileges: QueryPrivileges | undefined,
+   ): RefusedPartError | LoadRefusedError | AccessDeniedError | undefined;
+   /** The 409 for a statement that reads a refused table (Model.refusedTableRead). */
+   refusedTableRead(prepared: {
+      sql: string;
+      connectionName: string;
+   }): RefusedPartError | undefined;
+   /** The 409 for a governed plan that reaches a refused definition (Model.refusedReached). */
+   refusedReached(
+      runnable: { getPreparedQuery(): Promise<unknown> },
+      queryName?: string,
+   ): Promise<RefusedPartError | undefined>;
    /** The file-level half of the query boundary (404 off the surface). */
    assertFileQueryable(): void;
    modelMaterializer(): ModelMaterializer | undefined;
@@ -427,6 +429,8 @@ interface Prepared {
 /** The query as governance left it. */
 interface Governed {
    readonly runnable: GovernedRunnable;
+   /** The 409 its run answers once its givens bind: it reaches a refused definition. */
+   readonly refused?: RefusedPartError;
    readonly request: GovernRequest;
    readonly decision: Awaited<ReturnType<QueryGovernor["govern"]>>["decision"];
    readonly compiledSource: string | undefined;
@@ -570,7 +574,12 @@ export class ModelServing {
          startTime: performance.now(),
          ...(viewCall ? { viewCall } : {}),
       };
-      this.assertCompiled(privileges);
+      this.assertCompiled(
+         privileges,
+         request.sourceName ??
+            request.queryName ??
+            extractRunTargetSourceNames(request.query)[0],
+      );
       if (
          !this.host.modelMaterializer() ||
          !this.host.modelDef() ||
@@ -605,7 +614,18 @@ export class ModelServing {
          } catch (error) {
             throw this.preparationError(ctx, error);
          }
-         const governed = await this.govern(ctx, admitted, prepared, answer);
+         const decided = await this.govern(ctx, admitted, prepared, answer);
+         // A plan that reaches a definition the load refused for drift is
+         // refused when it would run (409), once its givens are bound: every
+         // answer before that one (a gate's 403, a given's 400) is the
+         // healthy version's own.
+         const reached = await this.host.refusedReached(
+            decided.runnable,
+            ctx.request.sourceName ? undefined : ctx.request.queryName,
+         );
+         const governed: Governed = reached
+            ? { ...decided, refused: reached }
+            : decided;
          // After the gates, so a denied caller learns nothing of the target.
          if (ctx.viewCall && "refused" in ctx.viewCall) {
             throw ctx.viewCall.refused;
@@ -667,8 +687,11 @@ export class ModelServing {
     * file-level boundary has admitted it (a file off the surface answers 404
     * as it always does).
     */
-   private assertCompiled(privileges?: QueryPrivileges): void {
-      const refused = this.host.refusedModelError();
+   private assertCompiled(
+      privileges?: QueryPrivileges,
+      subject?: string,
+   ): void {
+      const refused = this.host.refusedModelError(subject, privileges);
       if (refused) {
          if (!privileges?.includeHiddenFilesAndSources) {
             this.host.assertFileQueryable();
@@ -702,15 +725,6 @@ export class ModelServing {
    private async admit(ctx: QueryContext): Promise<Admitted> {
       const { sourceName, queryName, query, givens } = ctx.request;
       const { bypassAuthorize, includeHiddenFilesAndSources } = ctx.privileges;
-      // A version its load refused parts of answers as its stand-in answers
-      // (stand_in.ts): the healthy version's every answer, up to running a
-      // statement that reads what was refused (409).
-      const standIn = await this.host.standInAnswer(
-         ctx.request,
-         ctx.privileges,
-         this.namesReached(sourceName, queryName, query),
-      );
-      if (standIn) throw standIn;
       const boundary = includeHiddenFilesAndSources
          ? "cleared"
          : this.host.assertQueryBoundaryEarly(sourceName, queryName, query);
@@ -730,28 +744,6 @@ export class ModelServing {
             callerRegion,
          });
       return { boundary, callerRegion, earlySource };
-   }
-
-   /**
-    * The names a request reaches, for a refused part's answer when no
-    * stand-in could be built: its source or named query, its `run:` targets,
-    * and a refused name its text reads.
-    */
-   private namesReached(
-      sourceName: string | undefined,
-      queryName: string | undefined,
-      query: string | undefined,
-   ): string[] {
-      const refused = this.host.refusedPartNames();
-      const named = query !== undefined ? collectIdentifierNames(query) : null;
-      return [
-         ...(sourceName !== undefined ? [sourceName] : []),
-         ...(queryName !== undefined && sourceName === undefined
-            ? [queryName]
-            : []),
-         ...extractRunTargetSourceNames(query),
-         ...(named ? refused.filter((name) => named.has(name)) : []),
-      ];
    }
 
    /**
@@ -1382,9 +1374,17 @@ export class ModelServing {
       const runRead = new Set<string>();
       // Prepare yields the connection name, so its metadata layer resolves
       // before the statement is issued.
+      const refused = governed.refused;
       const runOptions = {
          abortSignal,
          maxRows,
+         beforeExecute: (statement: {
+            sql: string;
+            connectionName: string;
+         }) => {
+            const reads = refused ?? this.host.refusedTableRead(statement);
+            if (reads) throw reads;
+         },
          usage: statementUsage(queryMetadataInput, this.host.packageName),
          queryMetadata: (connectionName: string | undefined) =>
             this.host.resolveQueryMetadata(
@@ -1672,6 +1672,7 @@ export class ModelServing {
          governed.compiledSource ?? sourceName ?? "unknown",
       );
       if (gateDenial) throw gateDenial;
+      if (err instanceof RefusedPartError) throw err;
 
       return mapRunError(err, {
          packageName: this.host.packageName,
