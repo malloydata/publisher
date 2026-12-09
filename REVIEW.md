@@ -105,6 +105,10 @@ Each rule starts with what the diff changes.
   that silently truncates, totals that are not sums (averages, distinct counts).
 - **Tests.** Would the test fail if the change were wrong? Where DuckDB or a warehouse defines
   the right answer, the conformance and integration suites test against the real engine.
+- **Plans in `docs/`.** Designs and plans for upcoming work live in `docs/`, each with a
+  status line (proposed, decided, plan of record, shipped). A pull request that implements part
+  of one is checked against it, and says where it departs. A pull request that changes a plan is
+  checked against the code it describes and the contracts it cites.
 - **Upstream.** The Malloy language, compiler, dialects and connections live in
   malloydata/malloy; a problem there is fixed upstream, not worked around here.
 - **Public repository.** No customer, tenant or private names in code, tests, docs or comments.

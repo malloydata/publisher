@@ -116,8 +116,11 @@ reviews:
         standalone deployment behind a gateway, and a worker driven by a control plane such
         as Credible's; name the mode a finding affects. The Malloy language, compiler,
         dialects and database connections are upstream in malloydata/malloy. AGENTS.md files
-        document Publisher for agents that use it, not rules for this repository. This
-        repository is public: flag any customer, tenant or private name.
+        document Publisher for agents that use it, not rules for this repository. Plans and
+        designs for upcoming work live in `docs/`, each with a status line at the top
+        (proposed, decided, plan of record, shipped); when a pull request implements part of
+        one, read it and say where the change departs from it. This repository is public:
+        flag any customer, tenant or private name.
     - path: "packages/server/src/**/*.ts"
       instructions: >-
         The server has one mechanism for each concern (REVIEW.md, "Always check"): errors in
@@ -242,6 +245,15 @@ reviews:
         A workflow on `pull_request_target` or `workflow_run` holds a write token: flag one
         that checks out or runs a pull request's code. Flag broad `permissions:` and a
         third-party action not pinned to a full commit SHA.
+    - path: "docs/**"
+      instructions: >-
+        Docs are where plans and designs for implementation are written, as well as user
+        documentation. For a plan or design: check its claims about current behavior against
+        the code at this commit, that its status line is accurate, and that it agrees with the
+        docs and contracts it cites (RELEASING.md's breaking rules, api-doc.yaml); flag a step
+        that would break a shipped contract without saying so, and a decision left open that
+        the plan depends on. For user documentation: flag behavior it describes that the code
+        does not have.
     - path: "{**/*.spec.*,**/*.test.*,**/tests/**,e2e/**,hammer/**,packages/server/k6-tests/**}"
       instructions: >-
         Test and benchmark code, which does not ship. Flag a test that cannot fail, passes
@@ -289,9 +301,11 @@ knowledge_base:
   #
   # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
   # documentation; the `**` path instruction above says so); these add to them. Only
-  # docs that describe what ships are listed: plans such as docs/publisher-v1.md are
-  # not. docs/materialization.md is too long to read whole, so its deployment rules are
-  # a path instruction instead.
+  # docs that describe what ships are listed. Plans such as docs/publisher-v1.md describe
+  # intended behavior and run to hundreds of kilobytes, so they are read when a pull
+  # request implements one (the `**` and `docs/**` instructions say so) rather than
+  # mapped here. docs/materialization.md is too long to read whole, so its deployment
+  # rules are a path instruction instead.
   code_guidelines:
     enabled: true
     filePatterns:
