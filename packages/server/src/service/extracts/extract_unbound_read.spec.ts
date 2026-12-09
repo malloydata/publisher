@@ -20,7 +20,7 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testImportOf } from "../../test_helpers/test_file_url";
 import { Environment } from "../environment";
-import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { createModelRuntime, makeHydrationRuntime } from "../model_runtime";
 import { ExtractBinder } from "./extract_binding";
 import { NO_EXTRACTS } from "./extract_scan";
@@ -164,7 +164,7 @@ describe("a file holding an extract note the load did not bind", () => {
          { packageName: "pkg", packagePath: pkgDir },
          {
             environmentName: "e",
-            snapshotsChanging,
+            snapshotsChangingTables,
             destinations: () => [],
             destinationConfig: () => config,
          },
@@ -193,7 +193,7 @@ describe("a file holding an extract note the load did not bind", () => {
          { packageName: "hydrated", packagePath: pkgDir },
          {
             environmentName: "e",
-            snapshotsChanging,
+            snapshotsChangingTables,
             destinations: () => [],
             destinationConfig: () => config,
          },

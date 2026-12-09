@@ -6627,7 +6627,7 @@ components:
             Every replica computes the same one for a version.
         state:
           type: string
-          enum: [bound, awaiting_build, refused, expired]
+          enum: [bound, awaiting_build, refused, expired, catalog_unreadable]
           description: |
             What a reader of the target gets here now.
 
@@ -6661,6 +6661,11 @@ components:
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
+            * `catalog_unreadable`: the destination's catalog could not be read
+              here, and no generation was served here before; `problem` names
+              the error. Never reported as unbuilt. Readers fail 503, to retry.
+              A target that served a generation here before stays `bound` to it,
+              with `problem` saying so.
 
             An open set: read a value you do not know as "not serving".
         tableName:
