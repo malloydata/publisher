@@ -1,7 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { readProseNote } from "../../utils/annotationRoute";
+import {
+   closesBlockNote,
+   opensBlockNote,
+   readProseNote,
+} from "../../utils/annotationRoute";
 import { escapeRegExp } from "./malloyText";
 
 /**
@@ -34,8 +38,8 @@ export function stripDocAnnotations(code: string): string {
       const doc = route === '"' || route === "doc";
       // A block note runs to its `|#`, and every line of it goes with it.
       let last = first;
-      if (/^##?\|/.test(line)) {
-         while (last < lines.length - 1 && !/^\|##?$/.test(lines[last].trim()))
+      if (opensBlockNote(line)) {
+         while (last < lines.length - 1 && !closesBlockNote(line, lines[last]))
             last += 1;
       }
       if (!doc) kept.push(...lines.slice(first, last + 1));

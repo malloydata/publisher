@@ -81,3 +81,22 @@ export function readProseNote(
    if (docString) return { route: '"', payload: docString[1] };
    return undefined;
 }
+
+/** Whether `line` opens a block note: `#|` or `##|`. */
+export function opensBlockNote(line: string): boolean {
+   return /^\s*##?\|/.test(line);
+}
+
+/**
+ * Whether `line` closes the block note `opener` opens: `|#` for a `#|`
+ * block (and not `|##`), `|##` for a `##|` block, after any indentation and
+ * before any trailing text, as Malloy's lexer reads a closer. The column is
+ * not compared: a slice cut from a model file loses the opener's
+ * indentation.
+ */
+export function closesBlockNote(opener: string, line: string): boolean {
+   const rest = line.trimStart();
+   return opener.trimStart().startsWith("##|")
+      ? rest.startsWith("|##")
+      : rest.startsWith("|#") && !rest.startsWith("|##");
+}
