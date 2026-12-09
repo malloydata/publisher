@@ -280,6 +280,11 @@ export function driftRefusals(
       refusedIDs?: ReadonlyMap<string, unknown>;
       /** Where each of those is declared, by sourceID. */
       refusedAt?: ReadonlyMap<string, DeclaredAt>;
+      /**
+       * Columns (`columnKey`) whose collation changed: they refuse only a
+       * gate that compares one, never a reader.
+       */
+      collation?: ReadonlySet<string>;
    },
 ): DriftRefusal[] {
    const contents =
@@ -478,9 +483,10 @@ export function driftRefusals(
          });
          continue;
       }
-      if (changedKeys.size === 0) continue;
-      const gated = [...gateComparedColumns(source)].find((k) =>
-         changedKeys.has(k),
+      const collation = drift.collation ?? new Set<string>();
+      if (changedKeys.size === 0 && collation.size === 0) continue;
+      const gated = [...gateComparedColumns(source)].find(
+         (k) => changedKeys.has(k) || collation.has(k),
       );
       const read = gated ?? reads().find((k) => changedKeys.has(k));
       if (!read) continue;

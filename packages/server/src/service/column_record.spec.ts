@@ -18,6 +18,7 @@ import {
    unknownTables,
    type ColumnRecord,
    lostTableCode,
+   driftRefusals,
 } from "./column_record";
 
 const T = "warehouse:public.t";
@@ -167,5 +168,62 @@ describe("lostTableCode", () => {
       expect(lostTableCode('relation "t" does not exist')).toBe(
          "load-table-missing",
       );
+   });
+});
+
+describe("driftRefusals", () => {
+   const at = (line: number) => ({
+      url: "file:///p/m.malloy",
+      range: {
+         start: { line, character: 8 },
+         end: { line, character: 40 },
+      },
+   });
+   const table = { type: "table", connection: "c", tablePath: "t" };
+   const modelDef = {
+      contents: {
+         gated: {
+            ...table,
+            location: at(1),
+            fields: [{ name: "region", type: "string" }],
+            annotations: {
+               blockNotes: [{ text: "#(access_filter) region = 'x'\n" }],
+            },
+         },
+         plain: {
+            ...table,
+            location: at(2),
+            fields: [
+               { name: "region", type: "string" },
+               {
+                  name: "r",
+                  type: "string",
+                  e: { node: "field", path: ["region"] },
+               },
+            ],
+         },
+      },
+   };
+   const none = { lost: new Map(), changed: new Map() };
+
+   it("refuses only a gate comparing a column whose collation changed, never a reader of it", () => {
+      expect(
+         driftRefusals("m.malloy", modelDef, {
+            ...none,
+            collation: new Set([columnKey("c:t", "region")]),
+         }).map((r) => [r.name, r.code]),
+      ).toEqual([["gated", "load-gate-compare-changed"]]);
+   });
+
+   it("refuses the gate and every reader of a column whose type changed", () => {
+      expect(
+         driftRefusals("m.malloy", modelDef, {
+            ...none,
+            changed: new Map([["c:t", new Set(["region"])]]),
+         }).map((r) => [r.name, r.code]),
+      ).toEqual([
+         ["gated", "load-gate-compare-changed"],
+         ["plain", "load-type-changed"],
+      ]);
    });
 });

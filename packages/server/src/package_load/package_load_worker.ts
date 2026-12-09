@@ -910,10 +910,9 @@ function answerFromBaseline(
          const now = byName.get(column);
          if (!now) {
             dropped.add(column);
-         } else if (
-            now.type !== type ||
-            baseline.collationChanged.has(`${recorded}\u0000${column}`)
-         ) {
+         } else if (now.type !== type) {
+            // A collation change refuses only a gate comparing the column
+            // (`Drift.collation`); a reader reads it as it did.
             changed.add(column);
          }
       }
@@ -1940,7 +1939,10 @@ function withDriftRefusals(
    }
    if (!compiled.modelDef) return compiled;
    const drift = driftOf(job.requestId);
-   const refusals = driftRefusals(modelPath, compiled.modelDef, drift);
+   const refusals = driftRefusals(modelPath, compiled.modelDef, {
+      ...drift,
+      collation: new Set(job.tolerant?.collationChanged ?? []),
+   });
    if (refusals.length === 0) return compiled;
    const contents =
       (
@@ -1999,7 +2001,10 @@ function withNotebookDriftRefusal(
          .find((cell) => cell.cellModelDef !== undefined)?.cellModelDef;
    if (!modelDef) return notebook;
    const drift = driftOf(job.requestId);
-   const own = driftRefusals(modelPath, modelDef, drift)[0];
+   const own = driftRefusals(modelPath, modelDef, {
+      ...drift,
+      collation: new Set(job.tolerant?.collationChanged ?? []),
+   })[0];
    const contents =
       (modelDef as { contents?: Record<string, { sourceID?: unknown }> })
          .contents ?? {};
