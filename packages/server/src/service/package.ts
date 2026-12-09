@@ -137,7 +137,7 @@ import {
 } from "./load_refusals";
 import { REFUSAL_BOUND } from "../package_load/source_refusal";
 import {
-   changedCollations,
+   collationDrift,
    columnRecordOf,
    gatedTables,
    readCollations,
@@ -1939,12 +1939,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       refreshSchemas: boolean = false,
       tolerant?: "origin" | "model_text",
       columnRecord?: ColumnRecord,
+      /**
+       * The columns whose collation changed, once a first pass has read
+       * them; undefined on the first pass.
+       */
+      collationChanged?: string[],
    ): Promise<Package> {
       const pool = getPackageLoadPool();
       const tolerantJob = tolerant
-         ? await Package.tolerantJob(columnRecord, (name) =>
-              malloyConfig.connections.lookupConnection(name),
-           )
+         ? Package.tolerantJob(columnRecord, collationChanged ?? [])
          : undefined;
       const dispatchTime = performance.now();
       // Wrapped on its own so the 503 mapping never touches readDatabases' errors.
@@ -2138,6 +2141,34 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          throw err;
       }
 
+      // The collations the compiled model's gates compare, read now for the
+      // tables it reads (never a record's keys). One that changed refuses
+      // what compares it: compiled again, once, with them named.
+      const collationsRead =
+         tolerant && columnRecord?.collations && collationChanged === undefined
+            ? await Package.readGateCollations(models, malloyConfig)
+            : undefined;
+      if (collationsRead) {
+         const changed = collationDrift(columnRecord, collationsRead);
+         if (changed.length > 0) {
+            return Package.loadViaWorker(
+               environmentName,
+               packageName,
+               packagePath,
+               malloyConfig,
+               startTime,
+               manifestValidationTime,
+               dryRun,
+               versionId,
+               database,
+               refreshSchemas,
+               tolerant,
+               columnRecord,
+               changed,
+            );
+         }
+      }
+
       // `malloy_package_load_duration` measures up to here, before discovery.
       const executionTime = performance.now() - startTime;
       const pkg = new Package(
@@ -2152,6 +2183,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       );
       pkg.dryRun = dryRun;
       pkg.columnRecord = columnRecord;
+      pkg.collationChanged = collationChanged ?? [];
       pkg.installRefusals(refusals, outcome);
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
@@ -2295,9 +2327,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public getLoadFindings(): LoadFinding[] {
       const extracts = this.refusedExtractFindings();
-      const baseline = this.baselineFromFirstLoad
-         ? [this.baselineFinding()]
-         : [];
+      const baseline = this.firstLoadTables.map((table) =>
+         this.baselineFinding(table),
+      );
       return extracts.length > 0 || baseline.length > 0
          ? [...this.loadFindings, ...extracts, ...baseline]
          : this.loadFindings;
@@ -2309,12 +2341,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * Whether this copy's drift baseline is the columns a load of it read,
-    * not a record an accepting publish took: a version placed without a
-    * `columnRecord`, or published before records were kept. Drift before
-    * that load is not detected, so it is reported, never silent.
+    * The tables whose drift baseline is the columns a load of this version
+    * read, not a record an accepting publish took: a version placed without
+    * a `columnRecord` or with one missing them, or published before records
+    * were kept. Drift before that load is not detected, so each is
+    * reported, never silent.
     */
-   private baselineFromFirstLoad = false;
+   private firstLoadTables: string[] = [];
 
    /** The warning a tree's own `publisher.columns.json` gets: it is never a baseline. */
    private columnRecordWarnings: ApiPackageWarning[] = [];
@@ -2331,13 +2364,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       ];
    }
 
-   /** Mark this copy's baseline as its first load's ({@link baselineFromFirstLoad}). */
-   public noteBaselineFromFirstLoad(): void {
-      this.baselineFromFirstLoad = true;
+   /**
+    * Mark the tables (`connection:table`) whose baseline is a load's read
+    * ({@link firstLoadTables}): one finding each.
+    */
+   public noteBaselineFromFirstLoad(tables: readonly string[]): void {
+      this.firstLoadTables = [...tables];
    }
 
-   private baselineFinding(): LoadFinding {
+   private baselineFinding(table: string): LoadFinding {
       const code = "baseline-from-first-load";
+      const [connection, ...rest] = table.split(":");
       return {
          id: loadFindingId({
             environment: this.environmentName,
@@ -2345,17 +2382,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             versionId: this.getVersionId(),
             scope: "package",
             code,
-            subject: this.packageName,
+            subject: table,
+            connection,
          }),
          scope: "package",
          cause: "origin",
          code,
          severity: "warn",
          message:
-            "This version has no column record from the publish that accepted it, so the columns its first load here read are its baseline: drift before that load is not detected.",
-         why: "It was placed without a `columnRecord`, or published before column records were kept. Place it with the `columnRecord` its accepting publish returned to judge drift against that publish.",
+            "A table this version reads has no column record from the publish that accepted it, so a load here took its columns as the baseline: drift in it before that load is not detected.",
+         why: "The version was placed without a `columnRecord`, with one that holds no entry for this table, or was published before column records were kept. Place it again with the `columnRecord` its accepting publish returned.",
          phase: "load",
          detectedAt: this.loadedAt,
+         detail: { connection, table: rest.join(":") },
       };
    }
 
@@ -2441,9 +2480,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * compare.
     */
    public async getColumnRecord(): Promise<ColumnRecord> {
-      this.publishedColumnRecord ??= await this.readColumnRecord();
-      return this.publishedColumnRecord;
+      return this.publishedColumnRecord ?? this.getReadColumnRecord();
    }
+
+   /** What this copy's load read, whatever baseline it stores (memoized). */
+   public async getReadColumnRecord(): Promise<ColumnRecord> {
+      this.readRecord ??= this.readColumnRecord();
+      return this.readRecord;
+   }
+
+   private readRecord: Promise<ColumnRecord> | undefined;
 
    /** The record a publish took, once taken (the publish response carries it). */
    private publishedColumnRecord: ColumnRecord | undefined;
@@ -2457,7 +2503,28 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const { types } = columnRecordOf(
          [...this.models.values()].map((model) => model.getModelDef()),
       );
-      const gated = [...this.models.values()].flatMap((model) =>
+      const collations = await Package.readGateCollations(
+         this.models,
+         this.malloyConfig,
+      );
+      return Object.keys(collations).length > 0
+         ? { types, collations }
+         : { types };
+   }
+
+   /**
+    * The collation of each column the compiled models' gates compare, read
+    * for the tables those models read: the only tables a collation read
+    * names, so no record's key ever reaches a statement.
+    */
+   private static async readGateCollations(
+      models: ReadonlyMap<string, Model>,
+      malloyConfig: MalloyConfig,
+   ): Promise<NonNullable<ColumnRecord["collations"]>> {
+      const { types } = columnRecordOf(
+         [...models.values()].map((model) => model.getModelDef()),
+      );
+      const gated = [...models.values()].flatMap((model) =>
          gatedTables(
             model.getModelDef(),
             model.isNotebook()
@@ -2465,46 +2532,40 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                : model.getIndexedSourceText(),
          ),
       );
-      const collations =
-         gated.length > 0
-            ? await readCollations(gated, types, (name) =>
-                 this.malloyConfig.connections.lookupConnection(name),
-              )
-            : {};
-      return Object.keys(collations).length > 0
-         ? { types, collations }
-         : { types };
+      return gated.length > 0
+         ? readCollations(gated, types, (name) =>
+              malloyConfig.connections.lookupConnection(name),
+           )
+         : {};
    }
+
+   /** The columns whose collation had changed when this copy loaded. */
+   private collationChanged: string[] = [];
 
    /**
     * Whether a column this version's gates compare changed collation since
-    * its publish recorded it: a metadata read of those columns only.
+    * its baseline recorded it: a metadata read of those columns only, for
+    * the tables the compiled models read.
     */
    public async gateCollationsChanged(): Promise<boolean> {
-      if (!this.columnRecord) return false;
-      const changed = await changedCollations(this.columnRecord, (name) =>
-         this.malloyConfig.connections.lookupConnection(name),
+      if (!this.columnRecord?.collations) return false;
+      const now = await Package.readGateCollations(
+         this.models,
+         this.malloyConfig,
       );
-      return changed.length > 0;
+      return collationDrift(this.columnRecord, now).length > 0;
    }
 
    /**
     * A tolerant load's worker job: the refusal bound, with the column record
     * it compares and the columns whose collation changed since.
     */
-   private static async tolerantJob(
+   private static tolerantJob(
       columnRecord: ColumnRecord | undefined,
-      lookupConnection: (name: string) => Promise<unknown>,
-   ): Promise<NonNullable<LoadPackageRequest["tolerant"]>> {
+      collationChanged: string[],
+   ): NonNullable<LoadPackageRequest["tolerant"]> {
       if (!columnRecord) return REFUSAL_BOUND;
-      return {
-         ...REFUSAL_BOUND,
-         columnRecord,
-         collationChanged: await changedCollations(
-            columnRecord,
-            lookupConnection,
-         ),
-      };
+      return { ...REFUSAL_BOUND, columnRecord, collationChanged };
    }
 
    /**
@@ -4747,12 +4808,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                adoptExtracts: true,
                ...(tolerant
                   ? {
-                       tolerant: await Package.tolerantJob(
+                       // A bind reads no origin: the collations as this
+                       // copy's load found them.
+                       tolerant: Package.tolerantJob(
                           this.columnRecord,
-                          (name) =>
-                             this.malloyConfig.connections.lookupConnection(
-                                name,
-                             ),
+                          this.collationChanged,
                        ),
                     }
                   : {}),

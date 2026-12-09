@@ -10802,10 +10802,12 @@ components:
                 - string
                 - "null"
         firstLoad:
-          type: boolean
+          type: array
           readOnly: true
-          description: "Set by the server when no accepting publish took the record (`baseline-from-first-load`). A sent
-            record carrying it answers 400, since it is not an accepted publish's."
+          items:
+            type: string
+          description: "The tables (`connection:table`) whose entries a load read rather than an accepting publish
+            (`baseline-from-first-load`). Read-only: a request carrying it answers 400."
     Version:
       type: object
       description: "An immutable snapshot of a package's content. Its content never changes; its lifecycle fields (`archived`,
@@ -10867,12 +10869,15 @@ components:
         columnRecord:
           $ref: "#/components/schemas/ColumnRecord"
           x-immutable: true
-          description: "The baseline drift is judged against (docs/package-versions.md#refused-parts). Set on publish and
-            never changed. A publish records what it read; a host placing a version accepted on another server sends
-            the `columnRecord` that publish returned, and this server stores it instead of its own read. A placement
-            (`strict=false`) without one stores its own read with `firstLoad: true` and reports the `warn` finding
-            `baseline-from-first-load` on every load. A `publisher.columns.json` in the package's tree is never read
-            as one (package warning `column-record-ignored`)."
+          description: "The baseline drift is judged against (docs/package-versions.md#refused-parts). Set on publish.
+            Only the host may send it: the record the version's accepting publish returned, unchanged, when placing
+            the version on another server; a gateway removes it from any other caller's request. A sent record is
+            compared with what the load reads in every mode (a strict publish it disagrees with is refused); a key
+            that is not `<connection>:<table>`, or names a table the version does not read, answers 400, and is never
+            run. Each table read that the record holds nothing for is taken from the load, listed in `firstLoad` and
+            reported as the `warn` finding `baseline-from-first-load`, until a placement (the same content again
+            included) sends a record holding it. A `publisher.columns.json` in the package's tree is never read as
+            one (package warning `column-record-ignored`)."
         gitCommitSha:
           type: string
           readOnly: true

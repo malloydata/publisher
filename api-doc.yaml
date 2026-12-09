@@ -7104,15 +7104,24 @@ components:
             column) and, on Postgres, the collation of each column its gates
             compare (`collations`). In a publish's response (`POST
             …/packages`), the baseline that publish stored; absent on every
-            other package response. A publish records only what it read
-            itself; a `publisher.columns.json` in the package's tree is
-            ignored (`column-record-ignored`), never a baseline. In a publish
-            request, a host placing a version accepted elsewhere sends the
-            record that accepting publish returned, and this server stores it
-            and judges drift against it rather than what it reads. A
-            placement (`strict=false`) without one takes its own read, marked
-            `firstLoad`, and reports `baseline-from-first-load`. A strict
-            publish ignores none: a record sent with it is its baseline too.
+            other package response. In a publish request, only the host may
+            send it: the record the version's accepting publish returned,
+            unchanged, when placing that version on another server. A gateway
+            must remove it from any other caller's request
+            (docs/security-posture.md). A sent record is compared with what
+            the load reads in every mode: a strict publish it disagrees with
+            is refused (424, its findings), a tolerant one refuses the parts
+            that read what changed. A key that is not `<connection>:<table>`,
+            or names a table the version does not read, answers 400; a key is
+            only looked up, never run. Each table the version reads that the
+            record holds no types or collations for (or every table, with no
+            record or an empty one) is taken from this load and named by a
+            `warn` finding `baseline-from-first-load` on every load, until a
+            placement sends a record holding it; a same-content placement
+            carrying a record settles that table and clears the finding. A
+            table an accepting publish recorded is never replaced. A
+            `publisher.columns.json` in the package's tree is ignored
+            (`column-record-ignored`).
           properties:
             types:
               type: object
@@ -7127,11 +7136,14 @@ components:
                 additionalProperties:
                   type: ["string", "null"]
             firstLoad:
-              type: boolean
+              type: array
+              readOnly: true
+              items:
+                type: string
               description: >-
-                Set when no accepting publish took this record: a load read
-                it (`baseline-from-first-load`). A placement sending a record that
-                carries it answers 400: it is not an accepted publish's.
+                The tables (`connection:table`) whose entries a load read
+                rather than an accepting publish (`baseline-from-first-load`).
+                Read-only: a request carrying it answers 400.
         findings:
           type: array
           readOnly: true

@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import type { LoadFinding } from "./load_findings";
-import { treeCarriesColumnRecord, type ColumnRecord } from "./column_record";
+import {
+   combineRecords,
+   completeBaseline,
+   treeCarriesColumnRecord,
+   unknownTables,
+   type ColumnRecord,
+} from "./column_record";
+import { degradedMessage } from "./load_findings";
 import { settings } from "../settings";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
@@ -39,6 +46,7 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   ModelCompilationError,
    BuildPlanRefreshingError,
    ConnectionNotFoundError,
    DatabaseBusyError,
@@ -3484,21 +3492,9 @@ export class Environment {
                   throw error;
                }),
             // The baseline a publish stores, which its response carries:
-            // the record a host sent with a placement (`columnRecord`), else
-            // what the publish read. The package's own tree is never a
-            // source of it: a `publisher.columns.json` there is ignored.
-            // A tolerant publish is a placement of a version accepted
-            // elsewhere: with no record sent, what it read is its baseline,
-            // marked so every later load still reports it
-            // (`baseline-from-first-load`).
-            columnRecordOf: async (loaded, placed, strict) => {
-               const read = await loaded.getColumnRecord();
-               const baseline: ColumnRecord =
-                  placed ?? (strict ? read : { ...read, firstLoad: true });
-               if (baseline.firstLoad) loaded.noteBaselineFromFirstLoad();
-               loaded.setPublishedColumnRecord(baseline);
-               return JSON.stringify(baseline);
-            },
+            // settled by the publish's own load (loadVersionPackage).
+            columnRecordOf: async (loaded) =>
+               JSON.stringify(await loaded.getColumnRecord()),
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),
             releaseVersion: (packageName, versionId, loaded) =>
@@ -3609,6 +3605,93 @@ export class Environment {
    >();
 
    /**
+    * Settle a loaded version's drift baseline: what it compared against
+    * (`compared`), with each table the compiled version reads that it holds
+    * nothing for taken from this load's read, reported per table
+    * (`baseline-from-first-load`) unless the load is an accepting publish (a
+    * strict publish sent no record). A placement's record naming a table the
+    * version does not read is refused (400); a strict load whose comparison
+    * refused anything fails, keeping what served. A load that is not a
+    * publish stores a baseline that changed; a publish's commit stores it.
+    */
+   private async settleBaseline(
+      loaded: Package,
+      packageName: string,
+      version: { versionId: string; columnRecord?: string | null },
+      options: {
+         compared: ColumnRecord | undefined;
+         placed: ColumnRecord | undefined;
+         strict: boolean;
+         publishing: boolean;
+      },
+   ): Promise<void> {
+      const { compared, placed, strict, publishing } = options;
+      const refuse = async (error: Error): Promise<never> => {
+         await Environment.releasePackageConnections(
+            loaded,
+            `refused load of ${packageName}`,
+         );
+         throw error;
+      };
+      const read = await loaded.getReadColumnRecord();
+      // A table only a refused part read is not in `read`: its finding names it.
+      const refusedTables = loaded
+         .getRefusalFindings()
+         .flatMap((f) =>
+            f.detail?.connection && f.detail.table
+               ? [`${f.detail.connection}:${f.detail.table}`]
+               : [],
+         );
+      const unknown = placed ? unknownTables(placed, read, refusedTables) : [];
+      if (unknown.length > 0) {
+         await refuse(
+            new BadRequestError(
+               `\`columnRecord\` names ${unknown.length} table${unknown.length === 1 ? "" : "s"} version ${version.versionId} of ${packageName} does not read. Send the record its accepting publish returned, unchanged.`,
+            ),
+         );
+      }
+      const refused = loaded.getRefusalFindings();
+      if (strict && compared && refused.length > 0) {
+         const error = new ModelCompilationError({
+            message: degradedMessage(packageName, version.versionId, refused),
+         });
+         error.findings = refused;
+         await refuse(error);
+      }
+      const baseline = completeBaseline(
+         compared,
+         read,
+         publishing && strict && !placed,
+      );
+      const firstLoad = baseline.firstLoad ?? [];
+      loaded.noteBaselineFromFirstLoad(firstLoad);
+      loaded.setPublishedColumnRecord(baseline);
+      if (firstLoad.length > 0) {
+         logger.warn(
+            "A version's drift baseline holds tables a load read, not its accepting publish (baseline-from-first-load)",
+            {
+               code: "baseline-from-first-load",
+               packageName,
+               versionId: version.versionId,
+               tables: firstLoad,
+            },
+         );
+      }
+      const stored = JSON.stringify(baseline);
+      if (!publishing && stored !== version.columnRecord) {
+         await this.versionService
+            ?.storeColumnRecord(packageName, version.versionId, stored)
+            .catch((error: unknown) =>
+               logger.warn("Could not store a version's column record", {
+                  packageName,
+                  versionId: version.versionId,
+                  error: errMessage(error),
+               }),
+            );
+      }
+   }
+
+   /**
     * Compile one published version from its own folder. Its files are never
     * removed on a failed load: they belong to the registry row (a failed
     * publish removes its own placement).
@@ -3649,10 +3732,19 @@ export class Environment {
             },
          );
       }
-      const baseline: ColumnRecord | undefined =
-         placed ??
-         (version.columnRecord ? JSON.parse(version.columnRecord) : undefined);
-      const tolerantLoad = !strict && settings.get("refuseOnDrift");
+      // What the load compares against: the stored record, with a table it
+      // holds only from an earlier load filled from what a host sent.
+      const compared = combineRecords(
+         version.columnRecord
+            ? (JSON.parse(version.columnRecord) as ColumnRecord)
+            : undefined,
+         placed,
+      );
+      // A record in play is always compared: tolerantly, and a strict load
+      // then fails on any part the comparison refuses.
+      const tolerantLoad =
+         (!strict && settings.get("refuseOnDrift")) ||
+         (strict && compared !== undefined);
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
       return withPackageRelativeErrors(versionPath, async () => {
@@ -3717,43 +3809,20 @@ export class Environment {
                        tolerant: publishing
                           ? ("model_text" as const)
                           : ("origin" as const),
-                       ...(baseline ? { columnRecord: baseline } : {}),
+                       ...(compared ? { columnRecord: compared } : {}),
                     }
                   : {}),
             },
          );
          this.attachDeploymentFacts(loaded);
          if (carriesRecord) loaded.noteIgnoredColumnRecord();
-         // No baseline to judge drift against: this load's columns become
-         // it, visibly, since a drift before this load goes unseen. One taken
-         // that way stays reported on every later load.
-         if (baseline?.firstLoad) loaded.noteBaselineFromFirstLoad();
-         if (tolerantLoad && !baseline) {
-            const record = await loaded.getColumnRecord();
-            loaded.noteBaselineFromFirstLoad();
-            if (!publishing) {
-               logger.warn(
-                  "A version with no column record took its first load's columns as its baseline (baseline-from-first-load)",
-                  {
-                     code: "baseline-from-first-load",
-                     packageName,
-                     versionId: version.versionId,
-                  },
-               );
-               await this.versionService
-                  ?.storeColumnRecord(
-                     packageName,
-                     version.versionId,
-                     JSON.stringify({ ...record, firstLoad: true }),
-                  )
-                  .catch((error: unknown) =>
-                     logger.warn("Could not store a version's column record", {
-                        packageName,
-                        versionId: version.versionId,
-                        error: errMessage(error),
-                     }),
-                  );
-            }
+         if (publishing || tolerantLoad) {
+            await this.settleBaseline(loaded, packageName, version, {
+               compared,
+               placed,
+               strict,
+               publishing,
+            });
          }
          // The version's serving state lives on its registry row, not in its
          // immutable publisher.json: where it came from, which version it is,

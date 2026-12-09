@@ -178,9 +178,9 @@ export interface ResourceRepository {
       versionId: string,
    ): Promise<void>;
    /**
-    * Record a version's column record (`Version.columnRecord`) when it has
-    * none: the baseline a first load establishes for a version published
-    * without one. A record already there is kept.
+    * Replace a version's column record (`Version.columnRecord`): the baseline
+    * a load settled, when a load took a table from its own read or a
+    * placement's record filled one.
     */
    setVersionColumnRecord(
       environmentId: string,

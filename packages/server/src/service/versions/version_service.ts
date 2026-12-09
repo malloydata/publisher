@@ -91,11 +91,7 @@ export interface VersionHost<P> {
     * The record of the Malloy type of each column a version just published
     * reads, as JSON, kept on its row for its later loads to compare.
     */
-   columnRecordOf?(
-      loaded: P,
-      placed: ColumnRecord | undefined,
-      strict: boolean,
-   ): Promise<string>;
+   columnRecordOf?(loaded: P): Promise<string>;
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
    /**
@@ -807,12 +803,7 @@ export class VersionService<P = unknown> {
                   // Its load bound the host manifest it names (not one whose
                   // fetch failed): the row is marked in the same insert.
                   hostOwned: host.hostMarked?.(loaded) ?? false,
-                  columnRecord:
-                     (await host.columnRecordOf?.(
-                        loaded,
-                        options.columnRecord,
-                        options.strict ?? settings.get("strictPublish"),
-                     )) ?? null,
+                  columnRecord: (await host.columnRecordOf?.(loaded)) ?? null,
                },
                promoteOnPublish(versionId, options.promotion),
                {
@@ -896,6 +887,28 @@ export class VersionService<P = unknown> {
             await store.place(staged);
          }
       });
+
+      // A placement sending a record settles the version's baseline against
+      // it: compared with what is read now, it fills the tables an earlier
+      // load took (clearing their `baseline-from-first-load`), and a strict
+      // placement fails on any drift, keeping what served.
+      if (options.columnRecord) {
+         const fresh = await host.loadVersion(
+            packageName,
+            store.versionPath(packageName, existing.dirName),
+            existing,
+            {
+               refreshSchemas: true,
+               strict: options.strict ?? settings.get("strictPublish"),
+               columnRecord: options.columnRecord,
+            },
+         );
+         if (this.cache.peek(packageName, versionId) === undefined) {
+            this.cache.put(packageName, versionId, fresh);
+         } else {
+            this.cache.replace(packageName, versionId, fresh);
+         }
+      }
 
       let version = existing;
       const newManifest =
@@ -1698,7 +1711,7 @@ export class VersionService<P = unknown> {
       });
    }
 
-   /** Store a version's column record when it has none (its first load's). */
+   /** Store a version's column record: the baseline a load settled. */
    async storeColumnRecord(
       packageName: string,
       versionId: string,

@@ -26,10 +26,12 @@ export interface ColumnRecord {
    types: Record<string, Record<string, string>>;
    collations?: Record<string, Record<string, string | null>>;
    /**
-    * Set when no accepting publish took this record: a load read it, for a
-    * version placed without one (`baseline-from-first-load`).
+    * The tables (`connection:table`) whose entries no accepting publish took:
+    * a load of this version read them, because the record it was given held
+    * none for them (`baseline-from-first-load`, one finding per table). The
+    * server's own mark; a placement request never sends it.
     */
-   firstLoad?: boolean;
+   firstLoad?: string[];
 }
 
 interface FieldLike {
@@ -499,28 +501,127 @@ export async function readCollations(
    return collations;
 }
 
-/** The columns ({@link columnKey}) whose collation differs from `record`'s, now. */
-export async function changedCollations(
-   record: ColumnRecord,
-   lookupConnection: (name: string) => Promise<unknown>,
-): Promise<string[]> {
-   if (!record.collations) return [];
-   const now = await readCollations(
-      Object.keys(record.collations),
-      record.types,
-      lookupConnection,
-   );
+/**
+ * The columns ({@link columnKey}) whose collation `now` (read for the tables
+ * the compiled model's gates compare, never for a record's keys) differs
+ * from `compared`'s. A column of a table `compared` records collations for,
+ * with no collation recorded, counts as changed. A table it records none
+ * for is not compared here: {@link completeBaseline} takes it from the load
+ * and reports it.
+ */
+export function collationDrift(
+   compared: ColumnRecord | undefined,
+   now: ColumnRecord["collations"],
+): string[] {
    const changed: string[] = [];
-   for (const [table, columns] of Object.entries(record.collations)) {
-      const current = now[table];
-      if (!current) continue;
-      for (const [column, was] of Object.entries(columns)) {
-         if (column in current && current[column] !== was) {
+   for (const [table, columns] of Object.entries(now ?? {})) {
+      const was = compared?.collations?.[table];
+      if (!was) continue;
+      for (const [column, collation] of Object.entries(columns)) {
+         if (!(column in was) || was[column] !== collation) {
             changed.push(columnKey(table, column));
          }
       }
    }
    return changed;
+}
+
+/** Every table a record names, in its types or its collations. */
+function recordTables(record: ColumnRecord | undefined): Set<string> {
+   return new Set([
+      ...Object.keys(record?.types ?? {}),
+      ...Object.keys(record?.collations ?? {}),
+   ]);
+}
+
+/**
+ * The record a load compares against, before it reads anything: per table,
+ * the stored entry an accepting publish took, else the entry a placement
+ * sent, else a stored entry an earlier load read (still `firstLoad`). A
+ * placement fills a table the stored record holds only from a load; it never
+ * overrides one an accepting publish took. Undefined when neither holds a
+ * table: an empty record is no record.
+ */
+export function combineRecords(
+   stored: ColumnRecord | undefined,
+   placed: ColumnRecord | undefined,
+): ColumnRecord | undefined {
+   const storedFirst = new Set(stored?.firstLoad ?? []);
+   const types: ColumnRecord["types"] = {};
+   const collations: NonNullable<ColumnRecord["collations"]> = {};
+   const firstLoad: string[] = [];
+   for (const table of new Set([
+      ...recordTables(stored),
+      ...recordTables(placed),
+   ])) {
+      const accepted = stored !== undefined && !storedFirst.has(table);
+      const from =
+         accepted && recordTables(stored).has(table)
+            ? stored
+            : recordTables(placed).has(table)
+              ? placed
+              : stored;
+      if (from === stored && storedFirst.has(table)) firstLoad.push(table);
+      const typed = from?.types?.[table];
+      if (typed) types[table] = typed;
+      const collated = from?.collations?.[table];
+      if (collated) collations[table] = collated;
+   }
+   if (Object.keys(types).length === 0 && Object.keys(collations).length === 0)
+      return undefined;
+   return {
+      types,
+      ...(Object.keys(collations).length > 0 ? { collations } : {}),
+      ...(firstLoad.length > 0 ? { firstLoad } : {}),
+   };
+}
+
+/**
+ * The baseline a load stores: `compared` ({@link combineRecords}), with each
+ * table the compiled model reads that it holds no types or no collations
+ * for taken from what this load read (`read`). Each table so taken is
+ * `firstLoad`, never silent, unless the load is an accepting publish (a
+ * strict publish sent no record), whose own read is the baseline by
+ * definition.
+ */
+export function completeBaseline(
+   compared: ColumnRecord | undefined,
+   read: ColumnRecord,
+   accepting: boolean,
+): ColumnRecord {
+   const types = { ...(compared?.types ?? {}) };
+   const collations = { ...(compared?.collations ?? {}) };
+   const firstLoad = new Set(compared?.firstLoad ?? []);
+   for (const [table, columns] of Object.entries(read.types)) {
+      if (types[table]) continue;
+      types[table] = columns;
+      if (!accepting) firstLoad.add(table);
+   }
+   for (const [table, columns] of Object.entries(read.collations ?? {})) {
+      if (collations[table]) continue;
+      collations[table] = columns;
+      if (!accepting) firstLoad.add(table);
+   }
+   return {
+      types,
+      ...(Object.keys(collations).length > 0 ? { collations } : {}),
+      ...(firstLoad.size > 0 ? { firstLoad: [...firstLoad].sort() } : {}),
+   };
+}
+
+/**
+ * The tables a placement's record names that the compiled version does not
+ * read: refused (400), since a key is only ever looked up, never run.
+ */
+export function unknownTables(
+   placed: ColumnRecord,
+   read: ColumnRecord,
+   /** Tables the load refused what read (`connection:table`), so not in `read`. */
+   refusedTables: Iterable<string> = [],
+): string[] {
+   const known = recordTables(read);
+   for (const table of refusedTables) known.add(table);
+   return [...recordTables(placed)].filter((table) => !known.has(table));
 }
 
 /**
@@ -544,12 +645,17 @@ export async function treeCarriesColumnRecord(
    );
 }
 
+/** `<connection>:<table>`: a connection name, then a non-empty table key. */
+const RECORD_KEY = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:\S/;
+
 /**
  * The `columnRecord` a placement request sends, checked: `types` maps each
  * `connection:table` to its columns' Malloy types, `collations` (optional)
  * each to its columns' collation or null. Undefined when absent; throws a
- * message for a 400 when it does not read. `firstLoad` is the server's own
- * mark and is never taken from a request.
+ * message for a 400 when it does not read, or a key is not
+ * `<connection>:<table>`. `firstLoad` is the server's own mark: a request
+ * sending it is refused. A key is only ever looked up in what the compiled
+ * version reads ({@link unknownTables}), never run.
  */
 export function placedColumnRecord(value: unknown): ColumnRecord | undefined {
    if (value === undefined || value === null) return undefined;
@@ -564,6 +670,11 @@ export function placedColumnRecord(value: unknown): ColumnRecord | undefined {
          throw new Error(`\`columnRecord.${field}\` must be an object.`);
       }
       for (const [table, columns] of Object.entries(v)) {
+         if (!RECORD_KEY.test(table)) {
+            throw new Error(
+               `\`columnRecord.${field}\` key ${JSON.stringify(table.slice(0, 80))} is not \`<connection>:<table>\`.`,
+            );
+         }
          if (!isObject(columns) || !Object.values(columns).every(leaf)) {
             throw new Error(
                `\`columnRecord.${field}["${table}"]\` must map each column to ${field === "types" ? "a type" : "a collation or null"}.`,

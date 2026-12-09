@@ -426,7 +426,9 @@ describe("a placement's columnRecord", () => {
       expect(degraded.map((d) => [d.versionId, d.codes])).toEqual([
          ["1.0.0", ["baseline-from-first-load"]],
       ]);
-      expect((await storedRecord(env)).firstLoad).toBe(true);
+      expect((await storedRecord(env)).firstLoad).toEqual(
+         Object.keys((await placed.getColumnRecord()).types),
+      );
       // Every later load still says so; it serves, refusing nothing.
       const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
       expect(codes(rechecked)).toEqual(["baseline-from-first-load"]);
@@ -442,6 +444,141 @@ describe("a placement's columnRecord", () => {
       });
       expect(codes(placed)).toEqual(["load-type-changed"]);
       expect(placed.getLoadFindings()[0].location?.sourceName).toBe("orders");
+   });
+
+   it("empty, is no record: every table the version reads is a first-load baseline", async () => {
+      const { env, root } = await newEnvironment();
+      const placed = await place(env, source(root, NUMBERS), {
+         columnRecord: { types: {} },
+      });
+      expect(codes(placed)).toEqual(["baseline-from-first-load"]);
+      expect((await storedRecord(env)).firstLoad).toHaveLength(1);
+   });
+
+   it("missing a table the version reads, takes that table from the load and names it; the rest is compared", async () => {
+      const files = {
+         "model.malloy": [
+            "source: orders is duckdb.table('data/t.csv') extend {",
+            "  dimension: r is region",
+            "}",
+            "source: other is duckdb.table('data/u.csv')",
+            "",
+         ].join("\n"),
+         "data/u.csv": "k\n1\n",
+      };
+      const first = await newEnvironment();
+      const { loaded } = await publish(
+         first.env,
+         source(first.root, STRINGS, files),
+      );
+      const record = await loaded.getColumnRecord();
+      const u = Object.keys(record.types).find((t) => t.includes("u.csv"))!;
+      delete record.types[u];
+      const { env, root } = await newEnvironment();
+      const placed = await place(env, source(root, NUMBERS, files), {
+         columnRecord: record,
+      });
+      expect(codes(placed).sort()).toEqual([
+         "baseline-from-first-load",
+         "load-type-changed",
+      ]);
+      const baseline = placed
+         .getLoadFindings()
+         .find((f) => f.code === "baseline-from-first-load")!;
+      expect(baseline.detail?.table).toBe(u.slice(u.indexOf(":") + 1));
+      expect((await storedRecord(env)).firstLoad).toEqual([u]);
+   });
+
+   it("is compared under strict too: a strict placement whose record disagrees with what it reads is refused", async () => {
+      const record = await accepted();
+      const { env, root } = await newEnvironment();
+      const error = await controllers(env)
+         .packages.addPackage(
+            "testEnv",
+            {
+               name: PKG,
+               location: source(root, NUMBERS),
+               columnRecord: record,
+            } as never,
+            true,
+         )
+         .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ModelCompilationError);
+      expect(
+         (error as ModelCompilationError).findings?.map((f) => f.code),
+      ).toEqual(["load-type-changed"]);
+      expect(
+         (await env.getVersionService()!.listVersions(PKG)).versions,
+      ).toEqual([]);
+      // Agreeing, it is stored, with no finding.
+      const ok = await newEnvironment();
+      const published = (await controllers(ok.env).packages.addPackage(
+         "testEnv",
+         {
+            name: PKG,
+            location: source(ok.root, STRINGS),
+            columnRecord: record,
+         } as never,
+         true,
+      )) as Package;
+      expect(published.getLoadFindings()).toEqual([]);
+      expect(await storedRecord(ok.env)).toEqual(record);
+   });
+
+   it("sent again with the same content, replaces a first-load baseline once compared, clearing its finding", async () => {
+      const record = await accepted();
+      const { env, root } = await newEnvironment();
+      const location = source(root, STRINGS);
+      const first = await place(env, location);
+      expect(codes(first)).toEqual(["baseline-from-first-load"]);
+      const again = await place(env, location, { columnRecord: record });
+      expect(codes(again)).toEqual([]);
+      const stored = await storedRecord(env);
+      expect(stored.firstLoad).toBeUndefined();
+      expect(stored.types).toEqual(record.types);
+      expect(env.getDegradedCopies()).toEqual([]);
+   });
+
+   it("sent again after a drift, refuses what changed since the accepting publish", async () => {
+      const record = await accepted();
+      const { env, root } = await newEnvironment();
+      const location = source(root, NUMBERS);
+      await place(env, location);
+      const again = await place(env, location, { columnRecord: record });
+      expect(codes(again)).toEqual(["load-type-changed"]);
+   });
+
+   it("never runs a key: a malformed key, or one naming a table the version does not read, is refused and nothing is stored", async () => {
+      const record = await accepted();
+      const [table] = Object.keys(record.types);
+      const columns = record.types[table];
+      const { env, root } = await newEnvironment();
+      for (const key of [
+         "x'); DROP TABLE versions; --",
+         "no connection",
+         ":sql:SELECT 1",
+         "duckdb:sql:CREATE TABLE pwned AS SELECT 1 AS c",
+         "warehouse:sql:SELECT pg_sleep(30) AS c",
+         "duckdb:data/other.csv",
+      ]) {
+         for (const field of ["types", "collations"] as const) {
+            const error = await place(env, source(root, STRINGS), {
+               columnRecord: {
+                  ...record,
+                  [field]: {
+                     ...(record[field] ?? {}),
+                     [key]: field === "types" ? columns : { c: null },
+                  },
+               },
+            }).catch((e: unknown) => e);
+            expect(
+               internalErrorToHttpError(error as Error, { log: false }).status,
+            ).toBe(400);
+         }
+      }
+      expect(
+         (await env.getVersionService()!.listVersions(PKG)).versions,
+      ).toEqual([]);
    });
 
    it("refuses a record that does not read, and one sent with no location", async () => {
@@ -478,7 +615,7 @@ describe("a version with no stored record", () => {
       const first = await env.getVersionService()!.recheck(PKG, "1.0.0");
       expect(codes(first)).toEqual(["baseline-from-first-load"]);
       const stored = await storedRecord(env);
-      expect(stored.firstLoad).toBe(true);
+      expect(stored.firstLoad).toEqual(Object.keys(stored.types));
       expect(Object.keys(stored.types).length).toBe(1);
       drift(first, NUMBERS);
       const second = await env.getVersionService()!.recheck(PKG, "1.0.0");

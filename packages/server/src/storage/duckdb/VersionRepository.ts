@@ -466,7 +466,7 @@ export class VersionRepository {
       columnRecord: string,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET column_record = ?, updated_at = ? WHERE ${KEY} AND column_record IS NULL`,
+         `UPDATE versions SET column_record = ?, updated_at = ? WHERE ${KEY}`,
          [
             columnRecord,
             new Date().toISOString(),

@@ -113,6 +113,18 @@ request at the gateway, so only an internal service behind the gateway (an index
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
 so no generated client offers it.
 
+**A body field only the host may send.** A publish's `columnRecord` (`POST …/packages`, and the v1
+publish body's `Version.columnRecord`) is the drift baseline the server stores and judges every later
+load of the version against ([refused parts](package-versions.md#refused-parts)). A forged one can
+hide a change it was meant to catch, so only the host placing a version it accepted elsewhere may
+send it, copied unchanged from that publish's response. The gateway must remove `columnRecord` from
+every publish request an author or any other caller sends. Publisher still checks what it is sent: a
+key that is not `<connection>:<table>`, or that names a table the compiled version does not read, is
+refused (400); a key is only ever looked up, never run as SQL, and every collation read names only
+the tables the compiled model reads; and the record is compared with what the load reads in every
+mode, so a strict placement whose record disagrees is refused. A `publisher.columns.json` an author
+puts in the package's tree is never read as a baseline.
+
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
 

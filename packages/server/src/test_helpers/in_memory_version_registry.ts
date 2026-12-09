@@ -296,7 +296,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          const row = versions.get(
             versionKey(environmentId, packageName, versionId),
          );
-         if (row && !row.columnRecord) row.columnRecord = columnRecord;
+         if (row) row.columnRecord = columnRecord;
       },
       setVersionRestoreStatus: async (
          environmentId: string,

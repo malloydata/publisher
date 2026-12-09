@@ -1,0 +1,121 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * How a version's drift baseline is settled from the record it was given and
+ * what a load read (docs/package-versions.md, "Refused parts"): nothing a
+ * record leaves out is skipped silently, a placement never overrides what an
+ * accepting publish took, and a key is only ever looked up.
+ */
+import { describe, expect, it } from "bun:test";
+import {
+   collationDrift,
+   columnKey,
+   combineRecords,
+   completeBaseline,
+   placedColumnRecord,
+   unknownTables,
+   type ColumnRecord,
+} from "./column_record";
+
+const T = "warehouse:public.t";
+const U = "warehouse:public.u";
+
+describe("completeBaseline", () => {
+   it("takes a table the record holds no collations for from the load, and names it", () => {
+      const compared: ColumnRecord = { types: { [T]: { a: "string" } } };
+      const read: ColumnRecord = {
+         types: { [T]: { a: "string" } },
+         collations: { [T]: { a: "C" } },
+      };
+      expect(completeBaseline(compared, read, false)).toEqual({
+         types: { [T]: { a: "string" } },
+         collations: { [T]: { a: "C" } },
+         firstLoad: [T],
+      });
+   });
+
+   it("takes a table the record holds no types for from the load, and names it", () => {
+      const read: ColumnRecord = {
+         types: { [T]: { a: "string" }, [U]: { b: "number" } },
+      };
+      const baseline = completeBaseline(
+         { types: { [T]: { a: "number" } } },
+         read,
+         false,
+      );
+      expect(baseline.types[T]).toEqual({ a: "number" });
+      expect(baseline.firstLoad).toEqual([U]);
+   });
+
+   it("names nothing for an accepting publish, whose own read is the baseline", () => {
+      const read: ColumnRecord = { types: { [T]: { a: "string" } } };
+      expect(completeBaseline(undefined, read, true)).toEqual(read);
+   });
+});
+
+describe("collationDrift", () => {
+   const compared: ColumnRecord = {
+      types: { [T]: { a: "string", b: "string" } },
+      collations: { [T]: { a: "C" } },
+   };
+
+   it("counts a changed collation, and a column the record holds none for", () => {
+      expect(collationDrift(compared, { [T]: { a: "und", b: "C" } })).toEqual([
+         columnKey(T, "a"),
+         columnKey(T, "b"),
+      ]);
+   });
+
+   it("leaves a table the record holds no collations for to completeBaseline", () => {
+      expect(collationDrift(compared, { [U]: { c: "C" } })).toEqual([]);
+   });
+});
+
+describe("combineRecords", () => {
+   it("treats an empty record as no record", () => {
+      expect(combineRecords(undefined, { types: {} })).toBeUndefined();
+   });
+
+   it("fills a first-load table from a placement, never one an accepting publish took", () => {
+      const stored: ColumnRecord = {
+         types: { [T]: { a: "string" }, [U]: { b: "string" } },
+         firstLoad: [U],
+      };
+      const placed: ColumnRecord = {
+         types: { [T]: { a: "number" }, [U]: { b: "number" } },
+      };
+      expect(combineRecords(stored, placed)).toEqual({
+         types: { [T]: { a: "string" }, [U]: { b: "number" } },
+      });
+   });
+});
+
+describe("a placement's record keys", () => {
+   it("are refused unless the compiled version reads the table they name", () => {
+      const read: ColumnRecord = { types: { [T]: { a: "string" } } };
+      expect(
+         unknownTables(
+            {
+               types: { [T]: { a: "string" } },
+               collations: { "warehouse:sql:SELECT pg_sleep(30)": {} },
+            },
+            read,
+         ),
+      ).toEqual(["warehouse:sql:SELECT pg_sleep(30)"]);
+   });
+
+   it("must read as <connection>:<table>, and never carry firstLoad", () => {
+      for (const value of [
+         { types: { "x'); DROP TABLE t; --": {} } },
+         { types: { ":t": {} } },
+         { types: {}, collations: { "no-table:": {} } },
+         { types: {}, firstLoad: [T] },
+      ]) {
+         expect(() => placedColumnRecord(value)).toThrow();
+      }
+      expect(placedColumnRecord({ types: { [T]: { a: "string" } } })).toEqual({
+         types: { [T]: { a: "string" } },
+      });
+   });
+});
