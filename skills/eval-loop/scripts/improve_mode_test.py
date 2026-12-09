@@ -235,7 +235,12 @@ class Mode(unittest.TestCase):
         body = im.pr_body(R, imp)
         self.assertIn("version `prod-20261126`", body)
         self.assertIn("- say what net sales excludes", body)
-        self.assertIn('"Net sales by month": asked 45 time(s), judged wrong 3 (RULE_UNWRITTEN); key from judging:prod-1:t9', body)
+        self.assertIn('`fix`: asked 45 time(s), judged wrong 3 (RULE_UNWRITTEN); key from judging:prod-1:t9', body)
+        # A production user's question, and this machine's paths, stay out.
+        self.assertNotIn("Net sales by month", body)
+        self.assertNotIn("Orders?", body)
+        self.assertNotIn(str(self.repo), body)
+        self.assertIn("text is in the optimization package, in set version `prod-20261126`", body)
         self.assertIn("targets fixed: 1 of 1; regressions: 0; controls re-asked: 1", body)
         self.assertIn("`ok`: the key is `provisional`, not verified", body)
         self.assertIn("`ok`: the judge would not decide", body)

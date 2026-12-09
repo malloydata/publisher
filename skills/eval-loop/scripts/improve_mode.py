@@ -591,7 +591,8 @@ def for_a_person(run: pathlib.Path, set_dir: pathlib.Path,
     for q, c in cases.items():
         st = (c.get("golden") or {}).get("status")
         if st and st != "verified":
-            out.append(f"`{q}`: the key is `{st}`, not verified. \"{c['question']}\"")
+            out.append(f"`{q}`: the key is `{st}`, not verified"
+                       + ("" if from_production(c) else f". \"{c['question']}\""))
     for e in events:
         # Codes and qids only. The judge's reason and note, and a diagnosis,
         # describe the key, and this body is published with the branch and
@@ -612,10 +613,17 @@ def for_a_person(run: pathlib.Path, set_dir: pathlib.Path,
     return list(dict.fromkeys(out))
 
 
+def from_production(c: dict[str, Any]) -> bool:
+    """A case whose question a production user asked. Its text stays out of
+    the model repository's pull request: the optimization package holds it."""
+    return "asked" in (c.get("sourceFields") or {}) or "production" in (c.get("tags") or [])
+
+
 def pr_body(R: Any, imp: dict[str, Any]) -> str:
     """The pull request body for the branch: why (production failures, with how
     often they were asked), what changed, the evidence, and what a person must
-    settle. Plain Markdown, no answer values."""
+    settle. Plain Markdown, no answer values, no production user's question
+    (a case id and its failure codes name it), and no path on this machine."""
     set_dir = R.cfg.set_dir
     meta = R.cfg.set_meta
     cases = {c["qid"]: c for c in ledger.read_cases(set_dir)} if (
@@ -623,7 +631,7 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
     n = R.result.get("number") or {}
     lines = [f"Eval routine `{R.label}` on set `{R.cfg.set_name}`"
              + (f", version `{meta['version']}`" if meta.get("version") else "")
-             + f" ({set_dir}).", ""]
+             + ".", ""]
     accepted = [e for e in imp.get("edits") or [] if e["outcome"] == "accepted"]
     lines += ["## What changed", ""]
     for e in accepted:
@@ -643,15 +651,19 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
         c = cases.get(q) or {}
         sf = c.get("sourceFields") or {}
         codes = [t.split(":", 1)[1] for t in c.get("tags") or [] if t.startswith("failure:")]
-        if "asked" not in sf:
+        if not from_production(c):
             lines.append(f"- \"{c.get('question', q)}\": wrong in the baseline run, and the "
                          f"failure it had gone in every run of the edit" if accepted else
                          f"- \"{c.get('question', q)}\": wrong in the baseline run")
             continue
-        lines.append(f"- \"{c.get('question', q)}\": asked {sf.get('asked', '?')} time(s), "
+        lines.append(f"- `{q}`: asked {sf.get('asked', '?')} time(s), "
                      f"judged wrong {sf.get('judgedWrong', '?')}"
                      + (f" ({', '.join(codes)})" if codes else "")
                      + (f"; key from {sf['keyFrom']}" if sf.get("keyFrom") else ""))
+    if from_prod:
+        lines += ["", "Each question's text is in the optimization package, in set "
+                  + (f"version `{meta['version']}`" if meta.get("version") else f"`{R.cfg.set_name}`")
+                  + "'s cases.jsonl: production users asked them, so they stay out of this repository."]
     lines += ["", "## Evidence", "",
               f"- Baseline run `{R.label}`: {n.get('passed')} of {n.get('decided')} decided cases passed."]
     controls = [q for q, c in cases.items() if "control" in (c.get("tags") or [])]
@@ -677,8 +689,8 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
     lines += ["", "## For a person to settle", ""]
     lines += [f"- {x}" for x in people] or ["- Nothing."]
     if people:
-        lines += ["", f"Why, for each: the score and issue events in `{R.run_dir / 'events.jsonl'}`. "
+        lines += ["", f"Why, for each: the score and issue events in run `{R.label}`'s `events.jsonl`. "
                       f"They quote the answer keys, so an agent must not read them."]
     lines += ["", "Every edit tried, accepted or not, is in the set's attempts file "
-              f"(`{__import__('attempts').path(set_dir)}`)."]
+              f"(`{__import__('attempts').FILE}`)."]
     return "\n".join(lines) + "\n"
