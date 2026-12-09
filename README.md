@@ -65,6 +65,9 @@ but looks plausible — and the same question returns the same numbers tomorrow.
 
 Node.js 24 or newer (the server refuses to start on anything older and says so). Building from a clone
 also needs [Bun](https://bun.sh/) 1.4.4+. The Docker image runs Publisher under Bun and needs neither.
+A version manager (`nvm use`, `mise`) selects Node 24 only in the terminal you ran it in. An agent's
+shell does not inherit it and must select it itself, and so must the second terminal that runs
+`npm start`.
 
 ## Quick start
 

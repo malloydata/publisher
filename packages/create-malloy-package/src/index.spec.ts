@@ -733,6 +733,77 @@ describe("the bin itself", () => {
    });
 });
 
+describe("formatSuccess: --client none", () => {
+   test("names the agent files it left out and still says how to start", () => {
+      const output = formatSuccess(runHere({ host: "none" }));
+      expect(output).toContain(
+         "Wrote no agent files (--client none): .mcp.json, AGENTS.md, CLAUDE.md, .claude/skills/",
+      );
+      expect(output).toContain("You asked for none");
+      expect(offeredCommands(output)).toEqual(["npm start"]);
+      expect(output).toContain(
+         "curl -s http://localhost:4000/api/v0/environments/default/packages",
+      );
+      expect(output).toContain("MCP endpoint http://localhost:4040/mcp");
+      expect(output).toContain("No MCP config was written here");
+      // Nothing that describes an agent file this run did not write.
+      expect(output).not.toContain("Wired the agent workspace");
+      expect(output).not.toContain("skills in .claude/skills/");
+      expect(output).not.toContain("edit the url in");
+      expect(output).not.toContain("claude mcp add");
+      expect(output).not.toContain("Trust this workspace");
+   });
+
+   test("the bin accepts it and writes a runnable workspace", () => {
+      const proc = spawnSync(
+         process.execPath,
+         [cliEntry, "sales", "--client", "none"],
+         { cwd: tmp, encoding: "utf8" },
+      );
+      expect(proc.status).toBe(0);
+      expect(proc.stdout).toContain("Wrote no agent files (--client none)");
+      expect(fs.existsSync(path.join(tmp, "package.json"))).toBe(true);
+      expect(fs.existsSync(path.join(tmp, "AGENTS.md"))).toBe(false);
+      expect(fs.existsSync(path.join(tmp, ".claude"))).toBe(false);
+   });
+});
+
+describe("formatSuccess: a folder above already sets up agents", () => {
+   const warning = "already sets up agents";
+
+   test("warns, naming the folder and --client none", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(outer, ".claude", "skills"), { recursive: true });
+      fs.writeFileSync(path.join(outer, "AGENTS.md"), "# outer\n");
+      const output = formatSuccess(runHere({ cwd: work }));
+      expect(output).toContain(
+         `! ${outer} already sets up agents (.claude/skills/, AGENTS.md).`,
+      );
+      expect(output).toContain(
+         "To write no agent files here, use --client none.",
+      );
+      // A warning, not a change of course: the agent files are still written.
+      expect(fs.existsSync(path.join(work, "AGENTS.md"))).toBe(true);
+   });
+
+   test("says nothing when no folder above does", () => {
+      fs.mkdirSync(path.join(tmp, ".git"));
+      expect(formatSuccess(runHere())).not.toContain(warning);
+   });
+
+   test("says nothing under --client none", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.writeFileSync(path.join(outer, "AGENTS.md"), "# outer\n");
+      expect(formatSuccess(runHere({ cwd: work, host: "none" }))).not.toContain(
+         warning,
+      );
+   });
+});
+
 /**
  * The state a workspace is in once a Publisher has booted in it: the config it
  * was booted from, and the database that config was baked into. From the second

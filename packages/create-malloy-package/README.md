@@ -356,10 +356,15 @@ npx @malloy-publisher/create-malloy-package@latest sales --data mydata.csv
   converting first; an Excel file is read as its first sheet. It seeds a new package,
   so it requires a package name: it cannot be combined with the setup-only mode above,
   and passing it without a name is an error rather than a silently ignored flag.
-- `--client <claude-code|cursor>`: which agent client to wire up. Defaults to
-  `claude-code`. `AGENTS.md` and the skills in `.claude/skills/` are written for every
-  client; the MCP config file (`.mcp.json` for Claude Code, `.cursor/mcp.json` for
-  Cursor) and `CLAUDE.md` are the client-specific parts. The flag is `--client` rather
+- `--client <claude-code|cursor|none>`: which agent client to wire up. Defaults to
+  `claude-code`. `AGENTS.md` and the skills in `.claude/skills/` are written for both
+  clients; the MCP config file (`.mcp.json` for Claude Code, `.cursor/mcp.json` for
+  Cursor) and `CLAUDE.md` are the client-specific parts. `none` writes no agent files
+  at all: only the package, `package.json`, `publisher.config.json` and `.gitignore`.
+  Use it inside a repository that already sets agents up, where a second set would be
+  loaded beside the first. Without it, a run under a folder that has `.claude/skills/`
+  or an `AGENTS.md` (up to the git root, not counting your home directory) still
+  writes the agent files and warns. The flag is `--client` rather
   than `--host` because the generated start command passes Publisher's own `--host`
   for the bind address, and two meanings of one flag name in a single workspace is a
   trap.
