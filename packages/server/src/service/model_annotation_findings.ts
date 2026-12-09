@@ -23,6 +23,11 @@ import type { AnnotationFinding } from "./annotation_reader";
 
 /** The findings of each IR, so the plan and the result share one scan. */
 const byModelDef = new WeakMap<ModelDef, readonly AnnotationFinding[]>();
+/** The same for a notebook's IR, whose scan checks its `#(rollup)` keys too. */
+const byNotebookModelDef = new WeakMap<
+   ModelDef,
+   readonly AnnotationFinding[]
+>();
 
 /** Findings by notes digest, least recently used first. */
 const byNotes = new Map<string, readonly AnnotationFinding[]>();
@@ -40,10 +45,11 @@ export function modelAnnotationFindings(
    modelDef: ModelDef,
    { notebook = false }: { notebook?: boolean } = {},
 ): readonly AnnotationFinding[] {
-   let findings = byModelDef.get(modelDef);
+   const memo = notebook ? byNotebookModelDef : byModelDef;
+   let findings = memo.get(modelDef);
    if (findings === undefined) {
       findings = findingsOfNotes(authoredNotes(modelDef), notebook);
-      byModelDef.set(modelDef, findings);
+      memo.set(modelDef, findings);
    }
    return findings;
 }

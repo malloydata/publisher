@@ -32,4 +32,8 @@ A rollup the rewrite declares plans the same rollup and builds under the same ta
 
 No `name=` leaf keeps the table's name: `namespace=` built it under Publisher's readable name, whose parts are joined by `__`, which a leaf may not hold. So the table stays in its schema and is renamed, rebuilt once, with the old one dropped once the new one serves.
 
+**[breaking] A `#(rollup)` in a `.malloynb` cell has its keys checked,** as in a `.malloy` file: an unknown key fails the load as `rollup-unknown-key`, and `namespace=` as `rollup-invalid`. Before, nothing read them there, and the load went on.
+
+**[breaking] A retired-spelling note that writes two different grains fails as `rollup-invalid`, naming both** (`#@ preaggregate { grain="a" } grain="b"`): one line is one rollup, so write one `#(rollup)` line per grain.
+
 **Who is affected:** a package that writes either spelling. **What to do:** publish it against this release (or a staging server) and apply each rewrite the error prints; `compile_model` at `file` scope reports the same errors at their line. `grep -rn -i -e 'preaggregate' -e 'namespace=' --include='*.malloy' .` finds them first. See [docs/materialization-migration.md](https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).
