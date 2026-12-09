@@ -291,11 +291,12 @@ export function indexInstructions(
    instructions: BuildInstruction[],
    planned?: Readonly<Record<string, unknown>>,
 ): InstructionIndex {
-   // Indexed by sourceID first: sourceEntityId is opaque, caller-assigned
-   // identity, and matching on a recomputed content hash would silently skip
-   // every source of a caller that derives its ids by another scheme. The
-   // sourceEntityId index is the fallback for instructions without a sourceID
-   // (e.g. standalone auto-run).
+   // Indexed by sourceID first, so a source is found whatever address the
+   // run compiles it to; its sourceEntityId is the address the served plan
+   // gave it (validateInstructions), which a sourceID-matched build reports
+   // under or refuses (`definition_changed`), never moves. The
+   // sourceEntityId index is the fallback for instructions without a
+   // sourceID (e.g. standalone auto-run).
    const bySourceID = new Map<string, BuildInstruction>();
    const bySourceEntityId = new Map<string, BuildInstruction>();
    for (const instruction of instructions) {
@@ -350,8 +351,9 @@ export function resolveInstruction(
    persistSource: PersistSource,
    plan: AddressedPlan,
 ): ResolvedInstruction | undefined {
-   // sourceID first, so the caller's sourceEntityId scheme stays opaque; the
-   // sourceEntityId lookup is the fallback for instructions without one.
+   // sourceID first, so the source is found whatever address the run
+   // compiles it to; the sourceEntityId lookup is the fallback for
+   // instructions without one.
    const orchestratedInstruction = index.bySourceID.get(persistSource.sourceID);
    if (orchestratedInstruction) {
       return { instruction: orchestratedInstruction, orchestrated: true };

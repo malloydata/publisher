@@ -8,7 +8,10 @@
  */
 import { describe, expect, it } from "bun:test";
 import { foldedTablePathParts } from "../../quoting";
-import { nativeTypeCatalogBatches } from "./warehouse_sql";
+import {
+   nativeTypeCatalogBatches,
+   nativeTypeCatalogRead,
+} from "./warehouse_sql";
 
 const batchOf = (name: string) => {
    const parts = foldedTablePathParts(name, "snowflake")!;
@@ -24,16 +27,16 @@ describe("a Snowflake table's catalog read", () => {
          // Plain equality, which Snowflake narrows the read on: never
          // lower(), which scans every column of the database.
          expect(sql).toContain(
-            "WHERE (table_name IN ('ORDERS') AND table_schema IN ('ANALYTICS'))",
+            "WHERE (table_name = 'ORDERS' AND table_schema = 'ANALYTICS')",
          );
          expect(sql).not.toContain("lower(");
       }
    });
 
-   it("F-61: matches a quoted part as written or folded, and only those", () => {
+   it("F-61: matches a quoted part case-sensitively, never its folded spelling", () => {
       const batch = batchOf('GDC."Mixed".ORDERS');
       expect(batch.sql).toContain(
-         "WHERE (table_name IN ('ORDERS') AND table_schema IN ('Mixed', 'MIXED'))",
+         "WHERE (table_name = 'ORDERS' AND table_schema = 'Mixed')",
       );
       const row = (schema: string, table: string) => ({
          TABLE_CATALOG: "GDC",
@@ -49,5 +52,17 @@ describe("a Snowflake table's catalog read", () => {
             .columnsOf([row("Mixed", "ORDERS"), row("Other", "ORDERS")])
             .get("k"),
       ).toEqual([{ name: "ID", type: expect.any(String) }]);
+   });
+
+   it("F-61: reads one table by plain equality too", () => {
+      const read = nativeTypeCatalogRead(
+         foldedTablePathParts('gdc.analytics."Mixed"', "snowflake")!,
+         "snowflake",
+      )!;
+      expect(read.sql).toContain('FROM "GDC".information_schema.columns');
+      expect(read.sql).toContain(
+         "WHERE table_name = 'Mixed' AND table_schema = 'ANALYTICS'",
+      );
+      expect(read.sql).not.toContain("lower(");
    });
 });

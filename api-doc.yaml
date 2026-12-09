@@ -16345,6 +16345,14 @@ components:
             declaration's `into=` names: one the environment does not
             configure (or is still creating), or one no storage destination
             builds extracts for.
+        detail:
+          type: string
+          description: >-
+            For an operator, what `message` leaves out, in full: on an origin
+            that could not describe the extract's query, the connection, the
+            query as sent (or that it did not compile) and the warehouse's
+            error, credentials and storage URLs redacted. Absent otherwise.
+
     ExtractUnavailableDetails:
       type: object
       description: >-

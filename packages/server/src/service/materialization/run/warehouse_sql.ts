@@ -1215,14 +1215,14 @@ function informationSchemaCatalogRead(
       parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
    const precision = informationSchemaPrecision(knownDialect);
    const schemaFilter = schema
-      ? ` AND lower(table_schema) = lower(${sqlString(schema, dialect)})`
+      ? ` AND ${catalogNameEquals("table_schema", schema, dialect)}`
       : unqualifiedSchemaFilter(knownDialect);
    return {
       sql:
          "SELECT table_catalog, table_schema, table_name, column_name, data_type" +
          precision +
          ` FROM ${catalog}information_schema.columns` +
-         ` WHERE lower(table_name) = lower(${sqlString(table, dialect)})` +
+         ` WHERE ${catalogNameEquals("table_name", table, dialect)}` +
          schemaFilter +
          " ORDER BY ordinal_position",
       read: (r) => ({
@@ -1418,6 +1418,47 @@ export function nativeTypeCatalogBatches(
 }
 
 /**
+ * Whether a dialect folds an unquoted name (Snowflake to upper case): its
+ * catalog stores every name exactly as the engine resolves it, unquoted
+ * names folded and quoted ones as written, which is what each part already
+ * is (`foldedTablePathParts` for a model's name, and a name Publisher wrote,
+ * created quoted). Such a dialect may narrow an information_schema read only
+ * on a plain equality of its name columns: Snowflake's `lower(table_name)`
+ * scans every column of the database, which a large one times out on or
+ * refuses as too much data.
+ */
+function foldsNames(dialect: string): boolean {
+   return foldUnquoted("aZ", dialect) !== "aZ";
+}
+
+/**
+ * `column` names `value` in an information_schema read: by plain equality
+ * where the dialect folds names ({@link foldsNames}), case-sensitive as the
+ * engine resolves a quoted name; otherwise case-insensitively.
+ */
+function catalogNameEquals(
+   column: string,
+   value: string,
+   dialect: string,
+): string {
+   const lit = sqlString(value, dialect);
+   return foldsNames(dialect)
+      ? `${column} = ${lit}`
+      : `lower(${column}) = lower(${lit})`;
+}
+
+/** A catalog row's name is `value`, as {@link catalogNameEquals} matches it. */
+function sameCatalogName(
+   catalog: string,
+   value: string,
+   dialect: string,
+): boolean {
+   return foldsNames(dialect)
+      ? catalog === value
+      : catalog.toLowerCase() === value.toLowerCase();
+}
+
+/**
  * {@link nativeTypeCatalogBatches} from `information_schema.columns`, for
  * tables in one catalog: the rows of every table asked, each matched back by
  * its schema and name as {@link informationSchemaCatalogRead} matches one.
@@ -1427,7 +1468,6 @@ function informationSchemaBatch(
    dialect: string,
    knownDialect: DialectName | undefined,
 ): CatalogBatch {
-   const lit = (v: string) => sqlString(v, dialect);
    const parts = batch[0].parts;
    const catalog =
       parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
@@ -1437,24 +1477,10 @@ function informationSchemaBatch(
       table: t.parts[t.parts.length - 1],
       schema: t.parts.length > 1 ? t.parts[t.parts.length - 2] : undefined,
    }));
-   // A dialect that folds an unquoted name (Snowflake) may narrow an
-   // information_schema read only on plain equality of its name columns:
-   // Snowflake's `lower(table_name)` scans every column of the database,
-   // which a large one times out on or refuses as too much data. A part is
-   // matched as written or as the dialect folds it, so a name the model
-   // wrote unquoted and one Publisher created quoted are both found.
-   const exact = foldUnquoted("aZ", dialect) !== "aZ";
-   const spellings = (value: string) => [
-      ...new Set([value, foldUnquoted(value, dialect)]),
-   ];
    const equals = (column: string, value: string) =>
-      exact
-         ? `${column} IN (${spellings(value).map(lit).join(", ")})`
-         : `lower(${column}) = lower(${lit(value)})`;
+      catalogNameEquals(column, value, dialect);
    const same = (catalog: string, value: string) =>
-      exact
-         ? spellings(value).includes(catalog)
-         : catalog.toLowerCase() === value.toLowerCase();
+      sameCatalogName(catalog, value, dialect);
    const condition = named
       .map(
          (t) =>

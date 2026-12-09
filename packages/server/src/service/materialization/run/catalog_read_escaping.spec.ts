@@ -180,11 +180,7 @@ describe("the catalog reads escape a name part's literal for each dialect", () =
                         v === "sch2" ||
                         v === "k'\\1" ||
                         v === "k2" ||
-                        v.includes(hostile.replace(/"/g, '""')) ||
-                        // The same, as a folding dialect folds it.
-                        [hostile, "sch", "sch2"].some(
-                           (x) => v === x.toUpperCase(),
-                        ),
+                        v.includes(hostile.replace(/"/g, '""')),
                   ).toBe(true);
                }
                // DuckDB's DESCRIBE names the table by quoted identifiers
