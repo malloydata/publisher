@@ -339,7 +339,7 @@ describe.skipIf(!url)(
          expect(res.body.message).toContain("extract-destination-unconfigured");
       });
 
-      it("places a version with strict=false through POST as a reload loads it: only the readers refused, the rest serves (200)", async () => {
+      it("places a version with strict=false and no record through POST as a reload loads it: its file, with nothing to answer the destination from, is refused whole (200, degraded)", async () => {
          const res = await publishVersion("mixed", MIXED, "2.0.0", false);
          expect(res.status).toBe(200);
          expect(
@@ -351,8 +351,8 @@ describe.skipIf(!url)(
                   f.location?.sourceName ?? f.location?.queryName,
                ]),
          ).toEqual([
-            ["load-connection-unavailable", "connection", "orders_extract"],
-            ["load-connection-unavailable", "connection", "copy"],
+            ["load-nothing-servable", "origin", undefined],
+            ["load-compile-failed", "origin", undefined],
          ]);
          const plain = await fetch(
             `${api("mixed")}/models/mixed.malloy/query`,
@@ -366,7 +366,7 @@ describe.skipIf(!url)(
                }),
             },
          );
-         expect(plain.status).toBe(200);
+         expect(plain.status).toBe(409);
       });
 
       it("places a version every part of which is refused with strict=false as degraded (200, load-nothing-servable)", async () => {
