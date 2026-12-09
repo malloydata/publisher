@@ -19,6 +19,7 @@ import {
    type FreshnessFallback,
 } from "../domain/freshness";
 import type { RouteTag } from "./declaration";
+import { routeGroup } from "../../annotation_reader";
 
 /** What a `freshness` group declares, or why it cannot be read. */
 type FreshnessGroupRead =
@@ -37,10 +38,14 @@ export function readFreshnessGroup(
    tag: RouteTag,
    path: readonly string[],
 ): FreshnessGroupRead {
-   if (!tag.has(...path)) return {};
-   const group = tag.tag(...path);
-   const keys = [...(group?.entries() ?? [])].map(([key]) => key);
+   const written = [...(routeGroup(tag, ...path)?.entries() ?? [])].map(
+      ([k]) => k,
+   );
+   // Each key by its full path: a deleted key is not one, and a key written
+   // into a deleted group is (writesPath in annotation_reader.ts).
+   const keys = written.filter((key) => tag.has(...path, key));
    if (keys.length === 0) {
+      if (!tag.has(...path) || written.length > 0) return {};
       return {
          invalid:
             '`freshness` takes properties, as freshness.window="24h" or freshness.fallback="live"',

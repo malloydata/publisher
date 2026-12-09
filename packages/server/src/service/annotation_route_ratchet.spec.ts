@@ -9,6 +9,8 @@
  * (near-miss and typo scans, the lexer and text surgery, lint over
  * uncompiled text, the frozen `#(filter)` tokenizer), counted; a new read,
  * or one more in a listed file, fails here. A count that drops is lowered.
+ * The same holds for parsing a route's tag (`tagParses`), across the whole
+ * server.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -100,8 +102,8 @@ function routeReads(file: string): number {
 const KEPT: Record<string, number> = {
    // Not a note: a `#` in a path's character class, a database's
    // "not authorized" error text, and credential-redaction patterns.
-   "pg_helpers.ts": 2,
    "mcp/tools/search_database_schema_tool.ts": 1,
+   "redaction.ts": 1,
    "service/materialization/serve/leg.ts": 1,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
    "retrieval/model/catalog.ts": 1,
@@ -143,6 +145,132 @@ const KEPT: Record<string, number> = {
    "test_helpers/authorize_fixture.ts": 1,
 };
 
+/** The name a call is made by: `f(…)`, `x.f(…)` or `x["f"](…)`. */
+function calleeName(callee: ts.Expression): string | undefined {
+   if (ts.isIdentifier(callee)) return callee.text;
+   if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+   if (
+      ts.isElementAccessExpression(callee) &&
+      ts.isStringLiteralLike(callee.argumentExpression)
+   ) {
+      return callee.argumentExpression.text;
+   }
+   return undefined;
+}
+
+/** The calls that parse a tag: MOTLY directly, or Malloy's own route parse. */
+const TAG_PARSES = new Set([
+   "parseAnnotation",
+   "parseBounded",
+   "parseAsTag",
+   "motlyTag",
+]);
+
+/** MOTLY's statement parser, a deep import. */
+const STATEMENT_PARSER = "@malloydata/motly-ts-parser/build/parser/src/parser";
+
+/**
+ * Tag parses in one file: a call to `parseAnnotation`, `parseBounded` or
+ * `.parseAsTag`, and an import of MOTLY's statement parser. A route's tag is
+ * read through the registry (`readRouteTag`, `parseRouteTag`,
+ * `payloadsOnRoute`), so its keys and `-key` deletions mean one thing
+ * everywhere; a reader that parses a tag of its own is listed, counted.
+ */
+function tagParses(file: string): number {
+   const text = fs.readFileSync(file, "utf8");
+   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+   // An import is matched by the symbol it imports, whatever it is named
+   // locally (`import { motlyTag as read }`).
+   const aliases = new Set<string>();
+   sf.forEachChild((node) => {
+      const bindings =
+         ts.isImportDeclaration(node) && node.importClause?.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) return;
+      for (const el of bindings.elements) {
+         if (TAG_PARSES.has((el.propertyName ?? el.name).text)) {
+            aliases.add(el.name.text);
+         }
+      }
+   });
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+         const name = calleeName(node.expression);
+         if (
+            name !== undefined &&
+            (TAG_PARSES.has(name) ||
+               (ts.isIdentifier(node.expression) && aliases.has(name)))
+         ) {
+            n++;
+         }
+      }
+      if (
+         ts.isImportDeclaration(node) &&
+         ts.isStringLiteral(node.moduleSpecifier) &&
+         node.moduleSpecifier.text === STATEMENT_PARSER
+      ) {
+         n++;
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
+/**
+ * Group reads in one file: a `.tag(…)` call. A group is read through
+ * `routeGroup` (annotation_reader.ts), which finds a group a `-drill`
+ * deleted and a later `drill.to=` wrote into, as the compiler applies it;
+ * `tag.tag()` answers nothing for it, so no reader calls it.
+ */
+function groupReads(file: string): number {
+   const text = fs.readFileSync(file, "utf8");
+   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (
+         ts.isCallExpression(node) &&
+         !ts.isIdentifier(node.expression) &&
+         calleeName(node.expression) === "tag" &&
+         node.arguments.length > 0
+      ) {
+         n++;
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
+/** The tag parses kept on purpose, by file. */
+const KEPT_PARSES: Record<string, number> = {
+   // The registry, and the MOTLY layer it reads routes through.
+   "service/annotation_reader.ts": 6,
+   "service/motly.ts": 8,
+   // One note's payload, read alone by its own route's check: the route is
+   // decided by the registry first.
+   "service/annotation_placement.ts": 2,
+   "service/dbmeta_note.ts": 1,
+   "service/index_note.ts": 1,
+   "service/rollup_note.ts": 1,
+   "retrieval/model/package_entities.ts": 1,
+   // Statements as written (a quoted value, a deletion), which the parsed
+   // tag loses.
+   "service/old_key_forms.ts": 1,
+   "service/retired_preaggregate.ts": 1,
+   // The `#` route read with the bare-filter-literal rescue (`motlyTag`),
+   // its groups read through `routeGroup`.
+   "service/entities/field_helpers.ts": 1,
+   "service/given.ts": 1,
+   "service/model.ts": 3,
+   "service/notebook_lint.ts": 3,
+   "service/report.ts": 1,
+   "service/report_manifest.ts": 9,
+   // The frozen `#(filter)` reader, byte-identical by decision.
+   "service/filter.ts": 1,
+   "service/filter_binding_guard.ts": 1,
+};
+
 describe("the route ratchet", () => {
    it("decides a note's route only through the registry", () => {
       const actual: Record<string, number> = {};
@@ -155,6 +283,32 @@ describe("the route ratchet", () => {
          if (n > 0) actual[rel.split(path.sep).join("/")] = n;
       }
       expect(actual).toEqual(KEPT);
+   });
+
+   it("parses a route's tag only in the registry and the readers it lists", () => {
+      const actual: Record<string, number> = {};
+      for (const rel of fs.readdirSync(SRC_DIR, {
+         recursive: true,
+         encoding: "utf8",
+      })) {
+         if (!/\.tsx?$/.test(rel) || /\.spec\.tsx?$/.test(rel)) continue;
+         const n = tagParses(path.join(SRC_DIR, rel));
+         if (n > 0) actual[rel.split(path.sep).join("/")] = n;
+      }
+      expect(actual).toEqual(KEPT_PARSES);
+   });
+
+   it("reads a nested group only through routeGroup", () => {
+      const actual: Record<string, number> = {};
+      for (const rel of fs.readdirSync(SRC_DIR, {
+         recursive: true,
+         encoding: "utf8",
+      })) {
+         if (!/\.tsx?$/.test(rel) || /\.spec\.tsx?$/.test(rel)) continue;
+         const n = groupReads(path.join(SRC_DIR, rel));
+         if (n > 0) actual[rel.split(path.sep).join("/")] = n;
+      }
+      expect(actual).toEqual({});
    });
 
    it("counts a note prefix however it is written", () => {
@@ -184,6 +338,18 @@ describe("the route ratchet", () => {
       ]) {
          expect({ code, reads: reads(code) }).toEqual({ code, reads: 1 });
       }
+      const parses = (code: string) => {
+         const file = path.join(dir, "g.ts");
+         fs.writeFileSync(file, code);
+         return [tagParses(file), groupReads(file)];
+      };
+      expect(
+         parses('import { motlyTag as read } from "./motly";\nread([]);'),
+      ).toEqual([1, 0]);
+      expect(parses('t["parseAsTag"]("@");')).toEqual([1, 0]);
+      expect(
+         parses('t.tag("drill");\nt["tag"]("drill");\nt?.tag("x");'),
+      ).toEqual([0, 3]);
       for (const code of [
          "const A = /[^:/?#\\s]*/;",
          'const A = "write #(doc) here";',

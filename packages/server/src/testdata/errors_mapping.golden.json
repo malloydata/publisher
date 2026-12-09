@@ -4087,7 +4087,7 @@
       "status": 409,
       "json": {
         "code": 409,
-        "message": "installed from gs://b/p.zip; a reload would discard the change",
+        "message": "installed from <storage path>; a reload would discard the change",
         "reason": "PACKAGE_INSTALLED_FROM_LOCATION"
       },
       "logged": false,
@@ -4155,7 +4155,7 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "The build manifest s3://bucket/manifest.json could not be bound (fetch failed), so it was not applied: the package serves what it served before.",
+        "message": "The build manifest <storage path> could not be bound (fetch failed), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_BIND_FAILED"
       },
       "logged": false,
@@ -4190,7 +4190,7 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "The build manifest s3://bucket/manifest.json could not be bound (No build manifest at s3://bucket/manifest.json), so it was not applied: the package serves what it served before.",
+        "message": "The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_NOT_FOUND"
       },
       "logged": false,
@@ -4225,7 +4225,7 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "The build manifest s3://bucket/manifest.json could not be bound (sorry, too many clients already), so it was not applied: the package serves what it served before.",
+        "message": "The build manifest <storage path> could not be bound (sorry, too many clients already), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_BIND_FAILED"
       },
       "headers": {
@@ -4263,7 +4263,7 @@
       "status": 422,
       "json": {
         "code": 422,
-        "message": "The build manifest s3://bucket/manifest.json could not be bound (not a JSON object), so it was not applied: the package serves what it served before.",
+        "message": "The build manifest <storage path> could not be bound (not a JSON object), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_INVALID"
       },
       "logged": false,

@@ -795,7 +795,7 @@ source: orders is orders_raw
             ["materialize-retired-key", "malformed"],
          ]);
          expect(findings[0].message).toContain(
-            "#(materialize) no longer reads `partition=`; remove it",
+            "`partition=` is no longer read on `#(materialize)`; remove it",
          );
       },
       { timeout: 30000 },

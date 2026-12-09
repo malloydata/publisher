@@ -15,7 +15,7 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
-import { redactStorageUrls } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
 import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
@@ -103,7 +103,7 @@ function recordServed(served: Served): void {
  */
 export function notServed(step: string, loadError: string): Served {
    // Read back by callers: no storage path in it.
-   const error = redactStorageUrls(loadError);
+   const error = redactSecrets(loadError);
    return {
       metadata: {
          autoLoad: "failed",

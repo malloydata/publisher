@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import type { GivenValue } from "@malloydata/malloy";
 import type { components } from "../api";
 import { BadRequestError } from "../errors";
@@ -137,7 +137,7 @@ export class CompileController {
          // never a bucket or storage path in an answer (REST and MCP).
          problems: problems.map((p) =>
             typeof p.message === "string"
-               ? { ...p, message: redactStorageUrls(p.message) }
+               ? { ...p, message: redactSecrets(p.message) }
                : p,
          ),
          ...(sql !== undefined && { sql }),
