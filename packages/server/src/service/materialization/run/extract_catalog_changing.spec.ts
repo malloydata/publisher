@@ -28,7 +28,13 @@ describe("the snapshots that changed each extract table", () => {
 
    beforeAll(async () => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-changing-"));
-      lake = new DuckDBConnection("lake_session", ":memory:");
+      // Its own `:memory:` instance: db-duckdb shares one per working
+      // directory across the process, where another spec attaches `lake`.
+      lake = new DuckDBConnection({
+         name: "lake_session",
+         databasePath: ":memory:",
+         workingDirectory: dir,
+      });
       await lake.runSQL("INSTALL ducklake; LOAD ducklake;");
       await lake.runSQL(
          `ATTACH 'ducklake:${dir}/meta.ducklake' AS lake (DATA_PATH '${dir}/data/')`,

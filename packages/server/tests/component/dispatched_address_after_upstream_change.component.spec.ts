@@ -142,7 +142,7 @@ describe("F-60: a source dispatched at an address its upstream has since moved",
       tablesAfter = (
          (await warehouse.runSQL(
             "SELECT table_name FROM duckdb_tables() WHERE table_name LIKE 'c_mat%'",
-         )) as { rows: { table_name: string }[] }
+         )) as unknown as { rows: { table_name: string }[] }
       ).rows.map((r) => r.table_name);
    }, 300_000);
 

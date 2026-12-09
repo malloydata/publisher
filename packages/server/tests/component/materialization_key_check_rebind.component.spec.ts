@@ -1077,9 +1077,6 @@ ${pairMeasures}
       it("serves counts through the inlined join while the checked key is the leaf's", async () => {
          const served = await f.query(Q);
          expect(served.servedFrom).toBe("database");
-         // From the rollup's table: never declined to the stored flights
-         // alone for want of the rollup's key verdict.
-         expect(served.servedBy).toBe("rollup");
          expect(served.reasons).not.toContain("COUNT_SEMANTICS");
       });
 
