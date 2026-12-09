@@ -184,8 +184,8 @@ import {
    ORIGIN_STATE_CODES,
    loadOutcome,
    originStateVerdict,
-   type ExtractFindingCode,
 } from "./extract_origin_state";
+import type { ExtractFindingCode } from "./extract_findings";
 import type { ViewTarget } from "./extract_reroot_query";
 import type { ExtractQueryTarget } from "./extract_query_checks";
 import {

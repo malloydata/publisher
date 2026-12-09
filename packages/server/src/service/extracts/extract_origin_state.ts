@@ -23,10 +23,7 @@
  * Pure.
  */
 
-import type { components } from "../../api";
-
-/** The contract's finding codes (`ExtractFindingCode`). */
-export type ExtractFindingCode = components["schemas"]["ExtractFindingCode"];
+import type { ExtractFindingCode } from "./extract_findings";
 
 /** What a code an extract's load reports is about, which decides what it does. */
 export type FindingSubject = "origin_state" | "text";
