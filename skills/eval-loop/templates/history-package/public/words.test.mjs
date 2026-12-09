@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, changeMark, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, changeMark, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -329,6 +329,10 @@ test('a change is marked on the last point measured at or before it', () => {
   assert.equal(changeMark({ kind: 'quality', status_label: 'Rejected' }), 'Edit rejected')
   assert.equal(changeMark({ kind: 'latency', status_label: 'Proposed' }), 'Tables proposed')
   assert.equal(changeMark({ kind: 'quality', status_label: 'Void: an agent of its run read a held-out answer key' }), 'Edit void')
+  // A run's caveat goes beside its edits' marks: its first sentence, so a planted flaw is said on the chart.
+  assert.equal(changeMark({ kind: 'quality', status_label: 'Kept', run_caveat: 'The flaw this run fixes was planted on purpose, for a demo. The doc was made wrong first.' }),
+    'Edit kept. The flaw this run fixes was planted on purpose, for a demo.')
+  assert.equal(changeMark({ kind: 'quality', status_label: 'Kept', run_caveat: '  ' }), 'Edit kept')
   const times = ['2026-12-09T07:00:00Z', '2026-12-09T08:00:00+00:00']
   assert.deepEqual(marksOn(times, [{ at: '2026-12-09T09:00:00Z', text: 'Edit rejected' }, { at: '2026-12-09T06:00:00Z', text: 'Edit kept' }]),
     [{ index: 0, text: 'Edit kept' }, { index: 1, text: 'Edit rejected' }])
@@ -407,4 +411,49 @@ test('a refused confirm names each query that failed or changed, and nothing els
 test('an error cut short mid-JSON still reads as its message', () => {
   assert.equal(errorText('HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": a where: it inh'),
     'Access denied for source "observations": a where: it inh…')
+})
+
+test('a run caveat reads as its first sentence, and a long one is cut', () => {
+  assert.equal(caveatHead(null), null)
+  assert.equal(caveatHead(''), null)
+  assert.equal(caveatHead('Planted for a demo. More detail here.'), 'Planted for a demo.')
+  assert.equal(caveatHead('No full stop at all'), 'No full stop at all')
+  assert.equal(caveatHead('version 0.22.2 was used. Then more.'), 'version 0.22.2 was used.')
+  const long = caveatHead(`${'word '.repeat(40)}end.`)
+  assert.ok(long.length <= 90 && long.endsWith('…'))
+})
+
+test('a key an agent repaired is scored, and the line says a person still reviews it', () => {
+  assert.equal(isScored({ key_status: 'verified' }), true)
+  assert.equal(isScored({ key_status: 'repaired' }), true)
+  assert.equal(isScored({ key_status: 'needs_review' }), false)
+  assert.equal(isScored(null), false)
+  assert.equal(notScored({ key_status: 'repaired' }), null)
+  assert.equal(repairedLine(0), null)
+  assert.equal(repairedLine(1), '1 question’s answer key was repaired by an agent. Its answers are scored, and count in the numbers here. A person still reviews the repair, in the run’s pull request; until then, the run’s check also prints each number without it.')
+  assert.match(repairedLine(2), /^2 questions’ answer keys were repaired by an agent\. Their answers are scored.*without them\.$/)
+})
+
+test('"Show them" presses the chip of the named table and scrolls to that table, not to the top', () => {
+  const did = []
+  const block = { scrollIntoView: (o) => did.push(['scroll', 'block', o.block]) }
+  const chip = (key) => ({ click: () => did.push(['click', key]) })
+  const bar = (table, keys) => ({ dataset: { table }, closest: () => block, querySelector: (sel) => { const k = sel.match(/data-key="([^"]+)"/)[1]; return keys.includes(k) ? chip(k) : null } })
+  const root = { querySelectorAll: () => [bar('Every candidate', ['undecided']), bar('Every question and its key', ['all', 'unusable'])] }
+  assert.equal(showInTable(root, 'Every question and its key', 'unusable'), true)
+  assert.deepEqual(did, [['click', 'unusable'], ['scroll', 'block', 'start']])
+  assert.equal(showInTable(root, 'No such table', 'unusable'), false)
+})
+
+test('the Latency page leads with the newest confirmed change, and a refused one never shows its error in a list', () => {
+  const refused = { kind: 'latency', candidate_id: 'w2_c1', status: 'answers_changed', last_event_at: '2026-12-09T16:10:00Z' }
+  const confirmed = { kind: 'latency', candidate_id: 'w3_c1', status: 'confirmed', last_event_at: '2026-12-09T19:10:00Z' }
+  const newerTry = { kind: 'latency', candidate_id: 'w4_c1', status: 'predicted', last_event_at: '2026-12-09T20:00:00Z' }
+  const edit = { kind: 'quality', candidate_id: 'q_c1', status: 'kept', last_event_at: '2026-12-09T21:00:00Z' }
+  assert.equal(leadChange([refused, confirmed, newerTry, edit]).candidate_id, 'w3_c1')
+  assert.equal(leadChange([refused, newerTry]).candidate_id, 'w4_c1')
+  assert.equal(leadChange([edit]), null)
+  assert.equal(refusedShort(0), null)
+  assert.equal(refusedShort(1), 'Refused: one query broke once its tables existed. Open it for the error.')
+  assert.equal(refusedShort(2), 'Refused: 2 queries broke once its tables existed. Open it for the error.')
 })

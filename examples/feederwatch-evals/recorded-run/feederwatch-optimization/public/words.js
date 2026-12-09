@@ -315,8 +315,47 @@ export function parse(text) {
   try { return JSON.parse(text) } catch { return null }
 }
 /** Why a question is not scored, and what a person does about it: { why, todo }; null when it is scored. */
+/**
+ * Whether a question's answers are scored: its key is verified, or an agent repaired it. A repaired key is scored
+ * from the next run on (reference/repair-agent.md); a person still reviews the repair.
+ */
+/**
+ * Show one chip of a filtered table that is already on the page: press the chip, then scroll the table's block into
+ * view. `root` is the document. A plain link to the page would load it again at its top. Returns whether it found the
+ * table.
+ */
+export function showInTable(root, kicker, key) {
+  const bar = [...root.querySelectorAll('.chips[data-table]')].find((x) => x.dataset.table === kicker)
+  if (!bar) return false
+  bar.querySelector(`button[data-key="${key}"]`)?.click()
+  const at = (bar.closest && bar.closest('.block')) || bar
+  at.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  return true
+}
+/**
+ * The latency change the Latency page leads with: the newest confirmed one (measured over its built tables, every
+ * answer unchanged), else the newest change of any status. `cands` are candidate rows; null when there is none.
+ */
+export function leadChange(cands) {
+  const mine = (cands || []).filter((c) => c.kind === 'latency' && c.candidate_id)
+  const newest = (list) => list.reduce((a, c) => (!a || new Date(c.last_event_at) > new Date(a.last_event_at) ? c : a), null)
+  return newest(mine.filter((c) => ['confirmed', 'published', 'merged'].includes(c.status))) || newest(mine)
+}
+/** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
+export const refusedShort = (n) => (n ? `Refused: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
+export const isScored = (q) => ['verified', 'repaired'].includes(q?.key_status)
+/**
+ * The line for questions whose key an agent repaired and no person has reviewed yet. They are scored, and they count
+ * in every number. A person approves the repair in the run's pull request; until then, `R check` also prints each
+ * run's number without them. Null when there are none.
+ */
+export function repairedLine(n) {
+  if (!n) return null
+  const one = n === 1
+  return `${one ? '1 question’s answer key was' : `${n} questions’ answer keys were`} repaired by an agent. ${one ? 'Its' : 'Their'} answers are scored, and count in the numbers here. A person still reviews the repair, in the run’s pull request; until then, the run’s check also prints each number without ${one ? 'it' : 'them'}.`
+}
 export function notScored(q, latest) {
-  if (!q || q.key_status === 'verified') return null
+  if (!q || isScored(q)) return null
   const disagreed = latest && latest.agree === false
   if (q.key_status === 'no_key') return { why: 'it has no key', todo: 'A key has to be derived for it. No workflow does that yet for a question already in the set: ask for one, or retire the question with the review-set workflow so runs stop listing it.' }
   if (q.key_status === 'invalid') return { why: 'a person rejected its key in review', todo: 'Accept the key instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
@@ -582,7 +621,22 @@ export function latencyNow(m) {
   return `Typical query ${secs(m.p50_ms)}, slowest 5% ${secs(m.p95_ms)}${over}.`
 }
 /** A change on a trend chart, in two or three words: "Edit rejected", "Tables proposed". The reason after a colon is left to the list. */
-export const changeMark = (c) => `${c.kind === 'latency' ? 'Tables' : 'Edit'} ${String(c.status_label || c.status || 'tried').split(':')[0].trim().toLowerCase()}`
+/**
+ * A run's caveat (`R caveat`), cut to its first sentence for a chart's label. The whole caveat is shown on the
+ * run's page and its candidates' pages. Null when the run has none.
+ */
+export function caveatHead(caveat) {
+  const t = String(caveat ?? '').trim()
+  if (!t) return null
+  const first = t.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? t
+  return first.length > 90 ? `${first.slice(0, 89).trimEnd()}…` : first
+}
+// A change's mark on a trend: what it was and what became of it, with its run's caveat when it has one.
+export const changeMark = (c) => {
+  const mark = `${c.kind === 'latency' ? 'Tables' : 'Edit'} ${String(c.status_label || c.status || 'tried').split(':')[0].trim().toLowerCase()}`
+  const caveat = caveatHead(c.run_caveat)
+  return caveat ? `${mark}. ${caveat}` : mark
+}
 /**
  * Where each change goes on a trend: on the last point measured at or before it (or the first, when it came before
  * every point). `times` are the points' times, oldest first; `changes` are { at, text }. Two changes on one point are

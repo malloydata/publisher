@@ -6,11 +6,15 @@ a step number, a role or a link. Each verb writes one small CSV per table
 into <out> and prints one JSON line per CSV, to load into storage.
 
   R begin --task T --target X [--origin local|hosted] [--base-version V]
-          [--request "..."] [--agents-version V] [--new]
+          [--request "..."] [--agents-version V] [--caveat "..."] [--new]
                     open a workflow run and its step (or a new step in the
                     current run, when the last task leads into this one).
                     Every begin prints a key-audit mark last: the audit
                     reads the transcript of the agent that got it back
+  R caveat --text "..."
+                    the open run's caveat, shown wherever the run or its
+                    candidates appear: for example, that the flaw it fixes
+                    was planted on purpose for a demo
   R begin --mark    a new mark for the open run, for the agent conducting it now
   R begin --resume W --rows DIR | --print-queries
                     rebuild state from the run's stored rows (DIR holds them,
@@ -383,7 +387,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
         # whether the skills differed from it: what reproduces the run.
-        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V)]),
+        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V),
+        # A caveat from whoever ran it, shown wherever the run or its
+        # candidates appear (`R begin --caveat`, `R caveat`): for example, that
+        # the flaw the run fixes was planted on purpose for a demo.
+        ("caveat", "varchar", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -876,7 +884,8 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("timing", "skipped"): 4000, ("timing_call", "error"): 4000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
-               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000}
+               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
+               ("workflow", "caveat"): 2000}
 CUT = " […]"
 
 
@@ -1453,11 +1462,13 @@ def cmd_begin(a) -> int:
               checks={}, candidates={}, check_n=0, replay_n=0, option_n=0, known=known)
     import ledger
     harness = ledger.skills_git_sha(HERE.parent.parent) or ""
-    write(a.out, "workflow", wf, [{"workflow_run_id": wf, "target": a.target, "origin": a.origin,
-                                   "started_at": now(), "base_version": a.base_version,
-                                   "request": a.request, "agents_version": a.agents_version,
-                                   "harness_commit": harness.removesuffix("-dirty") or None,
-                                   "harness_dirty": harness.endswith("-dirty") if harness else None}])
+    row = {"workflow_run_id": wf, "target": a.target, "origin": a.origin,
+           "started_at": now(), "base_version": a.base_version,
+           "request": a.request, "agents_version": a.agents_version,
+           "harness_commit": harness.removesuffix("-dirty") or None,
+           "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None}
+    write(a.out, "workflow", wf, [row])
+    st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
     seq = st.next_seq()
     st["step"] = {"seq": seq, "task": a.task}
     st.save()
@@ -1771,6 +1782,35 @@ def slice_names(set_dir: pathlib.Path) -> dict[str, str]:
         return {slug(k): k for k in json.loads((set_dir / "slices.json").read_text())}
     except (OSError, ValueError):
         return {}
+
+
+def cmd_caveat(a) -> int:
+    """Set the open workflow run's caveat: its workflow row, written again
+    with the caveat. The later row wins when the rows are read."""
+    st = State.load(a.out)
+    wf = st.get("workflow")
+    if not wf:
+        raise Refused("no workflow run is open.", "R begin --task <task> --target <target> --caveat \"...\"")
+    row = st.get("workflow_row")
+    if not row:
+        # A run begun before begin kept its row: read it from its unloaded CSV.
+        path = a.out / f"{table_name('workflow', wf)}.csv"
+        if not path.is_file():
+            raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
+                          "begin the next run with R begin --caveat \"...\"")
+        with path.open(newline="") as f:
+            row = {k: (v if v != "" else None) for k, v in next(csv.DictReader(f)).items() if k != "key"}
+    row = {**row, "caveat": a.text.strip() or None}
+    # A batch of its own: the run's first batch may be loaded already, and a
+    # loaded batch never changes. Its name sorts after the first, and a later
+    # batch's row wins when the rows are read.
+    n = int(st.get("caveat_n") or 0) + 1
+    write(a.out, "workflow", f"{wf}_caveat{n}", [row])
+    st["workflow_row"] = row
+    st["caveat_n"] = n
+    st.save()
+    print(f"# caveat {'set' if row['caveat'] else 'cleared'} on workflow {wf}", file=sys.stderr)
+    return 0
 
 
 def cmd_end(a) -> int:
@@ -5446,6 +5486,9 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--base-version", default="")
     b.add_argument("--request", default="")
     b.add_argument("--agents-version", default="")
+    b.add_argument("--caveat", default="",
+                   help="a caveat shown wherever the run or its candidates appear, such as that the flaw it "
+                        "fixes was planted for a demo")
     b.add_argument("--new", action="store_true", help="always a new workflow run")
     b.add_argument("--mark", action="store_true",
                    help="print a new key-audit mark for the open run, in the agent conducting it now")
@@ -5650,6 +5693,9 @@ def parser() -> argparse.ArgumentParser:
     pq = P("parquet", "each CSV as Parquet, for an append to its keyed table")
     pq.add_argument("files", nargs="+", type=pathlib.Path)
 
+    cv = P("caveat", "set the open workflow run's caveat, shown wherever the run or its candidates appear")
+    cv.add_argument("--text", required=True, help="the caveat, in plain words; empty clears it")
+
     pu = P("push", "load every CSV not loaded yet, with the set's [storage] loader")
     pu.add_argument("--database", default=None, help="command storage: overrides [storage] database")
     pu.add_argument("--per-batch", action="store_true",
@@ -5662,7 +5708,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
          "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "backfill": cmd_backfill, "repair": cmd_repair,
-         "flush": cmd_flush, "judge-check": cmd_judge_check}
+         "flush": cmd_flush, "judge-check": cmd_judge_check, "caveat": cmd_caveat}
 
 
 def main(argv: list[str]) -> int:

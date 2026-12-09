@@ -2209,6 +2209,27 @@ class StepStatusTest(Base):
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         self.assertIn("own asks in the logs are those since @2026-12-02 19:05:30 (UTC)", self.err)
 
+    def test_a_caveat_is_stored_on_the_run_and_set_again_in_a_later_batch(self):
+        # A run's caveat (a flaw planted for a demo, say) is on its workflow
+        # row. `R caveat` writes the row again, whole, in a batch of its own,
+        # because the first batch may be loaded already.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--caveat", "Planted for a demo.")
+        [first] = self.rows("opt_workflow__")
+        self.assertEqual(first["caveat"], "Planted for a demo.")
+        self.R("caveat", "--text", "Planted for a demo. The doc was made wrong first.")
+        wf = self.state()["workflow"]
+        later = self.rows(f"opt_workflow__{wf}_caveat1")
+        self.assertEqual([r["caveat"] for r in later], ["Planted for a demo. The doc was made wrong first."])
+        self.assertEqual({k: v for k, v in later[0].items() if k != "caveat"},
+                         {k: v for k, v in first.items() if k != "caveat"})
+        # A run begun before begin kept its row: read from its unloaded CSV.
+        st = self.state()
+        del st["workflow_row"]
+        (self.out / "state.json").write_text(json.dumps(st))
+        self.R("caveat", "--text", "")
+        self.assertEqual(self.rows(f"opt_workflow__{wf}_caveat2")[0]["caveat"], "")
+        self.assertIn("caveat cleared", self.err)
+
 
 class ResumeTest(Base):
     def test_resume_from_the_runs_rows(self):
@@ -4418,7 +4439,7 @@ class SchemaTest(unittest.TestCase):
                                 ("timing", "skipped"), ("timing_call", "error"), ("tool_call", "arguments"),
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
-                                ("decision", "explanation"), ("candidate", "why")},
+                                ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)

@@ -1150,9 +1150,13 @@ CHECK_WITH_RUNS = """select k.*, r.run_a, r.run_b, r.first_run from ({check_stor
                       string_agg(run_id, ',' order by "position") filter (where side = 'b') as run_b,
                       arg_min(run_id, "position") filter (where side = 'a') as first_run
                from ({check_run}) group by all) r using (workflow_run_id, check_n)"""
-CANDIDATE_WITH_TARGETS = """select c.*, t.target_qids from ({candidate_stored}) c
+# `run_caveat`: its workflow run's caveat (`R caveat`), so a candidate's page
+# and its mark on a chart say it too.
+CANDIDATE_WITH_TARGETS = """select c.*, t.target_qids, w.run_caveat from ({candidate_stored}) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
-               from ({candidate_target}) group by candidate_id) t using (candidate_id)"""
+               from ({candidate_target}) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from ({workflow})) w
+      using (workflow_run_id)"""
 
 # A check with why it failed in words, and a flip with its class in words.
 # A check's selection is its first measurement's: run a and run b answer the
@@ -2181,7 +2185,7 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
   }}
   view: candidate_row is {{
     group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
-      target_qids, status, summary, gates, why,
+      target_qids, status, summary, gates, why, run_caveat,
       candidate_status.title, candidate_status.titled, candidate_status.n,
       candidate_status.undecided, candidate_status.stop_reason_label,
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,
@@ -2546,7 +2550,7 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
   // SQL computes them once a run) and one status per step kind.
   view: run_row is {{
     group_by: workflow_run_id, title, target, origin, started_at, ended_at, base_version, request, agents_version,
-      facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
+      caveat, facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
       facts.checks_unverified, facts.checks_total,
       facts.baseline_low, facts.baseline_high, facts.baseline_out_of, facts.baseline_valid, facts.baseline_checks,
       facts.latency_total_ms, facts.latency_queries, facts.latency_p50_ms, facts.latency_p95_ms,
@@ -2713,7 +2717,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
 
     part("check", CHECK_WITH_RUNS, "check_stored check_run")
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
-    part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target")
+    part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target workflow")
     part("steps", STEPS, "step")
     part("kind_status", KIND_STATUS, "steps")
     part("steps_labelled", STEPS_LABELLED, "steps")

@@ -1216,10 +1216,33 @@ source: answers is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_run as materialized (
     select * exclude ("__part") from (
@@ -1236,26 +1259,6 @@ source: answers is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -1558,10 +1561,33 @@ source: retrieval_points is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_run as materialized (
     select * exclude ("__part") from (
@@ -1578,26 +1604,6 @@ source: retrieval_points is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -1936,10 +1942,33 @@ source: timings is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_run as materialized (
     select * exclude ("__part") from (
@@ -1956,26 +1985,6 @@ source: timings is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -2593,10 +2602,33 @@ source: forecast_measured is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_event as materialized (
     select * exclude ("__part") from (
@@ -2754,26 +2786,6 @@ source: forecast_measured is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -3569,10 +3581,33 @@ source: measurements is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_run as materialized (
     select * exclude ("__part") from (
@@ -3589,26 +3624,6 @@ source: measurements is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -3992,10 +4007,33 @@ source: checks is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_run as materialized (
     select * exclude ("__part") from (
@@ -4012,26 +4050,6 @@ source: checks is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -4791,11 +4809,6 @@ source: candidate_status is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
-    h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
-    left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
-               from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
-    ),
     h_workflow as materialized (
     select * exclude ("__part") from (
     select "key"::varchar as "key",
@@ -4807,14 +4820,22 @@ source: candidate_status is duckdb.sql("""
       "request"::varchar as "request",
       "agents_version"::varchar as "agents_version",
       "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
     from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
+    ),
+    h_candidate as materialized (
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
+    left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
+               from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
@@ -5560,11 +5581,34 @@ source: candidates is duckdb.sql("""
     )
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
+    ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
     )
     select * from (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     )
   """) extend {
   primary_key: candidate_id
@@ -5582,7 +5626,7 @@ source: candidates is duckdb.sql("""
   }
   view: candidate_row is {
     group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
-      target_qids, status, summary, gates, why,
+      target_qids, status, summary, gates, why, run_caveat,
       candidate_status.title, candidate_status.titled, candidate_status.n,
       candidate_status.undecided, candidate_status.stop_reason_label,
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,
@@ -5764,10 +5808,33 @@ source: options is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_event as materialized (
     select * exclude ("__part") from (
@@ -5925,26 +5992,6 @@ source: options is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -6467,10 +6514,33 @@ source: option_rows is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_event as materialized (
     select * exclude ("__part") from (
@@ -6628,26 +6698,6 @@ source: option_rows is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -7257,9 +7307,10 @@ source: prices is duckdb.sql("""
       "request"::varchar as "request",
       "agents_version"::varchar as "agents_version",
       "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
     from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
@@ -7455,9 +7506,10 @@ source: domain_results is duckdb.sql("""
       "request"::varchar as "request",
       "agents_version"::varchar as "agents_version",
       "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
     from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
@@ -7571,9 +7623,10 @@ source: names is duckdb.sql("""
       "request"::varchar as "request",
       "agents_version"::varchar as "agents_version",
       "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
     from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
@@ -7742,9 +7795,11 @@ source: names is duckdb.sql("""
     )
     ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_run as materialized (
     select * exclude ("__part") from (
@@ -8282,10 +8337,33 @@ source: timeline is duckdb.sql("""
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
+    h_workflow as materialized (
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      "origin"::varchar as "origin",
+      try_cast("started_at" as timestamp) as "started_at",
+      "base_version"::varchar as "base_version",
+      "request"::varchar as "request",
+      "agents_version"::varchar as "agents_version",
+      "harness_commit"::varchar as "harness_commit",
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
+    )
+    ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_run as materialized (
     select * exclude ("__part") from (
@@ -8302,26 +8380,6 @@ source: timeline is duckdb.sql("""
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
-    )
-    ),
-    h_workflow as materialized (
-    select * exclude ("__part") from (
-    select "key"::varchar as "key",
-      "workflow_run_id"::varchar as "workflow_run_id",
-      "target"::varchar as "target",
-      "origin"::varchar as "origin",
-      try_cast("started_at" as timestamp) as "started_at",
-      "base_version"::varchar as "base_version",
-      "request"::varchar as "request",
-      "agents_version"::varchar as "agents_version",
-      "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
-    from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
-        union all by name
-        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
-    )
-    qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
     h_measurement_labelled as materialized (
@@ -8705,9 +8763,10 @@ source: targets is duckdb.sql("""
       "request"::varchar as "request",
       "agents_version"::varchar as "agents_version",
       "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
     from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
@@ -8901,9 +8960,10 @@ source: attention is duckdb.sql("""
       "request"::varchar as "request",
       "agents_version"::varchar as "agents_version",
       "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
     from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
@@ -9367,9 +9427,11 @@ source: attention is duckdb.sql("""
     )
     ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
@@ -9734,9 +9796,10 @@ source: run_facts is duckdb.sql("""
       "request"::varchar as "request",
       "agents_version"::varchar as "agents_version",
       "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
     from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
@@ -9881,9 +9944,11 @@ source: run_facts is duckdb.sql("""
     )
     ),
     h_candidate as materialized (
-    select c.*, t.target_qids from (select * from h_candidate_stored) c
+    select c.*, t.target_qids, w.run_caveat from (select * from h_candidate_stored) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from (select * from h_candidate_target) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from (select * from h_workflow)) w
+      using (workflow_run_id)
     ),
     h_candidate_run as materialized (
     select * exclude ("__part") from (
@@ -10344,9 +10409,10 @@ source: workflows is duckdb.sql("""
       "request"::varchar as "request",
       "agents_version"::varchar as "agents_version",
       "harness_commit"::varchar as "harness_commit",
-      try_cast("harness_dirty" as boolean) as "harness_dirty", "__part"
+      try_cast("harness_dirty" as boolean) as "harness_dirty",
+      "caveat"::varchar as "caveat", "__part"
     from (
-        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::bigint as "__part" where false
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "origin", null::varchar as "started_at", null::varchar as "base_version", null::varchar as "request", null::varchar as "agents_version", null::varchar as "harness_commit", null::varchar as "harness_dirty", null::varchar as "caveat", null::bigint as "__part" where false
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
@@ -10461,7 +10527,7 @@ source: workflows is duckdb.sql("""
   // SQL computes them once a run) and one status per step kind.
   view: run_row is {
     group_by: workflow_run_id, title, target, origin, started_at, ended_at, base_version, request, agents_version,
-      facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
+      caveat, facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
       facts.checks_unverified, facts.checks_total,
       facts.baseline_low, facts.baseline_high, facts.baseline_out_of, facts.baseline_valid, facts.baseline_checks,
       facts.latency_total_ms, facts.latency_queries, facts.latency_p50_ms, facts.latency_p95_ms,

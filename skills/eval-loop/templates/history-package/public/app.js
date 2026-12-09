@@ -34,7 +34,7 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, changeMark, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, changeMark, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines } from './words.js'
 
 const MODEL = 'history.malloy'
@@ -206,6 +206,8 @@ function plainTable(rows, columns, { open = null, limit = null } = {}) {
   const all = h('button', { type: 'button', class: 'ghost ghost--small', text: `Show all ${rows.length}`, onclick: () => { body.replaceChildren(...rows.map(row)); all.remove() } })
   return h('div', {}, wrap, h('p', { class: 'more-rows' }, all))
 }
+// A run's caveat (`R caveat`), in full: for example, that the flaw a run fixes was planted on purpose for a demo.
+const runCaveat = (caveat) => (String(caveat ?? '').trim() ? h('p', { class: 'asked asked--caveat' }, h('strong', { text: 'Read this first: ' }), String(caveat).trim()) : null)
 // A pull request, with its address written out: a frame may refuse to open a new tab, and text can be copied.
 const prLink = (c) => (c.pr_url ? [ext(c.pr_url, `Pull request ${c.pr_number ?? ''}`.trim()), ` (${c.pr_url})`] : c.pr_number ? [`Pull request ${c.pr_number}`] : [])
 // The top of a page that is one thing: where it sits (each part a link up), its name, and a line under it.
@@ -239,6 +241,13 @@ const SPLIT_FOR = { dev: 'Read to choose an edit.', holdout: 'Never read. It cat
 const RANGE_NOTE = 'Each pass rate has a 95% range: where the true rate plausibly lies, given how few questions were scored. Two rates whose ranges overlap are not shown to differ.'
 
 const picked = new Map()   // each filtered table's chosen chip, kept while the app is open
+// A link to one chip of a filtered table on this page: it picks the chip and scrolls to the table. A plain link to the
+// page would load it again at its top.
+const showIn = (kicker, key, text) => h('a', { href: '#', text, onclick: (e) => {
+  e.preventDefault()
+  picked.set(kicker, key)
+  showInTable(document, kicker, key)
+} })
 /**
  * A table in a block. `rows(results)` picks its rows; `open: { entity, key }` makes a row open that page.
  * `filter: { label, initial, options: [{ key, label, test }], none(option) }` puts chips over it.
@@ -269,7 +278,7 @@ function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, f
       if (said) put(body, h('p', { class: 'asked', text: said }))
       if (!filter) return table(body, all)
       const holder = h('div')
-      const bar = h('div', { class: 'chips' }, h('span', { class: 'chips__label', text: filter.label }))
+      const bar = h('div', { class: 'chips', 'data-table': kicker }, h('span', { class: 'chips__label', text: filter.label }))
       const paint = () => {
         const on = filter.options.find((o) => o.key === (picked.get(kicker) ?? filter.initial)) || filter.options[0]
         bar.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.key === on.key)))
@@ -315,11 +324,13 @@ const NO_TRAFFIC = 'No traffic recorded yet. A measure-latency run reads the ser
 // The questions as they are now: the ones measured, by split, and how many can be scored.
 function setCounts(qs) {
   const live = qs.filter((q) => q.state === 'selected')
-  const scorable = (list) => list.filter((q) => q.key_status === 'verified').length
+  const scorable = (list) => list.filter(isScored).length
   const splits = ['dev', 'holdout', 'test', 'none'].map((split) => { const list = live.filter((q) => (q.split || 'none') === split); return { split, n: list.length, scorable: scorable(list) } }).filter((x) => x.n)
   const why = {}
-  for (const q of live.filter((x) => x.key_status !== 'verified')) why[q.key_status_label] = (why[q.key_status_label] || 0) + 1
-  return { all: qs.length, live: live.length, retired: qs.length - live.length, splits, scorable: scorable(live), why }
+  for (const q of live.filter((x) => !isScored(x))) why[q.key_status_label] = (why[q.key_status_label] || 0) + 1
+  // Scored, and waiting for a person to review an agent's repair of the key.
+  const repaired = live.filter((q) => q.key_status === 'repaired')
+  return { all: qs.length, live: live.length, retired: qs.length - live.length, splits, scorable: scorable(live), why, repaired }
 }
 const setLine = (c) => [b(plural(c.live, 'question')), `: ${c.splits.map((x) => `${x.n} ${SPLIT_NAME[x.split].toLowerCase()}`).join(', ')}. `, c.scorable === c.live ? 'Every one can be scored.' : `${c.scorable} can be scored; ${c.live - c.scorable} cannot.`]
 // The run this version of the app was built after, named by index.html's <html data-run>.
@@ -473,7 +484,9 @@ function qualityPage() {
           put(body,
             plainTable(c.splits, [{ label: 'Split', cell: (x) => SPLIT_NAME[x.split] }, { label: 'Questions', cell: (x) => x.n, num: true }, { label: 'Can be scored', cell: (x) => x.scorable, num: true }, { label: 'What it is for', cell: (x) => SPLIT_FOR[x.split] }]),
             c.live - c.scorable ? h('p', { class: 'lead2__say' }, `${plural(c.live - c.scorable, 'question')} cannot be scored: ${Object.entries(c.why).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', ')}. `,
-              h('a', { href: store.linkTo('quality'), text: 'Show them', onclick: () => picked.set(QUESTIONS, 'unusable') }), '.') : null,
+              showIn(QUESTIONS, 'unusable', 'Show them'), '.') : null,
+            c.repaired.length ? h('p', { class: 'lead2__say' }, repairedLine(c.repaired.length), ' ', c.repaired.length === 1 ? 'It is ' : 'They are ',
+              c.repaired.map((q, i) => [i ? ', ' : '', link('question', q.qid, questionText(q.qid))]), '.') : null,
             c.retired ? h('p', { class: 'lead2__say', text: `${plural(c.retired, 'more question')} ${c.retired === 1 ? 'is' : 'are'} retired: kept, and not measured.` }) : null,
             arr(events).length ? more('How the questions changed', h('ol', { class: 'timeline timeline--dated' }, events.map((e) => h('li', {}, h('span', { class: 'timeline__at', text: day(e.on_day) }),
               h('span', { class: 'timeline__label' }, (SET_EVENT[e.what] || (() => e.what))(e), e.workflow_run_id && names.run.has(e.workflow_run_id) ? [' · ', link('run', e.workflow_run_id, runName(e.workflow_run_id))] : ''), h('span', { class: 'timeline__status' }))))) : null)
@@ -491,7 +504,7 @@ function qualityPage() {
           if (!items.length) return
           put(body, h('p', { class: 'kicker', text: QUALITY_TIMELINE }), h('ol', { class: 'timeline timeline--dated' }, items.map(({ at, p, c }) => h('li', {}, h('span', { class: 'timeline__at', text: when(at) }),
             p ? h('span', { class: 'timeline__label' }, 'Measured ', link('measurement', p.run_id, p.label || measurementName(p.run_id)), h('span', { class: 'timeline__detail', text: ` · ${qualityNow(p) || 'not scored'}` }))
-              : h('span', { class: 'timeline__label' }, 'Tried an edit: ', link('candidate', c.candidate_id, c.title), h('span', { class: 'timeline__detail', text: ` · ${candidateWhy(c, candidateStory(c.candidate_id, story))}` })),
+              : h('span', { class: 'timeline__label' }, 'Tried an edit: ', link('candidate', c.candidate_id, c.title), h('span', { class: 'timeline__detail', text: ` · ${candidateWhy(c, candidateStory(c.candidate_id, story))}${caveatHead(c.run_caveat) ? ` ${caveatHead(c.run_caveat)}` : ''}` })),
             h('span', { class: 'timeline__status' }, c ? status(c.status, candidateStatus(c)) : null)))))
         },
       }),
@@ -533,6 +546,16 @@ const bytesSentence = (t) => (t.bytes_recorded ? `The database read ${bytes(t.by
 function latencyPage() {
   return [pageHead('Latency', 'How fast this package answers the queries people run, and what was changed to make it faster.'), glossaryLink(),
     blocks(
+      block({
+        kicker: 'The newest change', span: 12, period: false, allowEmpty: true, reserve: 90, queries: () => [Q.candidates],
+        what: 'The newest set of tables measured over its built tables with every answer unchanged, when there is one; else the newest set tried. A refused change’s error is on its own page.',
+        headline: ([cands]) => { const c = leadChange(cands); return c ? [b(c.title || candidateName(c.candidate_id)), `. ${cap(candidateStatus(c))}.`] : 'No set of tables tried yet.' },
+        draw: ([cands], body) => {
+          const c = leadChange(cands)
+          if (!c) return put(body, state('No change has been tried yet. An improve-latency run simulates sets of tables, then proposes one.'))
+          put(body, h('p', { class: 'lead2__say' }, c.effect_kind === 'measured' ? `${cap(effectText(c))}. ${baselineLine(c.baseline_basis)} ` : '', link('candidate', c.candidate_id, 'Open this change'), '.'))
+        },
+      }),
       block({
         kicker: 'The rules', span: 6, period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.options, Q.domains],
         what: 'What a change must do to be kept, with the values the newest simulation used.',
@@ -581,7 +604,7 @@ function latencyPage() {
           if (!mine.length) return put(body, state('No change has been tried yet. An improve-latency run simulates sets of tables, then proposes one.'))
           const forecast = (c) => { const o = tablesOf(opts, c); return o ? forecastWords(o) : c.effect_kind === 'predicted' ? effectText(c) : '' }
           const measured = (c) => (c.effect_kind === 'measured' ? `${cap(effectText(c))}. ${baselineLine(c.baseline_basis)}` : c.status === 'predicted' ? 'Not yet: a person publishes it first' : '')
-          put(body, plainTable(mine, [{ label: 'Change', cell: (c) => c.title || c.candidate_id }, { label: 'Status', cell: (c) => [status(c.status, candidateStatus(c)), ...refused(c).map((x) => h('p', { class: 'text text--prose', text: `Refused for this query: ${x}` }))] }, { label: 'Forecast', cell: forecast }, { label: 'Measured', cell: measured }], { open: (c) => ['candidate', c.candidate_id] }))
+          put(body, plainTable(mine, [{ label: 'Change', cell: (c) => c.title || c.candidate_id }, { label: 'Status', cell: (c) => [status(c.status, candidateStatus(c)), refusedShort(refused(c).length) ? h('p', { class: 'text text--prose', text: refusedShort(refused(c).length) }) : null] }, { label: 'Forecast', cell: forecast }, { label: 'Measured', cell: measured }], { open: (c) => ['candidate', c.candidate_id] }))
         },
       }),
       queryTimes(LATEST),
@@ -713,7 +736,7 @@ function runPage(s) {
           if (!w) return put(body, state('This run is not in the history this version of the app reads. It may have been recorded after this version was built: open the newest version of the app.'))
           const ms = arr(d.measurements).filter((m) => m.run_id)
           const evals = ms.filter((m) => m.kind === 'quality')
-          put(body, w.request ? [h('p', { class: 'asked', text: `Asked: ${requestSummary(w)}` }), more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null)] : missing('What it was asked was not stored with this run.'),
+          put(body, runCaveat(w.caveat), w.request ? [h('p', { class: 'asked', text: `Asked: ${requestSummary(w)}` }), more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null)] : missing('What it was asked was not stored with this run.'),
             facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
               ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Answerer turns', sum(evals, 'turns_total')], ['Answerer tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null]]),
             h('ul', { class: 'story' }, runStory(d, w, rs[6])))
@@ -924,7 +947,7 @@ function candidatePage(s) {
           const st = candidateStory(id, rs[3])
           // Only the latest confirm's queries explain a refusal; an older confirm may have been fixed since.
           const refused = c.status === 'answers_changed' ? refusalLines(arr(rs[4]).filter((p) => !c.confirm_run_id || p.candidate_run_id === c.confirm_run_id)) : []
-          put(body,
+          put(body, runCaveat(c.run_caveat),
             refused.length ? part(refused.length === 1 ? 'The query it was refused for' : `The ${refused.length} queries it was refused for`, h('ul', { class: 'story' }, refused.map((x) => h('li', { text: x })))) : null,
             c.kind === 'latency' && c.effect_kind === 'measured' ? part('Compared with', h('p', { class: 'text text--prose', text: baselineLine(c.baseline_basis) })) : null,
             st.score && st.score.explanation ? part('The conductor’s explanation of the trade', h('p', { class: 'text text--prose', text: st.score.explanation })) : null,
@@ -1267,7 +1290,7 @@ const SET_EVENT = { added: (e) => `${plural(e.n, 'question')} added${sourceWords
 // Every question and its key, on the Quality page under the summary.
 function questionsTable() {
   const is = (...ss) => (q) => ss.includes(q.key_status)
-  const unusable = (q) => q.state === 'selected' && q.key_status !== 'verified'
+  const unusable = (q) => q.state === 'selected' && !isScored(q)
   return tableBlock({
     kicker: QUESTIONS, queries: () => [Q.questions], open: { entity: 'question', key: 'qid' }, pageSize: 10,
     what: 'One row for each question: its split, whether it is measured, its key’s status, whether the two queries behind the key agreed, and how often it was answered right. Open one for its key and every answer to it.',
@@ -1275,7 +1298,7 @@ function questionsTable() {
     empty: 'This package has no questions yet. A sample-logs run adds the questions people asked.',
     note: (on) => (on.key === 'unusable' ? 'These questions are measured, but their key is not verified, so no answer to them is scored. Open one to see its key and what to do.' : null),
     filter: { label: 'Show', initial: 'all', none: (o) => `No question is in “${o.label}”.`,
-      options: [{ key: 'all', label: 'All', test: () => true }, { key: 'needs_review', label: 'Key needs review', test: is('needs_review') }, { key: 'verified', label: 'Key verified', test: is('verified') }, { key: 'unusable', label: 'Not scored', test: unusable },
+      options: [{ key: 'all', label: 'All', test: () => true }, { key: 'needs_review', label: 'Key needs review', test: is('needs_review', 'repaired') }, { key: 'verified', label: 'Key verified', test: is('verified') }, { key: 'repaired', label: 'Key repaired, not reviewed', test: is('repaired') }, { key: 'unusable', label: 'Not scored', test: unusable },
         { key: 'unanswerable', label: 'Right answer is a refusal', test: (q) => ['refusal', 'unanswerable'].includes(q.golden_kind) }, { key: 'retired', label: 'Retired', test: (q) => q.state === 'retired' }] },
     columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'split', label: 'Split' }, { key: 'measured', label: 'Measured' }, { key: 'key_status_label', label: 'Key' },
       { key: 'agreed', label: 'The two queries agreed' }, { key: 'right', label: 'Right, of scored answers' }],
@@ -1292,7 +1315,7 @@ function questionPage(s) {
         headline: ([[q], revs]) => {
           if (!q) return 'This question is not in the set.'
           const no = notScored(q, revs[0])
-          return no ? [b(`Not scored: ${no.why}`), '.'] : [b(q.answers_scored ? `Right in ${q.answers_right} of ${q.answers_scored} scored answers` : 'Not answered yet'), '. Its key is verified.']
+          return no ? [b(`Not scored: ${no.why}`), '.'] : [b(q.answers_scored ? `Right in ${q.answers_right} of ${q.answers_scored} scored answers` : 'Not answered yet'), q.key_status === 'repaired' ? `. ${repairedLine(1)}` : '. Its key is verified.']
         },
         draw: ([[q], revs], body) => {
           if (!q) return put(body, state('This question is not in the set this version of the app reads. It may have been added after this version was built.'))
@@ -1408,7 +1431,7 @@ function queryTimes(id, { hideEmpty = false } = {}) {
       const top = rows.slice(0, 10).reduce((n, t) => n + (t.share || 0), 0)
       const stored = rows.filter((t) => t.stored_table).length
       const failed = rows.filter((t) => t.error).length
-      return [b(plural(rows.length, 'query', 'queries')), rows.length > 10 ? `; the 10 that take the most time take ${pct(top)} of it. ` : '. ', stored ? `${stored} answered from a stored table` : 'None was answered from a stored table', failed ? `; ${failed} failed.` : '.']
+      return [id === LATEST && rows[0].run_id ? `In the newest replay, ${measurementName(rows[0].run_id)}: ` : '', b(plural(rows.length, 'query', 'queries')), rows.length > 10 ? `; the 10 that take the most time take ${pct(top)} of it. ` : '. ', stored ? `${stored} answered from a stored table` : 'None was answered from a stored table', failed ? `; ${failed} failed.` : '.']
     },
     draw: (rs, body) => {
       const rows = rs[0] || []

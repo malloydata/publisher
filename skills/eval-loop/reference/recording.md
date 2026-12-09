@@ -115,6 +115,13 @@ Storage holds two kinds of rows:
   in `<out>`, and not the history package's `answers` source
   (`../workflows/concepts.md`, "Who reads which key").
 
+**A caveat on a run.** When a reader must know something about a run
+before trusting it, say it with `R begin --caveat "..."`, or `R caveat
+--text "..."` while the run is open. For example: the flaw this run fixes
+was planted on purpose for a demo. The history app shows it on the run's
+page, on each of its candidates' pages, and beside their marks on the
+charts. Write it in plain words, and never put a key in it.
+
 **Blanking stored text.** `R redact --target T --qid Q` (or `--run R`)
 stores those answers again with their text blank (the final query, the
 answer, the judge's reason and the model gaps) under the same keys, so a load
