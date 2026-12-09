@@ -299,3 +299,92 @@ describe("a bind or commit after the package's files changed", () => {
       );
    });
 });
+
+describe("a reload after a package's notebooks changed", () => {
+   const CARRIES = `##! experimental { access_modifiers }
+source: base is duckdb.sql("SELECT 1 AS id, '111' AS ssn") extend {
+  #(classification) "phi.direct_identifier"
+  dimension: social is ssn
+  #(classification) "none"
+  dimension: pid is id
+}
+#(carries) ["none"]
+source: car is base include { internal: social; public: pid }
+`;
+   const notebook = (query: string) => `>>>malloy
+import "m.malloy"
+>>>malloy
+run: ${query}
+`;
+   const WITHIN = notebook("car -> { select: pid }");
+   const PAST = notebook(
+      "car extend { dimension: z is social } -> { select: z }",
+   );
+
+   let rootDir: string;
+   let env: Environment;
+   let pkg: Package;
+
+   beforeEach(async () => {
+      rootDir = await fs.realpath(
+         await fs.mkdtemp(path.join(os.tmpdir(), "publisher-gated-notebook-")),
+      );
+      const envPath = path.join(rootDir, "env");
+      writePackageFiles(
+         path.join(envPath, "pkg"),
+         { "m.malloy": CARRIES, "nb.malloynb": WITHIN },
+         { manifest: { name: "pkg" } },
+      );
+      env = await Environment.create("testEnv", envPath, []);
+      await env.addPackage("pkg");
+      pkg = await env.getPackage(parsePackageName("pkg"), false);
+   });
+
+   afterEach(async () => {
+      await env?.closeAllConnections().catch(() => {});
+      await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   const write = (file: string, text: string) =>
+      fs.writeFile(path.join(pkg.getPackagePath(), file), text);
+
+   const refusedReload = () =>
+      expect(env.getPackage(parsePackageName("pkg"), true)).rejects.toThrow(
+         /carries/,
+      );
+
+   it("never installs a notebook cell edited past a #(carries) ceiling", async () => {
+      const before = pkg.getModel("nb.malloynb");
+      expect(before).toBeDefined();
+      await write("nb.malloynb", PAST);
+      await refusedReload();
+
+      expect(await pkg.reloadAllModels({})).toBe(false);
+      expect(pkg.getModel("nb.malloynb")).toBe(before);
+   });
+
+   it("never installs a notebook added past a #(carries) ceiling", async () => {
+      await write("added.malloynb", PAST);
+      await refusedReload();
+
+      expect(await pkg.reloadAllModels({})).toBe(false);
+      expect(pkg.getModel("added.malloynb")).toBeUndefined();
+   });
+
+   it("treats a removed notebook as new content, which only a reload serves", async () => {
+      const before = pkg.getModel("nb.malloynb");
+      await fs.rm(path.join(pkg.getPackagePath(), "nb.malloynb"));
+
+      expect(await pkg.reloadAllModels({})).toBe(false);
+      expect(pkg.getModel("nb.malloynb")).toBe(before);
+
+      const reloaded = await env.getPackage(parsePackageName("pkg"), true);
+      expect(reloaded.getModel("nb.malloynb")).toBeUndefined();
+   });
+
+   it("installs a recompile when no notebook changed", async () => {
+      const before = pkg.getModel("nb.malloynb");
+      expect(await pkg.reloadAllModels({})).toBe(true);
+      expect(pkg.getModel("nb.malloynb")).not.toBe(before);
+   });
+});

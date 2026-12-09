@@ -11,8 +11,6 @@ import { writePackageFiles } from "../test_helpers/temp_package";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
 import type { Environment } from "./environment";
-import { unrecordedAudit } from "./access_record";
-import { reloadAsGated } from "../test_helpers/reload_as_gated";
 
 /**
  * A package whose model does not compile at boot is a /status `loadErrors`
@@ -245,29 +243,26 @@ describe("load error paths beyond boot", () => {
 });
 
 describe("load error paths: recompiles, outside paths and every load", () => {
-   it("names the file package-relative on a model a recompile could not compile, and in its query's 424", async () => {
+   it("names the file package-relative on a save a reload refused, and serves the model before it", async () => {
       const { server } = boot("watched", GOOD);
       const env = await environment();
       const pkg = await env.getPackage(parsePackageName("broken"), false);
-      reloadAsGated(pkg);
+      const before = pkg.getModel("model.malloy");
       fs.writeFileSync(
          path.join(server, "publisher_data", ENV, "broken", "model.malloy"),
          BROKEN,
       );
-      // A recompile keeps a model that does not compile as a placeholder
-      // rather than throwing: its error is what every later reader sees.
-      await pkg.reloadAllModels({});
-      const model = pkg.getModel("model.malloy");
-      const compileError = model?.getCompilationError()?.message ?? "";
-      expect(compileError).toContain("model.malloy");
-      expectNoServerPaths(compileError);
-      const queryError = await messageOf(() =>
-         model!.runQuery(unrecordedAudit(), {
-            query: "run: numbers -> { select: answer }",
-         }),
+      const reloadError = await messageOf(() =>
+         env.getPackage(parsePackageName("broken"), true),
       );
-      expect(queryError).toContain("model.malloy");
-      expectNoServerPaths(queryError);
+      expect(reloadError).toContain("model.malloy");
+      expectNoServerPaths(reloadError);
+      const stale = env.getStaleCompileErrors().get("broken")?.message ?? "";
+      expect(stale).toContain("model.malloy");
+      expectNoServerPaths(stale);
+      // A bind does not install the refused save either.
+      expect(await pkg.reloadAllModels({})).toBe(false);
+      expect(pkg.getModel("model.malloy")).toBe(before);
    });
 
    for (const mode of ["versioned", "watched"] as const) {

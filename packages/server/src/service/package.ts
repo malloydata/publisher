@@ -762,11 +762,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private compiledFrom = new Map<string, ReadonlyMap<string, string>>();
    /**
-    * The sha256 of every file the load read (`LoadPackageOutcome.fileDigests`)
-    * when its gates passed: the only text a reload installs a recompile of
+    * The sha256 of every file and notebook the load read
+    * (`LoadPackageOutcome.fileDigests`, `notebookDigests`) when its gates
+    * passed: the only text a reload installs a recompile of
     * ({@link readsGatedText}).
     */
-   private gatedFileDigests: Readonly<Record<string, string>> | undefined;
+   private gatedDigests: Readonly<Record<string, string>> | undefined;
    /**
     * What the models were last compiled against (by {@link reloadAllModels},
     * or by a load given its manifest), so a rebind can skip the compile.
@@ -2119,7 +2120,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
          await applyLoadGates(pkg);
-         pkg.gatedFileDigests = outcome.fileDigests;
+         pkg.gatedDigests = Package.readDigestsOf(outcome);
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
@@ -4332,11 +4333,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * a placeholder rather than aborting; pool failures propagate as
     * `ServiceUnavailableError` for the caller to retry.
     *
-    * Installs like {@link loadViaWorker} with three deliberate differences:
+    * Installs like {@link loadViaWorker} with two deliberate differences:
     * the build plan, the load gates and the entities are a load's alone (a
-    * reload keeps the ones the package loaded with), and a reload re-reads the
-    * surface from publisher.json and re-applies serve routing to the new
-    * models, which a fresh package has none of yet. Since the gates are a
+    * reload keeps the ones the package loaded with), and a reload re-applies
+    * serve routing to the new models, which a fresh package has none of yet.
+    * Since the gates are a
     * load's alone, it installs only a recompile of the text they passed
     * ({@link readsGatedText}): when the files changed since, it binds the
     * manifest over the models that serve and returns false.
@@ -4543,12 +4544,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             : undefined;
       // Moves the identity as soon as the new models are installed.
       this.adoptOutcomeMetadata(outcome);
-      // Pick up publisher.json edits to the surface and boundary mode.
-      const previousSurface = this.packageMetadata.explores;
-      this.packageMetadata.explores = outcome.packageMetadata.explores;
-      this.noteSurfaceChangeFrom(previousSurface);
-      this.packageMetadata.queryableSources =
-         outcome.packageMetadata.queryableSources;
       // A version's binding is serving state on its registry row, which a
       // reload keeps; its publisher.json is immutable content. Only a package
       // with no versions keeps its `manifestLocation` in publisher.json.
@@ -4590,16 +4585,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * Whether `outcome`, a reload's recompile, read exactly the files the
-    * load's gates passed, under the listing they judged: every file the same
-    * text, none added or removed, and the same `explores` and
-    * `queryableSources`. Only then is installing it a rebind of the text that
-    * serves now; anything else is new content, which only a load installs,
-    * through its gates.
+    * Whether `outcome`, a reload's recompile, read exactly what the load's
+    * gates passed ({@link gatedDigests}), under the listing they judged: every
+    * file the same text, no model or notebook added or removed, and the same
+    * `explores` and `queryableSources`. Only then is installing it a rebind
+    * of the content that serves now; anything else is new content, which only
+    * a load installs, through its gates.
     */
    private readsGatedText(outcome: LoadPackageOutcome): boolean {
-      const gated = this.gatedFileDigests;
-      const read = outcome.fileDigests;
+      const gated = this.gatedDigests;
+      const read = Package.readDigestsOf(outcome);
       if (!gated || !read) return false;
       const files = Object.keys(read);
       if (
@@ -4611,6 +4606,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const listing = (m: Pick<ApiPackage, "explores" | "queryableSources">) =>
          JSON.stringify([m.explores ?? null, m.queryableSources ?? "declared"]);
       return listing(outcome.packageMetadata) === listing(this.packageMetadata);
+   }
+
+   /** Every file and notebook `outcome` read, by URL, or undefined when it reports none. */
+   private static readDigestsOf(
+      outcome: LoadPackageOutcome,
+   ): Readonly<Record<string, string>> | undefined {
+      if (!outcome.fileDigests || !outcome.notebookDigests) return undefined;
+      return { ...outcome.notebookDigests, ...outcome.fileDigests };
    }
 
    /**

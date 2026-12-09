@@ -72,7 +72,6 @@ import {
    workflowsToWire,
 } from "./skills/package_workflows";
 import { restoredSpies } from "../test_helpers/restored_spies";
-import { reloadAsGated } from "../test_helpers/reload_as_gated";
 
 const spied = restoredSpies();
 
@@ -1386,16 +1385,13 @@ describe("package workflows", () => {
       it("answers a read with the identity it began under when a reload lands while it is pending", async () => {
          write(`${ASSETS}/index.html`, "<h1>hi</h1>");
          const pkg = await load();
-         reloadAsGated(pkg);
          const began = pkg.getSkillSet(HOUSE)!.source!;
          const hold = holdOpen("index.html");
          try {
             const pending = pkg.getSkillSetFile(HOUSE, `${LISTED}/index.html`);
             await hold.reached;
-            write(
-               "model.malloy",
-               `source: t is duckdb.sql("select 2 as id")\n`,
-            );
+            // A skill file, which a reload installs as it reads it.
+            write(`${ASSETS}/other.html`, "<h1>new</h1>");
             await pkg.reloadAllModels({});
             expect(pkg.getSourceContentSha()).not.toBe(began.sourceContentSha);
             hold.release();

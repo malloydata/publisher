@@ -79,8 +79,8 @@ interface Fixture {
     */
    hostManifest(entries: Record<string, unknown>): Promise<void>;
    /**
-    * Write `model` over the package's model and reload it in place, as an
-    * edit does: the models recompile, and no table is bound again.
+    * Write `model` over the package's model and reload the package, as a
+    * watch-mode save does: the edit loads through the load gates.
     */
    editModel(model: string): Promise<void>;
    dispose(): Promise<void>;
@@ -259,7 +259,7 @@ async function fixture(
             path.join(loaded.getPackagePath(), "m.malloy"),
             edited,
          );
-         await loaded.reloadAllModels({});
+         await env.getPackage(parsePackageName(PKG), true);
       },
       hostManifest: async (entries) => {
          const location = path.join(root, `host-${Date.now()}.json`);

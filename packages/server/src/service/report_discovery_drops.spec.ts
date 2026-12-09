@@ -19,7 +19,6 @@ import { Environment } from "./environment";
 import { Model } from "./model";
 import { Package } from "./package";
 import { parsePackageName } from "./identity";
-import { reloadAsGated } from "../test_helpers/reload_as_gated";
 
 type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
@@ -49,7 +48,7 @@ const FILES: Record<string, string> = {
    "story.malloy": `## artifact { layout="linear" tiles=["s -> v"] }\nimport "base.malloy"\n`,
 };
 
-/** A grid report that does not compile. A first install refuses a package with one, so it arrives by a reload, which keeps a failed model (`reloadAllModels`). */
+/** A grid report that does not compile, which a load refuses. */
 const BROKEN = `## artifact { layout="grid" tiles=["s -> v"] }\nsource: t is nowhere.table('x')\n`;
 
 const DROPPED = (modelPath: string) =>
@@ -100,42 +99,21 @@ describe("report discovery: what it does with a report it cannot read", () => {
       ).toEqual([]);
    });
 
-   it("lists a grid report that does not compile, carrying its compile error", async () => {
+   it("never lists a grid report added since the load that does not compile: the reload that loads it refuses it", async () => {
       const pkg = await install();
-      reloadAsGated(pkg);
       await fs.writeFile(
          path.join(rootDir, "env", "drops", "broken.malloy"),
          BROKEN,
       );
-      await pkg.reloadAllModels({});
+      expect(await pkg.reloadAllModels({})).toBe(false);
       expect(listed(pkg)).toEqual([
-         ["broken.malloy", "grid"],
          ["grid.malloy", "grid"],
          ["story.malloy", "linear"],
       ]);
-      const [entry] = pkg
-         .listReports()
-         .filter((report) => report.path === "broken.malloy");
-      expect(entry).toMatchObject({
-         path: "broken.malloy",
-         name: "broken",
-         layout: "grid",
-         title: "broken",
-         editable: true,
-      });
-      expect(entry.error).toContain("nowhere");
-      // The stub manifest the report route serves for it.
-      const report = await pkg.getReport("broken.malloy");
-      expect(report).toMatchObject({
-         name: "broken",
-         layout: "grid",
-         title: "broken",
-         autorun: true,
-         path: "broken.malloy",
-         givens: [],
-      });
-      expect(report?.error).toContain("nowhere");
-      expect(report?.tiles).toBeUndefined();
+      expect(await pkg.getReport("broken.malloy")).toBeUndefined();
+      await expect(
+         env.getPackage(parsePackageName("drops"), true),
+      ).rejects.toThrow(/nowhere/);
    });
 
    it("drops a grid report whose manifest cannot be built, and says so", async () => {
