@@ -16,6 +16,16 @@ Every comment carries one of three labels, so the contributor knows what to do w
 - **Follow-up**: worth doing, but not in this pull request; it can become an issue or a later
   pull request.
 
+And every comment says where the problem comes from, checked against `main`:
+
+- **Introduced**: this pull request adds it.
+- **Made worse**: it is on `main`, and this pull request makes it worse or reaches it more often.
+- **Pre-existing**: it is on `main`, and this pull request leaves it as it was.
+
+A pre-existing problem is never "Must fix before merging": a contributor is not asked to fix
+what they did not cause. It is a Follow-up, raised only when it matters in the code the pull
+request touches.
+
 ## 1. The standard
 
 - **Approve a change once it makes Publisher better, even if it is not perfect.** There is no
@@ -143,7 +153,8 @@ leave it out or ask a question instead.
 
 Do not comment on:
 
-- problems that were there before this change and that it does not make worse;
+- a pre-existing problem in code the pull request does not touch (one in code it touches is a
+  Follow-up, marked pre-existing);
 - something that looks wrong but is correct on a closer read;
 - pedantic points a senior engineer would not raise;
 - what a linter, the typecheck or CI checks: formatting, lint, types, the title format, the
@@ -159,10 +170,11 @@ Do not comment on:
 - **Be kind.** Comment on the code, never on the person.
 - **Explain why**: the case that goes wrong, or the cost, and what would fix it. Pointing out the
   problem and letting the author choose the fix is often better than writing the fix for them.
-- **Start every comment with its label**: **Must fix before merging**, **Nit** or
-  **Follow-up**. Keep "must fix" for what breaks, is lost, leaks or misleads if it ships; a
-  better way that is not required is a nit; a larger improvement outside this change's scope
-  is a follow-up.
+- **Start every comment with its label and its origin**, such as "Must fix before merging ·
+  introduced" or "Follow-up · pre-existing". Keep "must fix" for what this pull request
+  introduces or makes worse and that breaks, is lost, leaks or misleads if it ships; a better
+  way that is not required is a nit; a larger improvement outside this change's scope, and any
+  pre-existing problem, is a follow-up. Check `main` before calling something introduced.
 - **One comment per issue.** Name a repeated pattern once and list where else it occurs.
 - **Offer a committable suggestion only when applying it fixes the issue completely.**
 - **Say what is done well** when something is: a cleaner algorithm, a thorough test, a careful
@@ -182,7 +194,7 @@ A review opens with a one-line outcome and its reason, so the contributor knows 
 - **Needs changes before merge**: something breaks, is lost or leaks if it ships.
 
 Then, briefly: what the pull request does; how many comments are must-fix, nits and
-follow-ups; the modes and surfaces it touches; whether it is breaking and how it deprecates;
+follow-ups, and how many of them are pre-existing on `main`; the modes and surfaces it touches; whether it is breaking and how it deprecates;
 decisions in it that are hard to undo (a migration, a public name, a wire format, a new
 dependency); anything done notably well; and at most four concrete checks a maintainer should
 run before approving.

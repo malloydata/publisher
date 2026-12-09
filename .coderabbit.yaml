@@ -33,7 +33,8 @@ reviews:
     are addressed, Needs a maintainer's look (name the question the review could not answer
     from the code, and where to look), or Needs changes before merge (something breaks, is
     lost or leaks if it ships). Then, as short bullets: what the pull request does, in at
-    most two sentences; how many comments are Must fix before merging, Nit and Follow-up;
+    most two sentences; how many comments are Must fix before merging, Nit and Follow-up,
+    and how many of them are pre-existing on `main` rather than introduced or made worse;
     whether it does what its title and description say; which ways Publisher runs it
     affects (local, standalone, driven by a control plane) and which public surfaces it
     touches (REST API, MCP tools, package format, settings, SDK, CLI, publisher.db);
@@ -119,15 +120,21 @@ reviews:
         Start every comment with one of three labels: "Must fix before merging" (something
         breaks, is lost, leaks or misleads if it ships), "Nit" (a small improvement the
         contributor may take or leave) or "Follow-up" (worth doing, but not in this pull
-        request). Explain why: the case that goes wrong or the cost, and what would fix it.
+        request). After the label, say where the problem comes from, checked against `main`:
+        "introduced" (this pull request adds it), "made worse" (it is on `main` and this pull
+        request makes it worse or reaches it more often) or "pre-existing" (it is on `main`
+        and this pull request leaves it as it was), for example "Must fix before merging ·
+        introduced". A pre-existing problem is never "Must fix before merging": it is a
+        Follow-up, raised only when it matters in code the pull request touches. Explain
+        why: the case that goes wrong or the cost, and what would fix it.
         Comment on the code, never the person, and say what is done well when something is.
         One comment per issue; name a repeated pattern once. Offer a committable suggestion
         only when applying it fixes the issue completely.
 
         Only comment when you are confident the issue is real: read the surrounding code,
         callers and tests first, and ask a question instead when you might be missing
-        context. Do not comment on problems that were there before and that the change does
-        not make worse, on code that looks wrong but is correct, on pedantic points a senior
+        context. Do not comment on a pre-existing problem in code the pull request does not
+        touch, on code that looks wrong but is correct, on pedantic points a senior
         engineer would not raise, on inputs no caller can produce, on a rule the code
         deliberately silences, or on what CI checks (formatting, lint, types, the PR title,
         the changeset level, DCO sign-off, the generated settings reference, migration
