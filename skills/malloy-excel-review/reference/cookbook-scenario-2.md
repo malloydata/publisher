@@ -375,7 +375,7 @@ the given, which is what the `absolute` regions already list.
 `#(materialize)` materializes a source so queries read a table. On a source whose build
 reads a given, **Publisher refuses it at planning** (`reads_given`). This was tested with
 the legacy v1 spelling, `##! experimental.persistence` and `#@ persist name="compounding_tbl"`
-(a spelling that now warns `deprecated-persist-keys` and fails the load in the next release; write `#(materialize) name="compounding_tbl"`)
+(a spelling that now warns `deprecated-persist-keys` and will fail the load in a future release; write `#(materialize) name="compounding_tbl"`)
 on `source: persisted_compounding is compounding -> { select: * }`, where `compounding` is the
 recursion in `translate-formulas.md` (it reads its givens through `%{ }`); `#(materialize)`
 refuses a build that reads a given for the same reason. The package's build plan listed it

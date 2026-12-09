@@ -122,7 +122,7 @@ describe("a package load against a connection whose setup crashes DuckDB", () =>
                environment: "sales",
                package: "orders",
                message: expect.stringContaining(
-                  "setup crashed its database engine",
+                  "crashed its database engine (a DuckDB INTERNAL error)",
                ),
             }),
          ]);
@@ -137,6 +137,48 @@ describe("a package load against a connection whose setup crashes DuckDB", () =>
          expect(
             (await request(app).get("/health/liveness?strict=true")).status,
          ).toBe(200);
+      } finally {
+         killing.mockRestore();
+      }
+   });
+
+   it("carries a schema read's crash as fixed words in the load error, never DuckDB's text", async () => {
+      const run = NativeConnection.prototype.run;
+      const killing = spyOn(
+         NativeConnection.prototype,
+         "run",
+      ).mockImplementation(function (
+         this: NativeConnection,
+         sql: string,
+         ...rest: unknown[]
+      ) {
+         if (/^DESCRIBE/.test(sql)) {
+            invalidateInstanceOf(this);
+            return Promise.reject(
+               new Error(`${INTERNAL_ERROR} reading 'secret-value-42'`),
+            );
+         }
+         return (run as (...args: unknown[]) => ReturnType<typeof run>).call(
+            this,
+            sql,
+            ...rest,
+         );
+      } as typeof run);
+      try {
+         await store!.finishedInitialization;
+
+         const status = await store!.getStatus();
+         expect(status.loadErrors).toEqual([
+            expect.objectContaining({
+               environment: "sales",
+               package: "orders",
+               message: expect.stringContaining(
+                  "INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.",
+               ),
+            }),
+         ]);
+         expect(JSON.stringify(status)).not.toContain("secret-value-42");
+         expect(JSON.stringify(status)).not.toContain(INTERNAL_ERROR);
       } finally {
          killing.mockRestore();
       }

@@ -52,7 +52,7 @@ import {
 import { isReportEligiblePath, readReportTagOfText } from "../service/report";
 import { HackyDataStylesAccumulator } from "../data_styles";
 import { overlayKey } from "../service/overlay_key";
-import { PackageManifestError } from "../errors";
+import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
 import {
@@ -82,7 +82,7 @@ import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
    queryBoundaryActive,
-   queryMetadataParseWarnings,
+   assertQueryMetadataStrings,
    resolveExplores,
    resolvePackageQueryMetadata,
    resolvePackageScope,
@@ -107,6 +107,7 @@ import {
 } from "../utils";
 import {
    declaresExtract,
+   hasSyntaxError,
    extractTextDigest,
    unboundExtractMessage,
 } from "../service/extracts/extract_scan";
@@ -667,17 +668,22 @@ function makeWorkerUrlReader(
             fileURLToPath(url),
          );
          if (modelPath === undefined) return contents;
+         // The text the load scanned, which alone its rewrite was made from.
+         const scanned =
+            !bound || bound.get(modelPath) === extractTextDigest(contents);
          // A declaration the load did not bind is never compiled, whatever
-         // way the compile reached its file.
-         if (
-            bound &&
-            declaresExtract(contents) &&
-            bound.get(modelPath) !== extractTextDigest(contents)
-         ) {
-            throw new Error(unboundExtractMessage(modelPath));
+         // way the compile reached its file: refused as a compile error,
+         // or, in text that does not parse, left to its own syntax errors.
+         if (!scanned && declaresExtract(contents)) {
+            if (hasSyntaxError(contents)) return contents;
+            throw new ModelCompilationError({
+               message: unboundExtractMessage(modelPath),
+            });
          }
          const rewritten = rewrites.get(modelPath);
-         if (rewritten === undefined) return contents;
+         // Text changed since the scan compiles as itself, never as the
+         // rewrite of the text it replaced.
+         if (rewritten === undefined || !scanned) return contents;
          originals.set(url.toString(), contents);
          return rewritten;
       },
@@ -978,15 +984,12 @@ async function readPackageMetadata(
          modelPaths,
       ),
    });
+   // A value of the winning home that is not a string fails the load.
+   assertQueryMetadataStrings(queryMetadata.queryMetadata, queryMetadata.home);
    const manifestWarnings = [
       ...scope.warnings,
       ...queryMetadata.warnings,
       ...explores.warnings,
-      // Warn about what the WINNING home could not keep, which may be the root.
-      ...queryMetadataParseWarnings(
-         queryMetadata.queryMetadata,
-         queryMetadata.home,
-      ),
       // `retrieval` keys an earlier release read: the package loads, they do nothing.
       ...ignoredRetrievalWarnings(parsed.retrieval),
    ];
@@ -1583,7 +1586,7 @@ async function compileNotebookModel(
          checked && checked.warnings.length > 0 ? checked.warnings : undefined,
       governsAccess: modelDef ? governsAccess(modelDef) : undefined,
       annotationFindings: modelDef
-         ? [...modelAnnotationFindings(modelDef)]
+         ? [...modelAnnotationFindings(modelDef, { notebook: true })]
          : undefined,
       authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
    };

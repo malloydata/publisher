@@ -1,0 +1,212 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit review settings for malloydata/publisher.
+# Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
+# Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
+#
+# CodeRabbit reviews a pull request on its own once, when it opens ready or is marked
+# ready. Later pushes are not reviewed on their own: comment `@coderabbitai review` (new
+# commits) or `@coderabbitai full review` (the whole pull request).
+
+language: en-US
+
+reviews:
+  profile: chill
+
+  # The PR description is the author's: the title and body drive the release, so the
+  # summary goes in CodeRabbit's walkthrough comment instead of being appended to it.
+  high_level_summary: false
+  high_level_summary_in_walkthrough: true
+
+  in_progress_fortune: false
+  poem: false
+  auto_apply_labels: false
+  auto_assign_reviewers: false
+
+  # Advisory only: never approve or request changes, and never fail a commit status.
+  auto_approvals:
+    enabled: false
+  fail_commit_status: false
+
+  # A non-draft pull request into the default branch is reviewed once, when it opens or is
+  # marked ready. A push after that is not reviewed until someone asks.
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: false
+
+  # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
+  # the whole review with "Consumption pre-merge execution is not available yet". The
+  # title rule it would have checked is in CLAUDE.md, which is read as a guideline below.
+
+  # Excluded from review. These are also left out of CodeRabbit's sparse checkout, so
+  # list only files nobody edits by hand: dependencies, build output, lockfiles,
+  # vendored third-party code, generated bundles, binary data and recorded test output.
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/dist/**"
+    - "!**/build/**"
+    - "!**/*.tsbuildinfo"
+    - "!**/bun.lock"
+    - "!**/package-lock.json"
+    - "!**/vendor/**"
+    - "!**/*.min.js"
+    - "!packages/sdk/src/client/**"
+    - "!packages/server/src/service/skills/skills_bundle.json"
+    - "!packages/server/src/mcp/tools/docs_search/malloy_docs_index.json"
+    - "!packages/server/tests/goldens/**"
+    - "!changelog/RELEASE_NOTES.md"
+    - "!**/*.parquet"
+    - "!**/*.xlsx"
+    - "!**/*.gif"
+    - "!**/*.png"
+
+  path_instructions:
+    - path: "**"
+      instructions: >-
+        Contributor rules are in CLAUDE.md, CONTRIBUTING.md and RELEASING.md. AGENTS.md (at
+        the root, in examples/ and in the create-malloy-package templates) is documentation
+        for agents that use Publisher, not rules for code in this repository: do not review
+        a change against it. A new source file starts with the `Copyright (c) Credible Data
+        Inc.` and `SPDX-License-Identifier: MIT` header its neighbours carry.
+
+        Publisher serves Malloy models; it does not implement Malloy. The language, the
+        compiler, SQL generation for each dialect and every database connection (BigQuery,
+        Snowflake, Postgres, DuckDB, MySQL, Trino, Databricks, SQL Server) are upstream in
+        malloydata/malloy, published as the `@malloydata/*` packages (`@malloydata/malloy` and
+        the `@malloydata/db-*` connections) that Publisher pins together at one version. A
+        finding about how a query compiles, what SQL a dialect writes, or how a driver
+        connects, retries or types its results usually belongs upstream: say so, rather than
+        suggesting Publisher work around it or re-implement it. `patches/` holds patches to
+        an upstream package's built output, listed in `patchedDependencies` in the root
+        package.json with the exact version they apply to.
+    - path: "packages/server/src/**/*.ts"
+      instructions: >-
+        Read a server setting with `settings.get("<key>")`. Flag any read of `process.env`,
+        `process.argv` or the config file outside `src/settings`, the specs and the test
+        helpers. A variable Publisher reads but does not own goes through `externalEnv()`
+        (declared in `src/settings/external.ts`), and a `${VAR}` the config file names is
+        read with `referencedVariable()`. Publisher does not authenticate anyone: its access
+        controls hold only behind the gateway (docs/security-posture.md), so do not suggest
+        adding authentication inside Publisher.
+
+        The server's main thread answers every request, `/status` included, so work that
+        grows with a model's size does not belong on it: compiling Malloy, building a
+        `QueryModel`, walking a `ModelDef` or scanning annotations runs in the package load
+        worker (`src/package_load/package_load_worker.ts`), and its result is sent back.
+        Flag such work added on the main thread per request, per load or per `/status` poll,
+        a `/status` handler that does more than read state (or starts a load), and a
+        re-bind of a manifest the server already holds that compiles Malloy again. The
+        main-thread regression check (`tests/perf/main-thread/README.md`) fails a pull
+        request on main-thread CPU per operation, `/status` latency, event-loop blocks and
+        those compile counts.
+    - path: "packages/server/src/service/{dialects/**,connection*.ts}"
+      instructions: >-
+        These map a Publisher connection's configuration (from `publisher.config.json` and
+        the connection API) onto the upstream `@malloydata/db-*` connection classes, and add
+        what Publisher owns on top: DuckDB attaches, DuckLake, MotherDuck and storage
+        destinations. The driver, the SQL dialect and query execution are upstream in
+        malloydata/malloy (`packages/malloy-db-*`, `packages/malloy/src/dialect`). A secret
+        in a connection's configuration is never logged or returned by the API.
+    - path: "patches/**"
+      instructions: >-
+        A patch to an upstream package's built output. It must name the exact version
+        pinned in package.json and be listed in `patchedDependencies`; a version bump of
+        that package needs the patch regenerated or dropped. Say whether the fix belongs
+        upstream in malloydata/malloy, so the patch can go.
+    - path: "packages/server/src/settings/registry/**"
+      instructions: >-
+        A setting's key gives every name: the variable is `PUBLISHER_` plus the key in upper
+        snake case, the flag is `--` plus the key in kebab case (a boolean also gets `--no-`),
+        and the file key is the key. Flag a name chosen by hand. `aliases` is only for a
+        name that already shipped in a release. A `secret: true` setting has no flag, is
+        never logged, and in the file must be a whole `${VAR}` reference. A changed setting
+        needs `docs/configuration.md` and `publisher.config.json.example` regenerated
+        (`bun run generate-settings-reference`), and a new flag that takes a value needs
+        adding to `SERVER_VALUE_FLAGS` in `packages/create-malloy-package/src/scaffold.ts`.
+    - path: "packages/server/src/storage/migrations/**"
+      instructions: >-
+        publisher.db migrations are forward-only (docs/migrations.md). Flag any edit to a
+        migration that has shipped in a release: every store that applied it refuses to
+        start with PUBLISHER_STORE_MIGRATION_CHANGED. A new migration is `NNNN_name.ts` with
+        the last id in `MIGRATIONS` plus one, is appended to `MIGRATIONS` in `index.ts`, and
+        has its line in `checksums.ts` from `bun run generate-migration-checksums`.
+        `compatibleWithPrior: true` only when the previous release can still open, read and
+        write the store (a new table, a nullable column, an index); false for a rename, a
+        dropped or retyped column it reads, or a column it must write. `guards.ts` is frozen.
+        DuckDB's `ADD COLUMN` takes no constraint, and DROP/RENAME/ALTER COLUMN is refused on
+        an indexed or referenced table. A new migration usually needs a case in
+        `migrations.spec.ts`.
+    - path: "{api-doc.yaml,api-doc.v1.yaml,admin-api-doc.yaml,packages/app/public/api-doc.yaml}"
+      instructions: >-
+        These are Publisher's public HTTP API. Per RELEASING.md, removing or renaming an
+        endpoint, response field or query parameter, changing what one means, changing a
+        default, or changing the status code of a request that was succeeding is breaking:
+        the PR needs a `!` title and a changeset whose note is the migration step. Additions
+        and new optional fields are not breaking. `packages/app/public/api-doc.yaml` is a
+        copy of the root `api-doc.yaml`, so a change to one must be made to both.
+    - path: "skills/**"
+      instructions: >-
+        Skills ship to users through npm, MCP prompts and `.claude/skills/`.
+        `manifests/publisher-local.json` decides which ship, so a new skill must be
+        registered there, and a skill in a group must not `skill:`-reference a skill outside
+        that group (manifest.spec.ts). `credible-*` skills never belong in this repository.
+    - path: ".github/workflows/**"
+      instructions: >-
+        A workflow that runs on `pull_request_target` or `workflow_run` holds a write token,
+        so it must never check out or run a pull request's code. Grant the least
+        `permissions:` the job needs, and pin a third-party action to a full commit SHA.
+    - path: ".changeset/**"
+      instructions: >-
+        A changeset's level is `patch`, even for a feature, unless the PR title has `!`;
+        then it is `minor` and its note is the migration step. Flag a `minor` or `major`
+        level on a PR whose title has no `!`.
+
+  # Publisher lints with ESLint and Prettier (eslint.config.mjs), which CodeRabbit runs
+  # from the repository's own config. Biome would apply its own default rules on top,
+  # and LanguageTool's grammar checks on the docs are noise.
+  tools:
+    biome:
+      enabled: false
+    languagetool:
+      enabled: false
+
+# Anyone can ask for a review or talk to CodeRabbit in a comment: publisher's maintainers
+# are repository collaborators rather than malloydata organization members, and CodeRabbit
+# can only allow organization members or everyone. It replies only when tagged.
+chat:
+  art: false
+  allow_non_org_members: true
+  auto_reply: false
+
+knowledge_base:
+  web_search:
+    enabled: true
+  # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
+  # documentation; the `**` path instruction above says so); these add to them.
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "CONTRIBUTING.md"
+      - "RELEASING.md"
+      # The CI and release guide, for changes to the workflows it describes.
+      - files: ".github/workflows/CONTEXT.md"
+        applyTo: ".github/workflows/**"
+      # Malloy's own architecture guide (dialects, database adapters, the two-phase
+      # compiler), for the server code that drives them. Read from malloydata/malloy,
+      # where the CodeRabbit App is also installed.
+      - files: "malloydata/malloy:CONTEXT.md"
+        applyTo: "packages/server/src/service/**,packages/server/src/package_load/**"
+  # The upstream repository, so a change can be checked against the code it calls.
+  linked_repositories:
+    - repository: "malloydata/malloy"
+      instructions: >-
+        Upstream of Publisher. Holds the Malloy language and compiler
+        (packages/malloy, SQL generation per dialect in packages/malloy/src/dialect), the
+        database connections (packages/malloy-db-bigquery, -snowflake, -postgres, -duckdb,
+        -mysql, -trino, -databricks, -sqlserver, -publisher), the renderer
+        (packages/malloy-render) and the tag, filter and malloy-sql libraries. Publisher
+        depends on these as the @malloydata/* npm packages, pinned together at one version
+        in packages/server/package.json. When a Publisher change calls into them, check the
+        upstream signature and behavior at that version; when a problem is in them, it is
+        fixed upstream and picked up by a version bump, not worked around in Publisher.

@@ -20,6 +20,7 @@
 import type { components } from "../../../api";
 import type { BuildInstruction, ManifestEntry } from "./types";
 import type { TableKind } from "./vocabulary";
+import type { MarkRule } from "./watermark";
 
 type ExtractPlanWire = components["schemas"]["ExtractPlan"];
 type ExtractFields = components["schemas"]["ExtractManifestFields"];
@@ -76,10 +77,29 @@ export interface PlannedExtract {
    sourceName?: string;
    /** A view target's view. */
    viewName?: string;
+   /**
+    * A named query target's source: the one its compiled query reads
+    * (`structRef`), as the query path names a `queryName` run's source.
+    * Never on the wire.
+    */
+   runTargetSource?: string;
    /** How a message names it: its query, or a view as `s.v`; absent, `queryName`. */
    label?: string;
    /** Package-relative path of the file that declares it. */
    modelPath: string;
+   /**
+    * The `## query_metadata` of the file that declares it, as a query
+    * against that file reads it (`Model.getDeclaredQueryMetadata`): its
+    * origin reads carry it over the package's. Never on the wire.
+    */
+   modelQueryMetadata?: Record<string, string>;
+   /**
+    * The `#@ query_metadata` of the source it reads (`sourceName`, else a
+    * named query's `runTargetSource`), as a query against that source
+    * reads it (`Model.getDeclaredSourceQueryMetadata`): over its file's.
+    * Never on the wire.
+    */
+   sourceQueryMetadata?: Record<string, string>;
    /** 0-based line of its declaration. */
    line: number;
    /** The storage destination over its connection's catalog, when one is configured. */
@@ -141,6 +161,11 @@ export interface PlannedExtract {
    exactCompare: string[];
    /** The retired `storage=` declaration it was generated from, when it was. */
    generatedFrom?: ExtractPlanWire["generatedFrom"];
+   /**
+    * Its `#(extract)`'s `query_metadata`: its origin reads carry it over the
+    * package's. Never on the wire.
+    */
+   queryMetadata?: Record<string, string>;
    /**
     * A generated extract's decision digest (extract_scan.ts), which its
     * build records in its generation's snapshot tag. Never on the wire.
@@ -356,6 +381,8 @@ export interface ExtractBuildOutcome {
    snapshot: number;
    /** The high-water mark an incremental extract's table reached. */
    watermark?: string;
+   /** The rule that placed the boundary an incremental generation recorded. */
+   markRule?: MarkRule;
    /** Each upstream the build read: another extract's generation, or a stored table. */
    upstreams?: ExtractUpstream[];
    schema: { name: string; type: string }[];
@@ -392,6 +419,7 @@ export function extractManifestEntry(
       ...(outcome.watermark !== undefined
          ? { watermark: outcome.watermark }
          : {}),
+      ...(outcome.markRule ? { markRule: outcome.markRule } : {}),
       ...(outcome.upstreams && outcome.upstreams.length > 0
          ? { upstreams: outcome.upstreams }
          : {}),

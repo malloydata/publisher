@@ -23,6 +23,11 @@ import type { AnnotationFinding } from "./annotation_reader";
 
 /** The findings of each IR, so the plan and the result share one scan. */
 const byModelDef = new WeakMap<ModelDef, readonly AnnotationFinding[]>();
+/** The same for a notebook's IR, whose scan checks its `#(rollup)` keys too. */
+const byNotebookModelDef = new WeakMap<
+   ModelDef,
+   readonly AnnotationFinding[]
+>();
 
 /** Findings by notes digest, least recently used first. */
 const byNotes = new Map<string, readonly AnnotationFinding[]>();
@@ -31,22 +36,31 @@ const MAX_CACHED_MODELS = 512;
 /** How often the notes cache answered, for the specs. */
 export const annotationFindingsCacheStats = { hits: 0, misses: 0 };
 
-/** The annotation findings of the model `modelDef` compiles. Never mutate the result. */
+/**
+ * The annotation findings of the model `modelDef` compiles. Never mutate the
+ * result. A notebook's checks the keys of its `#(rollup)` notes too, which
+ * no planner reads there.
+ */
 export function modelAnnotationFindings(
    modelDef: ModelDef,
+   { notebook = false }: { notebook?: boolean } = {},
 ): readonly AnnotationFinding[] {
-   let findings = byModelDef.get(modelDef);
+   const memo = notebook ? byNotebookModelDef : byModelDef;
+   let findings = memo.get(modelDef);
    if (findings === undefined) {
-      findings = findingsOfNotes(authoredNotes(modelDef));
-      byModelDef.set(modelDef, findings);
+      findings = findingsOfNotes(authoredNotes(modelDef), notebook);
+      memo.set(modelDef, findings);
    }
    return findings;
 }
 
 function findingsOfNotes(
    notes: ReturnType<typeof authoredNotes>,
+   notebook: boolean,
 ): readonly AnnotationFinding[] {
-   const key = createHash("sha256").update(JSON.stringify(notes)).digest("hex");
+   const key = createHash("sha256")
+      .update(JSON.stringify([notebook, notes]))
+      .digest("hex");
    const cached = byNotes.get(key);
    if (cached !== undefined) {
       annotationFindingsCacheStats.hits++;
@@ -55,7 +69,7 @@ function findingsOfNotes(
       return cached;
    }
    annotationFindingsCacheStats.misses++;
-   const findings = annotationNearMisses(notes);
+   const findings = annotationNearMisses(notes, { rollupKeys: notebook });
    byNotes.set(key, findings);
    if (byNotes.size > MAX_CACHED_MODELS) {
       byNotes.delete(byNotes.keys().next().value as string);

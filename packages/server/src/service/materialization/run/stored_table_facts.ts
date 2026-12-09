@@ -21,6 +21,7 @@ import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { StoredTableFacts } from "../domain/extract_generation";
 import { resultRows } from "./build_read_cost";
+import { runSQLBounded } from "../../bounded_sql";
 
 /**
  * The facts of `schema.table` in the destination attached as
@@ -39,7 +40,8 @@ export async function readStoredTableFactsOn(
    try {
       // Sizes only: the listing's other columns carry encryption keys.
       const [listed] = resultRows(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             "SELECT count(*) AS files, " +
                "coalesce(sum(data_file_size_bytes), 0) + coalesce(sum(delete_file_size_bytes), 0) AS bytes " +
                `FROM ${files}`,

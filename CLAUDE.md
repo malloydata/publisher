@@ -11,6 +11,10 @@ Publisher is a microservice: it runs locally with your own permissions, or insid
 
 A PR's title sets how it releases. Write a conventional title (`fix(server): …`, `feat(sdk): …`), and add `!` (`feat!: …`) only for a change [RELEASING.md](RELEASING.md#what-counts-as-breaking) calls breaking. Features and fixes both ship as a patch; a `!` change ships as a minor. A changeset's level is `patch`, even for a feature, unless the title has `!`; then it is `minor` and its note is the migration step. `npx changeset` offers `minor` for a feature: do not take it, and the `Release` check refuses it. See RELEASING.md, [Titles, levels and changesets](RELEASING.md#titles-levels-and-changesets).
 
+## CodeRabbit
+
+CodeRabbit reviews a non-draft PR into `main` once, when it is ready ([.coderabbit.yaml](.coderabbit.yaml)). A push after that is reviewed only when a person comments `@coderabbitai review` or `@coderabbitai full review`. Asking is a person's call: an agent never posts an `@coderabbitai` command on a PR or issue. When a review has run, answer each of its comments like any other reviewer's: fix it, or reply with why not.
+
 ## Adding or changing a setting
 
 Every server setting is one entry in the settings registry, `packages/server/src/settings/registry/`. That covers each environment variable, command-line flag and `publisher.config.json` key. Read a setting with `settings.get("<key>")`. Never read `process.env`, `process.argv` or the config file for one: ESLint fails a `process.env` read anywhere in `packages/server/src` outside `src/settings`, the specs and the test helpers.

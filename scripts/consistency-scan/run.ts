@@ -126,10 +126,10 @@ async function scan(checkout: string, root: string) {
   });
   const [index, oldForms, persist, freshness, statements, placement] =
     await Promise.all([
-      runScanner("index-rule.ts", [root, "--json"]),
+      runScanner("index-rule.ts", [checkout, root, "--json"]),
       runScanner("old-key-forms.ts", [checkout, root, "--json"]),
-      runScanner("persist-keys.ts", [root]),
-      runScanner("freshness.ts", [root, "--json"]),
+      runScanner("persist-keys.ts", [checkout, root]),
+      runScanner("freshness.ts", [checkout, root, "--json"]),
       runScanner("statement-notes.ts", [checkout, root, "--json"]),
       runScanner("annotation-placement.ts", [checkout, root, "--json"]),
     ]);
@@ -154,7 +154,7 @@ async function scan(checkout: string, root: string) {
         f.file,
         f.line,
         f.code,
-        `\`${f.written}\`: ${f.rewrite}`,
+        `${f.message}: ${f.rewrite}`,
       ),
     );
   }
@@ -166,7 +166,7 @@ async function scan(checkout: string, root: string) {
         f.file,
         f.line,
         f.code,
-        `\`${f.text}\`: ${f.rewrite.startsWith("remove") ? "" : "write "}${f.rewrite}`,
+        `\`${f.text}\`: ${f.rewrite}`,
       ),
     );
   }

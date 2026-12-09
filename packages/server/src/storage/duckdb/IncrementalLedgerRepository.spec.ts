@@ -92,6 +92,21 @@ describe("IncrementalLedgerRepository", () => {
       expect(read!.createdAt).toBeInstanceOf(Date);
    });
 
+   it("stores the rule that placed a boundary, and reads a row without one as none", async () => {
+      const { repo, db } = await freshRepo();
+      const table = { connectionName: CONN, physicalTableName: TABLE };
+      await repo.upsert(entry({ markRule: "zoneless_clock_minus_12h" }));
+      expect((await repo.get(ENV, table))!.markRule).toBe(
+         "zoneless_clock_minus_12h",
+      );
+      // A row an earlier release wrote names no rule: reported as unknown.
+      await db.run("UPDATE incremental_ledger SET mark_rule = NULL");
+      expect((await repo.get(ENV, table))!.markRule).toBeUndefined();
+      // An advance under this release records its rule again.
+      await repo.upsert(entry({ markRule: "newest_value" }));
+      expect((await repo.get(ENV, table))!.markRule).toBe("newest_value");
+   });
+
    it("advances in place: one row per table, never a second boundary", async () => {
       // The property that makes a retried advance a no-op instead of ambiguity.
       const { repo, db } = await freshRepo();

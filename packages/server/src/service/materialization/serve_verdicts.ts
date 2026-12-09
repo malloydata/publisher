@@ -1047,7 +1047,12 @@ function servePathOf(
       gateDeclined: ReadonlySet<string>;
       problems: ReadonlyMap<string, string>;
    },
-): { path: "served_copy" | "rollup" | "live"; reason?: string } {
+): {
+   path: "served_copy" | "rollup" | "live" | "extract";
+   reason?: string;
+} {
+   // Over an extract's reader, it is answered from the extract.
+   if (v.verdict === "extract") return { path: "extract" };
    // A refused declaration has no table to serve from, a rollup's included.
    if (v.verdict === "live" && v.reason === "refused") {
       return { path: "live", reason: "refused" };

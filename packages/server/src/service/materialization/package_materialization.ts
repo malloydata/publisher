@@ -1091,6 +1091,7 @@ export class PackageMaterialization {
          this.plan.refusedRollups,
          this.plan.materializePlans,
          this.plan.refusalNotices,
+         this.plan.persistedViews,
          only,
       );
    }

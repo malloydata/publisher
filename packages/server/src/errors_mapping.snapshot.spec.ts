@@ -18,6 +18,7 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   DefinitionChangedError,
    UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
@@ -51,7 +52,6 @@ import {
    MaterializationConflictError,
    IndexSourceUnbuiltError,
    ExtractRefinementRefusedError,
-   ExtractSqlRefusedError,
    ExtractTargetRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
@@ -59,6 +59,8 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ExtractCatalogUnreadableError,
+   ExtractDeclarationsRefusedError,
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
@@ -84,6 +86,7 @@ import {
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
    StorageDestinationNotFoundError,
+   StoredDataMissingError,
    TableNotFoundError,
    UnconfiguredConnectionError,
    UnparseableTextError,
@@ -411,6 +414,15 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "StoredDataMissingError",
+      () =>
+         new StoredDataMissingError("orders", {
+            cause: new Error(
+               'IO Error: Cannot open file "/data/lake/extracts/t/ducklake-1.parquet": No such file or directory',
+            ),
+         }),
+   ],
+   [
       "UnsupportedCatalogFormatError",
       () => new UnsupportedCatalogFormatError("iceberg is not supported"),
    ],
@@ -449,6 +461,15 @@ const CASES: Array<[string, () => unknown]> = [
          new ContractCaptureFailedError(
             "lake.orders_t",
             "its collations did not read",
+         ),
+   ],
+   [
+      "DefinitionChangedError",
+      () =>
+         new DefinitionChangedError(
+            "c_mat",
+            "c_mat__ead66b000000",
+            "c_mat__8cc09a000000",
          ),
    ],
    [
@@ -510,8 +531,32 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ExtractCatalogUnreadableError",
+      () =>
+         new ExtractCatalogUnreadableError(
+            "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+         ),
+   ],
+   [
+      "ExtractDeclarationsRefusedError",
+      () =>
+         new ExtractDeclarationsRefusedError(
+            "The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+            [
+               {
+                  code: "extract-destination-unconfigured",
+                  modelPath: "m.malloy",
+                  line: 2,
+                  message:
+                     "lake.orders: lake is not a connection this environment configures",
+                  connection: "lake",
+               },
+            ],
+         ),
+   ],
+   [
       "ConnectionSetupCrashedError",
-      () => new ConnectionSetupCrashedError("INTERNAL"),
+      () => new ConnectionSetupCrashedError("INTERNAL", "lake"),
    ],
    [
       "DuckDBQueryCrashedError",
@@ -654,20 +699,6 @@ const CASES: Array<[string, () => unknown]> = [
                modelPath: "sales.malloy",
             },
             "day",
-         ),
-   ],
-   [
-      "ExtractSqlRefusedError",
-      () =>
-         new ExtractSqlRefusedError(
-            "A statement on 'credible' reads 'credible.crm.secret', which it may not: in a package that declares extracts into 'credible', SQL on it reads only one SELECT over the package's own extracts and the tables of credible's main schema or one its readableSchemas lists",
-         ),
-   ],
-   [
-      "ExtractSqlRefusedError package route",
-      () =>
-         new ExtractSqlRefusedError(
-            "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders): an extract is read only through the package's models, and credible's own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's credible connection, which reads the database as it is.",
          ),
    ],
    [

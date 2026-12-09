@@ -368,7 +368,7 @@ source: mz_authz_annotated_join is joiner extend {
    it("refuses a pre-aggregation ROLLUP whose base is #(authorize)-gated", async () => {
       // The shape `synthesizePreaggregationModel` emits: the author's gated source
       // imported under an alias, rolled up as a `#@ persist`. This refusal is what
-      // keeps `#@ preaggregate` + a row-level gate safe — a rollup groups ACROSS
+      // keeps `#(rollup)` + a row-level gate safe — a rollup groups ACROSS
       // the gated column, so a frozen one could not be row-filtered afterwards at
       // all. The serve path does not rely on it (see `preaggregation_seams.spec.ts`
       // and the routing pre-check in `model.ts`), but nothing else refuses it.
@@ -428,7 +428,7 @@ source: orders__preagg__dim_category is orders -> {
       ).toThrow(/an #\(access_filter\) gate/);
    });
 
-   it("tells a rollup's author to remove #@ preaggregate, not #@ persist they never wrote", async () => {
+   it("wording (#(preaggregate) refusal): tells a rollup's author to remove #(rollup), not #@ persist they never wrote", async () => {
       // A rollup's name is synthesized and appears nowhere in the author's model,
       // so the default message ("Source 'orders__preagg__category__<hash>' …
       // Drop '#@ persist' from this source") sends them looking for a line that
@@ -455,8 +455,8 @@ source: orders__preagg__category is orders -> {
       } catch (err) {
          message = (err as Error).message;
       }
-      expect(message).toContain("#@ preaggregate");
-      expect(message).not.toContain("Drop '#@ persist'");
+      expect(message).toContain("`#(rollup)`");
+      expect(message).not.toContain("#@ persist");
       // The reason a rollup is a sharper case than an ordinary persist.
       expect(message).toMatch(/groups ACROSS the gated column/);
    });
@@ -644,11 +644,14 @@ source: by_category is orders -> {
       throw new Error("expected a refusal");
    };
 
-   it("runs the database gate for a database source, naming the annotation the plan says the author wrote", async () => {
+   it("wording (materialize-not-built \"database '#@ persist'\"): runs the database gate for a database source, naming no annotation the author may not have written", async () => {
       const source = (await persistSources(gatedModel)).by_category;
       const asPersist = refusal(() => assertTierEligible(source, {}));
       expect(asPersist).toBeInstanceOf(MaterializationEligibilityError);
-      expect(asPersist.message).toContain("#@ persist");
+      // Neutral between #@ persist and #(materialize): it may be either.
+      expect(asPersist.message).toContain("(database):");
+      expect(asPersist.message).toContain("stop materializing it");
+      expect(asPersist.message).not.toContain("#@ persist");
       const asRollup = refusal(() =>
          assertTierEligible(source, {
             tables: {
@@ -656,7 +659,7 @@ source: by_category is orders -> {
             },
          }),
       );
-      expect(asRollup.message).toContain("#@ preaggregate");
+      expect(asRollup.message).toContain("`#(rollup)`");
    });
 
    describe("a gate enforced at read (R3)", () => {
@@ -932,8 +935,13 @@ source: orders__preagg__category is orders -> {
          );
          expect(refused.reason).toBe("access_filter");
          expect(refused.message).toContain(
-            "rolls up is protected by an #(access_filter) gate",
+            "the source it rolls up is protected by an #(access_filter) gate",
          );
+         // The rollup is named once, by its own name, and its remedy names
+         // the current annotation.
+         expect(refused.message).not.toContain("source 'orders__preagg");
+         expect(refused.message).toContain("`#(rollup)` annotation");
+         expect(refused.message).not.toContain("#@ preaggregate");
       });
    });
 

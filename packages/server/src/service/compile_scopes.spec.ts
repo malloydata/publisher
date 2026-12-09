@@ -199,6 +199,25 @@ source: tracks is base_source extend {
       ).rejects.toThrow(refused[0]?.message as string);
    });
 
+   it("file: runs the load's checks for a rollup in a bracket or block spelling", async () => {
+      for (const spelled of [
+         '  #[rollup] grain=["id"]',
+         '  #<rollup> grain=["id"]',
+         '  #|(rollup) grain=["id"]\n  |#',
+      ]) {
+         const { problems } = await compile(
+            "tracks.malloy",
+            AVG_ROLLUP.replace('  #(rollup) grain=["id"]', spelled),
+            "file",
+         );
+         expect({
+            spelled,
+            refused: problems.filter((p) => p.code === "rollup-not-mergeable")
+               .length,
+         }).toEqual({ spelled, refused: 1 });
+      }
+   });
+
    it("file: says the load's checks did not run when another file does not compile", async () => {
       await fs.writeFile(
          path.join(rootDir, "env", "pkg", "broken.malloy"),

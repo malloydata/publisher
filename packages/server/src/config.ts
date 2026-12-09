@@ -311,6 +311,17 @@ export const getDuckDBDestinationCacheValidation = ():
    | undefined => settings.get("duckdb.destinationCacheValidation");
 
 /**
+ * DuckDB's `allocator_bulk_deallocation_flush_threshold` for every Publisher-owned
+ * session: a release of DuckDB memory larger than this is handed back to the
+ * operating system at once. `memory_limit` bounds what DuckDB holds, not what its
+ * allocator keeps after a free, and a one-thread session has no worker threads
+ * to flush it, so without this the process grows past the limit statement by
+ * statement. See docs/performance.md.
+ */
+export const getDuckDBBulkDeallocationFlushThreshold = (): string =>
+   settings.get("duckdb.bulkDeallocationFlushThreshold");
+
+/**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
  * (`PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, e.g. `16MB`); unset issues
  * nothing on attach. Write memory scales with table WIDTH and sits outside
@@ -346,13 +357,16 @@ export const getDuckDBTempDirectory = (): string | undefined =>
 
 /**
  * The byte sizes DuckDB itself accepts (probed against v1.5.5): the 1000^i and
- * 1024^i units up to TB/TiB, no bare byte count. Shared by every size setting
+ * 1024^i units up to TB/TiB, with `K`/`M`/`G`/`T` as short forms of `KB`..`TB`,
+ * and no bare byte count. Only ASCII whitespace may separate the amount from the
+ * unit: DuckDB rejects a non-breaking space, which `\s` would let through, and
+ * session setup would then leave the setting at DuckDB's default. Shared by every size setting
  * because a validator narrower than the engine fails the pod on a value DuckDB
  * would take. Zero is rejected: DuckDB stores `0MB`, and no setting here has a
  * sensible zero.
  */
 const DUCKDB_BYTE_SIZE =
-   /^(?!0+(\.0+)?\s*[A-Za-z])(?<amount>\d+(\.\d+)?)\s*(?<unit>B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/i;
+   /^(?!0+(\.0+)?[ \t\n\v\f\r]*[A-Za-z])(?<amount>\d+(\.\d+)?)[ \t\n\v\f\r]*(?<unit>B|K|KB|KIB|M|MB|MIB|G|GB|GIB|T|TB|TIB)$/i;
 
 /** A size {@link DUCKDB_BYTE_SIZE} accepts, in bytes: `GB` is 1000^3 and `GiB` 1024^3, as DuckDB reads them. */
 export function duckDBByteSize(size: string): number {
@@ -393,6 +407,10 @@ export function assertDuckDBResourceConfig(): void {
    for (const [key, variable] of [
       ["admin.memoryLimit", "PUBLISHER_ADMIN_MEMORY_LIMIT"],
       ["admin.maxTempDirectorySize", "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"],
+      [
+         "duckdb.bulkDeallocationFlushThreshold",
+         "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
+      ],
    ] as const) {
       const size = settings.get(key);
       if (!DUCKDB_BYTE_SIZE.test(size)) {

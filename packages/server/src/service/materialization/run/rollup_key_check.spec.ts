@@ -258,14 +258,16 @@ describe("the rollup key check, on a build", () => {
    );
 
    it(
-      "records nothing when the check cannot run, and never fails the build",
+      "#9: records the check unverified (not passed) when it cannot run, and never fails the build",
       async () => {
          const s = await scenario(JOINED);
          if (s.rollup?.keyCheck)
             s.rollup.keyCheck.sql = "SELECT * FROM nowhere";
          const first = await s.run(true);
          expect(Object.keys(first.entries)).toContain(s.address);
-         expect(s.record(first)).toBeUndefined();
+         // Read as not passed, so the join is declined, and recorded, so a
+         // carried table is not rebuilt again only to run it.
+         expect(s.record(first)).toMatchObject({ unique: false });
       },
       { timeout: 60000 },
    );
@@ -388,7 +390,7 @@ source: subs is duckdb.table('subs_src') extend {
    );
 
    it(
-      "records nothing when the check cannot run, and never fails the build",
+      "#9: records the check unverified (not passed) when it cannot run, and never fails the build",
       async () => {
          const s = await scenario(grainJoinModel());
          for (const check of s.rollup?.grainJoinKeyChecks ?? []) {
@@ -398,7 +400,7 @@ source: subs is duckdb.table('subs_src') extend {
          expect(Object.keys(first.entries)).toContain(s.address);
          expect(
             s.grainJoinRecord(first, "account", "account_id"),
-         ).toBeUndefined();
+         ).toMatchObject({ unique: false });
       },
       { timeout: 60000 },
    );
@@ -663,6 +665,7 @@ function declaring(
       persistedViewBuilds: () => [],
       servedCopyProblems: () => [],
       gateLoadWarnings: () => [],
+      physicalTableReads: () => [],
       storedColumnTypeMismatches: () => [],
       getModelDef: () => ({ contents }),
    };
