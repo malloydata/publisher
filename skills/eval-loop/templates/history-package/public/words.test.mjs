@@ -171,7 +171,7 @@ test('the headline is never a rate over fewer than ten questions', () => {
   assert.equal(MIN_HEADLINE, 10)
 })
 test('what a run was asked is one line: the workflow, the target and its limits', () => {
-  const w = { target: 'f1_racing', title: 'Sample questions from the logs, then improve quality', request: 'Run the optimize-quality workflow from optimize-agents on f1_racing (set f1_racing-opt 0.1.1, whole set of 20 per run, spending limit $40, never merge a pull request).' }
+  const w = { target: 'f1_racing', title: 'Sample questions from the logs, then improve quality', request: 'Run the optimize-quality workflow on f1_racing (set f1_racing-opt 0.1.1, whole set of 20 per run, spending limit $40, never merge a pull request).' }
   assert.equal(requestSummary(w), 'Optimize quality on f1_racing. Limits: whole set of 20 per run; a spending limit; never merge a pull request.')
   assert.doesNotMatch(requestSummary(w), /\$/)
   assert.equal(withoutMoney('Spending limit $40: stop when reached. Never spend over $1,250.50.'), 'Spending limit [an amount of money]: stop when reached. Never spend over [an amount of money].')

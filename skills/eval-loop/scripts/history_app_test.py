@@ -55,5 +55,13 @@ class WholeLists(unittest.TestCase):
         self.assertIn("runs is workflow_count", view_body("workflows", "run_total"))
 
 
+class AppText(unittest.TestCase):
+    def test_a_missing_field_is_explained_without_naming_a_release(self):
+        # A reader cannot map a release of another product to their own runs.
+        for f in sorted(APP.parent.glob("*.js")):
+            with self.subTest(file=f.name):
+                self.assertNotIn("optimize-agents", f.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

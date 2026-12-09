@@ -187,14 +187,14 @@ const status = (code, label) => tone(label || code || '', STATUS_TONE[code] || '
 const state = (text) => h('div', { class: 'state', style: { '--reserve': '72px' }, text })
 const hide = (body) => { body.closest('.block').hidden = true }
 // A column old runs never stored: say so instead of showing a blank.
-const NOT_STORED = 'Not stored: this was recorded before optimize-agents 0.0.32.'
+const NOT_STORED = 'Not stored: an older run did not record it.'
 const missing = (text = NOT_STORED) => h('p', { class: 'missing', text })
 const facts = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => h('div', {}, h('dt', { text: k }), h('dd', {}, v))))
 const part = (title, ...kids) => h('section', { class: 'part' }, h('h3', { text: title }), ...kids)
 // More, behind a toggle a reader opens.
 const more = (summary, ...kids) => h('details', { class: 'more' }, h('summary', { text: summary }), ...kids)
 // What an eval run took, said without money: its tokens, or that an older run stored none.
-const NO_TOKENS = 'Not recorded (stored from optimize-agents 0.0.37 on)'
+const NO_TOKENS = 'Not recorded: an older run did not store tokens'
 const sum = (rows, key) => { const have = rows.map((r) => r[key]).filter((v) => v !== null && v !== undefined); return have.length ? have.reduce((n, v) => n + Number(v), 0) : null }
 // Text an agent or a person wrote, in full: it wraps, and the block grows with it.
 const fullText = (text) => h('p', { class: 'text text--prose text--full', text })
@@ -690,7 +690,7 @@ function runPage(s) {
           const ms = arr(d.measurements).filter((m) => m.run_id)
           const evals = ms.filter((m) => m.kind === 'quality')
           put(body, w.request ? [h('p', { class: 'asked', text: `Asked: ${requestSummary(w)}` }), more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null)] : missing('What it was asked was not stored with this run.'),
-            facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['optimize-agents version', w.agents_version],
+            facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
               ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Answerer turns', sum(evals, 'turns_total')], ['Answerer tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null]]),
             h('ul', { class: 'story' }, runStory(d, w, rs[6])))
         },
@@ -782,7 +782,7 @@ function timeline(rows, run, story) {
       { inside: more(`Its ${x.parts.length} parts`, h('ol', { class: 'timeline timeline--inner' }, x.parts.map((p) => timelineRow({ ...p, label: `Part ${p.part} of ${p.parts}`, detail: String(p.detail || '').replace(/ \(part \d+ of \d+ of the set\)$/, '') })))) })
   })
   return [h('ol', { class: 'timeline' }, items),
-    unnamed.length ? more(`Show ${plural(unnamed.length, 'command')} this run did not name`, h('p', { class: 'missing', text: 'An older version of the workflows stored that a command ran, and not which. From optimize-agents 0.0.32 on, every command has a label.' }), h('ol', { class: 'timeline' }, unnamed.map((r) => timelineRow(r)))) : null]
+    unnamed.length ? more(`Show ${plural(unnamed.length, 'command')} this run did not name`, h('p', { class: 'missing', text: 'An older version of the workflows stored that a command ran, and not which. A newer run labels every command.' }), h('ol', { class: 'timeline' }, unnamed.map((r) => timelineRow(r)))) : null]
 }
 // The story of a run, as sentences from its rows.
 function runStory(d, w, story) {
@@ -901,7 +901,7 @@ function candidatePage(s) {
             st.regressions.length ? part(st.regressions.length === 1 ? 'The question that regressed' : `The ${st.regressions.length} questions that regressed`, h('ul', { class: 'story' }, st.regressions.map((r) => h('li', {}, link('question', r.qid, r.question || r.qid), `: passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} tries before, failed ${r.candidate_failed} of ${r.candidate_attempts} with this candidate. `,
               r.failed_answer_key ? link('answer', r.failed_answer_key, 'Open a failing answer') : null, r.failed_judge_reason ? [' The judge said: “', r.failed_judge_reason, '”', wasCut(r.failed_judge_reason) ? ` ${CUT_NOTE}` : ''] : '')))) : null,
             c.why ? part('Why it went past a gate', h('p', { class: 'text text--prose', text: `${gateWords(c.gates)}. The conductor’s reason: “${c.why}”` })) : null,
-            part('What it changed, and why', c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the edit.' : 'Its title and summary were not stored: it was recorded before optimize-agents 0.0.32. The run’s reply or pull request describes the edit.')),
+            part('What it changed, and why', c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the edit.' : 'Its title and summary were not stored: an older run did not record them. The run’s reply or pull request describes the edit.')),
             facts([['Kind', c.kind_label], ['Status', status(c.status, candidateStatus(c))], ['Run', link('run', c.workflow_run_id, runName(c.workflow_run_id))],
               ['Built on', c.base_candidate_id ? link('candidate', c.base_candidate_id, `Kept candidate: ${candidateName(c.base_candidate_id)}`) : `The published model${c.base_version ? `, version ${c.base_version}` : ''}`],
               [isTrue(c.screened_on_focus) ? 'Right on its focus questions, try 1 and try 2' : 'Right over the whole set, try 1 and try 2', c.kind === 'quality' ? effectText(c) : null], ['Tokens per answer, before and with it', tokenChangeText(c)], ['Pull request', c.pr_url || c.pr_number ? h('span', {}, prLink(c)) : null], ['Published as', c.version]]),
@@ -981,7 +981,7 @@ const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: '
   undecided: 'Undecided by a replay of the published version' }
 const BASIS_WORDS = { exact: 'measured', predicted: 'the simulator’s prediction', not_knowable: 'not knowable before it is built' }
 // A judge's reason an older run stored only the start of.
-const CUT_NOTE = '(Only the first 300 characters were stored: this ran before optimize-agents 0.0.37, which stores the whole reason.)'
+const CUT_NOTE = '(Only the first 300 characters were stored: an older run cut the reason there.)'
 
 // ---- One measurement ----
 function measurementPage(s) {
@@ -1011,7 +1011,7 @@ function measurementPage(s) {
             ['Started (UTC)', when(m.started_at)], ['Took', dur(m.seconds)], ['Answerer turns', m.kind === 'quality' ? m.turns_total : null], ['Answerer tokens', m.kind === 'quality' && m.answerer_model != null ? tokenWords(m.input_tokens, m.output_tokens) ?? NO_TOKENS : null],
             ['Answerer', m.answerer_model], ['Judge', m.judge_model], ['Turn limit', m.max_turns], ['Retrieval', m.retrieval_mode], ['Ended as', m.status],
             ['In storage', [m.check_n != null ? `check ${m.check_n}, run ${m.side}` : null, m.slice ? `slice ${m.slice}` : null, m.role ? `role ${m.role}` : null].filter(Boolean).join('; ') || null]]))
-          if (m.kind === 'quality' && m.answerer_model == null) put(body, missing('The answerer, judge, turn limit and time were not stored: this was recorded before optimize-agents 0.0.32.'))
+          if (m.kind === 'quality' && m.answerer_model == null) put(body, missing('The answerer, judge, turn limit and time were not stored: an older run did not record them.'))
           if (m.kind === 'latency' && usable(m)) put(body, part('Query times', facts([['Typical query', secs(m.p50_ms)], ['Slowest 5% take', `${secs(m.p95_ms)} or more`], ['Under 1 second', pct(m.share_instant ?? 0)], ['Over 5 seconds', pct(m.share_slow ?? 0)], ['Failed', m.failed ? `${m.failed} of ${m.queries}` : 'None']])),
             part('What it cost the warehouse', replayBytes(m)))
           if (sp.length) put(body, part('Pass rate by split', h('div', { class: 'rates' }, sp.map((x) => rate(SPLIT_NAME[x.split] || x.split, x))),
@@ -1020,7 +1020,7 @@ function measurementPage(s) {
       }),
       tableBlock({
         kicker: ANSWERS, queries: () => [Q.answers(id)], hideEmpty: true, open: { entity: 'answer', key: 'key' },
-        what: 'Each question answered once in this measurement, with the judge’s verdict, whether search found everything its key names, how long the answerer took, its turns, and the tokens it read (cache included; empty for a run before optimize-agents 0.0.37, which did not store them). Flipped means the other try on the same model got a different verdict. Open a row for the answer itself and the key it was scored against.',
+        what: 'Each question answered once in this measurement, with the judge’s verdict, whether search found everything its key names, how long the answerer took, its turns, and the tokens it read (cache included; empty for an older run that did not store them). Flipped means the other try on the same model got a different verdict. Open a row for the answer itself and the key it was scored against.',
         rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: a.no_golden ? '– Not scored: no usable key' : outcomeText(a.outcome), flip: a.flip_cause ? `Flipped: ${a.flip_cause_label || 'not classified'}` : '', search: searchShort(a) })),
         filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'wrong', label: 'Wrong', test: (a) => a.outcome === 'wrong' },
           { key: 'found_wrong', label: 'Wrong, search found everything', test: (a) => a.retrieval_group === 'found_wrong' }, { key: 'missed_wrong', label: 'Wrong, search missed something', test: (a) => a.retrieval_group === 'missed_wrong' },
@@ -1142,7 +1142,7 @@ function answerPage(s) {
           put(body,
             facts([['Question', link('question', a.qid, 'Its page, with every answer to it')], ['Measurement', link('measurement', a.run_id, stamp(a.measured_at, a.measurement_label))], ['Split', a.split],
               ['Took', dur(a.seconds)], ['Turns', a.turns], ['Tool calls', a.tool_calls], ['Answerer tokens', old ? null : tokenWords(a.input_tokens, a.output_tokens) ?? NO_TOKENS], ['The judge doubted the key', a.doubted ? 'Yes' : null]]),
-            old ? missing('The answer’s text, final query, the judge’s reason, turns and time were not stored: this measurement was recorded before optimize-agents 0.0.32. Runs from 0.0.32 on show them here.') : null,
+            old ? missing('The answer’s text, final query, the judge’s reason, turns and time were not stored: an older run did not record them. Newer runs show them here.') : null,
             old ? null : part('Why the judge gave this verdict', a.judge_reason ? [fullText(a.judge_reason), wasCut(a.judge_reason) ? missing(CUT_NOTE) : null] : missing(a.no_golden ? 'The judge was not asked: the question had no usable key.' : 'The judge recorded no reason.')),
             old ? null : part('The answer', a.answer_text ? h('pre', { class: 'text text--prose', text: a.answer_text }) : missing('The answerer gave no answer: it was cut off or it errored.')),
             old ? null : part('The final query', a.final_query ? h('pre', { class: 'text', text: a.final_query }) : missing('The answerer ran no query that succeeded.')),
@@ -1263,7 +1263,7 @@ function setPage() {
       }),
       tableBlock({
         kicker: 'What people asked, window by window', queries: () => [Q.windows], hideEmpty: false, open: { entity: 'run', key: 'workflow_run_id' },
-        what: `Each read of the logs for questions, newest first: the asks it read, how many distinct questions they were, how many of those asks the set already held, the new questions it picked, and the asks it stored for questions in the set. Those stored asks are what “recently asked” reads: a check counts a question as recently asked when it was asked in the ${RECENT_DAYS} days before the check. A window read before optimize-agents 0.0.34 stored the asks of its new questions only.`,
+        what: `Each read of the logs for questions, newest first: the asks it read, how many distinct questions they were, how many of those asks the set already held, the new questions it picked, and the asks it stored for questions in the set. Those stored asks are what “recently asked” reads: a check counts a question as recently asked when it was asked in the ${RECENT_DAYS} days before the check. A window read by an older run stored the asks of its new questions only.`,
         rows: ([rows]) => rows.map((w) => ({ ...w, window: `${day(w.window_start)} to ${day(w.window_end)}`, covered: w.asks ? `${of(w.asks_covered_by_set, w.asks)} (${pct(w.share_covered_by_set ?? 0)})` : '', stored: `${plural(w.stored_asks ?? 0, 'ask')} of ${plural(w.stored_questions_asked ?? 0, 'question')}` })),
         empty: 'No log sample has been read for this package yet. A sample-logs run reads the questions people asked and stores their asks here.',
         columns: [{ key: 'window', label: 'Window' }, { key: 'asks', label: 'Asks read', align: 'right' }, { key: 'question_groups', label: 'Distinct questions', align: 'right' },
@@ -1326,7 +1326,7 @@ function questionPage(s) {
         headline: ([rows]) => { const scored = rows.filter((a) => a.passed != null); return rows.length ? [b(`Answered ${plural(rows.length, 'time')}`), scored.length ? `: right in ${scored.filter((a) => a.passed).length} of the ${scored.length} that were scored.` : ', never scored.'] : 'No measurement has answered this question yet.' },
         draw: ([rows], body) => {
           if (!rows.length) return put(body, state('No measurement has answered this question yet. The next quality run that measures the set answers it, if its key can be scored.'))
-          if (!rows.some((a) => a.passed != null || a.verdict)) return put(body, h('p', { class: 'lead2__say', text: 'None of these answers got a verdict, because the question had no key that could be scored. From optimize-agents 0.0.33 on, a run does not answer such a question.' }), more(rows.length === 1 ? 'The answer' : `The ${rows.length} answers`, answersByRun(rows)))
+          if (!rows.some((a) => a.passed != null || a.verdict)) return put(body, h('p', { class: 'lead2__say', text: 'None of these answers got a verdict, because the question had no key that could be scored. A newer run does not answer such a question.' }), more(rows.length === 1 ? 'The answer' : `The ${rows.length} answers`, answersByRun(rows)))
           put(body, answersByRun(rows))
         },
       }),
@@ -1400,12 +1400,12 @@ const optionRow = (o) => ({ ...o, builds: spaced(o.kind), over: spaced(o.source)
 const OPTION_COLUMNS = [{ key: 'key', label: 'Option', format: optionName }, { key: 'builds', label: 'What it stores or builds' }, { key: 'over', label: 'Over these sources' }, { key: 'covered', label: 'Queries a table answers', align: 'right' },
   { key: 'p50', label: 'Typical query (p50), before → after' }, { key: 'p95', label: 'Slowest 5% (p95), before → after' }, { key: 'slow', label: 'Runs over 1 second, before → after' },
   { key: 'build', label: 'Build time, against the budget' }, { key: 'cost', label: 'Build cost, one refresh (time, bytes read)' }, { key: 'refreshed', label: 'Refreshed' }, { key: 'size', label: 'Stored size' }, { key: 'outcome', label: 'Chosen or not, and why' }]
-const OPTION_WHAT = `${LATENCY_GOAL} Each row is one set of tables the simulator scored. A stored copy of a source keeps the model as it is (the same sources, dimensions and measures) and only changes where the data is read from; a rollup keeps a measure added up at a grain. The times are predictions for each query, each counted as often as the workload runs it: the typical query (half finish within it) and the slowest 5%, before and after. Build time is one refresh of the option’s tables, and the day’s total against the budget; build cost is that refresh in warehouse time and bytes read (bytes are stored from optimize-agents 0.0.37 on). ${COST_NOTE} An option simulated before optimize-agents 0.0.35 stored no per-query times, so its time columns are empty. Chosen means a candidate wrote it. Open an option for each query’s predicted time with it.`
+const OPTION_WHAT = `${LATENCY_GOAL} Each row is one set of tables the simulator scored. A stored copy of a source keeps the model as it is (the same sources, dimensions and measures) and only changes where the data is read from; a rollup keeps a measure added up at a grain. The times are predictions for each query, each counted as often as the workload runs it: the typical query (half finish within it) and the slowest 5%, before and after. Build time is one refresh of the option’s tables, and the day’s total against the budget; build cost is that refresh in warehouse time and bytes read (an older simulation stored no bytes). ${COST_NOTE} An older simulation stored no per-query times, so its time columns are empty. Chosen means a candidate wrote it. Open an option for each query’s predicted time with it.`
 /** Every fact of one option: what it builds, what it is predicted to do, and what a refresh costs. */
 const optionFacts = (o) => facts([['Option', o.option], ['What it stores or builds', spaced(o.kind)], ['Over these sources', spaced(o.source)], ['Rolled up by', spaced(o.grain)], ['Measures kept', spaced(o.measures)],
   ['Queries a table answers', o.covered], ['Queries predicted faster', o.faster_queries],
   ['Typical query (p50), before → after', secsChange(o.p50_before_ms, o.p50_after_ms)], ['Slowest 5% (p95), before → after', secsChange(o.p95_before_ms, o.p95_after_ms)], [`Runs over ${slowWords(o)}, before → after`, shareChange(o.slow_share_before, o.slow_share_after)],
-  ['Build time, against the budget', buildWords(o)], ['Refreshed', o.option === 'baseline' ? null : cadence(o)], ['One refresh reads', o.build_ms ? bytes(o.build_bytes) ?? `${NO_BYTES} (stored from optimize-agents 0.0.37 on)` : null],
+  ['Build time, against the budget', buildWords(o)], ['Refreshed', o.option === 'baseline' ? null : cadence(o)], ['One refresh reads', o.build_ms ? bytes(o.build_bytes) ?? `${NO_BYTES} (an older simulation stored none)` : null],
   ['Warehouse time a day with it (its queries and its builds)', o.warehouse_ms_per_day == null ? null : span(o.warehouse_ms_per_day)], ['Bytes read a day with it (its queries and its builds)', bytes(o.warehouse_bytes_per_day)], ['Stored size', sizeWords(o.stored_bytes)]])
 const LATEST = Symbol('the newest replay')
 /** One replay's queries, the one that takes the largest share of its time first. `id` is a replay, or LATEST. */
@@ -1451,7 +1451,7 @@ function queryTimes(id, { hideEmpty = false } = {}) {
         ], { open: (t) => ['query', t.query_id], limit: 25 }) : state(on.key === 'stored' ? 'No query in this replay was answered from a stored table: the warehouse answered every one, live.' : on.key === 'errored' ? 'No query failed in this replay.' : 'No query to show.'))
       }
       for (const f of filters) chips.append(h('button', { type: 'button', class: 'chip', 'data-key': f.key, onclick: () => (picked.set(KICKER, f.key), paint()) }, f.label, h('span', { text: String(choose(f).length) })))
-      put(body, counted ? null : h('p', { class: 'missing', text: 'How often the workload runs each query was not stored with this replay (it was recorded before optimize-agents 0.0.32), so each query counts once.' }),
+      put(body, counted ? null : h('p', { class: 'missing', text: 'How often the workload runs each query was not stored with this replay (an older run did not record it), so each query counts once.' }),
         weighed ? null : h('p', { class: 'missing', text: 'Bytes read: not recorded for this replay. The warehouse reported none, so each query’s cost is shown in time only.' }), chips, holder)
       paint()
     },
@@ -1523,7 +1523,7 @@ function queryPage(s) {
     blocks(
       block({
         kicker: 'The query', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.query(id)],
-        what: `The workload query as it was replayed, the source it reads, how long it took at the latest replay, what answered it and what it cost the warehouse in bytes read. ${COST_NOTE} Its text is stored from optimize-agents 0.0.32 on.`,
+        what: `The workload query as it was replayed, the source it reads, how long it took at the latest replay, what answered it and what it cost the warehouse in bytes read. ${COST_NOTE} An older replay did not store its text.`,
         headline: ([rows]) => { const t = latest(rows); return t ? (t.error ? [b('It failed'), ` at the latest replay: ${errorText(t.error)}`] : [b(`${secs(t.median_ms)} at the latest replay`), `${secsRange(t.min_ms, t.max_ms) ? ` (noise band ${secsRange(t.min_ms, t.max_ms)})` : ''}, answered by ${t.stored_table ? `the stored table ${t.stored_table}` : 'the warehouse, live'}.`]) : 'No replay has run this query.' },
         draw: ([rows], body) => {
           const t = latest(rows)
@@ -1531,12 +1531,12 @@ function queryPage(s) {
           const text = rows.findLast((r) => r.query_text)?.query_text
           put(body, facts([['Reads the source', t.source_name], ['Runs in the workload', t.times_run], ['Share of the latest replay’s time', t.share == null ? null : pct(t.share)],
             ['Bytes read, one run', bytes(t.bytes) ?? `${NO_BYTES}: the warehouse reported none`], ['Bytes read a day', bytes(t.weighted_bytes)], ['Rows changed between repeats', t.stable === false ? 'Yes: its answer is not stable' : null], ['Id in storage', t.query_id]]),
-            part('Its text', text ? h('pre', { class: 'text', text }) : missing('Its text was not stored: these replays were recorded before optimize-agents 0.0.32. The next replay stores it.')))
+            part('Its text', text ? h('pre', { class: 'text', text }) : missing('Its text was not stored: these replays are older ones that did not record it. The next replay stores it.')))
         },
       }),
       block({
         kicker: 'Can this query get faster?', period: false, allowEmpty: true, reserve: 220, queries: () => [Q.query(id), Q.optionRows(id), Q.options],
-        what: `For this one query: its predicted time under each option the newest simulation scored. An option covers a query when one of its tables can answer it; the others leave it to the warehouse, and the row says why. The option a candidate wrote is marked as chosen. ${LATENCY_GOAL} A simulation before optimize-agents 0.0.37 stored how many queries an option covers and not which ones: for it, the options over this query’s source are listed instead, and one of them may not cover it.`,
+        what: `For this one query: its predicted time under each option the newest simulation scored. An option covers a query when one of its tables can answer it; the others leave it to the warehouse, and the row says why. The option a candidate wrote is marked as chosen. ${LATENCY_GOAL} An older simulation stored how many queries an option covers and not which ones: for it, the options over this query’s source are listed instead, and one of them may not cover it.`,
         headline: ([rows, pred]) => {
           if (!rows.length) return null
           const mine = forecast(pred)
@@ -1556,7 +1556,7 @@ function queryPage(s) {
           if (!mine.length) {
             const src = latest(rows)?.source_name
             const over = opts.filter((o) => o.simulation_id === opts[0]?.simulation_id && src && String(o.source || '').split(',').includes(src)).map(optionRow)
-            put(body, missing('Each query’s predicted time under each option is stored from optimize-agents 0.0.37 on. The simulations of this package ran before that: they stored how many queries an option covers, not which ones.'))
+            put(body, missing('The simulations of this package are older ones: they stored how many queries an option covers, not which ones, so no query’s predicted time under each option is known.'))
             if (!over.length) return put(body, state(opts.length ? `No option of the newest simulation builds a table over ${src || 'this query’s source'}, so nothing was predicted to make this query faster.` : 'No option has been simulated for this package yet. An improve-latency run scores sets of tables before it writes one.'))
             return put(body, h('div', { class: 'options' }, part(`Options over ${src}, the source it reads (one of them may not cover this query)`, plainTable(over, [{ label: 'Option', cell: (o) => o.option }, { label: 'What it builds', cell: (o) => o.builds }, { label: 'Queries it covers', cell: (o) => o.covered, num: true },
               { label: 'Typical query of the workload (p50), before → after', cell: (o) => o.p50 }, { label: 'Build time, against the budget', cell: (o) => o.build }, { label: 'Refreshed', cell: (o) => o.refreshed }, { label: 'Chosen or not, and why', cell: (o) => o.outcome }], { open: (o) => ['option', o.key], limit: 10 }))))
@@ -1616,7 +1616,7 @@ function optionPage(s) {
         what: 'Every workload query: its time now, its predicted time with this option, and whether one of the option’s tables answers it. A query no table answers stays with the warehouse, at the time it has now, and the row says why. The query the option saves the most time on is first.',
         headline: ([rows]) => (rows.length ? [b(`${rows.filter((r) => isTrue(r.covered)).length} of ${plural(rows.length, 'query', 'queries')}`), ` answered by its tables; ${rows.filter((r) => r.saves_ms > 0).length} predicted faster.`] : 'Each query’s predicted time was not stored for this option.'),
         draw: ([rows], body) => {
-          if (!rows.length) return put(body, state('Each query’s predicted time with an option is stored from optimize-agents 0.0.37 on. This option was simulated before that, so only its totals above are known.'))
+          if (!rows.length) return put(body, state('This option was simulated by an older run that stored no per-query predictions, so only its totals above are known.'))
           put(body, plainTable(rows, [{ label: 'Query', cell: (r) => `Query ${r.query_id}` }, { label: 'Reads the source', cell: (r) => r.source_name ?? '' }, { label: 'Runs in the workload', cell: (r) => r.times_run ?? '', num: true },
             { label: 'Now → predicted', cell: (r) => secsChange(r.before_ms, r.predicted_ms) ?? '' }, { label: 'Answered by', cell: (r) => (isTrue(r.covered) ? (r.stored_table ? `Stored table ${r.stored_table}` : 'A table of the option') : `The warehouse, live: ${notCovered(r)}`) }],
           { open: (r) => ['query', r.query_id], limit: 40 }))
