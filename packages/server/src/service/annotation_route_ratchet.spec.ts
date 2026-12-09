@@ -4,8 +4,8 @@
 /**
  * The route ratchet: which route a note is on is decided by the registry
  * (`routeOfNote`, `isOnRoute`, `declaresRoute`, `sigilLineOpens` in
- * annotation_reader.ts), never by a regular expression or a `startsWith`
- * over the note's text. Each file below keeps the reads it has on purpose
+ * annotation_reader.ts), never by a regular expression, a `RegExp` or a
+ * string test (`startsWith`, `includes`, `indexOf`) over the note's text. Each file below keeps the reads it has on purpose
  * (near-miss and typo scans, the lexer and text surgery, lint over
  * uncompiled text, the frozen `#(filter)` tokenizer), counted; a new read,
  * or one more in a listed file, fails here. A count that drops is lowered.
@@ -27,25 +27,60 @@ const SRC_DIR = path.resolve(__dirname, "..");
 const NOTE_PREFIX =
    /#(?:#|\\\||\\s[*+?]?|\[ \\t\]\*|\?|\{1,2\})*(?:\\\(|\\\[|\\\{|<|@|"|\\\||\[\(\[\{<\])/;
 
-/** Route reads in one file: note-prefix regexes and `startsWith("#…")` tests. */
+/** A governance route word in a regular expression: `/secure/i`, `/\(classification\)/`. */
+const GOVERNANCE_WORD =
+   /classification|carries|secure|authorize|access_filter/i;
+
+/** A string that opens with a note prefix: `"#("`, `"#@"`, `"##"`. */
+const NOTE_PREFIX_STRING = /^#[#(@"|[{<]/;
+
+/** The string methods a test of a note's text calls with a prefix. */
+const TEXT_TESTS = new Set(["startsWith", "includes", "indexOf", "endsWith"]);
+
+/**
+ * Route reads in one file: a regular expression literal holding a note
+ * prefix or a governance route word, a `RegExp(...)` built from a string
+ * holding a note prefix, and a `startsWith`, `includes`, `indexOf` or
+ * `endsWith` with a string that opens with one. Its limits: a pattern or
+ * prefix held in a variable, or assembled from pieces, is not seen; review
+ * catches those.
+ */
 function routeReads(file: string): number {
    const text = fs.readFileSync(file, "utf8");
    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
    let n = 0;
    const visit = (node: ts.Node): void => {
+      if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) {
+         const source = node.getText(sf);
+         if (NOTE_PREFIX.test(source) || GOVERNANCE_WORD.test(source)) n++;
+      }
+      const built =
+         (ts.isNewExpression(node) || ts.isCallExpression(node)) &&
+         ts.isIdentifier(node.expression) &&
+         node.expression.text === "RegExp"
+            ? node.arguments?.[0]
+            : undefined;
       if (
-         node.kind === ts.SyntaxKind.RegularExpressionLiteral &&
-         NOTE_PREFIX.test(node.getText(sf))
+         built &&
+         (ts.isStringLiteral(built) ||
+            ts.isNoSubstitutionTemplateLiteral(built) ||
+            ts.isTemplateExpression(built)) &&
+         /#[#|@"([{<\\]/.test(built.getText(sf))
       ) {
          n++;
       }
       if (
          ts.isCallExpression(node) &&
          ts.isPropertyAccessExpression(node.expression) &&
-         node.expression.name.text === "startsWith"
+         TEXT_TESTS.has(node.expression.name.text)
       ) {
          const arg = node.arguments[0];
-         if (arg && ts.isStringLiteral(arg) && /^#[#(@"|[{<]/.test(arg.text)) {
+         if (
+            arg &&
+            (ts.isStringLiteral(arg) ||
+               ts.isNoSubstitutionTemplateLiteral(arg)) &&
+            NOTE_PREFIX_STRING.test(arg.text)
+         ) {
             n++;
          }
       }
@@ -57,8 +92,10 @@ function routeReads(file: string): number {
 
 /** The reads kept on purpose, by file. */
 const KEPT: Record<string, number> = {
-   // A `#` in a path's character class, not a note.
+   // Not a note: a `#` in a path's character class, and a database's
+   // "not authorized" error text.
    "mcp/tools/search_database_schema_tool.ts": 1,
+   "service/materialization/serve/leg.ts": 1,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
    "retrieval/model/catalog.ts": 1,
    "retrieval/shared.ts": 1,
@@ -68,7 +105,7 @@ const KEPT: Record<string, number> = {
    "service/authorize.ts": 1,
    "service/index_note.ts": 7,
    // The registry itself.
-   "service/annotation_reader.ts": 10,
+   "service/annotation_reader.ts": 12,
    // The extract prefilter, and the spans of notes for text surgery.
    "service/extracts/extract_scan.ts": 4,
    "service/malloy_lexer_core.ts": 3,
@@ -85,10 +122,11 @@ const KEPT: Record<string, number> = {
    "service/report_manifest.ts": 1,
    // Test helpers that rewrite fixture text.
    "test_helpers/conformance/answer_difference.ts": 1,
-   "test_helpers/conformance/plan_diff.ts": 4,
+   "test_helpers/conformance/plan_diff.ts": 5,
    "test_helpers/conformance/plan_diff_twins.ts": 4,
    "test_helpers/conformance/plan_snapshot.ts": 4,
    "test_helpers/persist_corpus.ts": 2,
+   "test_helpers/authorize_fixture.ts": 1,
 };
 
 describe("the route ratchet", () => {
@@ -119,6 +157,11 @@ describe("the route ratchet", () => {
          "const A = /#@\\s*persist/;",
          'const A = t.startsWith("#@");',
          'const A = t.startsWith("##");',
+         'const A = t.includes("#(");',
+         'const A = t.indexOf("#@");',
+         "const A = /secure/i;",
+         'const A = new RegExp("^#\\\\(doc\\\\)");',
+         "const A = new RegExp(`#\\\\(${route}\\\\)`);",
       ]) {
          expect({ code, reads: reads(code) }).toEqual({ code, reads: 1 });
       }

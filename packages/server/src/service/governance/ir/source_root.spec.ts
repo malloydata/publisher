@@ -7,7 +7,7 @@ import { classifies, uncarriedOf } from "./source_root";
 const noted = (text: string) => ({ notes: [{ text }] });
 
 describe("classifies", () => {
-   it("reads every spelling the registry reads, and nothing malformed", () => {
+   it("reads every spelling the registry reads, and a near miss by spacing or case, failing closed", () => {
       for (const [text, read] of [
          ['#(classification) "phi.x"', true],
          ['#[classification] "phi.x"', true],
@@ -16,8 +16,11 @@ describe("classifies", () => {
          ['#(classification)"phi.x"', true],
          ['#(carries) ["none"]', true],
          ['#{carries} ["none"]', true],
-         ['#( carries ) ["none"]', false],
-         ['# (classification) "phi.x"', false],
+         ['#( carries ) ["none"]', true],
+         ['# (classification) "phi.x"', true],
+         ['#( classification ) "phi.x"', true],
+         ['#(Classification) "phi.x"', true],
+         ['#(classifications) "phi.x"', false],
          ["#(doc) see #(classification)", false],
       ] as const) {
          expect({ text, read: classifies(noted(text)) }).toEqual({

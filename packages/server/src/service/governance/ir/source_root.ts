@@ -13,7 +13,7 @@
 
 import { expressionIsScalar } from "@malloydata/malloy";
 import { isQueryShaped } from "../../materialization/domain/query_shaped";
-import { publisherRouteOf } from "../../annotation_reader";
+import { governanceRouteOf } from "../../annotation_reader";
 
 /**
  * What a compiled source is rooted on, through every alias, `extend`,
@@ -98,19 +98,13 @@ export function annotationTexts(annotation: unknown): string[] {
    ];
 }
 
-/** The access-relevant routes a copy of rows cannot carry. */
-const ACCESS_ROUTES: ReadonlySet<string> = new Set([
-   "classification",
-   "carries",
-]);
-
-/** The access route a note is on, as Publisher reads it, or undefined. */
+/** The access route a note is on, read wide (`governanceRouteOf`), or undefined. */
 function accessRouteOf(text: string): string | undefined {
-   const route = publisherRouteOf(text);
-   return route !== undefined && ACCESS_ROUTES.has(route) ? route : undefined;
+   const route = governanceRouteOf(text);
+   return route === "classification" || route === "carries" ? route : undefined;
 }
 
-/** Whether `annotation` holds an access-relevant note: `#(classification)` or `#(carries)`, in any spelling the registry reads. */
+/** Whether `annotation` holds an access-relevant note: `#(classification)` or `#(carries)`, read wide so a near-miss spelling fails closed. */
 export function classifies(annotation: unknown): boolean {
    return annotationTexts(annotation).some(
       (t) => accessRouteOf(t) !== undefined,

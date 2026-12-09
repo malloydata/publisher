@@ -140,16 +140,55 @@ function withoutBlockCloser(payload: string): string {
    return payload.replace(/\|##?\s*$/, "");
 }
 
+/** The routes that govern access, which a near-miss spelling never escapes. */
+const GOVERNANCE_ROUTES: ReadonlySet<string> = new Set([
+   "classification",
+   "carries",
+   "secure",
+   "authorize",
+   "access_filter",
+]);
+
 /**
- * Whether a given's notes mark it secure: any note Publisher reads on the
- * `secure` route, the glued `#(secure)x` included. The one reader of the
- * route, so the given's `secure` flag, the package's secure givens, the
- * discovery lock, the access record and the report manifest cannot
- * disagree, and a misspelt-but-read note fails closed (the near-miss scan
- * warns about the glued form).
+ * A bracketed route word after the sigil, with any spacing or case:
+ * `#( secure )`, `#(Secure)`, `# (classification)`, `#| [carries]`.
+ */
+const SPACED_BRACKET_ROUTE =
+   /^##?\|?[ \t]*[([{<][ \t]*([A-Za-z_][\w-]*)[ \t]*[)\]}>]/;
+
+/**
+ * The governance route a note is on, read wide so that it fails closed: the
+ * route Publisher reads (glued included), or a near-miss spelling of one by
+ * spacing or case (`#( classification )`, `# (classification)`,
+ * `#(Secure)`), which the near-miss scan warns about. Undefined for any
+ * other note. A reader of a governance route never reads one narrower than
+ * this.
+ */
+export function governanceRouteOf(text: string): string | undefined {
+   const note = text.trimStart();
+   const read = publisherRouteOf(note);
+   if (read !== undefined && GOVERNANCE_ROUTES.has(read)) return read;
+   const word = SPACED_BRACKET_ROUTE.exec(note)?.[1];
+   if (word === undefined) return undefined;
+   const folded = foldRouteName(word);
+   for (const route of GOVERNANCE_ROUTES) {
+      if (foldRouteName(route) === folded) return route;
+   }
+   return undefined;
+}
+
+/**
+ * Whether a given's notes mark it secure: any note on the `secure` route as
+ * {@link governanceRouteOf} reads it, the glued `#(secure)x` and a spacing
+ * or case variant included. The one reader of the route, so the given's
+ * `secure` flag, the package's secure givens, the discovery lock, the access
+ * record, the report manifest and retrieval's keying cannot disagree, and a
+ * misspelt note fails closed (the near-miss scan warns about it).
  */
 export function marksSecure(texts: Iterable<string>): boolean {
-   for (const text of texts) if (isOnRoute(text, "secure")) return true;
+   for (const text of texts) {
+      if (governanceRouteOf(text) === "secure") return true;
+   }
    return false;
 }
 

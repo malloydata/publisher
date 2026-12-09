@@ -34,7 +34,7 @@ import {
    nowComparison,
    stringLiteral,
 } from "../../malloy_text";
-import { isOnRoute } from "../../annotation_reader";
+import { governanceRouteOf } from "../../annotation_reader";
 import { noteSource } from "../text/field_notes";
 import type { MaterializeReadTimeTerm } from "../domain/read_time_terms";
 import { storedMalloyType } from "../stored_column_types";
@@ -1568,9 +1568,9 @@ function storedRenameAccess(
    return storedDimensions?.includes(c.name) ? "internal" : "private";
 }
 
-/** Whether an annotation is a `#(classification)`, in any spelling the registry reads. */
+/** Whether an annotation is a `#(classification)`, read wide so a near-miss spelling fails closed. */
 function isClassificationNote(note: string): boolean {
-   return isOnRoute(note, "classification");
+   return governanceRouteOf(note) === "classification";
 }
 
 /** The emitted `type:` declaration for one re-rooted source. */

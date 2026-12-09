@@ -57,6 +57,7 @@ import {
 import {
    editDistance,
    foldRouteName,
+   governanceRouteOf,
    isIndexFamilyNote,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
@@ -473,21 +474,28 @@ export function annotationNearMisses(
          continue;
       }
       if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
-      // `#(secure)x`: Malloy routes it nowhere, but the given is read as
-      // secure (`marksSecure`), so it fails closed; the warning asks for
-      // the spelling every reader agrees on.
+      // A governance route spelled near (`#( classification )`,
+      // `#(Secure)`) or a glued `#(secure)x`: read as the route, failing
+      // closed (`governanceRouteOf`); the warning asks for the spelling
+      // every reader agrees on.
+      const governance = governanceRouteOf(note.text);
+      const read = publisherRouteOf(note.text.trimStart());
       if (
-         publisherRouteOf(note.text.trimStart()) === "secure" &&
-         routeOfNote(note.text) !== "secure"
+         governance !== undefined &&
+         (read !== governance ||
+            (governance === "secure" && routeOfNote(note.text) !== "secure"))
       ) {
+         const glued = read === governance;
          findings.push({
-            route: "secure",
+            route: governance,
             outcome: "unservable",
             code: ANNOTATION_NEAR_MISS_CODE,
             message:
-               `\`${shown(note.text)}\` is read as \`#(secure)\`, so the given ` +
-               `is secure, but nothing may be glued to the route`,
-            rewrite: "put a space after `#(secure)`",
+               `\`${shown(note.text)}\` is read as \`#(${governance})\`, which ` +
+               `fails closed, but ${glued ? "nothing may be glued to the route" : "it is not spelled that way"}`,
+            rewrite: glued
+               ? `put a space after \`#(${governance})\``
+               : `write \`#(${governance})\``,
             ...where,
          });
          continue;

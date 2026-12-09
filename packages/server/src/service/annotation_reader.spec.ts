@@ -711,8 +711,12 @@ describe("marksSecure", () => {
       ["#[secure]", true],
       ["#|(secure)", true],
       ["##(secure)", true],
-      ["#( secure )", false],
+      ["#( secure )", true],
+      ["#(SECURE)", true],
+      ["#(Secure)", true],
+      ["# (secure)", true],
       ["#(secure_ish)", false],
+      ["#(insecure)", false],
       ["#(doc) not secure", false],
    ] as const)("%p: %p", (text, secure) => {
       expect(marksSecure([text])).toBe(secure);

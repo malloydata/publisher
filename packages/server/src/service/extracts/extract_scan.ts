@@ -52,7 +52,7 @@ import {
 } from "../../utils";
 import {
    declaresRoute,
-   publisherRouteOf,
+   governanceRouteOf,
    routeOfNote,
    sigilLineNames,
    unreadRouteKeys,
@@ -1878,7 +1878,7 @@ function writtenTextOf(file: ParsedFile, def: Definition): string {
 /** Whether `def`'s text, its notes included, carries a `#(classification)` or `#(carries)` note. */
 function classifiesInText(file: ParsedFile, def: Definition): boolean {
    const access = (text: string) => {
-      const route = publisherRouteOf(text);
+      const route = governanceRouteOf(text);
       return route === "classification" || route === "carries";
    };
    if ([...def.blockNotes, ...def.notes].some((n) => access(n.text))) {

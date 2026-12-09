@@ -418,6 +418,30 @@ describe("annotationNearMisses", () => {
       }
    });
 
+   it("warns, and never refuses, on a governance route spelled near, which is read as the route", () => {
+      for (const [text, route] of [
+         ['#( classification ) "phi.x"', "classification"],
+         ['# (classification) "phi.x"', "classification"],
+         ['#(Classification) "phi.x"', "classification"],
+         ['#( carries ) ["none"]', "carries"],
+         ["#(SECURE)", "secure"],
+         ["#( secure )", "secure"],
+      ] as const) {
+         const findings = scan(text);
+         expect({ text, findings: findings.length }).toEqual({
+            text,
+            findings: 1,
+         });
+         expect(findings[0]).toMatchObject({
+            route,
+            code: ANNOTATION_NEAR_MISS_CODE,
+            outcome: "unservable",
+            rewrite: `write \`#(${route})\``,
+         });
+         expect(findings[0]?.message).toContain("fails closed");
+      }
+   });
+
    it("reports nothing for render tags or another app's routes", () => {
       for (const text of [
          "# bar_chart",
