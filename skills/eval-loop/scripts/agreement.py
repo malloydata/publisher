@@ -125,14 +125,22 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     runs: dict[str, dict[str, dict[str, Any]]] = {}
+    # A run is named by its folder, unless two folders share a name (attempt-1
+    # under two pulls): then by the path as given, so neither replaces the other.
+    names = [r.name for r in a.runs if r.is_dir()]
+    seen: set[pathlib.Path] = set()
     for run in a.runs:
+        if run.is_dir() and run.resolve() in seen:
+            print(f"  skipped {run}: named twice")
+            continue
         if not run.is_dir():
             # A glob such as attempt-* also matches the logs beside the runs.
             continue
         if not (run / "events.jsonl").exists():
             print(f"  skipped {run}: no events.jsonl (not scored yet?)")
             continue
-        runs[run.name] = read_run(run)
+        seen.add(run.resolve())
+        runs[run.name if names.count(run.name) == 1 else str(run)] = read_run(run)
     rows = agreement(runs)
     for line in report(rows, len(runs)):
         print(line)

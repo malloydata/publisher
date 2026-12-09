@@ -87,5 +87,23 @@ class ReadRun(unittest.TestCase):
                                      "packages": ["samples/ecommerce"]}})
 
 
+class Main(unittest.TestCase):
+    def test_two_runs_with_one_folder_name_are_both_counted(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            runs = []
+            for pull, v in (("pull-a", "match"), ("pull-b", "no_match")):
+                r = pathlib.Path(d) / pull / "attempt-1"
+                r.mkdir(parents=True)
+                (r / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "q", "verdict": v}) + "\n")
+                runs.append(str(r))
+            out = pathlib.Path(d) / "rows.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                ag.main(["--runs", *runs, runs[0], "--json", str(out)])
+            (row,) = json.loads(out.read_text())
+        self.assertEqual((row["runs"], row["pass"], row["fail"]), (2, 1, 1))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
