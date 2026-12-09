@@ -142,7 +142,7 @@ This is a catalogue of what exists, not of what is loaded. A host that installs 
 - **Serving a package:** `malloy-publish` (move a finished model into a served package), `malloy-materialization` (persist an expensive source, and tune what to persist and when), `malloy-define-workflow` (declare workflows in a package: instructions, skill sets, the default skills, migrating from agents), `malloy-run-workflow` (use a workflow a package declares, only when the user names it).
 - **Loading data in:** `dlt-sync` (build a dlt sync and check its output against a hosted sync runner's load rules, into a local DuckLake).
 - **Checking a package against an access policy** (the `governance` group): `malloy-classify` (propose each field's data class from the policy and the values, for approval), `malloy-compliance-review` (turn the policy into a register of checks, run it against the served package, report and attest).
-- **Evaluating a model** (the `eval` group, which neither `analysis` nor `modeling` includes): `eval-loop` (the loop), `eval-answer`, `eval-judge`, `eval-diagnose`, `eval-improve`, `eval-import`, `eval-report`.
+- **Evaluating a model** (the `eval` group, which neither `analysis` nor `modeling` includes): `eval-loop` (the loop), `eval-answer`, `eval-judge`, `eval-diagnose`, `eval-improve`, `eval-import`, `eval-report`, and `eval-transcript-review` (reviews how an agent behaved in chat transcripts, with no answer key).
 
 ## Contract
 
