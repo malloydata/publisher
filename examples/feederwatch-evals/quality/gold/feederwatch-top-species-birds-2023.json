@@ -1,0 +1,95 @@
+{
+ "qid": "feederwatch-top-species-birds-2023",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: name is s.american_english_name; aggregate: value is HOW_MANY.sum(); order_by: value desc, name; limit: 10 }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: SPECIES_CODE, SUB_ID; aggregate: n is HOW_MANY.sum() } -> { group_by: SPECIES_CODE; aggregate: t is n.sum() } -> { group_by: SPECIES_CODE, t } -> { group_by: code is SPECIES_CODE; aggregate: value is t.sum(); order_by: value desc, code; limit: 10 }",
+ "truthRows": [
+  {
+   "name": "Dark-eyed Junco",
+   "value": 853001
+  },
+  {
+   "name": "House Sparrow",
+   "value": 782377
+  },
+  {
+   "name": "American Goldfinch",
+   "value": 708435
+  },
+  {
+   "name": "House Finch",
+   "value": 662890
+  },
+  {
+   "name": "Mourning Dove",
+   "value": 655379
+  },
+  {
+   "name": "Northern Cardinal",
+   "value": 401732
+  },
+  {
+   "name": "Blue Jay",
+   "value": 340542
+  },
+  {
+   "name": "European Starling",
+   "value": 325108
+  },
+  {
+   "name": "Black-capped Chickadee",
+   "value": 319918
+  },
+  {
+   "name": "Downy Woodpecker",
+   "value": 224652
+  }
+ ],
+ "verifyRows": [
+  {
+   "code": "daejun",
+   "value": 853001
+  },
+  {
+   "code": "houspa",
+   "value": 782377
+  },
+  {
+   "code": "amegfi",
+   "value": 708435
+  },
+  {
+   "code": "houfin",
+   "value": 662890
+  },
+  {
+   "code": "moudov",
+   "value": 655379
+  },
+  {
+   "code": "norcar",
+   "value": 401732
+  },
+  {
+   "code": "blujay",
+   "value": 340542
+  },
+  {
+   "code": "eursta",
+   "value": 325108
+  },
+  {
+   "code": "bkcchi",
+   "value": 319918
+  },
+  {
+   "code": "dowwoo",
+   "value": 224652
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

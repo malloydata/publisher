@@ -1,0 +1,49 @@
+<!doctype html>
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Intro to Publisher: FeederWatch</title>
+  <link rel="stylesheet" href="./board.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Intro to Publisher: FeederWatch</h1>
+      <p class="muted">Keep this open beside Claude Code. It reloads each time a save to the package compiles.</p>
+    </div>
+    <p class="where"><span id="where"></span><br><span id="status-note" class="muted"></span></p>
+  </header>
+  <div id="banner" class="banner" role="alert" hidden>
+    <h2></h2>
+    <pre></pre>
+    <p>Fix the error and save. The board reloads when the package compiles again.</p>
+  </div>
+  <main class="layout">
+    <section class="panel tour" aria-labelledby="tour-h">
+      <h2 id="tour-h">The tour</h2>
+      <div id="tasks"><p class="muted">Reading progress.</p></div>
+      <p id="progress-note" class="muted small"></p>
+      <div id="reports"></div>
+      <div id="persona-slot"></div>
+    </section>
+    <div class="stack">
+      <div id="how-slot"></div>
+      <section class="panel model" aria-labelledby="model-h">
+        <div class="model-head">
+          <h2 id="model-h">Your model so far</h2>
+          <div id="app-slot"></div>
+        </div>
+        <p id="model-where" class="muted small"></p>
+        <div id="model-panel"><p class="muted">Reading the model.</p></div>
+      </section>
+    </div>
+  </main>
+  <script src="/sdk/publisher.js"></script>
+  <script type="module" src="./board.js"></script>
+</body>
+</html>

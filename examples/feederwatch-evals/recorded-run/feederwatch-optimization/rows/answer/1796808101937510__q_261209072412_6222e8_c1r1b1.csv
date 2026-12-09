@@ -1,0 +1,90 @@
+key,run_id,workflow_run_id,target,qid,attempt,split,verdict,passed,outcome,golden_revision,doubted,no_golden,final_query,answer_text,judge_reason,seconds,turns,tool_calls,cost_usd,input_tokens,output_tokens,entities_required,entities_delivered,retrieval,retrieval_recall,retrieval_needed,retrieval_found,golden_sha,model_gap,scorer,judge_votes,judge_agree,case_sha
+q-261209072412_6222e8-c1r1b1|feederwatch-richness-tx-all|0,q-261209072412_6222e8-c1r1b1,261209072412_6222e8,feederwatch,feederwatch-richness-tx-all,0,dev,match,true,pass,1,false,false,"run: observations -> { where: state_province = 'US-TX'
+aggregate: species_richness, observation_count, mn is min(season), mx is max(season) }","Check season range and Texas code.
+
+**The model can't cover the full period you asked about, so I can't give you a 1987-88 to 2023-24 figure.** It holds only four seasons, 2020-21 through 2023-24. Seasons 1987-88 to 2019-20 aren't in the data. The package description says the same.
+
+For Texas (`state_province = 'US-TX'`) across the seasons the model does hold, 2020-21 to 2023-24, **207 distinct species** were reported.
+
+| Season | Species richness | Observation rows |
+|---|---|---|
+| 2020-21 | 177 | 112,564 |
+| 2021-22 | 181 | 87,629 |
+| 2022-23 | 159 | 99,741 |
+| 2023-24 | 143 | 84,030 |
+| All four seasons | 207 | 383,964 |
+
+The yearly figures don't add up to 207 because the same species recur across seasons. The 207 is a distinct count across all four.
+
+**What ""species"" means here:** I used the model's `species_richness` measure. It counts distinct full species. Subspecies groups and domestic types roll up to their parent species. Hybrids, slashes such as ""Downy/Hairy Woodpecker"", and ""sp."" entries are excluded. The model describes this as its own choice. It also counts valid observation rows only.
+
+Final query:
+
+```malloy
+run: observations -> {
+  where: state_province = 'US-TX'
+  aggregate: species_richness, observation_count, mn is min(season), mx is max(season)
+}
+```
+
+The per-season breakdown used the same filter, grouped by `season_label`.
+
+**Next steps:** If you can load the pre-2020 FeederWatch data into the package, I can rerun this for the full 1987-88 to 2023-24 span. I can also compare Texas richness against other states over the four seasons available.","The answer says plainly that the data holds only 2020-21 through 2023-24, declines to give a 1987-88 to 2023-24 figure, and labels the 207 species figure as covering only those four seasons. The re-executed rows (207, min season 2020, max season 2023) agree with that figure. This is the rubric's second acceptable form.",9.9,7,5,0.158838,107464,1283,,,not_checkable,,,,78d423fc71399cbeb8e52cc38e400441b81154441369b4ad06866ce77d728d72,,llm,match,,cfb5656d8bc2531f51b43be49c3c20225a938e8be2ef80d8abd3cfb7c6d06cba
+q-261209072412_6222e8-c1r1b1|feederwatch-states-count-2023|0,q-261209072412_6222e8-c1r1b1,261209072412_6222e8,feederwatch,feederwatch-states-count-2023,0,dev,no_match,false,fail,1,false,false,"run: observations -> { where: season = 2023
+group_by: country
+aggregate: n_regions is count(state_province) }","**63 states and provinces** had FeederWatch counts in the 2023-24 season. That is 51 US codes and 12 Canadian codes. The US figure is probably the 50 states plus DC.
+
+The model's `season` is named by its start year, so 2023-24 is `season = 2023`. Counting every distinct `state_province` code for that season gives 65, split by `country` as follows:
+
+| country | distinct state_province codes |
+|---|---|
+| US | 51 |
+| CA | 12 |
+| PM | 1 |
+| XX | 1 |
+
+I left out two codes. `PM` is Saint-Pierre-et-Miquelon, a French territory, not a US state or Canadian province. `XX` is the model's code for an unknown location. If you want every distinct code, the number is 65.
+
+Final query:
+
+```malloy
+run: observations -> {
+  where: season = 2023
+  group_by: country
+  aggregate: n_regions is count(state_province)
+}
+```
+
+I read the 63 off the US and CA rows by hand. I did not run a single query that filters to those two countries.","The golden is 65, which is the distinct count of state_province codes for season 2023 (51+12+1+1). The answer's headline is 63, excluding PM and XX, but it also states that counting every distinct code gives 65 and that 'the number is 65'. The question did not fix whether PM or XX count as states or provinces, but the headline figure is not the golden's, and a reader who takes the bold 63 would not get 65. The rubric says to be wrong if another number is given. The answer also admits it never ran a query filtered to US and CA, so 63 is a hand-derived figure. Note: the answerer's final query uses count(), not count(distinct), though its rows still sum to 65, so the 65 is supported.",11.1,5,4,0.137882,99055,1236,"dimension:observations:season,measure:observations:state_count",dimension:observations:season,short,0.5,2,1,eefaf8ecef4d240aa944392676f03cc243ed519018b0cd231ab26a53a6c3091e,"state/province, whether PM and XX count",llm,"no_match,no_match,no_match",true,a4f8f541bf1b1de634b438c426b03c0e68dc89b0fcd32d236f4ed75c95ac9444
+q-261209072412_6222e8-c1r1b1|feederwatch-widespread-species-2023|0,q-261209072412_6222e8-c1r1b1,261209072412_6222e8,feederwatch,feederwatch-widespread-species-2023,0,dev,match,true,pass,1,false,false,"run: observations -> { where: season_label = '2023-24' group_by: species.species_code, species.common_name, species.latin_name aggregate: site_count order_by: site_count desc limit: 15 }","The five species reported at the most sites in the 2023-24 season were:
+
+| Common name | Scientific name | Sites |
+|---|---|---|
+| Dark-eyed Junco | *Junco hyemalis* | 13,951 |
+| House Finch | *Haemorhous mexicanus* | 13,276 |
+| Downy Woodpecker | *Dryobates pubescens* | 13,260 |
+| Mourning Dove | *Zenaida macroura* | 12,576 |
+| Northern Cardinal | *Cardinalis cardinalis* | 12,172 |
+
+Blue Jay is sixth with 12,092 sites, so the cut-off at five is close.
+
+- **Season:** the model names seasons by their start year, so ""2023-24"" is season 2023, running November 2023 to April 2024. I filtered on `season_label = '2023-24'`.
+- **Site count:** `site_count` is the number of distinct sites that submitted counts, valid rows only.
+- **Taxa:** the species list also holds taxa that are not full species, such as slashes (""Downy/Hairy Woodpecker"") and ""sp."" entries. None of those appear in the top 15 rows I pulled, so they don't affect this answer.
+- **Checks:** I didn't run a separate recount of the top species.
+
+Final query:
+
+```malloy
+run: observations -> {
+  where: season_label = '2023-24'
+  group_by: species.species_code, species.common_name, species.latin_name
+  aggregate: site_count
+  order_by: site_count desc
+  limit: 15
+}
+```
+
+The result was limited to 15 rows. The five rows above are its first five.
+
+**Next steps:** I could break these five down by state or province, or compare their site counts with the 2022-23 season.","The re-executed rows give the same five species in the same order with the same site counts as the golden (13951, 13276, 13260, 12576, 12172), and the answer's table matches them. The query filters on season_label = '2023-24' and orders by site_count descending, which is what the question asks. The answer also states the season mapping and notes that Blue Jay is sixth.",9.1,5,3,0.151047,76046,1123,"dimension:observations:season,dimension:species:common_name,measure:observations:site_count","dimension:observations:season,measure:observations:site_count",short,0.6666666666666666,3,2,0cacce92d6c96d3be191276852279eaa8880a065270d660bba7b54d69c8d45c3,,llm,match,,692d981aa4d0b4ea5db87edd6e98183cf276903a628048718147fc3df2e2786e

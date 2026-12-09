@@ -1,0 +1,120 @@
+key,run_id,workflow_run_id,target,qid,attempt,seq,target_index,target_type,search_text,example_values,entities_returned,required_returned,attribution
+q-261209065848_68f517-2b|feederwatch-checklists-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-2023,0,1,1,measure,number of checklists,,2,1,server
+q-261209065848_68f517-2b|feederwatch-checklists-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-2023,0,1,2,dimension,season or year of checklist,,4,1,server
+q-261209065848_68f517-2b|feederwatch-birds-2022|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-2022,0,1,1,measure,total birds counted,,2,0,server
+q-261209065848_68f517-2b|feederwatch-birds-2022|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-2022,0,1,2,dimension,FeederWatch season,"[""2022-23""]",4,1,server
+q-261209065848_68f517-2b|feederwatch-birds-2022|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-2022,0,2,1,measure,,,11,1,kind
+q-261209065848_68f517-2b|feederwatch-sites-2020|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-2020,0,1,1,measure,number of sites,,2,0,server
+q-261209065848_68f517-2b|feederwatch-sites-2020|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-2020,0,1,2,dimension,season or year,,4,1,server
+q-261209065848_68f517-2b|feederwatch-sites-2020|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-2020,0,2,1,measure,number of distinct sites that counted birds,,2,1,server
+q-261209065848_68f517-2b|feederwatch-top-states-checklists-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-states-checklists-2023,0,1,1,measure,number of checklists submitted,,2,1,server
+q-261209065848_68f517-2b|feederwatch-top-states-checklists-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-states-checklists-2023,0,1,2,dimension,state or province,,4,1,server
+q-261209065848_68f517-2b|feederwatch-top-states-checklists-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-states-checklists-2023,0,1,3,dimension,season,,4,0,server
+q-261209065848_68f517-2b|feederwatch-top-species-birds-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-birds-2023,0,1,1,measure,total birds counted,,2,0,server
+q-261209065848_68f517-2b|feederwatch-top-species-birds-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-birds-2023,0,1,2,dimension,species name,,5,0,server
+q-261209065848_68f517-2b|feederwatch-top-species-birds-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-birds-2023,0,1,3,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-top-species-birds-2023|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-birds-2023,0,2,1,measure,,,11,1,kind
+q-261209065848_68f517-2b|feederwatch-top-species-birds-2023|0|3|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-birds-2023,0,3,1,dimension,,,4,1,kind
+q-261209065848_68f517-2b|feederwatch-top-species-checklists-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-checklists-2023,0,1,1,measure,number of checklists a species was reported on,,2,0,server
+q-261209065848_68f517-2b|feederwatch-top-species-checklists-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-checklists-2023,0,1,2,dimension,species name,,5,0,server
+q-261209065848_68f517-2b|feederwatch-top-species-checklists-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-checklists-2023,0,1,3,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-top-species-checklists-2023|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-checklists-2023,0,2,1,measure,,,11,1,kind
+q-261209065848_68f517-2b|feederwatch-top-species-checklists-2023|0|3|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-checklists-2023,0,3,1,dimension,full species the entry counts as,,5,0,server
+q-261209065848_68f517-2b|feederwatch-birds-per-checklist-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-per-checklist-2023,0,1,1,measure,birds counted per checklist,,2,1,server
+q-261209065848_68f517-2b|feederwatch-birds-per-checklist-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-per-checklist-2023,0,1,2,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-birds-per-checklist-2023|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-per-checklist-2023,0,2,1,measure,birds per checklist,,1,1,server
+q-261209065848_68f517-2b|feederwatch-birds-per-checklist-2023|0|3|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-per-checklist-2023,0,3,1,measure,average birds per checklist,,1,0,server
+q-261209065848_68f517-2b|feederwatch-cardinals-ny-2022|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-cardinals-ny-2022,0,1,1,dimension,species name,,5,0,server
+q-261209065848_68f517-2b|feederwatch-cardinals-ny-2022|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-cardinals-ny-2022,0,1,2,dimension,state or region,,5,1,server
+q-261209065848_68f517-2b|feederwatch-cardinals-ny-2022|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-cardinals-ny-2022,0,1,3,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-cardinals-ny-2022|0|1|4,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-cardinals-ny-2022,0,1,4,measure,bird count,,2,1,server
+q-261209065848_68f517-2b|feederwatch-richest-families-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richest-families-2023,0,1,1,dimension,bird family,,5,0,server
+q-261209065848_68f517-2b|feederwatch-richest-families-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richest-families-2023,0,1,2,measure,count of distinct species,,2,0,server
+q-261209065848_68f517-2b|feederwatch-richest-families-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richest-families-2023,0,1,3,dimension,season,,5,0,server
+q-261209065848_68f517-2b|feederwatch-richest-families-2023|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richest-families-2023,0,2,1,dimension,taxonomic family of the species,,5,0,server
+q-261209065848_68f517-2b|feederwatch-richest-families-2023|0|3|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richest-families-2023,0,3,1,dimension,,,27,0,kind
+q-261209065848_68f517-2b|feederwatch-richness-tx-all|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richness-tx-all,0,1,1,measure,species richness count of distinct species,,2,0,server
+q-261209065848_68f517-2b|feederwatch-richness-tx-all|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richness-tx-all,0,1,2,dimension,state or region Texas,"[""Texas""]",5,0,server
+q-261209065848_68f517-2b|feederwatch-richness-tx-all|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richness-tx-all,0,1,3,dimension,season,,5,0,server
+q-261209065848_68f517-2b|feederwatch-checklists-by-month-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-by-month-2023,0,1,1,dimension,checklist submission date,,5,1,server
+q-261209065848_68f517-2b|feederwatch-checklists-by-month-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-by-month-2023,0,1,2,measure,number of checklists,,2,1,server
+q-261209065848_68f517-2b|feederwatch-checklists-by-month-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-by-month-2023,0,1,3,dimension,season,,4,0,server
+q-261209065848_68f517-2b|feederwatch-checklists-dec-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-dec-2023,0,1,1,dimension,checklist observation date,,5,1,server
+q-261209065848_68f517-2b|feederwatch-checklists-dec-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-dec-2023,0,1,2,measure,number of checklists,,2,1,server
+q-261209065848_68f517-2b|feederwatch-evegro-by-season|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-evegro-by-season,0,1,1,measure,count of birds,,2,0,server
+q-261209065848_68f517-2b|feederwatch-evegro-by-season|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-evegro-by-season,0,1,2,dimension,species name,"[""Evening Grosbeak""]",5,0,server
+q-261209065848_68f517-2b|feederwatch-evegro-by-season|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-evegro-by-season,0,1,3,dimension,season,,5,0,server
+q-261209065848_68f517-2b|feederwatch-top-seasons-checklists|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-seasons-checklists,0,1,1,dimension,season,,4,0,server
+q-261209065848_68f517-2b|feederwatch-top-seasons-checklists|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-seasons-checklists,0,1,2,measure,number of checklists,,2,0,server
+q-261209065848_68f517-2b|feederwatch-states-count-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-states-count-2023,0,1,1,dimension,state or province,,5,0,server
+q-261209065848_68f517-2b|feederwatch-states-count-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-states-count-2023,0,1,2,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-avg-species-per-checklist-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-avg-species-per-checklist-2023,0,1,1,measure,average species per checklist,,2,1,server
+q-261209065848_68f517-2b|feederwatch-avg-species-per-checklist-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-avg-species-per-checklist-2023,0,1,2,dimension,season or year of checklist,,4,1,server
+q-261209065848_68f517-2b|feederwatch-max-amecro-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-max-amecro-2023,0,1,1,measure,maximum count of birds on a checklist,,2,0,server
+q-261209065848_68f517-2b|feederwatch-max-amecro-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-max-amecro-2023,0,1,2,dimension,species name,"[""American Crow""]",4,1,server
+q-261209065848_68f517-2b|feederwatch-max-amecro-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-max-amecro-2023,0,1,3,dimension,season 2023-24,,4,0,server
+q-261209065848_68f517-2b|feederwatch-sites-with-cats-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-with-cats-2023,0,1,1,dimension,cats present in count area,,5,1,server
+q-261209065848_68f517-2b|feederwatch-sites-with-cats-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-with-cats-2023,0,1,2,dimension,season 2023-24,,4,0,server
+q-261209065848_68f517-2b|feederwatch-sites-with-cats-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-with-cats-2023,0,1,3,measure,number of sites,,2,0,server
+q-261209065848_68f517-2b|feederwatch-avg-feeders-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-avg-feeders-2023,0,1,1,measure,number of feeders per site,,2,0,server
+q-261209065848_68f517-2b|feederwatch-avg-feeders-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-avg-feeders-2023,0,1,2,dimension,season 2023-24,,4,1,server
+q-261209065848_68f517-2b|feederwatch-housing-density-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-housing-density-2023,0,1,1,dimension,housing density around the site,,4,1,server
+q-261209065848_68f517-2b|feederwatch-housing-density-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-housing-density-2023,0,1,2,measure,number of checklists,,2,1,server
+q-261209065848_68f517-2b|feederwatch-housing-density-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-housing-density-2023,0,1,3,dimension,season or year of checklist,,4,1,server
+q-261209065848_68f517-2b|feederwatch-housing-density-2023|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-housing-density-2023,0,2,1,measure,number of checklists,,2,1,server
+q-261209065848_68f517-2b|feederwatch-top-states-richness-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-states-richness-2023,0,1,1,measure,species richness number of distinct species,,2,1,server
+q-261209065848_68f517-2b|feederwatch-top-states-richness-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-states-richness-2023,0,1,2,dimension,state or province,,5,1,server
+q-261209065848_68f517-2b|feederwatch-top-states-richness-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-states-richness-2023,0,1,3,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-top-species-on-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-on-2023,0,1,1,dimension,species name,,5,0,server
+q-261209065848_68f517-2b|feederwatch-top-species-on-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-on-2023,0,1,2,dimension,season,"[""2023-24""]",5,1,server
+q-261209065848_68f517-2b|feederwatch-top-species-on-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-on-2023,0,1,3,dimension,province or state Ontario,,5,1,server
+q-261209065848_68f517-2b|feederwatch-top-species-on-2023|0|1|4,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-species-on-2023,0,1,4,measure,number of birds counted,,2,1,server
+q-261209065848_68f517-2b|feederwatch-paibun-all|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-paibun-all,0,1,1,measure,total count of birds,,2,0,server
+q-261209065848_68f517-2b|feederwatch-paibun-all|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-paibun-all,0,1,2,dimension,species name,"[""Painted Bunting""]",5,0,server
+q-261209065848_68f517-2b|feederwatch-paibun-all|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-paibun-all,0,1,3,dimension,season,,5,0,server
+q-261209065848_68f517-2b|feederwatch-paibun-all|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-paibun-all,0,2,1,measure,,,11,0,kind
+q-261209065848_68f517-2b|feederwatch-barred-owl-checklists-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-barred-owl-checklists-2023,0,1,1,dimension,species name,"[""Barred Owl""]",5,1,server
+q-261209065848_68f517-2b|feederwatch-barred-owl-checklists-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-barred-owl-checklists-2023,0,1,2,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-barred-owl-checklists-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-barred-owl-checklists-2023,0,1,3,measure,number of checklists,,2,1,server
+q-261209065848_68f517-2b|feederwatch-barred-owl-checklists-2023|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-barred-owl-checklists-2023,0,2,1,measure,,,11,1,kind
+q-261209065848_68f517-2b|feederwatch-us-share-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-us-share-2023,0,1,1,dimension,country of checklist,,5,1,server
+q-261209065848_68f517-2b|feederwatch-us-share-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-us-share-2023,0,1,2,measure,checklist count,,2,1,server
+q-261209065848_68f517-2b|feederwatch-us-share-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-us-share-2023,0,1,3,dimension,season or year,,4,1,server
+q-261209065848_68f517-2b|feederwatch-richness-fl-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richness-fl-2023,0,1,1,dimension,state or region,,5,1,server
+q-261209065848_68f517-2b|feederwatch-richness-fl-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richness-fl-2023,0,1,2,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-richness-fl-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-richness-fl-2023,0,1,3,measure,number of distinct species,,2,1,server
+q-261209065848_68f517-2b|feederwatch-widespread-species-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-widespread-species-2023,0,1,1,dimension,species name,,4,0,server
+q-261209065848_68f517-2b|feederwatch-widespread-species-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-widespread-species-2023,0,1,2,dimension,season or year,,4,1,server
+q-261209065848_68f517-2b|feederwatch-widespread-species-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-widespread-species-2023,0,1,3,measure,number of sites,,2,0,server
+q-261209065848_68f517-2b|feederwatch-pinsis-2020|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-pinsis-2020,0,1,1,dimension,species name,"[""Pine Siskin""]",5,1,server
+q-261209065848_68f517-2b|feederwatch-pinsis-2020|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-pinsis-2020,0,1,2,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-pinsis-2020|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-pinsis-2020,0,1,3,measure,total bird count,,2,0,server
+q-261209065848_68f517-2b|feederwatch-pinsis-2020|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-pinsis-2020,0,2,1,measure,,,11,1,kind
+q-261209065848_68f517-2b|feederwatch-checklists-all|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-all,0,1,1,measure,number of checklists,,2,0,server
+q-261209065848_68f517-2b|feederwatch-checklists-all|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-all,0,1,2,dimension,season,,4,0,server
+q-261209065848_68f517-2b|feederwatch-sites-20plus-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-20plus-2023,0,1,1,measure,number of checklists submitted,,2,1,server
+q-261209065848_68f517-2b|feederwatch-sites-20plus-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-20plus-2023,0,1,2,dimension,site identifier,,5,2,server
+q-261209065848_68f517-2b|feederwatch-sites-20plus-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-20plus-2023,0,1,3,dimension,season or year,,4,1,server
+q-261209065848_68f517-2b|feederwatch-moudov-avg-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-moudov-avg-2023,0,1,1,measure,average count of birds per report,,2,0,server
+q-261209065848_68f517-2b|feederwatch-moudov-avg-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-moudov-avg-2023,0,1,2,dimension,species name,"[""Mourning Dove""]",4,1,server
+q-261209065848_68f517-2b|feederwatch-moudov-avg-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-moudov-avg-2023,0,1,3,dimension,season 2023-24,,4,0,server
+q-261209065848_68f517-2b|feederwatch-top-families-birds-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-families-birds-2023,0,1,1,dimension,bird family,,5,0,server
+q-261209065848_68f517-2b|feederwatch-top-families-birds-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-families-birds-2023,0,1,2,dimension,season,,5,0,server
+q-261209065848_68f517-2b|feederwatch-top-families-birds-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-top-families-birds-2023,0,1,3,measure,total birds counted,,2,0,server
+q-261209065848_68f517-2b|feederwatch-birds-by-month-2024|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-by-month-2024,0,1,1,measure,total birds counted,,2,0,server
+q-261209065848_68f517-2b|feederwatch-birds-by-month-2024|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-by-month-2024,0,1,2,dimension,observation date month,,5,1,server
+q-261209065848_68f517-2b|feederwatch-birds-by-month-2024|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-birds-by-month-2024,0,2,1,measure,,,11,1,kind
+q-261209065848_68f517-2b|feederwatch-checklists-30plus-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-30plus-2023,0,1,1,dimension,number of species observed on checklist,,4,1,server
+q-261209065848_68f517-2b|feederwatch-checklists-30plus-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklists-30plus-2023,0,1,2,dimension,season or year of checklist,,4,1,server
+q-261209065848_68f517-2b|feederwatch-checklist-change-2019-2020|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklist-change-2019-2020,0,1,1,measure,number of checklists submitted,,2,0,server
+q-261209065848_68f517-2b|feederwatch-checklist-change-2019-2020|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-checklist-change-2019-2020,0,1,2,dimension,season or year of checklist,,4,0,server
+q-261209065848_68f517-2b|feederwatch-carwre-states-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-carwre-states-2023,0,1,1,measure,count of birds observed,,2,1,server
+q-261209065848_68f517-2b|feederwatch-carwre-states-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-carwre-states-2023,0,1,2,dimension,species name,"[""Carolina Wren""]",5,1,server
+q-261209065848_68f517-2b|feederwatch-carwre-states-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-carwre-states-2023,0,1,3,dimension,state,,5,1,server
+q-261209065848_68f517-2b|feederwatch-carwre-states-2023|0|1|4,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-carwre-states-2023,0,1,4,dimension,season,,5,1,server
+q-261209065848_68f517-2b|feederwatch-sites-2000|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-2000,0,1,1,measure,number of sites,,2,0,server
+q-261209065848_68f517-2b|feederwatch-sites-2000|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-2000,0,1,2,dimension,season,,4,0,server
+q-261209065848_68f517-2b|feederwatch-sites-2000|0|2|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-sites-2000,0,2,1,measure,number of distinct sites that counted birds,,2,0,server
+q-261209065848_68f517-2b|feederwatch-urban-richness-2023|0|1|1,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-urban-richness-2023,0,1,1,dimension,species,,5,0,server
+q-261209065848_68f517-2b|feederwatch-urban-richness-2023|0|1|2,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-urban-richness-2023,0,1,2,dimension,urban site habitat,,4,1,server
+q-261209065848_68f517-2b|feederwatch-urban-richness-2023|0|1|3,q-261209065848_68f517-2b,261209065848_68f517,feederwatch,feederwatch-urban-richness-2023,0,1,3,dimension,season,,5,1,server

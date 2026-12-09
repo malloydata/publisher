@@ -1,0 +1,18 @@
+{"query": "run: checklists -> { group_by: country; aggregate: checklist_count, avg_species_per_checklist }", "modelPath": "index.malloy", "count": 12.0}
+{"query": "run: checklists -> { where: season = 2023; group_by: state_province; aggregate: checklist_count; limit: 15 }", "modelPath": "index.malloy", "count": 12.0}
+{"query": "run: observations -> { group_by: season; aggregate: birds_counted, checklist_count, species_richness, site_count; order_by: season }", "modelPath": "index.malloy", "count": 12.0}
+{"query": "run: observations -> { where: season = 2023; group_by: species.common_name; aggregate: birds_counted; limit: 10 }", "modelPath": "index.malloy", "count": 12.0}
+{"query": "run: observations -> { where: season = 2023; group_by: state_province; aggregate: species_richness; limit: 15 }", "modelPath": "index.malloy", "count": 12.0}
+{"query": "run: sites -> { group_by: season; aggregate: site_description_count, avg_feeders; order_by: season }", "modelPath": "index.malloy", "count": 12.0}
+{"query": "run: sites -> { where: season = 2023; group_by: housing_density_label; aggregate: described_site_count }", "modelPath": "index.malloy", "count": 12.0}
+{"query": "run: observations -> { where: state_province = 'US-TX', season = 2023; group_by: species.common_name; aggregate: birds_counted, checklist_count; limit: 10 }", "modelPath": "index.malloy", "count": 4.0}
+{"query": "run: observations -> { where: state_province = 'US-CA', season = 2023; group_by: species.common_name; aggregate: birds_counted, checklist_count; limit: 10 }", "modelPath": "index.malloy", "count": 3.0}
+{"query": "run: observations -> { where: state_province = 'US-NY', season = 2023; group_by: species.common_name; aggregate: birds_counted, checklist_count; limit: 10 }", "modelPath": "index.malloy", "count": 3.0}
+{"query": "run: observations -> { where: state_province = 'CA-ON', season = 2023; group_by: species.common_name; aggregate: birds_counted, checklist_count; limit: 10 }", "modelPath": "index.malloy", "count": 2.0}
+{"query": "run: observations -> { where: state_province = 'US-PA', season = 2023; group_by: species.common_name; aggregate: birds_counted, checklist_count; limit: 10 }", "modelPath": "index.malloy", "count": 2.0}
+{"query": "run: checklists -> { where: season = 2023, species_on_checklist >= 20; aggregate: checklist_count }", "modelPath": "index.malloy", "count": 1.0}
+{"query": "run: observations -> { group_by: country, season; aggregate: species_richness }", "modelPath": "index.malloy", "count": 1.0}
+{"query": "run: observations -> { group_by: season; aggregate: birds_counted }", "modelPath": "index.malloy", "count": 1.0}
+{"query": "run: observations -> { where: species.common_name = 'Blue Jay', season = 2022; group_by: state_province; aggregate: birds_counted; limit: 5 }", "modelPath": "index.malloy", "count": 1.0}
+{"query": "run: observations -> { where: species.common_name = 'Northern Cardinal'; group_by: season; aggregate: checklist_count, birds_counted }", "modelPath": "index.malloy", "count": 1.0}
+{"query": "run: sites -> { where: season = 2023; group_by: has_cats; aggregate: described_site_count, avg_feeders }", "modelPath": "index.malloy", "count": 1.0}

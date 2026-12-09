@@ -1,0 +1,252 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# A recorded optimize run on FeederWatch
+
+One complete optimize run of the eval loop (`skills/eval-loop`) on the FeederWatch reference
+model, recorded on 2026-12-09 and kept here so you can read it without running anything. It
+covers:
+
+1. traffic on the served model, and the logs it left;
+2. quality measured, then an improve loop;
+3. latency measured, then an improve loop;
+4. the history app over all of it.
+
+Publisher never loads this folder by default. It is a worked example, not part of the runnable
+set: the set in `../quality/` is still only questions and keys.
+
+## Open it
+
+`feederwatch-optimization/` is a package: the history app, its model, and the rows the run
+recorded. It needs nothing but a running Publisher (0.22.1 or newer). No Python, no data
+download, no second server.
+
+```bash
+# 1. Any Publisher you already run will do. If you have none:
+npx @malloy-publisher/server@latest --port 4000
+
+# 2. Give the recording its own environment, then load the package by its absolute path.
+curl -s -X POST http://localhost:4000/api/v0/environments \
+  -H 'content-type: application/json' -d '{"name":"recordings"}'
+curl -s -X POST http://localhost:4000/api/v0/environments/recordings/packages \
+  -H 'content-type: application/json' \
+  -d "{\"name\":\"feederwatch-optimization\",\"location\":\"$(pwd)/examples/feederwatch-evals/recorded-run/feederwatch-optimization\"}"
+```
+
+Then open
+`http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch`.
+
+Each page below is that address plus the part after `#`.
+
+| Label | What it is | Page |
+|---|---|---|
+| fw-baseline | baseline check: measurements `q-261209072412_6222e8-1a` and `-1b` | `#/run/261209072412_6222e8` |
+| fw-improve | candidate check `-2a`, `-2b`, then reruns `-c1r1c1..3` (candidate) and `-c1r1b1..3` (base) | `#/candidate/261209072412_6222e8_c1` |
+| fw-latency | live replay `l-261209092146_b6a14e-1`, the improve-latency run that proposed tables, and the confirm replay over the built tables | `#/run/261209092146_b6a14e`, `#/candidate/261209092236_adcc6e_c1`, `#/run/261209160521_4cdd25`, `#/latency` |
+| avg-feeders | the question the model's README leaves in as a known gap | `#/question/feederwatch-avg-feeders-2023` |
+| void run | the first attempt, voided by the key audit (below) | `#/run/261209065848_68f517` |
+
+The app shows answer keys and answers to the person reading it. That is fine here: every key is
+already in `../quality/`.
+
+## What it was recorded on
+
+- The model: `examples/feederwatch` at commit 42509b0da. Its tree hash is
+  `3c83c24ef4d235bad0b9c8d267a1fd21516d97d2` (`git rev-parse 42509b0da:examples/feederwatch`).
+  The model may have gained views since, so later numbers can differ.
+- The set: `../quality` at the same commit, sealed for the run. Holdout and test keys were moved
+  to a separate folder the conductor never opened.
+- Publisher 0.22.1 through npx, on the ports in `../quality/eval.toml`. Data: the May 2024
+  files, seasons 2020-21 to 2023-24, as local Parquet in DuckDB.
+- Retrieval was semantic: an embedding key was set. Without one, `get_context` ranks lexically
+  and some answers may differ.
+- The answerer and the judge were both Sonnet, with 5 answers at a time.
+
+## 1. Traffic and logs
+
+`traffic/traffic.py` sent 103 REST queries, like a morning of use:
+
+- a seven-tile dashboard, opened 12 times;
+- a drill-down to the top species for five states;
+- five one-off questions.
+
+Three short analyst conversations also ran over MCP, at a cost of $0.53. Each asked one
+question: which birds became more common in Pennsylvania, how many Ontario sites had cats, and
+what share of checklists came from Canada.
+
+`eval.py local-history` read the server's log (`traffic/queries.jsonl`): 109 queries, and 1
+refused as a bad request. `workload_from_logs.py` turned the same log into the replay workload
+(`traffic/workload.jsonl`): 18 distinct queries, 104 runs a day.
+
+Two limits of a local log showed up here:
+
+- **MCP queries have no text in the log.** The access record keeps their shape, not their
+  text, so the agent conversations count as traffic but cannot be replayed. Only the REST
+  queries are in the workload.
+- **The log holds no question text.** So `sample-logs`, which adds asked questions to the set,
+  cannot run locally. It is recorded as skipped (`no_question_text`).
+
+## 2. Quality: measured, then an improve loop
+
+The baseline check, two runs of all 40 questions, was VALID.
+
+| | All | Dev | Holdout | Test |
+|---|---|---|---|---|
+| Baseline run a | 37/40 (80-97%) | 24/26 | 6/7 | 7/7 |
+| Baseline run b | 37/40 (80-97%) | 25/26 | 6/7 | 6/7 |
+| Candidate run a | 38/40 (83-99%) | 25/26 | 7/7 | 6/7 |
+| Candidate run b | 36/40 (77-96%) | 24/26 | 7/7 | 5/7 |
+
+Ranges are 95% Wilson intervals. Every range overlaps, so the runs show no difference.
+
+**The planted gap did not fail.** `feederwatch-avg-feeders-2023` is a holdout question. It
+passed every try. With semantic retrieval, a search for "average feeders per site" already
+returns `sites.avg_feeders` first, and the joined `observations` path second. A holdout question
+is never a target in any case: its key is the check that an edit generalizes.
+
+**Diagnose found two dev failures**, both owned by the model:
+
+- `feederwatch-richness-tx-all` passed some tries and failed others. No doc said which seasons
+  the data holds.
+- `feederwatch-states-count-2023` failed. `state_count` counts 65 codes, including `XX-`
+  (location unknown) and `PM-` (Saint-Pierre and Miquelon). Its doc said only "distinct states
+  and provinces", so most answers gave 63.
+
+**One candidate**, `edits/quality-candidate-c1-rejected.diff`: a line saying which seasons the
+data holds, and a `state_count` doc that names both codes. After one round of reruns:
+
+- the Texas question went from 4 of 5 tries to 5 of 5;
+- the states question went from 1 of 5 to 0 of 5;
+- the net was 0, so the keep rule rejected it. The holdout held.
+
+The judge also doubted the states question's key. The repair agent read the answers: 9 of 10
+gave 63 and said that every code gives 65. It widened the rubric to accept a labelled 63 that
+also states 65. The key's value stays 65, and the repair waits for a person's review.
+
+The loop stopped after one candidate (`budget_reached`). The next try, written in the
+candidate's note: the season line alone, then the `state_count` doc as its own small edit.
+
+## 3. Latency: measured, then an improve loop
+
+The live replay timed each of the 18 workload queries 3 times, cold, on local DuckDB. Each query
+counts as often as it ran:
+
+- p50 156 ms
+- p95 2,116 ms
+- 11.5% of runs over 1 second
+
+`simulate` scored 15 options inside the default limits: data at most 24 hours old, and one hour
+of builds a day. It picked `fastest`, `edits/latency-candidate-c1-predicted.diff`:
+
+- `#(materialize)` on `checklists`;
+- `#(rollup)` of `species_richness` at season, species and state;
+- both with `freshness.window="24h"`.
+
+Predicted after: p50 40 ms, p95 853 ms, none over 1 second, about 3 seconds of builds a day. The
+dry run on the local server said both tables would serve.
+
+| Query | Live | Predicted |
+|---|---|---|
+| checklists by country, with average species | 2,116 ms | 40 ms |
+| checklists with at least 20 species | 657 ms | 40 ms |
+| checklists by state, 2023 | 352 ms | 40 ms |
+| species richness by state, 2023 | 219 ms | 40 ms |
+| observations by season, four measures | 853 ms | 853 ms (its distinct counts fit no grain) |
+
+Those were forecasts. The option also rolled up `birds_counted`. That measure is declared on
+`observations_base`, which is not on the published surface, and the dry run showed that rollup
+served no query, so it was dropped. One query (birds by season, 157 ms) stays live.
+
+### Measured: the tables built, and one query broke
+
+The forecast was then checked by building the tables. The data is local DuckDB, a direct
+connection, so a local Publisher builds tables for real; only a table behind a proxy to a host
+cannot be built here. Workflow run `261209160521_4cdd25` (`#/run/261209160521_4cdd25`):
+
+1. The candidate branch was served on Publisher 0.22.1, simulation off, and built with
+   `malloy-pub materialize --wait`. Both tables built and were served from: `checklists`,
+   971,180 rows in 1,330 ms; the rollup, 19,756 rows in 245 ms. That is 1.6 s a refresh, inside
+   the forecast's 3 s.
+2. `R measure --confirm 261209092236_adcc6e_c1` replayed the workload as the baseline was
+   replayed: cold, 3 repeats each. Three queries were answered from the `checklists` table.
+3. The base model was then replayed on the same server, so the times compare like with like.
+
+| | Baseline (overnight) | Base, replayed beside | Candidate | Forecast |
+|---|---|---|---|---|
+| p50 | 156 ms | 63 ms | 13 ms | 40 ms |
+| p95 | 2,116 ms | 844 ms | 333 ms | 853 ms |
+| Over 1 second | 11.5% | 0% | 0% | 0% |
+| Each query once | 5,391 ms | 2,292 ms | 1,003 ms (17 of 18) | |
+
+**The candidate was refused.** "Species richness by state, 2023", 12 runs a day, failed with
+403 on the candidate. The rollup's served query re-reads the `where: VALID = 1` that
+`observations` inherits from `observations_base`. Publisher 0.22.1 could not find where that
+`where:` is declared from `index.malloy`, so it denied the query instead of answering it live.
+This is a Publisher bug, not a fault in the edit. The fix is on an unmerged branch (commit
+b32c5c3a7), and no release has it. Same answers is a hard rule, so the record says
+`answers_changed`. The other 17 queries returned the same rows.
+
+**Against the forecast:**
+
+- A query on the stored `checklists` copy took 4 to 7 ms. The simulator assumed 40 ms, its
+  default read time for a table of under a million rows.
+- The by-season query, which no table serves, took 333 ms against a forecast of 853 ms. The
+  forecast reused the overnight live time. Replayed beside it, that query took 341 ms live.
+- The same base model was 2.5 times faster in the afternoon than overnight (p95 2,116 ms and
+  844 ms). So most of the gap between the overnight baseline and the candidate is the machine,
+  not the tables. Against the base replayed beside it, the candidate cut p50 from 63 to 13 ms,
+  p95 from 844 to 333 ms, and each query once from 2,206 to 1,003 ms over the 17 that answered.
+- The dry run said both tables would serve. It does not run the workload over a built table,
+  so it could not see the 403.
+
+Two notes on the record. The confirm is compared, in the app, with the overnight baseline; the
+side-by-side base replay is its own measurement in the same run. The run's last step reads
+stopped, `key_audit_failed`: `R end` ran before the conducting agent's transcript held its mark.
+The audit, run on that transcript afterwards, found 0 reads of a held-out key.
+
+## 4. The history app
+
+`history_model.py` wrote the app into the history package, and wrote it again after the confirm replay. That rebuild counts an answer Publisher reports as `database` or `extract` as one from a stored table. Before it, the app counted only `storage`, so it showed no confirm from a current server. Every view the workflow lists
+ran on the working copy. On this committed copy, loaded into a plain 0.22.1 server as above,
+nine of them were run again and all answered. The page itself was not opened in a browser for
+this recording.
+
+## What it cost
+
+About $66 of model spend:
+
+| Part | Cost |
+|---|---|
+| Traffic conversations | $0.53 |
+| The voided first attempt: four runs, judge check, diagnose | about $36 (the judge check prints no cost: about $8, estimated) |
+| The run recorded above: four runs, diagnose, six reruns | $29.38 |
+| The repair agent | not measured, about $1 |
+
+The conducting agents' own model use is not in these figures.
+
+## The voided first attempt
+
+The first improve-quality run (`261209065848_68f517`) measured the same baseline, 37/40 twice,
+and tried a `state_count` doc edit. Then `R decide` refused: the key audit found reads of
+held-out keys in the conductor's own transcript, which voids every candidate of that run.
+
+- Two hits were false positives. Text the conductor wrote named the places, once in a note
+  appended with a heredoc and once in a commit message. Neither read anything.
+- One hit was real by the rules: a script that summed cost opened the stored answer rows, which
+  hold every split's keys.
+
+So the loop was run again from a fresh agent session. That second run is the one in the tables
+above. The voided run stays in the record, shown as void.
+
+## Left out, and why
+
+- **Transcripts** (the `message` table, 14 MB). The app's per-answer transcript block is empty
+  here. Verdicts, final queries, answers, judges' reasons and search results are all kept.
+- **The truth model and the data.** They need about 100 MB of Parquet, which is never
+  committed (`../../feederwatch/scripts/fetch.sh`).
+- **The run folders** (answers per case, events, server roots). Everything the app reads is in
+  `rows/`.
+
+The package is about 6 MB, mostly search results per answer (`rows/search_hit`).
