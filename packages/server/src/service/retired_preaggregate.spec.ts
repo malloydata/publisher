@@ -78,9 +78,80 @@ describe("the retired rollup spellings", () => {
       );
    });
 
+   it("reads the directive structurally: any key, any depth, any case", () => {
+      for (const [text, rewrite] of [
+         [
+            '#@ Preaggregate{grain="status"}',
+            'write `#(rollup) grain=["status"]`',
+         ],
+         [
+            '#@ preaggregate { grain="status" }',
+            'write `#(rollup) grain=["status"]`',
+         ],
+         [
+            '#@ Preaggregate=true grain="status"',
+            'write `#(rollup) grain=["status"]`',
+         ],
+         [
+            '#@ Preaggregate.grain="status"',
+            'write `#(rollup) grain=["status"]`',
+         ],
+         [
+            '#@ PREAGGREGATE.grain=["a", "b"] name="s.t"',
+            'write `#(rollup) grain=["a", "b"] name="s.t"`',
+         ],
+         [
+            "#@ -preaggregate",
+            "remove it, and the `#@ preaggregate` lines above it that it cleared",
+         ],
+         [
+            "#@ -PreAggregate",
+            "remove it, and the `#@ preaggregate` lines above it that it cleared",
+         ],
+         // Does not parse: fails closed, with the same-keys rewrite.
+         [
+            '#@ {preaggregate grain="a"}',
+            "write `#(rollup)` with the same keys",
+         ],
+         [
+            '#@ {Preaggregate grain="a"}',
+            "write `#(rollup)` with the same keys",
+         ],
+      ]) {
+         expect([text, isRetiredPreaggregate(text)]).toEqual([text, true]);
+         expect(line(text)).toContain(rewrite);
+      }
+   });
+
+   it("reads a bracketed route trimmed, in any case, with its keys", () => {
+      for (const text of [
+         '#(Preaggregate ) grain=["status"]',
+         '#( preaggregate) grain=["status"]',
+         '#(PREAGGREGATE)grain=["status"]',
+      ]) {
+         expect(line(text)).toContain('write `#(rollup) grain=["status"]`');
+      }
+   });
+
+   it("never alters a quoted value", () => {
+      expect(
+         line('#@ preaggregate grain="a" name="a Preaggregate b"'),
+      ).toContain('write `#(rollup) grain=["a"] name="a Preaggregate b"`');
+      expect(
+         line('#(preaggregate) grain=["a"] name="x.PREAGGREGATE"'),
+      ).toContain('write `#(rollup) grain=["a"] name="x.PREAGGREGATE"`');
+      for (const text of [
+         '#@ persist name="Preaggregate"',
+         "#@ persist name='a preaggregate b'",
+         '#(doc) "write #@ preaggregate no more"',
+      ]) {
+         expect([text, isRetiredPreaggregate(text)]).toEqual([text, false]);
+      }
+   });
+
    it("names a key that reads the environment, to write by hand", () => {
       expect(line('#@ preaggregate grain="a" name=@env.TABLE')).toBe(
-         '`#@ preaggregate grain="a" name=@env.TABLE` is no longer read: `#@ preaggregate` is retired; name= reads the environment, which a rewrite cannot carry; write `#(rollup)` with the same keys, its grain a list (`grain=["a", "b"]`), and name= written by hand',
+         '`#@ preaggregate grain="a" name=@env.TABLE` is no longer read: `#@ preaggregate` is retired; name= cannot be carried over as written; write `#(rollup)` with the same keys, its grain a list (`grain=["a", "b"]`), and name= written by hand',
       );
    });
 

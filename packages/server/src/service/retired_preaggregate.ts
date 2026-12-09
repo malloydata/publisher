@@ -4,72 +4,86 @@
 /**
  * The retired rollup spellings, `#(preaggregate)` and `#@ preaggregate`. Each
  * fails the load as `rollup-invalid`, the finding naming the note as written
- * and the exact `#(rollup)` line to write instead:
+ * and the exact `#(rollup)` line to write instead.
  *
- *  - `#(preaggregate) …` is `#(rollup) …`, the same keys as written;
- *  - `#@ preaggregate …` is `#(rollup)` with its keys translated one to one:
- *    `grain` (a comma-separated string becomes a list), `name`, `namespace`
- *    and every `freshness.*` key. `storage=`, which `#(rollup)` drops, and a
- *    key `#(rollup)` has no equivalent for are named, and left out of the
- *    rewrite; a key that reads the environment is named, to write by hand;
+ * Detected from the note's parsed statements, never from its text: a `#@`
+ * note is retired when any key it writes, at any depth and in any case, is
+ * `preaggregate` (`#@ preaggregate`, `#@ Preaggregate{grain="a"}`,
+ * `#@ preaggregate.grain="a"`, `#@ -preaggregate`); a bracketed note when its
+ * route, trimmed and in any case, is `preaggregate` (`#(Preaggregate )`). A
+ * `#@` note that does not parse is retired when the word appears outside its
+ * quoted strings, so an unreadable one fails closed.
+ *
+ * The rewrite is built from the parsed keys and values, so a quoted value is
+ * carried exactly as written:
+ *
+ *  - `grain` (a comma-separated string becomes a list), `name`, `namespace`
+ *    and every `freshness.*` key carry over one to one, written beside the
+ *    directive or inside it (the nested form wins, key by key);
+ *  - `storage=`, which `#(rollup)` drops, and a key `#(rollup)` has no
+ *    equivalent for are named, and left out;
+ *  - a value that reads the environment (`name=@env.TABLE`), or that is no
+ *    plain value, is named, to write by hand;
  *  - `#@ -preaggregate`, which cleared the lines above it, is removed.
- *
- * The word is matched in any case (`#@ Preaggregate`, `#(PREAGGREGATE)`).
- * The keys may be written beside the directive or inside it
- * (`#@ preaggregate { grain="a" }`); the nested form wins, key by key.
  */
 
 import type { DocumentLocation } from "@malloydata/malloy";
-import type { Tag } from "@malloydata/malloy-tag";
+// A deep import: the statement parser keeps each key as written, a deletion
+// included, which the tag the readers see does not (old_key_forms.ts reads
+// it the same way).
+import { parse } from "@malloydata/motly-ts-parser/build/parser/src/parser";
+import type {
+   Statement,
+   TagValue,
+} from "@malloydata/motly-ts-parser/build/parser/src/ast";
 import {
-   payloadOfNote,
-   payloadsOnRoute,
-   publisherRouteOf,
    ROLLUP_INVALID_CODE,
-   sigilLineNames,
    sigilLineOpens,
    type AnnotationFinding,
 } from "./annotation_reader";
 import { annotationValue } from "./malloy_text";
-import { hasEnvReference, parseBounded } from "./motly";
 
-/** The retired bracketed spelling. */
-const RETIRED_ROUTE = "preaggregate";
+/** The retired word, compared in lower case. */
+const RETIRED = "preaggregate";
 
 /** The `#@` keys carried onto `#(rollup)` with their value as written. */
 const PLACEMENT_KEYS: ReadonlySet<string> = new Set(["name", "namespace"]);
 
-/** The retired word as a bare word, in any case: never inside quotes. */
-const RETIRED_WORD = /(^|[\s{(@-])preaggregate(?=[\s)}]|$)/gim;
+/** A bracketed route at the start of a note: `#(name)`, spaced or not. */
+const BRACKETED_ROUTE = /^##?\(\s*([^()\s]*)\s*\)/;
 
-/** A key whose value reads the environment: `name=@env.TABLE`. */
-const ENV_KEY = /([A-Za-z_][\w.]*)\s*=\s*@env\./g;
+/** A quoted string, removed before the fail-closed word scan. */
+const QUOTED = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
 
-/** A key the rewrite can spell bare. */
-const BARE_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** The retired word as a whole word, in any case. */
+const RETIRED_WORD = /(?:^|[^\w])preaggregate(?!\w)/i;
+
+/** A clearing line spaced after its `-`, which the parser refuses. */
+const SPACED_CLEAR = /^\s*-\s+preaggregate\s*$/i;
 
 /** The fallback rewrite, for a line whose keys cannot be read. */
 const SAME_KEYS =
    'write `#(rollup)` with the same keys, its grain a list (`grain=["a", "b"]`)';
 
+/** One key a note writes, its whole path from the note's top level. */
+interface Written {
+   path: string[];
+   value?: TagValue;
+   /** A bare key (`persist`, `-preaggregate`), and whether it deletes. */
+   deleted?: boolean;
+}
+
+/** A note, read: which retired spelling it is in, and its keys. */
+type Retired =
+   | { form: "route"; level: "#" | "##"; written: Written[] | undefined }
+   | { form: "directive"; written: Written[] | undefined };
+
 /**
  * Whether `text` (a note's full text) is written in a retired rollup
- * spelling: on the `#(preaggregate)` route, or a `#@` line that names the
- * `preaggregate` directive.
+ * spelling.
  */
 export function isRetiredPreaggregate(text: string): boolean {
-   const trimmed = canonical(text);
-   if (publisherRouteOf(trimmed) === RETIRED_ROUTE) return true;
-   if (
-      sigilLineOpens(trimmed, "@", "preaggregate") ||
-      sigilLineOpens(trimmed, "@", "- preaggregate")
-   ) {
-      return true;
-   }
-   // `#@ persist preaggregate grain="c"`: the directive after another key.
-   if (!sigilLineNames(trimmed, "@", "preaggregate")) return false;
-   const { tag, messages } = parseBounded([`# ${payloadOfNote(trimmed)}`]);
-   return tag !== undefined && messages.length === 0 && tag.has("preaggregate");
+   return readRetired(text) !== undefined;
 }
 
 /**
@@ -80,15 +94,14 @@ export function retiredPreaggregateFinding(
    text: string,
    at?: DocumentLocation,
 ): AnnotationFinding | undefined {
-   if (!isRetiredPreaggregate(text)) return undefined;
-   const trimmed = canonical(text);
-   const firstLine = (line: string) =>
-      line.split(/[\r\n]/, 1)[0]?.trimEnd() ?? "";
-   const written = firstLine(text.trimStart());
-   const { why, rewrite } =
-      publisherRouteOf(trimmed) === RETIRED_ROUTE
-         ? routeRewrite(firstLine(trimmed))
-         : directiveRewrite(trimmed);
+   const retired = readRetired(text);
+   if (retired === undefined) return undefined;
+   const written =
+      text
+         .trimStart()
+         .split(/[\r\n]/, 1)[0]
+         ?.trimEnd() ?? "";
+   const { why, rewrite } = rewriteOf(retired);
    return {
       route: "rollup",
       outcome: "malformed",
@@ -99,143 +112,215 @@ export function retiredPreaggregateFinding(
    };
 }
 
-/** `text`, trimmed, with the retired word written in lower case. */
-function canonical(text: string): string {
-   return text
-      .trimStart()
-      .replace(
-         RETIRED_WORD,
-         (_match, before: string) => before + RETIRED_ROUTE,
-      );
-}
-
-/** `#(preaggregate) …` is `#(rollup) …`, its payload as written. */
-function routeRewrite(written: string): { why: string; rewrite: string } {
-   const level = written.startsWith("##") ? "##" : "#";
-   const [payload = ""] = payloadsOnRoute([written], RETIRED_ROUTE);
-   return {
-      why: "`#(preaggregate)` is retired; `#(rollup)` takes the same keys",
-      rewrite: `write \`${level}(rollup)${payload.trim() ? ` ${payload.trim()}` : ""}\``,
-   };
-}
-
-/** `#@ preaggregate …` as the `#(rollup)` line it meant. */
-function directiveRewrite(text: string): { why: string; rewrite: string } {
-   const retired = "`#@ preaggregate` is retired";
-   if (sigilLineOpens(text, "@", "- preaggregate")) {
+/** `text` read as a retired spelling, or undefined when it is not one. */
+function readRetired(text: string): Retired | undefined {
+   const trimmed = text.trimStart();
+   const route = BRACKETED_ROUTE.exec(trimmed);
+   if (route) {
+      if (route[1]?.toLowerCase() !== RETIRED) return undefined;
       return {
-         why: `${retired}, and \`#(rollup)\` lines are not cleared`,
+         form: "route",
+         level: trimmed.startsWith("##") ? "##" : "#",
+         written: statementsOf(trimmed.slice(route[0].length)),
+      };
+   }
+   if (!sigilLineOpens(trimmed, "@")) return undefined;
+   const payload = trimmed.slice("#@".length);
+   if (!payload.toLowerCase().includes(RETIRED)) return undefined;
+   const written = statementsOf(payload);
+   if (written === undefined) {
+      // Unparseable: fail closed on the word outside quoted strings. A
+      // clearing line with a space after its `-` (`#@ - preaggregate`) is
+      // still the clearing line.
+      const bare = payload.replace(QUOTED, " ");
+      if (!RETIRED_WORD.test(bare)) return undefined;
+      return {
+         form: "directive",
+         written: SPACED_CLEAR.test(bare)
+            ? [{ path: [RETIRED], deleted: true }]
+            : undefined,
+      };
+   }
+   return written.some((w) => w.path.some((k) => k.toLowerCase() === RETIRED))
+      ? { form: "directive", written }
+      : undefined;
+}
+
+/** Every key `payload` writes, or undefined when it does not parse. */
+function statementsOf(payload: string): Written[] | undefined {
+   try {
+      const out: Written[] = [];
+      flatten(parse(payload), [], out);
+      return out;
+   } catch {
+      return undefined;
+   }
+}
+
+function flatten(
+   statements: readonly Statement[],
+   prefix: string[],
+   out: Written[],
+): void {
+   for (const statement of statements) {
+      if (statement.kind === "clearAll") continue;
+      const path = [...prefix, ...statement.path];
+      if (statement.kind === "define") {
+         out.push({ path, deleted: statement.deleted });
+         continue;
+      }
+      if (statement.kind === "setEq" || statement.kind === "assignBoth") {
+         out.push({ path, value: statement.value });
+      }
+      if (statement.properties) flatten(statement.properties, path, out);
+   }
+}
+
+/** The finding's reason and its rewrite. */
+function rewriteOf(retired: Retired): { why: string; rewrite: string } {
+   const spelled =
+      retired.form === "route" ? "`#(preaggregate)`" : "`#@ preaggregate`";
+   const why = spelled + " is retired";
+   const written = retired.written;
+   if (written === undefined) return { why, rewrite: SAME_KEYS };
+   if (
+      retired.form === "directive" &&
+      written.some(
+         (w) => w.deleted === true && w.path.at(-1)?.toLowerCase() === RETIRED,
+      )
+   ) {
+      return {
+         why: why + ", and `#(rollup)` lines are not cleared",
          rewrite:
             "remove it, and the `#@ preaggregate` lines above it that it cleared",
       };
    }
-   const payload = payloadOfNote(text);
-   const env = hasEnvReference(payload)
-      ? [...payload.matchAll(ENV_KEY)].map((m) => m[1] + "=")
-      : [];
-   if (env.length > 0) {
-      return {
-         why:
-            retired +
-            "; " +
-            env.join(", ") +
-            " reads the environment, which a rewrite cannot carry",
-         rewrite: SAME_KEYS + ", and " + env.join(", ") + " written by hand",
-      };
-   }
-   const { tag, messages } = parseBounded([`# ${payload}`]);
-   if (!tag || messages.length > 0) {
-      return { why: retired, rewrite: SAME_KEYS };
-   }
-   const translated = rollupLineOf(tag);
-   if (translated === undefined) return { why: retired, rewrite: SAME_KEYS };
-   const { line, dropped, storage } = translated;
+   const level = retired.form === "route" ? retired.level : "#";
+   const { parts, storage, dropped, byHand } = translate(written);
    const notes = [
+      ...(retired.form === "route" ? ["`#(rollup)` takes the same keys"] : []),
       ...(storage
          ? [
               "storage= is left out: a rollup is built in its base's own warehouse",
            ]
          : []),
-      ...(dropped.length === 0
-         ? []
-         : [
+      ...(dropped.length > 0
+         ? [
               "`#(rollup)` has no equivalent for " +
                  dropped.join(", ") +
                  ", so the rewrite leaves " +
                  (dropped.length === 1 ? "it" : "them") +
                  " out",
-           ]),
+           ]
+         : []),
    ];
-   return {
-      why: [retired, ...notes].join("; "),
-      rewrite: `write \`${line}\``,
-   };
+   if (byHand.length > 0) {
+      return {
+         why: [
+            why,
+            ...notes,
+            byHand.join(", ") + " cannot be carried over as written",
+         ].join("; "),
+         rewrite: SAME_KEYS + ", and " + byHand.join(", ") + " written by hand",
+      };
+   }
+   const line = [level + "(rollup)", ...parts].join(" ");
+   return { why: [why, ...notes].join("; "), rewrite: `write \`${line}\`` };
 }
 
 /**
- * The `#(rollup)` line a parsed `#@ preaggregate` payload means, and the
- * keys it has no equivalent for, or undefined when a key cannot be spelled.
+ * The `#(rollup)` keys `written` translates to, in the order first written,
+ * the nested form winning, and what is left out: `storage=`, the keys with
+ * no equivalent, and the values to write by hand.
  */
-function rollupLineOf(
-   tag: Tag,
-): { line: string; dropped: string[]; storage: boolean } | undefined {
-   const inner = tag.tag("preaggregate");
-   const keys = new Set<string>([
-      ...[...tag.entries()]
-         .map(([key]) => key)
-         .filter((key) => key !== "preaggregate" && tag.has(key)),
-      ...[...(inner?.entries() ?? [])]
-         .map(([key]) => key)
-         .filter((key) => inner?.has(key)),
-   ]);
-   const from = (key: string): Tag => (inner?.has(key) ? inner : tag);
-   const parts: string[] = [];
-   const dropped: string[] = [];
+function translate(written: readonly Written[]): {
+   parts: string[];
+   storage: boolean;
+   dropped: string[];
+   byHand: string[];
+} {
+   const parts = new Map<string, { text: string; nested: boolean }>();
+   const dropped = new Set<string>();
+   const byHand = new Set<string>();
    let storage = false;
-   for (const key of keys) {
-      if (!BARE_KEY.test(key)) return undefined;
-      const source = from(key);
+   const put = (key: string, text: string, nested: boolean) => {
+      const was = parts.get(key);
+      if (was === undefined || nested || !was.nested) {
+         parts.set(key, { text, nested });
+      }
+   };
+   for (const w of written) {
+      const nested = w.path[0]?.toLowerCase() === RETIRED;
+      const path = nested ? w.path.slice(1) : w.path;
+      const key = path[0];
+      // The directive itself (`preaggregate`, `Preaggregate=true`).
+      if (key === undefined) continue;
+      const shown = path.join(".") + "=";
       if (key === "storage") {
          storage = true;
-      } else if (key === "grain") {
-         parts.push(
-            `grain=[${grainOf(source).map(annotationValue).join(", ")}]`,
-         );
-      } else if (PLACEMENT_KEYS.has(key)) {
-         parts.push(`${key}=${annotationValue(source.text(key) ?? "")}`);
-      } else if (key === "freshness") {
-         const value = source.text("freshness");
-         if (value !== undefined) {
-            parts.push(`freshness=${annotationValue(value)}`);
-         }
-         for (const [sub, group] of source.tag("freshness")?.entries() ?? []) {
-            if (!BARE_KEY.test(sub) || [...group.entries()].length > 0) {
-               return undefined;
-            }
-            parts.push(
-               `freshness.${sub}=${annotationValue(group.text() ?? "")}`,
+      } else if (key === "grain" && path.length === 1) {
+         const grain = grainOf(w.value);
+         if (grain === undefined) byHand.add(shown);
+         else
+            put(
+               key,
+               `grain=[${grain.map(annotationValue).join(", ")}]`,
+               nested,
             );
-         }
+      } else if (
+         (PLACEMENT_KEYS.has(key) && path.length === 1) ||
+         (key === "freshness" && path.length <= 2)
+      ) {
+         const value = scalarOf(w.value);
+         if (value === undefined) byHand.add(shown);
+         else
+            put(
+               path.join("."),
+               `${path.join(".")}=${annotationValue(value)}`,
+               nested,
+            );
       } else {
-         dropped.push(key);
+         dropped.add(key);
       }
    }
-   return { line: ["#(rollup)", ...parts].join(" "), dropped, storage };
+   return {
+      parts: [...parts.values()].map((p) => p.text),
+      storage,
+      dropped: [...dropped],
+      byHand: [...byHand],
+   };
+}
+
+/** A plain value as text, or undefined for none, a reference or `@env.`. */
+function scalarOf(value: TagValue | undefined): string | undefined {
+   if (value?.kind !== "scalar") return undefined;
+   const scalar = value.value;
+   switch (scalar.kind) {
+      case "string":
+      case "date":
+         return scalar.value;
+      case "number":
+      case "boolean":
+         return String(scalar.value);
+      default:
+         return undefined;
+   }
 }
 
 /**
  * A grain as a list of names: a list as written, or a string split on
- * commas (whitespace around each name dropped, empty entries left out).
+ * commas (whitespace around each name dropped, empty entries left out);
+ * undefined for a value that is neither.
  */
-function grainOf(tag: Tag): string[] {
-   const items = tag.array("grain");
-   if (items) {
-      return items
-         .map((item) => item.text())
-         .filter((text): text is string => text !== undefined);
+function grainOf(value: TagValue | undefined): string[] | undefined {
+   if (value?.kind === "array") {
+      const names = value.elements.map((e) => scalarOf(e.value ?? undefined));
+      return names.every((n): n is string => n !== undefined)
+         ? names
+         : undefined;
    }
-   return (tag.text("grain") ?? "")
-      .split(",")
+   return scalarOf(value)
+      ?.split(",")
       .map((part) => part.trim())
       .filter((part) => part.length > 0);
 }
