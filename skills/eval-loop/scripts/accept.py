@@ -448,11 +448,14 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     rules["both splits"] = {"ok": not has_holdout or {"dev", "holdout"} <= splits,
                             "detail": ("the set has no holdout" if not has_holdout else
                                        f"answered {', '.join(sorted(splits))}")}
+    # Every pooled baseline, as well as every candidate, is held to the first
+    # baseline's pins: a baseline judged by another model is another change.
     base_pins = run_config(bases[0])
-    other = sorted({k for c in candidates for k in COMPARABLE
+    others = [*bases[1:], *candidates]
+    other = sorted({k for c in others for k in COMPARABLE
                     if k not in MODEL_PINS + SET_PINS
                     and run_config(c).get(k) != base_pins.get(k)}
-                   | {k for c in candidates for k in RUN_SETTINGS
+                   | {k for c in others for k in RUN_SETTINGS
                       if None not in (run_config(c).get(k), base_pins.get(k))
                       and run_config(c).get(k) != base_pins.get(k)})
     rules["one change"] = {"ok": not other,

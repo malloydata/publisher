@@ -398,6 +398,14 @@ class RunSettings(unittest.TestCase):
     def test_a_setting_one_side_never_recorded_is_not_counted(self):
         self.assertTrue(self.other(judgePromptSha="p1")["ok"])
 
+    def test_a_pooled_baseline_judged_by_another_model_is_a_second_change(self):
+        b2 = run(self.runs / "base2", {"fix": "no_match", "keep": "match", "held": "match"},
+                 maxTurns=30, judgePromptSha="p1", judgeModel="haiku")
+        cands = [run(self.runs / n, self.good, maxTurns=30, judgePromptSha="p1") for n in "ab"]
+        rule = accept.check(self.cfg, [self.base, b2], cands, None, None)["rules"]["one change"]
+        self.assertFalse(rule["ok"])
+        self.assertIn("judgeModel", rule["detail"])
+
     def test_a_package_skill_edit_is_the_model_not_a_second_change(self):
         self.assertTrue(self.other(maxTurns=30, judgePromptSha="p1", packageSkillsSha="new")["ok"])
 
