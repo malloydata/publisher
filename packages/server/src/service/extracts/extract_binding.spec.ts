@@ -24,6 +24,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { parse as parseYaml } from "yaml";
 import { classifyToolError } from "../../mcp/handler_utils";
 import { classificationFindingsBySource } from "../classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
@@ -1925,6 +1926,106 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          },
       });
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
+   });
+
+   it("each EXTRACT_* 409 body carries the extract object with exactly the fields the spec declares for its reason", async () => {
+      const schemas = parseYaml(
+         fs.readFileSync(
+            path.resolve(import.meta.dir, "../../../../../api-doc.yaml"),
+            "utf8",
+         ),
+      ).components.schemas as Record<
+         string,
+         { required?: string[]; enum?: string[]; properties?: object }
+      >;
+      const spec = schemas.ExtractUnavailableDetails;
+      const declared = Object.keys(spec.properties ?? {});
+      const codes = new Set(schemas.ExtractFindingCode.enum ?? []);
+      const bodyOf = async (failed: Promise<unknown>) => {
+         const error = await failureOf(failed);
+         expect(error).toBeInstanceOf(ExtractUnavailableError);
+         return internalErrorToHttpError(error as Error, { log: false });
+      };
+      /** The fields only some reasons carry, by reason. */
+      const BY_REASON: Record<string, string[]> = {
+         EXTRACT_AWAITING_BUILD: [],
+         EXTRACT_REFUSED: ["findingCode"],
+         EXTRACT_EXPIRED: ["generation", "dataAsOf", "freshnessMaxSeconds"],
+      };
+      const reasonFields = new Set(Object.values(BY_REASON).flat());
+      const check = (
+         answer: Awaited<ReturnType<typeof bodyOf>>,
+         reason: string,
+      ) => {
+         expect([answer.status, answer.json.reason]).toEqual([409, reason]);
+         const extract = answer.json.extract as Record<string, unknown>;
+         for (const key of Object.keys(extract)) {
+            expect(declared).toContain(key);
+         }
+         for (const key of spec.required ?? []) {
+            expect(extract[key]).toBeDefined();
+         }
+         // Exactly one target form, as the model writes it.
+         expect(extract.queryName).toBeDefined();
+         // Its reason's own fields, and no other reason's.
+         expect(
+            Object.keys(extract)
+               .filter((k) => reasonFields.has(k))
+               .sort(),
+         ).toEqual([...BY_REASON[reason]].sort());
+         if (reason === "EXTRACT_REFUSED") {
+            expect(codes.has(String(extract.findingCode))).toBe(true);
+         }
+      };
+      // Not built.
+      const awaiting = await setUp("body_awaiting");
+      check(
+         await bodyOf(
+            awaiting.bound.runSQL(
+               `SELECT id FROM credible.extracts.${awaiting.address}`,
+            ),
+         ),
+         "EXTRACT_AWAITING_BUILD",
+      );
+      // Past its freshness.max.
+      const expired = await setUp("body_expired");
+      expired.manifest.push(
+         entryOf(
+            "credible.body_expired",
+            expired.address,
+            1,
+            new Date(Date.now() - 3 * 3600_000).toISOString(),
+         ),
+      );
+      check(
+         await bodyOf(
+            expired.bound.runSQL(
+               `SELECT id FROM credible.extracts.${expired.address}`,
+            ),
+         ),
+         "EXTRACT_EXPIRED",
+      );
+      // Refused at load by a finding of its origin's state.
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",
+      );
+      const dir = writePackage("body_refused", {
+         "r.malloy": `#(extract) into="credible.body_tagged" freshness.window="1h"
+query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
+`,
+      });
+      const refusing = binderFor("body_refused", dir);
+      await refusing.adopt(await refusing.scan());
+      const refused = (await refusing.lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      const [address] = [...refused.addresses];
+      check(
+         await bodyOf(
+            refused.runSQL(`SELECT id FROM credible.extracts.${address}`),
+         ),
+         "EXTRACT_REFUSED",
+      );
    });
 
    it("F-62: a catalog read that throws is catalog_unreadable (a 503 to retry), never awaiting_build, and a generation served before holds", async () => {
