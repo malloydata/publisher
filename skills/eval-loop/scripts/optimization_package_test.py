@@ -308,7 +308,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@unittest.skipUnless(shutil.which("duckdb"), "the duckdb command line is not installed")
 class PerDayCountsAreFractions(unittest.TestCase):
     """The same rule as PerDayCountsSurvive, with no duckdb CLI, so it runs in CI."""
 
@@ -318,6 +317,7 @@ class PerDayCountsAreFractions(unittest.TestCase):
                 self.assertEqual(op.REBUILT_TYPES[table]["count"], "DOUBLE")
 
 
+@unittest.skipUnless(shutil.which("duckdb"), "the duckdb command line is not installed")
 class PerDayCountsSurvive(unittest.TestCase):
     """A workload built from logs counts runs a day, which can be a fraction
     (three runs over a week is 0.4286). The count goes through a replay's
