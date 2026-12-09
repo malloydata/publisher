@@ -294,20 +294,28 @@ describe("Materialization Commands", () => {
     expect(code).toBe(0);
   });
 
-  /** A settled run whose summary names `items` and counts `hidden` more. */
+  /**
+   * A settled run with `manifest`, whose package summary names `items` and
+   * counts `hidden` more.
+   */
   function hiddenClient(
     items: unknown[],
     hiddenItems: number,
     counts: Record<string, number>,
+    manifest?: unknown,
   ) {
     const client = settledClient(items) as unknown as {
       getPackageStatus: unknown;
+      getMaterialization: unknown;
     };
     client.getPackageStatus = mock(() =>
       Promise.resolve({
         name: "pkg",
         materializationSummary: { mode: "local", counts, hiddenItems, items },
       }),
+    );
+    client.getMaterialization = mock(() =>
+      Promise.resolve({ id: "m1", status: "MANIFEST_FILE_READY", manifest }),
     );
     return client as unknown as PublisherClient;
   }
@@ -316,74 +324,166 @@ describe("Materialization Commands", () => {
     name: "orders",
     kind: "materialize",
     tier: "storage",
+    sourceEntityId: "e-orders",
     state: "built",
     serves: "serves",
   };
+  const failedItem = {
+    ...servedItem,
+    name: "returns",
+    sourceEntityId: "e-returns",
+    state: "failed",
+    serves: "live",
+    reason: "build_failed",
+  };
+  /** A current server's manifest: `entries` built only, failures beside. */
+  const manifestOf = (
+    built: string[],
+    failures: Record<string, Record<string, unknown>>,
+  ) => ({
+    entries: Object.fromEntries(built.map((id) => [id, {}])),
+    failures: Object.fromEntries(
+      Object.entries(failures).map(([id, f]) => [
+        id,
+        { sourceEntityId: id, reason: "boom", ...f },
+      ]),
+    ),
+  });
 
-  test("materialize with wait exits 1 when an item off the published surface failed", async () => {
+  async function runWarnings(client: PublisherClient, sourceNames?: string[]) {
     const warn = spyOn(logger, "warn");
     try {
       const code = await materializationCommands.materialize(
-        hiddenClient([servedItem], 2, { built: 2, failed: 1 }),
+        client,
         "env",
         "pkg",
-        { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+        { wait: true, pollIntervalMs: 1, timeoutMs: 1000, sourceNames },
       );
-      expect(code).toBe(1);
-      expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toContain(
-        "Materialization m1 built, but 1 item off the package's published surface failed to build",
-      );
+      return {
+        code,
+        text: warn.mock.calls.map((c) => String(c[0])).join("\n"),
+      };
     } finally {
       warn.mockRestore();
     }
+  }
+
+  test("materialize with wait exits 1 when an item off the published surface failed", async () => {
+    const { code, text } = await runWarnings(
+      hiddenClient(
+        [servedItem],
+        2,
+        { built: 2, failed: 1 },
+        manifestOf(["e-orders", "e-h1"], { "e-h2": {} }),
+      ),
+    );
+    expect(code).toBe(1);
+    expect(text).toContain(
+      "Materialization m1 built, but 1 item off the package's published surface failed to build.",
+    );
   });
 
-  test("materialize with wait exits 1 when a named item failed in the run", async () => {
-    const code = await materializationCommands.materialize(
+  test("materialize with wait exits 1 when a named item failed, read from failures alone", async () => {
+    // A current server's entries are built-only: the failure is in
+    // `failures` and nowhere else.
+    const { code, text } = await runWarnings(
       hiddenClient(
-        [
-          servedItem,
-          {
-            ...servedItem,
-            name: "returns",
-            state: "failed",
-            serves: "live",
-            reason: "build_failed",
-          },
-        ],
+        [servedItem, failedItem],
         0,
         { built: 1, failed: 1 },
+        manifestOf(["e-orders"], { "e-returns": { sourceName: "returns" } }),
       ),
-      "env",
-      "pkg",
-      { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+    );
+    expect(code).toBe(1);
+    expect(text).toContain(
+      "Materialization m1 built, but returns failed to build. Queries on returns are answered live until a build succeeds.",
+    );
+  });
+
+  test("materialize with wait exits 1 on an older server's entries error mirror", async () => {
+    const { code } = await runWarnings(
+      hiddenClient(
+        [servedItem, failedItem],
+        0,
+        { built: 1, failed: 1 },
+        {
+          entries: { "e-orders": {}, "e-returns": { error: "boom" } },
+        },
+      ),
     );
     expect(code).toBe(1);
   });
 
-  test("materialize with wait exits 0 when every hidden item built", async () => {
-    const code = await materializationCommands.materialize(
-      hiddenClient([servedItem], 2, { built: 3 }),
-      "env",
-      "pkg",
-      { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+  test("a failed rebuild that keeps its old table says it is served from the last good build", async () => {
+    const { code, text } = await runWarnings(
+      hiddenClient(
+        [servedItem, { ...failedItem, serves: "serves" }],
+        0,
+        { built: 1, failed: 1 },
+        manifestOf(["e-orders"], { "e-returns": {} }),
+      ),
+    );
+    expect(code).toBe(1);
+    expect(text).toContain(
+      "Queries on returns are served from the last good build.",
+    );
+    expect(text).not.toContain("answered live");
+  });
+
+  test("a --source run exits 1 when a hidden upstream it pulled in failed", async () => {
+    // A run of named sources also builds their upstream sources; one off
+    // the published surface that fails is this run's failure.
+    const { code, text } = await runWarnings(
+      hiddenClient(
+        [servedItem],
+        1,
+        { built: 1, failed: 1 },
+        manifestOf(["e-orders"], { "e-upstream": {} }),
+      ),
+      ["orders"],
+    );
+    expect(code).toBe(1);
+    expect(text).toContain(
+      "1 item off the package's published surface failed to build",
+    );
+  });
+
+  test("a failure the summary still shows from an earlier run is not this run's", async () => {
+    const { code } = await runWarnings(
+      hiddenClient(
+        [servedItem, failedItem],
+        1,
+        { built: 1, failed: 2 },
+        manifestOf(["e-orders"], {}),
+      ),
+      ["orders"],
     );
     expect(code).toBe(0);
   });
 
-  test("a hidden failure is not this run's when the run named its sources", async () => {
-    // A run of named sources builds only those, so a hidden item's failed
-    // state may be an earlier run's: warned, not the run's exit code.
+  test("a refused source is not a build failure", async () => {
+    const { code } = await runWarnings(
+      hiddenClient(
+        [servedItem, { ...failedItem, state: "refused" }],
+        0,
+        { built: 1, refused: 1 },
+        manifestOf(["e-orders"], { "e-returns": { refused: true } }),
+      ),
+    );
+    expect(code).toBe(0);
+  });
+
+  test("materialize with wait exits 0 when every hidden item built", async () => {
     const code = await materializationCommands.materialize(
-      hiddenClient([servedItem], 1, { built: 1, failed: 1 }),
+      hiddenClient(
+        [servedItem],
+        2,
+        { built: 3 },
+        manifestOf(["e-orders", "e-h1", "e-h2"], {}),
+      ),
       "env",
       "pkg",
-      {
-        wait: true,
-        pollIntervalMs: 1,
-        timeoutMs: 1000,
-        sourceNames: ["orders"],
-      },
+      { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
     );
     expect(code).toBe(0);
   });
