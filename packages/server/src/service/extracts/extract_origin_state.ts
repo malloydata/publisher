@@ -39,7 +39,8 @@ export const NEVER_AT_LOAD = [
    // whatever is bound (extract_stored_upstreams.ts).
    "extract-upstream-refused",
    // A build's own failures, each carried as that build's finding.
-   "extract-merge-key-invalid",
+   "extract-merge-key-not-unique",
+   "extract-merge-key-null",
    "extract-generation-unconfirmed",
    "extract-build-conflict",
    // A notice: it refuses nothing.
@@ -55,6 +56,7 @@ type ExtractDeclarationCode =
    | "extract-in-notebook"
    | "extract-into-invalid"
    | "extract-invalid"
+   | "extract-merge-key-invalid"
    | "extract-not-query"
    | "extract-origin-unconfigured"
    | "extract-refined"
@@ -87,6 +89,7 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-in-notebook": "text",
    "extract-into-invalid": "text",
    "extract-invalid": "text",
+   "extract-merge-key-invalid": "text",
    "extract-key-not-output": "text",
    "extract-not-query": "text",
    "extract-origin-unconfigured": "text",

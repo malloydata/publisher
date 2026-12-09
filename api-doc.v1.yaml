@@ -6323,7 +6323,7 @@ components:
         delta must be non-null and unique within it) ends the incremental
         build. Orchestrated, the build fails, reported in `failures` (a failed
         merge-key check never retryable, `extractFinding.code`
-        `extract-merge-key-invalid`), and the host reseeds with a full
+        `extract-merge-key-not-unique` or `extract-merge-key-null`), and the host reseeds with a full
         generation; in `auto` mode Publisher builds a full generation in the
         same run instead of failing (a head mismatch or a missing base
         snapshot included). That reseed takes the same generation number N
@@ -6799,7 +6799,8 @@ components:
         - extract-key-not-output
         - extract-watermark-unsupported
         - extract-upstream-refused
-        - extract-merge-key-invalid
+        - extract-merge-key-not-unique
+        - extract-merge-key-null
         - extract-generation-unconfirmed
         - extract-build-conflict
       description: |
@@ -6828,9 +6829,10 @@ components:
         alone is refused, whatever generation is bound, its readers failing
         `EXTRACT_REFUSED` with a message naming that upstream.
 
-        Four codes are a build's failure, never decided at load:
-        `extract-precision-lost`, `extract-merge-key-invalid`,
-        `extract-generation-unconfirmed` and `extract-build-conflict`. Each
+        Five codes are a build's failure, never decided at load:
+        `extract-precision-lost`, `extract-merge-key-not-unique`,
+        `extract-merge-key-null`, `extract-generation-unconfirmed` and
+        `extract-build-conflict`. Each
         fails one build, as its `SourceFailure` (v0 `code` `extract_finding`,
         v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`;
         only `extract-build-conflict` is retryable, and only

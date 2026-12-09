@@ -378,7 +378,7 @@ describe("an incremental commit's merge_key replace", () => {
       expect(g2.entry).toBeUndefined();
       expect(g2.failure).toMatchObject({
          code: "extract_finding",
-         extractFinding: { code: "extract-merge-key-invalid", fix: [] },
+         extractFinding: { code: "extract-merge-key-null", fix: [] },
          reason:
             'events_extract\'s merge_key="id" is null in the delta of generation 2: a merge needs a key that is non-null and unique within each delta, so 2 was not written',
          retryable: false,

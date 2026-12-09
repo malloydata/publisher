@@ -373,7 +373,7 @@ describe("what an extract build reports", () => {
       );
       expect(keys.failure).toMatchObject({
          code: "extract_finding",
-         extractFinding: { code: "extract-merge-key-invalid", fix: [] },
+         extractFinding: { code: "extract-merge-key-not-unique", fix: [] },
          reason:
             'orders_extract\'s merge_key="id" is not unique in the delta of generation 2: a merge needs a key that is non-null and unique within each delta, so 2 was not written',
          retryable: false,

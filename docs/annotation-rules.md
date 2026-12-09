@@ -219,9 +219,9 @@ about, and for some findings by whether a generation is already bound, not by it
   serving that generation, warned, and its next build fails.
 - `extract-origin-unreachable` with nothing bound, and `extract-upstream-refused` always, refuse that
   extract alone (409 `EXTRACT_REFUSED`), and the rest of the package serves.
-- `extract-merge-key-invalid` has two outcomes: a `merge_key=` list of more than one column fails the
-  load (compound keys are not supported on extracts yet), and a key that is null or not unique in a
-  delta fails that one build.
+- `extract-merge-key-invalid` is a `merge_key=` list of more than one column, and fails the load
+  (compound keys are not supported on extracts yet). A key that is not unique or null in a delta
+  fails that one build instead, as `extract-merge-key-not-unique` or `extract-merge-key-null`.
 
 There is no `extract-not-built`, because whether a finding refuses alone depends on the bound
 generation, so a suffix would mislead. There is no `extract-retired-key`. How an extract's output

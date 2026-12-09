@@ -30,7 +30,8 @@ export class ExtractBuildRefusedError extends Error {
 /**
  * An incremental build that cannot extend its base: the table's head is not
  * the snapshot it extends, that snapshot is gone or unknown, or the delta's
- * merge keys are NULL or repeated (`extract-merge-key-invalid`). A
+ * merge keys are NULL (`extract-merge-key-null`) or repeated
+ * (`extract-merge-key-not-unique`). A
  * standalone run builds a full generation instead, in the same run; a
  * host's run fails it, and the host reseeds.
  */
@@ -93,8 +94,10 @@ export function isBuildConflict(error: unknown): boolean {
 
 /** Why each build failure the contract words matters, as its finding's `why`. */
 const BUILD_FAILURE_WHY: Readonly<Record<string, string>> = {
-   "extract-merge-key-invalid":
-      "a merge replaces stored rows by their key, so a key that is null or repeated in a delta would drop or double rows",
+   "extract-merge-key-not-unique":
+      "a merge replaces stored rows by their key, so a key repeated in a delta would double rows",
+   "extract-merge-key-null":
+      "a merge replaces stored rows by their key, and a null key matches no stored row",
    "extract-generation-unconfirmed":
       "the generation may hold rows, so it is never written again",
    "extract-build-conflict":

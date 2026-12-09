@@ -1273,7 +1273,7 @@ describe("the extracts contract", () => {
             flat(schemas.ExtractStatus.properties?.state?.description),
          ).not.toContain("extract-precision-lost");
          expect(flat(schemas.ExtractFindingCode.description)).toContain(
-            "Four codes are a build's failure, never decided at load: `extract-precision-lost`, `extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict`. Each fails one build, as its `SourceFailure` (v0 `code` `extract_finding`, v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`",
+            "Five codes are a build's failure, never decided at load: `extract-precision-lost`, `extract-merge-key-not-unique`, `extract-merge-key-null`, `extract-generation-unconfirmed` and `extract-build-conflict`. Each fails one build, as its `SourceFailure` (v0 `code` `extract_finding`, v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`",
          );
          const failure = propertyOf(schemas.SourceFailure, "extractFinding");
          expect(failure?.$ref).toBe(ref("ExtractFinding"));
@@ -1526,13 +1526,19 @@ describe("the extracts contract", () => {
          );
          // 9, 11: build failures, carried as a build's finding.
          expect(schemas.ExtractFindingCode.enum).toContain(
+            "extract-merge-key-not-unique",
+         );
+         expect(schemas.ExtractFindingCode.enum).toContain(
+            "extract-merge-key-null",
+         );
+         expect(schemas.ExtractFindingCode.enum).not.toContain(
             "extract-merge-key-invalid",
          );
          expect(schemas.ExtractFindingCode.enum).toContain(
             "extract-generation-unconfirmed",
          );
          expect(flat(schemas.ExtractFindingCode.description)).toContain(
-            "Four codes are a build's failure, never decided at load",
+            "Five codes are a build's failure, never decided at load",
          );
          // 2: every generation is read at its snapshot.
          expect(
@@ -1583,7 +1589,7 @@ describe("the extracts contract", () => {
       );
       const v0Code = flat(propertyOf(v0.SourceFailure, "code")?.description);
       for (const code of [
-         "`extract-merge-key-invalid` (",
+         "`extract-merge-key-not-unique` and `extract-merge-key-null` (",
          "`extract-generation-unconfirmed` (",
       ]) {
          expect(v0Code).toContain(code);
@@ -1650,9 +1656,11 @@ describe("the extracts contract", () => {
          "which an incremental extract cannot bound exactly",
       );
       // 9, 11: the build-failure rows.
-      expect(row("| `extract-merge-key-invalid`")).toContain(
+      expect(row("| `extract-merge-key-not-unique`")).toContain(
          "| build failure |",
       );
+      expect(row("| `extract-merge-key-null`")).toContain("| build failure |");
+      expect(row("| `extract-merge-key-invalid`")).toContain("| declaration |");
       expect(row("| `extract-generation-unconfirmed`")).toContain(
          "build generation <n+1> next, and never build <n> again",
       );
@@ -1829,7 +1837,7 @@ describe("the extracts contract", () => {
          "could not be confirmed; not `retryable`, since the generation may exist",
       );
       expect(d).toContain(
-         "(`extractFinding.code` `extract-merge-key-invalid`, v0 `retryable: false`)",
+         "(`extractFinding.code` `extract-merge-key-not-unique` or `extract-merge-key-null`, v0 `retryable: false`)",
       );
       expect(d).toContain(
          "(`extractFinding.code` `extract-generation-unconfirmed`, v0 `retryable: false`)",
@@ -2327,7 +2335,7 @@ describe("the extracts contract", () => {
       );
       expect(precision).toContain("none (`fix: []`) for NaN");
       expect(d).toContain(
-         "the fourth build failure (a timestamp with a digit past the microsecond, a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold, an integer outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp, or a Snowflake `TIMESTAMP_TZ` instant outside years 1 to 9999)",
+         "the fifth build failure (a timestamp with a digit past the microsecond, a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold, an integer outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp, or a Snowflake `TIMESTAMP_TZ` instant outside years 1 to 9999)",
       );
       expect(d).toContain(
          "A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table.",
@@ -2583,6 +2591,8 @@ source: orders is pg.table('public.orders') -> {
          "extract-destination-unconfigured",
          "extract-origin-unconfigured",
          "extract-merge-key-invalid",
+         "extract-merge-key-not-unique",
+         "extract-merge-key-null",
          "extract-generation-unconfirmed",
          "extract-build-conflict",
       ];
