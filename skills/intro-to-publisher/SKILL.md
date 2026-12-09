@@ -78,6 +78,10 @@ what?" Then stop. The person says yes, says the line, or asks something else.
   numbers with the reference model, and never say a number "matches" anything. When a definition
   choice explains a difference, or they ask, explain it by running the other definition on their
   model.
+- **Seasons.** The reference model and the eval set name a FeederWatch season by the year it
+  starts (2023 is the winter of 2023-24); FeederWatch's own `PFW_2024` code names it by the year it
+  ends. When a model choice touches this, say so, and recommend the start year so the person's
+  numbers line up with Lab 2.
 - **Examples are for ideas, not specs.** `examples/feederwatch/QUESTIONS.md` and the app in
   `examples/feederwatch/public/` show what is possible. Do not copy them into the person's
   package.
@@ -106,6 +110,10 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Node 24.** Check `node --version` and `duckdb --version`. If Node is older, find a Node 24
   a version manager already has (`ls ~/.nvm/versions/node`, `mise where node@24`) and put its
   `bin` first on PATH in the commands you run. Install nothing without asking.
+- **Personal skills.** List `~/.claude/skills/`. A personal skill with the same name as one in
+  this repo's `.claude/skills/` (any `malloy-*`, `eval-*` or `intro-to-publisher`) replaces the
+  repo's, and an old copy can name tools this server does not have. If any exist, name them and
+  ask the person to move them aside before going on. Never move or delete them yourself.
 - **Data and package.** Skip what is already done: the data, if
   `examples/feederwatch/data/observations.parquet` exists; the scaffold, if
   `examples/intro-to-publisher/work/feederwatch/` exists. Say which you skipped.
