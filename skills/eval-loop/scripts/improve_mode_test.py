@@ -409,6 +409,20 @@ class Mode(unittest.TestCase):
         self.assertEqual(line["outcome"], "inconclusive")
         self.assertIn("not runs of the baseline's model", line["failedRules"]["measured"])
 
+    def test_an_edit_the_check_cannot_check_is_recorded_as_inconclusive_in_its_words(self):
+        on = self.real_accept()
+        # The night's run is not complete, so accept refuses to measure (exit 3).
+        meta = json.loads((self.run / "run.json").read_text())
+        (self.run / "run.json").write_text(json.dumps({**meta, "status": "incomplete"}))
+        R = FakeRoutine(self.cfg, "night", on)
+        e = im.improve_quality(R)["edits"][0]
+        self.assertEqual(e["outcome"], "inconclusive")
+        self.assertIn("could not check: night is 'incomplete', not complete", e["why"])
+        self.assertEqual(sh(self.repo, "show", "eval/night:pkg/m.malloy"), "source: orders is t")
+        line = json.loads(sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()[-1])
+        self.assertEqual(line["outcome"], "inconclusive")
+        self.assertIn("night is 'incomplete', not complete", line["failedRules"]["measured"])
+
     def test_a_rerun_whose_judge_failed_is_run_once_more(self):
         R = FakeRoutine(self.cfg, "night", self.real_accept(
             judge_fails=lambda lab: lab == "night-c1-b1-1"))

@@ -599,6 +599,12 @@ def main(argv: list[str] | None = None) -> int:
                               f"Fix: name a run made with nothing changed, or --aa none")
     except CannotCheck as e:
         print(f"could not check: {e}", file=sys.stderr)
+        # The reason goes to --result too, so a caller that ran this check
+        # (improve mode) can record it with the attempt.
+        if a.result:
+            a.result.parent.mkdir(parents=True, exist_ok=True)
+            a.result.write_text(json.dumps({"decision": "cannot_check", "accepted": False,
+                                            "reason": str(e)}, indent=1) + "\n")
         return 3
     targets = a.targets.split(",") if a.targets else None
     r = check(cfg, bases, candidates, targets, replay, aa, final=a.final)

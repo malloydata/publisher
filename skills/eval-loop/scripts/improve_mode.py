@@ -361,6 +361,12 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                         *(w for c in cand for w in ("--run", c)), "--targets", ",".join(targets),
                         "--issue", iid, "--patch", str(cluster / "edit.patch"), "--what", what,
                         "--result", str(result), *(("--final",) if final else ()))
+            if code == 3:
+                # The check refused to measure (accept's CannotCheck): the
+                # edit is inconclusive, in accept's own words, and recorded.
+                said = json.loads(result.read_text()).get("reason") if result.is_file() else None
+                unsure = f"the acceptance check could not check: {said or 'it gave no reason (exit 3)'}"
+                break
             if code not in (0, 1, 4, 5):
                 failed = f"the acceptance check could not run (exit {code})"
                 break

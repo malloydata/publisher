@@ -119,6 +119,8 @@ diagnosis. For the largest cluster the model's repository owns:
      run once more. When the judge fails again, the edit is inconclusive.
    - When the baseline's runs did not all serve one model, the edit is
      inconclusive.
+   - When `accept` cannot check at all (exit 3), the edit is inconclusive,
+     with `accept`'s own reason.
 5. An accepted edit stays on the branch with the acceptance in its commit
    message. A rejected or inconclusive one is taken off. Either way the
    attempt is one line in `attempts.jsonl`, committed on that branch.
