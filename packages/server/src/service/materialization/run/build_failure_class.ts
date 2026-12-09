@@ -185,7 +185,11 @@ function isDeterministicWarehouseError(err: unknown): boolean {
          reason?: unknown;
          errors?: unknown;
       };
-      for (const value of [fields.code, fields.sqlState]) {
+      for (const value of [
+         fields.code,
+         fields.sqlState,
+         snowflakeStateInMessage(e.message),
+      ]) {
          if (typeof value !== "string") continue;
          if (
             DETERMINISTIC_SQLSTATE.test(value) &&
@@ -213,6 +217,18 @@ function isDeterministicWarehouseError(err: unknown): boolean {
    return false;
 }
 
+/**
+ * The SQLSTATE of a Snowflake error as its text carries it when it arrives
+ * through DuckDB's `snowflake` passthrough, which keeps only the message:
+ * `100038 (22018): Numeric value 'TZM' is not recognized`, its six-digit
+ * error code and its SQLSTATE in parentheses, at the start of a line.
+ */
+function snowflakeStateInMessage(
+   message: string | undefined,
+): string | undefined {
+   return /(?:^|\n|: )\d{6} \(([0-9A-Z]{5})\):/.exec(message ?? "")?.[1];
+}
+
 /** A Postgres SQLSTATE: five characters, digits and capitals, with a digit. */
 const SQLSTATE_SHAPE = /^(?=[0-9A-Z]*[0-9])[0-9A-Z]{5}$/;
 
@@ -228,7 +244,11 @@ function sqlStateOf(err: unknown): string | undefined {
          code?: unknown;
          sqlState?: unknown;
       };
-      for (const value of [sqlState, code]) {
+      for (const value of [
+         sqlState,
+         code,
+         snowflakeStateInMessage(e.message),
+      ]) {
          if (typeof value === "string" && SQLSTATE_SHAPE.test(value)) {
             return value;
          }
