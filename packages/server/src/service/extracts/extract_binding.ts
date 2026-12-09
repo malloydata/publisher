@@ -648,6 +648,11 @@ export type ExtractRead = components["schemas"]["QueryPathExtract"];
 /** The extract generations the statements of the current query read. */
 const extractReads = new AsyncLocalStorage<ExtractRead[]>();
 
+/** Whether the current query's statements have read an extract generation yet. */
+export function readExtractSoFar(): boolean {
+   return (extractReads.getStore()?.length ?? 0) > 0;
+}
+
 /**
  * Run `fn` (a query's run), recording each extract generation its
  * statements read: each once, by target and generation.

@@ -15,3 +15,5 @@ Stricter `#(extract)` keys, and follow-up fixes to extracts and stored tables
 **[fix] A nested deletion on a retired `storage=` declaration is honoured.** A later note's `#@ -freshness.window` (or `freshness { -window }`, or `-query_metadata.team`) now removes that key from the `#(extract)` the declaration is rewritten to, as the tag parser removes it from the declaration. It was carried before.
 
 **[fix] A source a `.malloynb` notebook declares with `#(filter)` gets the `deprecated-filter-annotation` warning**, once, naming the notebook, as a `.malloy` file's does. It got none before. The package still loads.
+
+**[fix] A stored table or an extract whose data file is gone answers 503 `STORED_DATA_MISSING`.** A query that read a stored table or an extract whose data file was deleted from its database's storage answered 400 `Query execution failed`, quoting the file's local path, which told the caller to fix a query that was fine. It now answers 503 with `reason: STORED_DATA_MISSING`, naming the source it read and no path; the table answers once it is rebuilt. A missing file a query names itself still answers 400.

@@ -304,6 +304,19 @@ export function isCredentialRejection(error: unknown): boolean {
 }
 
 /**
+ * A file DuckDB could not open because it is not there: `IO Error: Cannot
+ * open file "<path>": No such file or directory`, as a table whose data file
+ * was deleted under it raises.
+ */
+const MISSING_FILE =
+   /IO Error: Cannot open file "[^"]*": No such file or directory/;
+
+/** Whether `error` is DuckDB failing to open a file that is not there. */
+export function isMissingFile(error: unknown): boolean {
+   return [...causeChain(error)].some((e) => MISSING_FILE.test(e.message));
+}
+
+/**
  * An object store refusing a read, as DuckDB's httpfs reports it: `HTTP GET
  * error on '<url>' (HTTP 403 Forbidden)`, `HTTP GET error reading '<url>' in
  * region '' (HTTP 403 …)` (S3), `HTTP error on '<url>' (HTTP 401 …)` (GCS).

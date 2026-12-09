@@ -111,6 +111,9 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   and the raw `sqlQuery` route answer it alike; the body names what you read and never a storage
   path, which is in the server log. Any other 4xx that carries the database's text has its URLs
   replaced with `<storage path>`.
+- **503 with `reason: STORED_DATA_MISSING`:** the query read a stored table or an extract whose data
+  file is gone from its database's storage (deleted under it). The query and the model are fine;
+  report it, and it answers once the table is rebuilt. The body names the source read and no path.
 - **502 with `reason: CONNECTION_FAILED`:** the database connection is down: the database could not
   be reached, so the query never ran. The query is fine; retry once, then report it. Without that reason, a 502 is some other
   failure in the database behind the connection.

@@ -27,7 +27,9 @@ import {
    ResultShapeError,
    ServiceUnavailableError,
    storageAccessFailure,
+   StoredDataMissingError,
 } from "../errors";
+import { isMissingFile } from "../driver_errors";
 import { redactStorageUrls } from "../pg_helpers";
 import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
@@ -333,6 +335,11 @@ interface RunErrorContext {
     * an answer that may not quote the driver's text.
     */
    subject?: string;
+   /**
+    * The query read a stored table or an extract, so a data file missing
+    * under it is that table's, never a path the query names.
+    */
+   readsStoredData?: boolean;
    /** Error classes that keep their own status rather than becoming a 400. */
    passThrough: readonly ErrorClass[];
    /** Logs an unclassified failure just before it becomes the generic 400. */
@@ -405,6 +412,12 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // quotes the object's URL, so the answer names the source instead.
    const storageFailure = storageAccessFailure(err, ctx.subject);
    if (storageFailure) throw storageFailure;
+   if (ctx.readsStoredData && isMissingFile(err)) {
+      ctx.logFailure(errorMessage, err);
+      throw new StoredDataMissingError(errorMessage, ctx.subject, {
+         cause: err,
+      });
+   }
 
    ctx.logFailure(errorMessage, err);
    // Driver text in a 4xx body names no storage path.

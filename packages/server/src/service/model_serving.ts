@@ -172,6 +172,7 @@ import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 import {
+   readExtractSoFar,
    recordingExtractReads,
    type ExtractRead,
 } from "./extracts/extract_binding";
@@ -1615,6 +1616,8 @@ export class ModelServing {
          modelPath: this.host.modelPath,
          failurePrefix: "Query execution failed",
          subject: governed.compiledSource ?? sourceName ?? undefined,
+         readsStoredData:
+            servedFromOf(answer, readExtractSoFar()) !== undefined,
          passThrough: [],
          logFailure: () =>
             logger.error("Query execution error", {

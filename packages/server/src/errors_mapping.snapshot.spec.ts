@@ -84,6 +84,7 @@ import {
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
    StorageDestinationNotFoundError,
+   StoredDataMissingError,
    TableNotFoundError,
    UnconfiguredConnectionError,
    UnparseableTextError,
@@ -408,6 +409,14 @@ const CASES: Array<[string, () => unknown]> = [
          new StorageAccessDeniedError(
             "HTTP Error: HTTP GET error on 'https://storage.googleapis.com/bucket/org_1/db_2/t/data_0.parquet' (HTTP 403 Forbidden)",
             "trips",
+         ),
+   ],
+   [
+      "StoredDataMissingError",
+      () =>
+         new StoredDataMissingError(
+            'IO Error: Cannot open file "/data/lake/extracts/t/ducklake-1.parquet": No such file or directory',
+            "orders",
          ),
    ],
    [
