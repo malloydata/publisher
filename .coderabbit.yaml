@@ -10,7 +10,16 @@
 
 language: en-US
 
+# Most pull requests come from the community, so a review should read like a maintainer's.
+# This changes wording only; how much is posted is set by `profile` and the `**` instruction.
+tone_instructions: >-
+  Write as a maintainer reviewing a contributor's pull request: plain, specific and
+  courteous, with no praise, thanks, emoji or filler. Give the problem, the case that
+  fails and the fix, in as few sentences as that takes.
+
 reviews:
+  # chill, not quiet: quiet posts only Critical and Major findings inline, and a real
+  # bug is often rated Minor.
   profile: chill
 
   # The PR description is the author's: the title and body drive the release, so the
@@ -22,6 +31,20 @@ reviews:
   poem: false
   auto_apply_labels: false
   auto_assign_reviewers: false
+
+  # Keep the comments and the walkthrough to what a contributor acts on: no "Prompt for
+  # AI agents" block in each comment, no sequence diagrams, effort score, label
+  # suggestions or skip notices, and no offer to generate tests. The collapsed review
+  # details stay on: they show which guidelines and files a review used.
+  enable_prompt_for_ai_agents: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  suggested_labels: false
+  review_status: false
+  review_details: true
+  finishing_touches:
+    unit_tests:
+      enabled: false
 
   # Advisory only: never approve or request changes, and never fail a commit status.
   auto_approvals:
@@ -64,6 +87,35 @@ reviews:
   path_instructions:
     - path: "**"
       instructions: >-
+        Comment only on what a maintainer would ask the contributor to change before
+        merging: wrong behavior, lost or corrupted data, a security or access boundary, a
+        breaking change, or a doc or changeset that says something the code does not do. One
+        finding per comment: the case that fails, then the fix. Name a repeated pattern once,
+        not on every line. Do not invent inputs no caller can produce. Do not comment on
+        formatting, lint, types, the PR title, the changeset level, DCO sign-off, the
+        generated settings reference or migration checksums: CI checks each of them. Rate
+        as Critical or Major only lost or corrupted publisher.db or package data, a leaked
+        secret, a broken access or tenant boundary, or an unannounced breaking change.
+
+        Publisher runs three ways, and a change must keep each one working: a local server
+        (`npx`, the CLI, an author's laptop, with the author's own credentials); a
+        standalone deployment behind the operator's gateway, with its own scheduler; and a
+        worker driven by a control plane, such as Credible's, that pushes environments and
+        connections over the API, drives materialization and reads `/status` and build plans
+        (docs/security-posture.md "Operating model", docs/deployment.md, docs/materialization.md
+        "Standalone vs. hosted"). When a finding applies to only one of them, say which. Flag
+        a change aimed at one that changes behavior in another without saying so.
+
+        Publisher's users upgrade on their own schedule, so a change should not break them
+        when an additive path exists. Add the new key, route, field, flag or behavior beside
+        the old one, keep the old one working with a deprecation warning that names its
+        replacement, and remove or enforce it in a later PR with a `!` title and a migration
+        note. Flag a change that is breaking under RELEASING.md "What counts as breaking"
+        (a package that loaded no longer loads; a removed or renamed endpoint, field, MCP
+        tool, flag, variable or config key; a changed default; a changed status code for a
+        request that succeeded) when it has no `!` title and changeset, or when it could
+        have warned first. New warnings and new optional fields are not breaking.
+
         Contributor rules are in CLAUDE.md, CONTRIBUTING.md and RELEASING.md. AGENTS.md (at
         the root, in examples/ and in the create-malloy-package templates) is documentation
         for agents that use Publisher, not rules for code in this repository: do not review
@@ -161,12 +213,41 @@ reviews:
         A changeset's level is `patch`, even for a feature, unless the PR title has `!`;
         then it is `minor` and its note is the migration step. Flag a `minor` or `major`
         level on a PR whose title has no `!`.
+    - path: "packages/server/src/service/materialization/**"
+      instructions: >-
+        Materialization runs two ways (docs/materialization.md "Standalone vs. hosted").
+        Standalone, the opt-in scheduler drives refresh and builds tables in one phase.
+        Under a control plane the host drives refresh in two phases (tables, then indexed
+        dimensions), the scheduler stays off and skips any package with a
+        `manifestLocation` or one a host has bound or built, `forceRefresh` does nothing,
+        and a rebuild is asked for with `reseed`. Flag a change that lets the scheduler or
+        a local run act on a host-driven package, or that changes one mode's behavior while
+        aiming at the other. Deleting a materialization removes records only; the caller
+        drops physical tables.
+    # Tests, benchmarks and load harnesses do not ship (RELEASING.md "What counts as
+    # shipped"), so they get a lower bar than product code.
+    - path: "{**/*.spec.*,**/*.test.*,**/tests/**,e2e/**,hammer/**,packages/server/k6-tests/**}"
+      instructions: >-
+        This is test or benchmark code. Flag only a test that cannot fail, passes for the
+        wrong reason, or is flaky (timing, ordering, shared state, real network). Do not
+        ask for input validation, escaping or error handling for inputs the test itself
+        controls.
 
-  # Publisher lints with ESLint and Prettier (eslint.config.mjs), which CodeRabbit runs
-  # from the repository's own config. Biome would apply its own default rules on top,
-  # and LanguageTool's grammar checks on the docs are noise.
+  # CI lints and formats (`build.yml`, "Lint and check formatting": ESLint, Prettier and
+  # the typecheck), so CodeRabbit runs no linter of its own on top: ESLint also cannot
+  # resolve the configs' plugins in CodeRabbit's sandbox, and Biome and oxc apply their
+  # own rules. markdownlint, Vale and LanguageTool flag prose style the docs do not
+  # follow. actionlint, ShellCheck and the secret and dependency scanners stay on.
   tools:
+    eslint:
+      enabled: false
     biome:
+      enabled: false
+    oxc:
+      enabled: false
+    markdownlint:
+      enabled: false
+    vale:
       enabled: false
     languagetool:
       enabled: false
@@ -182,8 +263,16 @@ chat:
 knowledge_base:
   web_search:
     enabled: true
+  # Anyone can reply to CodeRabbit on this public repository, and a reply can become a
+  # learning applied to every later review. A new learning waits seven days, in which a
+  # CodeRabbit admin can reject it, before it applies.
+  learnings:
+    approval_delay: 7
   # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
-  # documentation; the `**` path instruction above says so); these add to them.
+  # documentation; the `**` path instruction above says so); these add to them. Each
+  # design doc applies only to the code it governs, and only docs that describe what
+  # ships are listed: plans such as docs/publisher-v1.md are not. docs/materialization.md
+  # is too long to read whole, so its deployment rules are a path instruction instead.
   code_guidelines:
     enabled: true
     filePatterns:
@@ -192,6 +281,21 @@ knowledge_base:
       # The CI and release guide, for changes to the workflows it describes.
       - files: ".github/workflows/CONTEXT.md"
         applyTo: ".github/workflows/**"
+      # Who Publisher trusts, and what holds only behind a gateway.
+      - files: "docs/security-posture.md"
+        applyTo: "packages/server/src/**"
+      # The store: forward-only migrations, and every file the server writes under its root.
+      - files: "docs/migrations.md,docs/local-state.md"
+        applyTo: "packages/server/src/storage/**,packages/server/src/package_load/**"
+      - files: "docs/connections.md"
+        applyTo: "packages/server/src/service/connection*.ts,packages/server/src/service/dialects/**"
+      - files: "docs/ducklake.md"
+        applyTo: "packages/server/src/service/dialects/ducklake*.ts"
+      - files: "docs/extracts.md"
+        applyTo: "packages/server/src/service/extracts/**"
+      # Who may query, and which rows.
+      - files: "docs/authorize.md,docs/givens.md,docs/row-level-access.md"
+        applyTo: "packages/server/src/service/governance/**"
       # Malloy's own architecture guide (dialects, database adapters, the two-phase
       # compiler), for the server code that drives them. Read from malloydata/malloy,
       # where the CodeRabbit App is also installed.
