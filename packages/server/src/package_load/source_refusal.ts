@@ -449,7 +449,7 @@ export function columnChangeError(
       (change) =>
          ({
             message: `${change.sourceName} reads ${change.column}, which changed since the version was published`,
-            code: "column-changed",
+            code: "load-column-changed",
             severity: "error",
             refuseSource: change.sourceName,
             refuseAs: {
