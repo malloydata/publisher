@@ -3296,11 +3296,48 @@ class TwoTargetTest(unittest.TestCase):
                 cols = subprocess.run(["duckdb", "-csv", "-c", f"select * from ({sql}) x limit 0"],
                                       capture_output=True, text=True)
                 self.assertEqual(cols.returncode, 0, f"{name}: {cols.stderr[:400]}")
+                # A source with no target column is not filtered here. The app
+                # scopes every source it reads by target, and
+                # test_every_app_query_reads_columns_its_source_has checks it has one.
                 if "target" not in next(csv.reader([cols.stdout.splitlines()[0]])):
                     continue
                 checked += 1
                 self.assertEqual(self.rows(sql, f"where target = '{target}'"), self.rows(own[name]), f"{name} ({target})")
         self.assertGreater(checked, 40)
+
+    def test_every_app_query_reads_columns_its_source_has(self):
+        """The history app scopes each query with `where: target = ...` and,
+        for one row, `<field> = ...`, then runs a named view. A source missing
+        either column, or the view, fails the query and its block never loads.
+        Checked against the SQL each source compiles to in DuckDB and the view
+        and dimension names in history.malloy: Malloy itself needs a server."""
+        app = (pathlib.Path(__file__).parent.parent / "templates/history-package/public/app.js").read_text()
+        calls = re.findall(r"\ball\('(\w+)', '(\w+)'\)", app)
+        calls += re.findall(r"\bone\('(\w+)', '(\w+)', '`?(\w+)`?'", app)
+        self.assertGreater(len(calls), 50)
+        decl = dict(re.findall(r'^source: (\w+) is \{db\}\.sql\("""\{(\w+)\}', history_model.MALLOY, re.M))
+        blocks = {m[1]: m[0] for m in re.finditer(r"^source: (\w+) is .*?(?=^source: |\Z)", history_model.MALLOY,
+                                                  re.M | re.S)}
+        shared = history_model.sources(self.parts)
+        columns: dict[str, set[str]] = {}
+        problems = []
+        for call in calls:
+            source, view, field = call[0], call[1], call[2] if len(call) > 2 else None
+            if source not in decl:
+                problems.append(f"{source}: no source of that name over SQL in history.malloy")
+                continue
+            if source not in columns:
+                r = subprocess.run(["duckdb", "-csv", "-c", f"select * from ({shared[decl[source]]}) x limit 0"],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f"{source}: {r.stderr[:400]}")
+                columns[source] = set(next(csv.reader([r.stdout.splitlines()[0]])))
+                columns[source] |= set(re.findall(r"^\s+(?:dimension: )?(\w+) is ", blocks[source], re.M))
+            if not re.search(rf"\bview: {view} is\b", blocks[source]):
+                problems.append(f"{source} -> {view}: no such view")
+            for col in ("target", field):
+                if col and col not in columns[source]:
+                    problems.append(f"{source} -> {view}: scoped by {col}, which the source has no column for")
+        self.assertEqual(sorted(set(problems)), [])
 
     def test_the_numbers_that_used_to_mix_are_each_targets_own(self):
         shared = history_model.sources(self.parts)

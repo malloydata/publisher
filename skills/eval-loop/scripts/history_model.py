@@ -1221,7 +1221,7 @@ QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({c
 # replays measured; `miss_ms` the candidate's measured time less its
 # forecast (positive: slower than forecast). `forecast_covered`: the
 # forecast said a stored table answers it; `answered_by_table`: one did.
-FORECAST_MEASURED = """select o.candidate_id, o.simulation_id, o."option", o.query_id, o.source_name,
+FORECAST_MEASURED = """select o.target, o.candidate_id, o.simulation_id, o."option", o.query_id, o.source_name,
       o.before_ms as forecast_before_ms, o.predicted_ms as forecast_ms,
       o.before_ms - o.predicted_ms as forecast_saves_ms, o.covered as forecast_covered,
       o.stored_table as forecast_table, o.why_not as forecast_why_not,
@@ -1242,7 +1242,9 @@ ENTITY_NEEDS = """select n.*, c.split, c.question, n.target || '|' || n.qid || '
     from (select target, qid, entity, split_part(entity, ':', 1) as kind,
                  split_part(entity, ':', 2) as source_name, nullif(split_part(entity, ':', 3), '') as field,
                  count(*) as answered, count(*) filter (where list_contains(delivered, entity)) as delivered
-          from (select target, qid, list_transform(string_split(coalesce(entities_delivered, ''), ','), x -> trim(x))
+          -- each entity trimmed, with no lambda: DuckDB 1.5 warns that the arrow lambda is going away
+          from (select target, qid,
+                       regexp_split_to_array(trim(coalesce(entities_delivered, '')), '[[:space:]]*,[[:space:]]*')
                          as delivered,
                        trim(unnest(string_split(entities_required, ','))) as entity
                 from ({answer}) where coalesce(entities_required, '') != '')
