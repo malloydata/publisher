@@ -351,17 +351,18 @@ install location and may have overwritten the restored files. Prefer in-place
 
 ## Out of scope
 
-This loop is local. The ledger is files, the checkpoints are git, you are the
-conductor. Do not:
+The ledger is files and the checkpoints are git commits of the model
+repository. A server, local or hosted, only serves the model being measured;
+it is never where a checkpoint or a score is kept. Do not:
 
-- publish the model to a hosted platform as a "true" checkpoint or learning
-  curve
-- start a Python orchestrator (`loop.py`, `run_all.py`, `improve_batch.py`)
-  that runs the five steps end to end unattended. You conduct; the scripts are
-  the steps, not the sequencing. There are more than twenty of them and they
-  are not the exception to this: each does one step you invoke and hands back a
-  result you read. What is forbidden is a script that decides what to do next,
-  because every judgement this loop protects lives in that decision
+- treat a published version as a checkpoint or a learning curve. A score
+  belongs to a run in the ledger, and a checkpoint is a commit
+- write a script that decides what to do next. `eval.py routine` is the one
+  scripted pass, and it runs a fixed sequence with its own stops (the turn
+  cap, `--max-edits`, `--max-rejected`, `--max-cost-usd`). It never chooses
+  which step comes next from a result. When a result needs a judgement (is
+  this golden right, is this failure the model's, is this edit safe), you
+  make it, or the routine stops and writes it down for a person
 - score by string-diffing rows instead of judging them, or reintroduce a
   scripted row oracle: one that can pass a wrong answer is worse than none
 - wait for a bigger gold set before the loop can run; dev/holdout on what
