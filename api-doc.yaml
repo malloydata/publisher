@@ -5085,7 +5085,8 @@ components:
         (the connection's own setup, an attached database or its setup SQL,
         crashes its DuckDB engine). The query is fine, and a retry fails the
         same way until the connection is fixed; a server restart
-        reruns the same setup. For CONNECTION_AUTH_FAILED the body carries a fixed
+        reruns the same setup, so a restart helps only when the cause was
+        outside the configuration. For CONNECTION_AUTH_FAILED the body carries a fixed
         message, because the driver's text can name a user; it is logged.
       content:
         application/json:

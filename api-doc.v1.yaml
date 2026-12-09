@@ -7528,7 +7528,7 @@ components:
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
                     the load reads refused its credentials, could not be reached or does not exist;
                     `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
-                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
+                    the same way and a restart reruns, so a restart helps only when the cause was outside the configuration; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -10976,7 +10976,7 @@ components:
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
                     the load reads refused its credentials, could not be reached or does not exist;
                     `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
-                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
+                    the same way and a restart reruns, so a restart helps only when the cause was outside the configuration; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -11064,7 +11064,7 @@ components:
             be closed safely. Absent otherwise, as `LoadError.stale` is. It clears on a restart, on an edit that opens
             the handle under a new file or new settings (the same file stays refused), and, for a handle held only for a
             dead instance still draining, when that instance closes. A connection whose own setup crashes DuckDB is
-            never true here: it answers 424 `CONNECTION_SETUP_CRASHED`, which a restart does not clear. `GET /health/liveness?strict=true` fails
+            never true here: it answers 424 `CONNECTION_SETUP_CRASHED`, since a restart reruns the same setup and helps only when the cause was outside the configuration. `GET /health/liveness?strict=true` fails
             exactly while a handle, or a version, is unrecoverable (or the server's own database is lost), and a
             scope no live environment or package owns is neither."
       readOnly: true

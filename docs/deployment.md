@@ -129,8 +129,8 @@ its locked instance, however Publisher finds it. A load whose own read crashed t
 error, and a reload refused this way keeps serving the models compiled before it. A crash during a schema read (a
 package load, a reload, or `compile_model` at `file` or `package` scope) answers that operation's own load or
 compile error with no `reason`; its message, and the `/status` `loadErrors` entry, name only DuckDB's error class
-(`INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.`) and no longer quote
-DuckDB's text. Each such reload reruns the read, so it can crash the instance again.
+(`INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.`) and not DuckDB's own
+text. Each such reload reruns the read, so it can crash the instance again.
 
 #### A connection Publisher cannot recover
 

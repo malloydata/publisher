@@ -2471,7 +2471,7 @@ export function buildEnvironmentMalloyConfig(
          return setupCrashOf(latchKey);
       };
       for (let attempt = 0; ; attempt++) {
-         // Before a wrapper is built: only an edit of this connection's config clears a latched crash.
+         // Before a wrapper is built, so a latched crash builds no instance; ConnectionSetupCrashedError says what clears it.
          const latched = setupCrash();
          if (latched) throw latched;
          const connection = await cachedDuckDB(name, metadata);

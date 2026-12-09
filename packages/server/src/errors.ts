@@ -119,9 +119,8 @@ export type ErrorReason =
    // 400: the request crashed its connection's database engine; resending it
    // unchanged crashes it again.
    | "CONNECTION_CRASHED_BY_QUERY"
-   // 424: the connection's own setup (an ATTACH, its setupSQL, a DuckLake
-   // attach) crashes its database engine; the fault is its configuration, so
-   // a retry fails the same way and a restart reruns the same setup.
+   // 424: the connection's own setup crashes its database engine; the retry
+   // and restart rule is on ConnectionSetupCrashedError.
    | "CONNECTION_SETUP_CRASHED"
    // 503: the connection's DuckDB instance is being replaced, or its DuckLake
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
@@ -1205,9 +1204,13 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
  * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
  * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
  * the fault is usually the connection's configuration, so a retry fails the
- * same way (the latch answers it) and a restart reruns the same setup. It
- * names the connection and the error class only, as
- * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
+ * same way (the latch answers it). The latch is process memory: an edit of
+ * that connection's config or a restart clears it, and a package sandbox's
+ * lasts for its package load, so a reload tries again. A restart reruns the
+ * same setup, so it helps only when the cause was outside the configuration
+ * (a file the setup reads, say). It names the connection and the error class
+ * only, as {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote
+ * a value.
  */
 export class ConnectionSetupCrashedError extends ConnectionError {
    override get kind(): "connection_setup_crashed" {
@@ -3408,7 +3411,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
-   // The message is fixed and names the connection and the error class only; a retry fails the same way and a restart reruns the same setup.
+   // The message is fixed and names the connection and the error class only; the retry and restart rule is on ConnectionSetupCrashedError.
    connection_setup_crashed: {
       status: 424,
       reason: "CONNECTION_SETUP_CRASHED",
