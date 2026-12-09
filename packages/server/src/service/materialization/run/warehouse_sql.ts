@@ -33,12 +33,7 @@ import {
    type DeltaBound,
    type DeltaRange,
 } from "../domain/watermark";
-import {
-   foldUnquoted,
-   quoteIdentifier,
-   quotePathParts,
-   quoteTablePath,
-} from "../../quoting";
+import { foldUnquoted, quoteIdentifier, quotePathParts } from "../../quoting";
 import {
    bigqueryColumnCollation,
    type Collation,
@@ -170,7 +165,7 @@ export function field(row: Record<string, unknown>, key: string): unknown {
 class RelationProbeUnsupportedError extends Error {}
 
 function quotedPath(segments: string[], dialect: DialectName): string {
-   return quoteTablePath(segments.join("."), dialect);
+   return quotePathParts(segments, dialect);
 }
 
 /**
@@ -366,7 +361,7 @@ export function ownedTableProbeSql(
             : "current_schema";
       const from =
          segments.length === 3
-            ? `${quoteTablePath(segments[0], dialect)}.information_schema.tables`
+            ? `${quoteIdentifier(segments[0], dialect)}.information_schema.tables`
             : "information_schema.tables";
       return (
          `SELECT table_type AS kind, CAST(NULL AS varchar) AS comment, ` +
@@ -386,7 +381,7 @@ export function tableCommentSql(
    comment: string,
    dialect: string,
 ): string {
-   const table = quoteTablePath(segments.join("."), dialect);
+   const table = quotePathParts(segments, dialect);
    const literal = sqlString(comment, dialect);
    const commentOnTable = `COMMENT ON TABLE ${table} IS ${literal}`;
    const knownDialect = registeredDialect(dialect);

@@ -111,16 +111,7 @@ export function decodeBackslashEscapes(sql: string, dialect: string): string {
    return dialect === "standardsql" ? sql.replace(/\\(.)/g, "$1") : sql;
 }
 
-/**
- * Dialect-quote a table path for DDL, segment by segment, so names that need
- * quoting (e.g. hyphenated BigQuery project ids) work at any depth. The control
- * plane sends `physicalTableName` unquoted; quoting is the publisher's job.
- */
-export function quoteTablePath(tableName: string, dialect: string): string {
-   return quotePathParts(tableName.split("."), dialect);
-}
-
-/** Dialect-quote each part of a table path and join them: {@link quoteTablePath}'s rule. */
+/** Dialect-quote each part of a table path and join them. */
 export function quotePathParts(
    parts: readonly string[],
    dialect: string,
@@ -169,9 +160,10 @@ const QUALIFIED_RENAME_TARGET_DIALECTS = new Set([
  * (within the existing container) on those that require it.
  */
 export function quoteRenameTarget(tableName: string, dialect: string): string {
+   const parts = manifestTableParts(tableName, dialect);
    return QUALIFIED_RENAME_TARGET_DIALECTS.has(dialect)
-      ? quoteTablePath(tableName, dialect)
-      : quoteIdentifier(bareTableName(tableName), dialect);
+      ? quotePathParts(parts, dialect)
+      : quoteIdentifier(parts[parts.length - 1], dialect);
 }
 
 /**
@@ -215,7 +207,7 @@ function pastSpace(path: string, i: number): number {
 
 /**
  * The identifier parts of a table path, quoted or not: the inverse of
- * {@link quoteTablePath}, and the one parser of a bound table name.
+ * {@link quoteManifestTablePath}, and the one parser of a bound table name.
  * Undefined when the path does not parse, or holds a part
  * {@link quoteIdentifier} would refuse in `dialect`, so a path that cannot be
  * read and one that cannot be re-quoted are one refusal.
@@ -400,7 +392,7 @@ export function foldUnquoted(identifier: string, dialect: string): string {
  * manifest), and the DDL that writes and drops the table.
  *
  * - A plain dotted path (every name Publisher and the control plane write) is
- *   {@link quoteTablePath}: each segment quoted, its case kept, so a
+ *   split on its dots and each segment quoted, its case kept, so a
  *   case-folding engine (Snowflake) resolves the table the builder wrote.
  * - A path written as SQL (it holds a quote character: a legacy manifest's
  *   entry, or an author's own `manifestLocation` manifest) is parsed by
@@ -415,9 +407,12 @@ export function quoteManifestTablePath(
    tableName: string,
    dialect: string,
 ): string {
-   if (!isQuotedIdentifierPath(tableName)) {
-      return quoteTablePath(tableName, dialect);
-   }
+   return quotePathParts(manifestTableParts(tableName, dialect), dialect);
+}
+
+/** The identifiers {@link quoteManifestTablePath} quotes, in order. */
+function manifestTableParts(tableName: string, dialect: string): string[] {
+   if (!isQuotedIdentifierPath(tableName)) return tableName.split(".");
    const parts = parseTablePath(tableName, dialect);
    if (parts === undefined) {
       throw new UnquotableIdentifierError(
@@ -426,12 +421,7 @@ export function quoteManifestTablePath(
          "it is not a table path the dialect can read and quote",
       );
    }
-   return parts
-      .map((p) =>
-         quoteIdentifier(
-            p.quoted ? p.value : foldUnquoted(p.value, dialect),
-            dialect,
-         ),
-      )
-      .join(".");
+   return parts.map((p) =>
+      p.quoted ? p.value : foldUnquoted(p.value, dialect),
+   );
 }

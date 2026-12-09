@@ -388,7 +388,7 @@ describe("buildOneSource", () => {
          '"schema"."orders_base"',
       );
       // The logical (unquoted) name is what the CREATE was told to produce, and
-      // is exactly what quoteTablePath quoted for the DDL — read mirrors write.
+      // is exactly what quoteManifestTablePath quoted for the DDL — read mirrors write.
       const created = runSQL
          .getCalls()
          .map((c) => c.args[0] as string)
