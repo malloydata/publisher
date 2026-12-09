@@ -12,23 +12,35 @@
 // block note, a deletion (`-storage`) and a key on a later line mean what
 // they mean to the server. The rules are the server's own, imported from
 // the checkout. One JSON object per finding on stdout, then a summary on
-// stderr.
+// stderr. Exit code 0, or 2 on a usage error or a crash.
 //
 // Rules:
 //   `#@ persist` with a Publisher key (persistKeysRetiredFindings in
 //   annotation_reader.ts): persist-retired-key on a view or a named query,
 //   which fails the load; deprecated-persist-keys on a source, a warning.
 //   `storage=` on `#@ persist` or `#(materialize)`: on a source,
-//   storage-rewritten, a warning (still rewritten to an extract); on a view
-//   or named query the load fails, persist-retired-key or
-//   materialize-retired-key. On `#(rollup)`, `#(preaggregate)` or
-//   `#@ preaggregate`: a non-empty value is storage-rewritten (dropped, with a
-//   warning); `storage=""` is rollup-invalid.
+//   storage-rewritten, a warning (still rewritten to an extract), when it
+//   names a destination, and persist-invalid or materialize-invalid when it
+//   names none; on a view or named query the load fails, persist-retired-key
+//   or materialize-retired-key. On each `#(rollup)` note, read alone: a
+//   non-empty value is storage-rewritten (dropped, with a warning);
+//   `storage=""` is rollup-invalid. The retired `#(preaggregate)` and
+//   `#@ preaggregate` fail the load whatever they hold, which
+//   annotation-placement.ts reports.
+// A `.malloynb` notebook is skipped: Publisher builds no table from one.
 // A bare `# doc …` tag named for an owned route is annotation-placement.ts's,
 // which runs the server's own check.
 
 import { readFileSync } from "fs";
-import { byTarget, malloyFiles, openCheckout, type PlacedNote } from "./notes";
+import {
+  byTarget,
+  failLoudly,
+  malloyFiles,
+  openCheckout,
+  type PlacedNote,
+} from "./notes";
+
+failLoudly();
 
 interface Finding {
   file: string;
@@ -45,38 +57,31 @@ if (!checkout || dirs.length === 0) {
   );
   process.exit(2);
 }
-const { reader, annotationsOf, fileNotes, routeTag } =
-  await openCheckout(checkout);
+const {
+  reader,
+  declaration,
+  fileNotes,
+  routeTag,
+  noteSetting,
+  persistKeyFindings,
+} = await openCheckout(checkout);
 
 const EXTRACT_REWRITE = (value: string) =>
   `#(extract) into="<connection>.<table>" (storage="${value}" is retired)`;
+const EMPTY_STORAGE_REWRITE =
+  'remove storage="": it names no destination. To copy the table into a lake, write #(extract) into="<connection>.<table>"';
 
 function scanFile(file: string, out: Finding[]): void {
+  // Publisher builds no table from a `.malloynb` notebook, so a load reads
+  // none of these routes there.
+  if (file.endsWith(".malloynb")) return;
   const notes = fileNotes(file, readFileSync(file, "utf8"));
   if (!notes) return;
   for (const group of byTarget(notes.filter((n) => !n.output))) {
     const placement = group[0].placement;
-    const position =
-      placement === "source" || placement === "view" || placement === "query"
-        ? placement
-        : undefined;
     const onRoute = (route: string) =>
       group.filter((n) => reader.routeOfNote(n.text) === route);
-    const push = (
-      route: string,
-      notesOnRoute: readonly PlacedNote[],
-      key: string | undefined,
-      code: string,
-      rewrite: string,
-    ) => {
-      // The line that sets the key, written at the top or inside `persist { … }`.
-      const note =
-        key === undefined
-          ? notesOnRoute[0]
-          : (notesOnRoute.find((n) => {
-              const tag = routeTag([n], route);
-              return tag?.has(key) || tag?.has("persist", key);
-            }) ?? notesOnRoute[0]);
+    const push = (note: PlacedNote, code: string, rewrite: string) => {
       out.push({
         file,
         line: note.line,
@@ -85,67 +90,73 @@ function scanFile(file: string, out: Finding[]): void {
         rewrite,
       });
     };
-    const rollupStorage = (route: string, notesOnRoute: PlacedNote[]) => {
+    /** A source's `storage=`: an extract when it names a destination, a load failure when it names none. */
+    const sourceStorage = (
+      route: string,
+      notesOnRoute: readonly PlacedNote[],
+      invalidCode: string,
+    ) => {
       const tag = routeTag(notesOnRoute, route);
       if (!tag?.has("storage")) return;
-      const value = tag.text("storage") ?? "";
-      if (value === "") {
-        push(
-          route,
-          notesOnRoute,
-          "storage",
-          "rollup-invalid",
-          'remove storage="": it names nothing',
-        );
+      const note = noteSetting(notesOnRoute, route, ["storage"]);
+      if (declaration.emptyStorageOf(tag)) {
+        push(note, invalidCode, EMPTY_STORAGE_REWRITE);
       } else {
         push(
-          route,
-          notesOnRoute,
-          "storage",
+          note,
           "storage-rewritten",
-          "remove storage=: the rollup is built in its base's own warehouse",
+          EXTRACT_REWRITE(declaration.storageOf(tag)),
         );
       }
     };
 
     const sigil = onRoute("@");
-    const sigilTag = sigil.length > 0 ? routeTag(sigil, "@") : undefined;
-    if (sigilTag?.has("persist") && position) {
-      if (position === "source" && sigilTag.has("storage")) {
-        push(
-          "@",
-          sigil,
-          "storage",
-          "storage-rewritten",
-          EXTRACT_REWRITE(sigilTag.text("storage") ?? ""),
-        );
-      }
-      for (const f of reader.persistKeysRetiredFindings(
-        annotationsOf(sigil),
-        position,
-      )) {
-        push("@", sigil, f.key, f.code, f.rewrite ?? f.message);
-      }
-    } else if (sigilTag?.has("preaggregate")) {
-      rollupStorage("@", sigil);
+    if (placement === "source" && routeTag(sigil, "@")?.has("persist")) {
+      sourceStorage("@", sigil, "persist-invalid");
+    }
+    for (const f of persistKeyFindings(group)) {
+      push(f.note, f.code, f.rewrite ?? f.message);
     }
 
     const materialize = onRoute("materialize");
-    const materializeTag = routeTag(materialize, "materialize");
-    if (materialize.length > 0 && materializeTag?.has("storage")) {
-      push(
-        "materialize",
-        materialize,
-        "storage",
-        position === "view" || position === "query"
-          ? "materialize-retired-key"
-          : "storage-rewritten",
-        EXTRACT_REWRITE(materializeTag.text("storage") ?? ""),
-      );
+    if (placement === "view" || placement === "query") {
+      if (routeTag(materialize, "materialize")?.has("storage")) {
+        const note = noteSetting(materialize, "materialize", ["storage"]);
+        push(
+          note,
+          "materialize-retired-key",
+          EXTRACT_REWRITE(
+            routeTag(materialize, "materialize")?.text("storage") ?? "",
+          ),
+        );
+      }
+    } else if (materialize.length > 0) {
+      const tag = routeTag(materialize, "materialize");
+      // A `-storage` leaves the key written and deleted, even under a later
+      // `storage=`: the load reads it as a storage= that is no string.
+      if (tag?.properties?.storage !== undefined && !tag.has("storage")) {
+        push(
+          noteSetting(materialize, "materialize", ["storage"]),
+          "materialize-invalid",
+          "remove every storage= and -storage line: storage= is retired",
+        );
+      }
+      sourceStorage("materialize", materialize, "materialize-invalid");
     }
-    for (const route of ["rollup", "preaggregate"]) {
-      const rollup = onRoute(route);
-      if (rollup.length > 0) rollupStorage(route, rollup);
+
+    // Each `#(rollup)` note is its own rollup, read alone.
+    for (const note of onRoute("rollup")) {
+      const tag = routeTag([note], "rollup");
+      if (!tag?.has("storage")) continue;
+      if (declaration.emptyStorageOf(tag)) {
+        push(note, "rollup-invalid", 'remove storage="": it names nothing');
+      } else {
+        push(
+          note,
+          "storage-rewritten",
+          "remove storage=: the rollup is built in its base's own warehouse",
+        );
+      }
     }
   }
 }

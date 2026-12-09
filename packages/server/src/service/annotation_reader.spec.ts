@@ -25,7 +25,10 @@ import {
    readRouteTag,
    RECOGNIZED_PERSIST_KEYS,
    routeOfNote,
+   marksSecure,
+   routeDeletesKey,
    sigilLineNames,
+   sigilLineOpens,
    tagPayloadKeys,
    persistKeysRetiredFindings,
 } from "./annotation_reader";
@@ -660,8 +663,65 @@ describe("sigilLineNames", () => {
       ["#@ x\npreaggregate", true],
       ["# x preaggregate", false],
       ["##@ x preaggregate", false],
+      ["#|@ x\npreaggregate", true],
+      ["#|@ preaggregate\n|#", true],
    ] as const)("%p: %p", (text, names) => {
       expect(sigilLineNames(text, "@", "preaggregate")).toBe(names);
+   });
+});
+
+describe("sigilLineOpens", () => {
+   // As the compiler routes the note: a block note is read, a key glued to
+   // the sigil declares nothing.
+   it.each([
+      ['#@ persist name="t"', "persist", true],
+      ['#|@ persist\nname="t"', "persist", true],
+      ['#|@ persist name="t"\n|#', "persist", true],
+      ['#@persist name="t"', "persist", false],
+      ["#@ -persist", "-persist", true],
+      ["#|@ -persist\n|#", "-persist", true],
+      ["#@-persist", "-persist", false],
+      ['#@ name="t" persist', "persist", false],
+      ["##@ persist", "persist", false],
+      ["#(materialize) persist", "persist", false],
+   ] as const)("%p opens with %p: %p", (text, key, opens) => {
+      expect(sigilLineOpens(text, "@", key)).toBe(opens);
+   });
+});
+
+describe("routeDeletesKey", () => {
+   // Malloy deletes a key wherever on the route it is written.
+   it.each([
+      [["#@ -persist"], true],
+      [['#@ name="t" -persist'], true],
+      [["#|@ -persist\n|#"], true],
+      [["#|@\n-persist"], true],
+      [["#@ persist", "#@ -persist"], true],
+      [["#@-persist"], false],
+      [["#@ persist"], false],
+      [["#(materialize) -persist"], false],
+      [[], false],
+   ] as const)("%p: %p", (texts, deletes) => {
+      expect(routeDeletesKey(texts, "@", "persist")).toBe(deletes);
+   });
+});
+
+describe("marksSecure", () => {
+   it.each([
+      ["#(secure)", true],
+      ["#(secure)x", true],
+      ["#[secure]", true],
+      ["#|(secure)", true],
+      ["##(secure)", true],
+      ["#( secure )", true],
+      ["#(SECURE)", true],
+      ["#(Secure)", true],
+      ["# (secure)", true],
+      ["#(secure_ish)", false],
+      ["#(insecure)", false],
+      ["#(doc) not secure", false],
+   ] as const)("%p: %p", (text, secure) => {
+      expect(marksSecure([text])).toBe(secure);
    });
 });
 

@@ -58,8 +58,8 @@
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import {
    byCodepoint,
-   isOnRoute,
-   payloadsOnRoute,
+   governanceRouteOf,
+   governancePayloads,
    readRouteList,
    tokenSet,
 } from "./annotation_reader";
@@ -94,9 +94,10 @@ function annotationText(a: AnnotationText): string {
    return typeof a === "string" ? a : a.value;
 }
 
-/** Whether an annotation line is a `#(classification)` or `#(carries)` note. */
+/** Whether an annotation line is a `#(classification)` or `#(carries)` note, read wide (`governanceRouteOf`). */
 export function isClassificationLine(text: string): boolean {
-   return isOnRoute(text, "classification") || isOnRoute(text, "carries");
+   const route = governanceRouteOf(text);
+   return route === "classification" || route === "carries";
 }
 
 /** Codepoint order, so two servers on identical bytes agree (see annotation_reader.ts). */
@@ -112,7 +113,7 @@ export function readClassification(
    annotations: ReadonlyArray<AnnotationText> | undefined,
 ): { values: string[]; malformed?: string } {
    if (!annotations || annotations.length === 0) return { values: [] };
-   const contents = payloadsOnRoute(
+   const contents = governancePayloads(
       annotations.map(annotationText),
       "classification",
    );
@@ -153,7 +154,7 @@ export function readCarries(annotations: AnnotationsDef | undefined): {
             malformed: `has an annotation chain deeper than ${MAX_CARRIES_HOPS} levels, past which its #(carries) cannot be read`,
          };
       }
-      const contents = payloadsOnRoute(ownTexts(node), "carries");
+      const contents = governancePayloads(ownTexts(node), "carries");
       if (contents.length > 0) {
          const classes = new Set<string>();
          for (const content of contents) {
@@ -631,8 +632,10 @@ function walkForCarries(
          const notes = obj[key];
          if (
             Array.isArray(notes) &&
-            notes.some((n) =>
-               isOnRoute(String((n as { text?: unknown })?.text), "carries"),
+            notes.some(
+               (n) =>
+                  governanceRouteOf(String((n as { text?: unknown })?.text)) ===
+                  "carries",
             )
          ) {
             return true;

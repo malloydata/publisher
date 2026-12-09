@@ -6,6 +6,7 @@ import {
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extracts/extract_query_checks";
+import { noteOpenersIn } from "./extracts/extract_scan";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
    GivenValue,
@@ -908,18 +909,30 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
    return { ...result, problems };
 }
 
-/** A materialization route, written anywhere in a file's text. */
-const MATERIALIZATION_ROUTE = /#\(\s*(?:rollup|materialize)\b|#@\s*persist\b/;
+/**
+ * The routes that declare a stored table or an extract: any `#@` note (the
+ * `persist` directive, or a deletion of it), and the bracketed routes in
+ * every spelling Malloy routes.
+ */
+const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
+   "@",
+   "materialize",
+   "rollup",
+   "extract",
+]);
 
 /**
- * Whether the file-scope compile runs the load's materialization checks: the
- * file names a route, or the package already plans a table (which another
- * file may declare over this one's sources).
+ * Whether the file-scope compile runs the load's materialization checks: a
+ * note in the file is on a materialization route, as Malloy routes it, or
+ * the package already plans a table (which another file may declare over
+ * this one's sources). Text that does not parse runs them.
  */
 function declaresMaterialization(ctx: CompileContext): boolean {
+   if (ctx.pkg.getBuildPlan() !== null) return true;
+   const notes = noteOpenersIn(ctx.fullSource);
    return (
-      MATERIALIZATION_ROUTE.test(ctx.fullSource) ||
-      ctx.pkg.getBuildPlan() !== null
+      notes === undefined ||
+      notes.some((text) => MATERIALIZATION_ROUTES.has(routeOfNote(text) ?? ""))
    );
 }
 

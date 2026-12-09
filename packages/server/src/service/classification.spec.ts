@@ -529,6 +529,33 @@ export { research }
       expect(message).not.toContain("exposes area");
    });
 
+   it("enforces #(carries) over a class, or a list, written in a spaced or cased spelling", async () => {
+      for (const [classified, carries] of [
+         ['#( classification ) "pii.direct_identifier"', '#(carries) ["none"]'],
+         ['#(Classification) "pii.direct_identifier"', '#(carries) ["none"]'],
+         ['#(classification) "pii.direct_identifier"', '#( carries ) ["none"]'],
+      ]) {
+         write(
+            "orders.malloy",
+            `##! experimental.access_modifiers
+${carries}
+source: orders is ${ROWS} include { internal: id, region, ssn, amount } extend {
+   ${classified}
+   dimension: social is ssn
+}
+`,
+         );
+         const message = await loadError();
+         expect({ classified, carries, refused: message }).toMatchObject({
+            classified,
+            carries,
+            refused: expect.stringContaining(
+               "carries [none] but exposes social, classified pii.direct_identifier",
+            ),
+         });
+      }
+   });
+
    it("refuses the load when a #(carries) surface exposes an unclassified field", async () => {
       write(
          "orders.malloy",

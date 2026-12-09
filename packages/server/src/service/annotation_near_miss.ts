@@ -57,6 +57,7 @@ import {
 import {
    editDistance,
    foldRouteName,
+   governanceRouteOf,
    isIndexFamilyNote,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
@@ -497,6 +498,32 @@ export function annotationNearMisses(
          continue;
       }
       if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
+      // A governance route spelled near (`#( classification )`,
+      // `#(Secure)`) or a glued `#(secure)x`: read as the route, failing
+      // closed (`governanceRouteOf`); the warning asks for the spelling
+      // every reader agrees on.
+      const governance = governanceRouteOf(note.text);
+      const read = publisherRouteOf(note.text.trimStart());
+      if (
+         governance !== undefined &&
+         (read !== governance ||
+            (governance === "secure" && routeOfNote(note.text) !== "secure"))
+      ) {
+         const glued = read === governance;
+         findings.push({
+            route: governance,
+            outcome: "unservable",
+            code: ANNOTATION_NEAR_MISS_CODE,
+            message:
+               `\`${shown(note.text)}\` is read as \`#(${governance})\`, which ` +
+               `fails closed, but ${glued ? "nothing may be glued to the route" : "it is not spelled that way"}`,
+            rewrite: glued
+               ? `put a space after \`#(${governance})\``
+               : `write \`#(${governance})\``,
+            ...where,
+         });
+         continue;
+      }
       const intended = intendedRoute(note.text);
       if (intended === undefined) continue;
       if (

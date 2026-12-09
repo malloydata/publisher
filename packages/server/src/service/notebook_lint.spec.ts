@@ -396,8 +396,18 @@ describe("notebook lint", () => {
    });
 
    it.each([
+      "##!experimental.givens\n",
+      "##! experimental.persistence\n## givens\n",
+   ])("adds the experimental line when %j does not enable givens", (flag) => {
+      expect(
+         lint(`${flag}${HEADER}given: G :: string is 'a'\n`).map((f) => f.code),
+      ).toContain("report-givens-not-enabled");
+   });
+
+   it.each([
       "##! experimental.givens\n",
       "##! experimental { givens compilerTestExperimentParse }\n",
+      "##|! experimental.givens\n|##\n",
    ])("accepts a given when the file enables it as %j", (flag) => {
       expect(lint(`${flag}${HEADER}given: G :: string is 'a'\n`)).toEqual([]);
    });
