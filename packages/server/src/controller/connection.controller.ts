@@ -525,7 +525,7 @@ function catalogTablePath(
          : `${connectionName}.${schemaName}.${tablePath}`;
    }
    const underCatalog =
-      tablePath.startsWith(connectionName) || parsed?.[0] === connectionName;
+      (parsed?.[0] ?? tablePath.split(".")[0]) === connectionName;
    return parts === 2 && !underCatalog
       ? `${connectionName}.${tablePath}`
       : tablePath;
