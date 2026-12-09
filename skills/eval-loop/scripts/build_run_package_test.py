@@ -181,6 +181,34 @@ class SourcesMatchTheCsvs(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class WholeRunQueries(unittest.TestCase):
+    """The app reads a few queries whole, one row per case (or per case, arm
+    and entity). With no `limit:` Publisher cuts one at its default 1000 rows
+    and the app shows a short run as if it were whole. Checked on the text:
+    compiling Malloy needs a server."""
+
+    # Named queries the app reads whole whose rows are one per arm or per cluster.
+    FEW = {"run_summary", "run_effort", "run_retrieval", "backlog"}
+
+    def test_every_query_the_app_reads_whole_has_a_limit(self):
+        model = MALLOY.read_text()
+        app = (MALLOY.parent / "public" / "app.js").read_text()
+        main = app[app.index("async function main()"):]
+        problems = []
+        for text in re.findall(r"query\('(run: [^']+)'\)", main):
+            name = re.match(r"run: (\w+)", text).group(1)
+            if "->" in text:
+                if "limit:" not in text:
+                    problems.append(text)
+                continue
+            if name in self.FEW:
+                continue
+            body = re.search(rf"^query: {name} is .*?^\}}", model, re.M | re.S).group(0)
+            if not re.search(r"^  limit: \d+", body, re.M):
+                problems.append(name)
+        self.assertEqual(problems, [])
+
+
 class RowsGoldenInAFile(unittest.TestCase):
     """A rows golden kept in a CSV showed as unanswerable in the cases table."""
 

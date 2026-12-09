@@ -819,7 +819,8 @@ async function main() {
   // diagnosed has no clusters, and the rest of the page must still load.
   const [backlog, perCase] = await Promise.all([
     query('run: backlog').catch(() => []),
-    query('run: case_drawer -> { select: qid, arm, num_turns, cost_usd, wall_seconds }').catch(() => []),
+    // One row per case and arm: the limit is the server's row ceiling, never the default 1000 that would cut it.
+    query('run: case_drawer -> { select: qid, arm, num_turns, cost_usd, wall_seconds; limit: 100000 }').catch(() => []),
   ]);
 
   for (const r of required)

@@ -768,6 +768,8 @@ query: failed_everywhere is scores -> {
 #(doc) Everything needed to render and filter a case without opening it -- the
 #(doc) question, the reference answer, and each arm's verdict and where-to-fix.
 #(doc) A one-arm run renders a one-column matrix, which is the single-ended view.
+#(doc) The limit is the server's row ceiling: a run with more cases fails with an
+#(doc) error instead of being cut at the default 1000 rows.
 query: case_matrix is scores -> {
   group_by: qid,
             question is cases.question,
@@ -785,6 +787,7 @@ query: case_matrix is scores -> {
     order_by: arm
   }
   order_by: arms_passed asc, qid
+  limit: 100000
 }
 
 #(doc) Everything behind one cell, for the drawer: the reference answer and its
@@ -828,9 +831,12 @@ query: case_steps is steps -> {
 }
 
 #(doc) How each required entity reached (or did not reach) the answerer, per arm.
+#(doc) One row per case, arm and entity, so a large run passes 1000 rows: the limit is
+#(doc) the server's row ceiling, and a run past it fails with an error instead of being cut.
 query: case_required is required -> {
   group_by: qid, arm is attempts.runs.label, entity_id, status
   order_by: qid, arm, entity_id
+  limit: 100000
 }
 
 #(doc) The get_context calls behind one attempt: what was asked, what came back.
