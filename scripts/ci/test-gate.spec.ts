@@ -1,7 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "bun:test";
-import { decideReuse, newestRun, oneLine, queuePrNumber, workflowPath } from "./test-gate.mjs";
+import {
+  decideReuse,
+  EVIDENCE_JOB,
+  EVIDENCE_STEP,
+  newestRun,
+  oneLine,
+  queuePrNumber,
+  workflowPath,
+} from "./test-gate.mjs";
 
 describe("queuePrNumber", () => {
   it("reads the pull request from a merge-queue ref", () => {
@@ -45,6 +53,11 @@ describe("newestRun", () => {
 
 describe("decideReuse", () => {
   const checks = ["Typecheck", "npx test"];
+  const gate = (conclusion: string | null) => ({
+    name: EVIDENCE_JOB,
+    conclusion: "success",
+    steps: [{ name: EVIDENCE_STEP, conclusion }],
+  });
   const green = [
     { name: "Typecheck", conclusion: "success" },
     { name: "npx test", conclusion: "success" },
@@ -54,7 +67,7 @@ describe("decideReuse", () => {
     headTree: "t1",
     headSha: "a".repeat(40),
     run: { id: 42 },
-    jobs: green,
+    jobs: [gate("success"), ...green],
     checks,
   };
 
@@ -74,18 +87,25 @@ describe("decideReuse", () => {
     expect(decideReuse({ ...base, run: null, jobs: [] }).skip).toBe(false);
   });
 
+  it("runs when the run did not test the head's own tree (it merged in a base commit the head lacked)", () => {
+    expect(decideReuse({ ...base, jobs: [gate("skipped"), ...green] }).skip).toBe(false);
+    expect(decideReuse({ ...base, jobs: [{ name: EVIDENCE_JOB, conclusion: "success", steps: [] }, ...green] }).skip).toBe(false);
+    expect(decideReuse({ ...base, jobs: green }).skip).toBe(false);
+    expect(decideReuse({ ...base, jobs: [gate("skipped"), ...green] }).reason).toContain("head's own tree");
+  });
+
   it("runs when a named job failed, was skipped, is still running, or is missing", () => {
-    const failed = [green[0], { name: "npx test", conclusion: "failure" }];
-    const skipped = [{ name: "Typecheck", conclusion: "skipped" }, green[1]];
-    const running = [green[0], { name: "npx test", conclusion: null }];
+    const failed = [gate("success"), green[0], { name: "npx test", conclusion: "failure" }];
+    const skipped = [gate("success"), { name: "Typecheck", conclusion: "skipped" }, green[1]];
+    const running = [gate("success"), green[0], { name: "npx test", conclusion: null }];
     expect(decideReuse({ ...base, jobs: failed }).skip).toBe(false);
     expect(decideReuse({ ...base, jobs: skipped }).skip).toBe(false);
     expect(decideReuse({ ...base, jobs: running }).skip).toBe(false);
-    expect(decideReuse({ ...base, jobs: [green[0]] }).skip).toBe(false);
+    expect(decideReuse({ ...base, jobs: [gate("success"), green[0]] }).skip).toBe(false);
   });
 
   it("names what was not green", () => {
-    const { reason } = decideReuse({ ...base, jobs: [green[0]] });
+    const { reason } = decideReuse({ ...base, jobs: [gate("success"), green[0]] });
     expect(reason).toContain("npx test");
   });
 });

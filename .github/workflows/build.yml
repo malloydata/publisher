@@ -56,14 +56,31 @@ jobs:
           # Full history for the diff, except on a push to main, which always runs everything.
           fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
           persist-credentials: false
+      # Records that this run tests the head's own tree: the merge with the base
+      # added nothing. The merge queue reuses a run only when this step
+      # succeeded (scripts/ci/test-gate.mjs), so a head that never had a base
+      # commit, tested together with it, is not reused once that commit is
+      # reverted. These are steps of this job, not of the action, because the
+      # Actions API lists a composite action as one step.
+      - name: Compare the merge with the head
+        id: head
+        if: github.event_name == 'pull_request'
+        run: |
+          if [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')" ]; then
+            echo "same=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Tested the head's own tree
+        if: steps.head.outputs.same == 'true'
+        run: echo "This run tests exactly the pull request head's tree."
       - id: gate
         uses: ./.github/actions/test-gate
         with:
+          # The jobs that test. `npx test`, `bun-direct test` and the
+          # `Platform: (ubuntu-latest)` gate also pass on the skip path, so they
+          # prove nothing for reuse and are not named.
           checks: |
             Typecheck
             Lint and check formatting
-            npx test
-            bun-direct test
             Docker smoke test
             Cross Platform Tests / Linux: server component (1/3)
             Cross Platform Tests / Linux: server component (2/3)
@@ -72,7 +89,6 @@ jobs:
             Cross Platform Tests / Linux: server unit (2/2)
             Cross Platform Tests / Linux: server integration
             Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
-            Cross Platform Tests / Platform: (ubuntu-latest)
 
   lint:
     name: Typecheck
@@ -316,11 +332,6 @@ jobs:
             exit 1
           fi
 
-  # Smoke-tests the production Docker image: builds it locally with the same
-  # Dockerfile used for releases, runs it with the publisher port exposed, and
-  # polls /api/v0/status until the server reports operationalState=serving.
-  # This proves the image produced by `docker build` actually boots — not just
-  # that the bundled .mjs executes under Bun (which runtime_test covers).
   # The same two checks when the test gate skips, passed without running. A
   # matrix job skipped by `if:` reports its name unexpanded ("${{ matrix.runtime }}
   # test"), which would leave the required "npx test" pending, so this job runs
@@ -340,6 +351,11 @@ jobs:
           REASON: ${{ needs.test_gate.outputs.reason }}
         run: echo "$REASON"
 
+  # Smoke-tests the production Docker image: builds it locally with the same
+  # Dockerfile used for releases, runs it with the publisher port exposed, and
+  # polls /api/v0/status until the server reports operationalState=serving.
+  # This proves the image produced by `docker build` actually boots — not just
+  # that the bundled .mjs executes under Bun (which runtime_test covers).
   docker_smoke_test:
     name: Docker smoke test
     needs: test_gate

@@ -9,9 +9,10 @@
 # `pull_request` run at that head, when every named job passed in it. Any event but `pull_request` and `merge_group` runs
 # everything, and so does anything the script cannot resolve.
 #
-# The scripts run as the base has them (the merge's first parent on a pull
-# request, the queue's base_sha), not as the change under review has them, so a
-# pull request cannot edit the gate to skip its own tests. This file and the
+# The scripts run as the target branch has them (the merge's first parent on a
+# pull request, `main` in the queue), never as the change under review or an
+# entry queued ahead has them, so a pull request cannot edit the gate to skip
+# its own tests or another's. This file and the
 # workflows that call it come from the change, like every workflow edit, and
 # need a reviewer's approval as those do.
 #
@@ -55,6 +56,7 @@ runs:
       env:
         EVENT: ${{ github.event_name }}
         QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
         QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
         CHECKS: ${{ inputs.checks }}
@@ -64,8 +66,19 @@ runs:
         case "$EVENT" in
           # The checkout is the PR merged into its base as it is now, so the
           # base is that merge's first parent (as release-check.yml reads it).
-          pull_request) base="$(git rev-parse HEAD^1)" ;;
-          merge_group) base="$QUEUE_BASE_SHA" ;;
+          # The gate itself is read from that same merged base.
+          pull_request)
+            base="$(git rev-parse HEAD^1)"
+            gate_rev="$base"
+            ;;
+          # The diff is from base_sha, which is the entry queued ahead when there
+          # is one. The gate is read from the target branch (main) itself, never
+          # from an entry ahead, whose unmerged edit to the gate must not decide
+          # for the entries behind it.
+          merge_group)
+            base="$QUEUE_BASE_SHA"
+            gate_rev="origin/${QUEUE_BASE_REF#refs/heads/}"
+            ;;
           *)
             printf 'skip=false\nreason=%s: everything runs\n' "$EVENT" >> "$GITHUB_OUTPUT"
             exit 0
@@ -76,8 +89,11 @@ runs:
         # own tests. A base without the gate runs everything.
         gate="$RUNNER_TEMP/test-gate"
         mkdir -p "$gate"
-        if ! git show "$base:scripts/ci/test-gate.mjs" > "$gate/test-gate.mjs" 2>/dev/null ||
-           ! git show "$base:scripts/ci/docs-only.mjs" > "$gate/docs-only.mjs" 2>/dev/null; then
+        # An empty revision would make `git show :path` read the index, the
+        # change's own copy.
+        if [ -z "$base" ] || [ -z "$gate_rev" ] ||
+           ! git show "$gate_rev:scripts/ci/test-gate.mjs" > "$gate/test-gate.mjs" 2>/dev/null ||
+           ! git show "$gate_rev:scripts/ci/docs-only.mjs" > "$gate/docs-only.mjs" 2>/dev/null; then
           printf 'skip=false\nreason=%s\n' "the base has no test gate yet; everything runs" >> "$GITHUB_OUTPUT"
           exit 0
         fi

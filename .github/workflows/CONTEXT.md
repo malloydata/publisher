@@ -168,17 +168,19 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
   only this entry's changes. The skip relies on the queue's ALLGREEN grouping (the `main-2`
   ruleset), under which every entry ahead passes its own run; revisit it before any move to
   HEADGREEN.
-- **In the merge queue only, a run the pull request already did.** When the queue commit's tree is
-  the queued pull request's head's tree, and every job the workflow names succeeded in this same
-  workflow's newest `pull_request` run at that head (that run's latest attempt), the queue reuses
-  that run. Matching trees mean the queued content is exactly what that run tested: the pull request
-  had the latest base, its head has not moved, and anything queued ahead is already in it. Since the
-  base only moves forward, that run tested exactly that tree. The jobs are read from the workflow
-  run through the Actions API (`actions: read`), not from check runs by name, which any token with
-  `checks: write` could post. Each workflow names the jobs that test, not only its gate
-  (`build.yml` names the Linux groups, `app-playwright.yml` the shards), so a run where they were
-  skipped is never reused. This is the merge-group rule of service's `detect-fileset-changes`, with
-  the whole repository as one fileset.
+- **In the merge queue only, a run the pull request already did.** A `pull_request` run tests the
+  head merged with its base as it was then, which is the head's own tree only when that merge added
+  nothing. The run records it: its `Test gate` job runs a step, "Tested the head's own tree", only
+  when the merge's tree is the head's (`HEAD^{tree}` equals `HEAD^2^{tree}`). The queue reuses this
+  workflow's newest `pull_request` run at the queued head when three things hold: the queue commit's
+  tree is the head's tree, that step succeeded, and every job the workflow names succeeded in the
+  run's latest attempt. Then the run tested exactly the content being queued. A head that never had
+  a base commit X, tested together with X, is not reused even after X is reverted on `main`. The run
+  and its jobs and steps are read through the Actions API (`actions: read`), not from check runs by
+  name, which any token with `checks: write` could post. Each workflow names only jobs that test:
+  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting` and `Docker smoke test`, and
+  `app-playwright.yml` the shards. `npx test`, `bun-direct test` and the two gates also pass on the
+  skip path, so they prove nothing for reuse.
 
 When it skips:
 
@@ -193,10 +195,10 @@ When it skips:
   passes.
 - `Release` and `DCO` are untouched: they run on every change.
 
-The action runs `test-gate.mjs` and `docs-only.mjs` as the base has them (the merge's first parent,
-or the queue's `base_sha`), never as the change under review has them, so a pull request cannot edit
-the gate to skip its own tests: an edit takes effect once it merges, and a base without the gate runs
-everything. The action file and the workflows come from the change, like every workflow edit, so
+The action runs `test-gate.mjs` and `docs-only.mjs` as the target branch has them: the merge's first
+parent on a pull request, and `main` itself (`origin/<base_ref>`) in the queue, never an entry queued
+ahead. So neither a pull request nor an entry ahead can edit the gate to skip tests: an edit takes
+effect once it merges, and a target branch without the gate runs everything. The action file and the workflows come from the change, like every workflow edit, so
 they rest on review.
 
 Every gated job uses `!cancelled() && needs.test_gate.outputs.skip != 'true'`, so a failed gate leaves

@@ -9,14 +9,16 @@
 // - The change is documentation only (docs-only.mjs), on a pull request or in
 //   the merge queue.
 // - In the merge queue only: the queue's commit has exactly the content of the
-//   queued pull request's head, and every named job succeeded in this same
-//   workflow's newest `pull_request` run at that head. Matching trees mean the
-//   queued content is exactly what that run tested: the pull request had the
-//   latest base, its head has not moved, and anything queued ahead is already
-//   in it. (The base only moves forward: the base it was tested on is contained
-//   in the head, so that run tested the head's tree.) The jobs are read from
-//   the workflow run itself, not from check runs by name, which any token with
-//   `checks: write` could post.
+//   queued pull request's head, and this workflow's newest `pull_request` run at
+//   that head tested exactly that content. A `pull_request` run tests the head
+//   merged with its base as it was then, which is the head's own tree only when
+//   the merge added nothing. That run records it: its `Test gate` job runs a
+//   step, "Tested the head's own tree", only when the merge's tree is the
+//   head's. The queue reuses the run when that step succeeded and every named
+//   job did too. A head that never had a base commit X, whose run tested
+//   head+X, is not reused even if X was reverted since. The run and its jobs
+//   are read through the Actions API, not from check runs by name, which any
+//   token with `checks: write` could post.
 //
 // The action runs this file as the base has it, not as the change under review
 // has it, so an edit to it takes effect only once it has merged.
@@ -54,10 +56,14 @@ export function newestRun(runs, path) {
   return runs.find((run) => run.event === "pull_request" && run.path === path) ?? null;
 }
 
+/** The job, and its step, by which a `pull_request` run records that it tested the head's own tree. */
+export const EVIDENCE_JOB = "Test gate";
+export const EVIDENCE_STEP = "Tested the head's own tree";
+
 /**
  * Whether the queue may reuse the pull request's run. `run` is this workflow's
  * newest `pull_request` run at the head (or null), and `jobs` that run's jobs
- * from its latest attempt ({ name, conclusion }).
+ * from its latest attempt ({ name, conclusion, steps: [{ name, conclusion }] }).
  */
 export function decideReuse({ queueTree, headTree, headSha, run, jobs, checks }) {
   if (!queueTree || !headTree || queueTree !== headTree) {
@@ -73,6 +79,15 @@ export function decideReuse({ queueTree, headTree, headSha, run, jobs, checks })
     };
   }
   const byName = new Map(jobs.map((job) => [job.name, job]));
+  const evidence = byName
+    .get(EVIDENCE_JOB)
+    ?.steps?.find((step) => step.name === EVIDENCE_STEP);
+  if (evidence?.conclusion !== "success") {
+    return {
+      skip: false,
+      reason: `run ${run.id} did not test the head's own tree (it was merged with a base the head did not contain)`,
+    };
+  }
   const notGreen = checks.filter((name) => byName.get(name)?.conclusion !== "success");
   if (notGreen.length > 0) {
     return {
@@ -92,7 +107,9 @@ export function oneLine(text) {
 }
 
 function git(...args) {
-  return execFileSync("git", args, { encoding: "utf8" }).trim();
+  // A large diff's --name-status passes the default 1 MiB buffer; the release
+  // check raises it the same way.
+  return execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
 }
 
 async function api(path) {
@@ -108,6 +125,7 @@ async function api(path) {
 }
 
 function docsOnly(base) {
+  if (!base) throw new Error("no base to diff from");
   const nameStatus = git("diff", "--name-status", "--no-renames", base, "HEAD");
   console.log(nameStatus || "(no changes)");
   return isDocsOnly(nameStatus);
