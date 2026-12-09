@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { logger } from "../logger";
 import {
    BadRequestError,
    internalErrorToHttpError,
@@ -73,5 +74,27 @@ describe("a missing data file under a query's read", () => {
          "HTTP Error: HTTP GET error on 's3://lake/t/ducklake-1.parquet' (HTTP 403 Forbidden)",
       );
       expect(map(refused, true)).not.toBeInstanceOf(StoredDataMissingError);
+   });
+
+   it("logs the file's path at debug only, its signed URL's credentials masked", () => {
+      const levels = ["error", "warn", "info", "debug"] as const;
+      const spies = levels.map((level) => spyOn(logger, level));
+      try {
+         const signed = new Error(
+            "HTTP Error: HTTP GET error on 's3://lake/t/ducklake-1.parquet?X-Amz-Signature=abc123' (HTTP 404 Not Found)",
+         );
+         map(signed, true);
+         const logged = (i: number) =>
+            JSON.stringify(spies[i].mock.calls).includes("ducklake-1.parquet");
+         expect(levels.map((level, i) => [level, logged(i)])).toEqual([
+            ["error", false],
+            ["warn", false],
+            ["info", false],
+            ["debug", true],
+         ]);
+         expect(JSON.stringify(spies[3].mock.calls)).not.toContain("abc123");
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
    });
 });

@@ -30,7 +30,11 @@ import {
    StoredDataMissingError,
 } from "../errors";
 import { isMissingFile } from "../driver_errors";
-import { redactStorageUrls } from "../pg_helpers";
+import {
+   redactPgSecrets,
+   redactSignedUrlParams,
+   redactStorageUrls,
+} from "../pg_helpers";
 import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
@@ -413,6 +417,14 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    const storageFailure = storageAccessFailure(err, ctx.subject);
    if (storageFailure) throw storageFailure;
    if (ctx.readsStoredData && isMissingFile(err)) {
+      // The file's path, for an operator's diagnosis: at debug only, never
+      // at info or in the answer. Credentials in a signed URL are masked.
+      logger.debug("A stored table's data file is missing", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         subject: ctx.subject,
+         driverText: redactSignedUrlParams(redactPgSecrets(errorMessage)),
+      });
       throw new StoredDataMissingError(ctx.subject, { cause: err });
    }
 
