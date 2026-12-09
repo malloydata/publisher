@@ -533,8 +533,9 @@ describe("refusing never widens access", () => {
             "source load-dependency-refused gated",
             "source load-dependency-refused gated_join",
          ]);
-         // Never a row, whatever the caller passes: the gate's 403 to a
-         // caller, since its gate cannot be decided; the refusal past it.
+         // Never a row, whatever the caller passes. A lock (#(authorize))
+         // answers its 403, since it cannot be decided; a row filter hides
+         // nothing, so the refusal answers.
          const denied403 = await pkg
             .getModel("a.malloy")!
             .runQuery(unrecordedAudit(), {
@@ -544,7 +545,7 @@ describe("refusing never widens access", () => {
             .catch((e: unknown) => e);
          expect(
             internalErrorToHttpError(denied403 as Error, { log: false }).status,
-         ).toBe(403);
+         ).toBe(_kind === "#(authorize)" ? 403 : 409);
          const answer = await refusal(
             pkg
                .getModel("a.malloy")!
@@ -785,6 +786,96 @@ describe("a refused source a gate locks", () => {
       ).toBe(403);
       const bypassed = await answer(drifted, "locked", { bypass: true });
       expect([bypassed.status, bypassed.reason]).toEqual([
+         409,
+         "SOURCE_UNAVAILABLE",
+      ]);
+   });
+});
+
+describe("a refused source's lock, wherever the compiler reads it", () => {
+   async function unauthorized(
+      pkg: Package,
+      modelPath: string,
+      source: string,
+   ) {
+      const error = await pkg
+         .getModel(modelPath)!
+         .runQuery(unrecordedAudit(), {
+            query: `run: ${source} -> { aggregate: c is count() }`,
+         })
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      if (error === undefined) return { status: 200 };
+      const http = internalErrorToHttpError(error as Error, { log: false });
+      return {
+         status: http.status,
+         reason: http.json.reason,
+         message: http.json.message,
+      };
+   }
+   const GIVENS = ["##! experimental.givens", "given: ROLE :: string"];
+
+   it("reads a note written after the keyword, on the definition itself", async () => {
+      const model = (table: string) =>
+         [
+            ...GIVENS,
+            "source:",
+            "  #(authorize) $ROLE = 'admin'",
+            `  locked is duckdb.table('${table}') extend {}`,
+            `source: ok is ${T}`,
+            "",
+         ].join("\n");
+      const healthy = await load({ "m.malloy": model("data/t.csv") });
+      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      expect(summary(drifted.getLoadFindings())).toEqual([
+         "source load-table-missing locked",
+      ]);
+      const answer = await unauthorized(drifted, "m.malloy", "locked");
+      expect(answer.status).toBe(403);
+      expect(answer).toEqual(await unauthorized(healthy, "m.malloy", "locked"));
+   });
+
+   it("follows a lock on a refused base declared in an imported file", async () => {
+      const files = (table: string) => ({
+         "b.malloy": [
+            ...GIVENS,
+            "#(authorize) $ROLE = 'admin'",
+            `source: base is duckdb.table('${table}')`,
+            `source: b_ok is ${T}`,
+            "",
+         ].join("\n"),
+         "a.malloy": [
+            'import "b.malloy"',
+            "source: child is base extend {}",
+            `source: ok is ${T}`,
+            "",
+         ].join("\n"),
+      });
+      const healthy = await load(files("data/t.csv"));
+      const drifted = await load(files("data/gone.csv"));
+      expect(summary(drifted.getLoadFindings()).sort()).toEqual([
+         "source load-import-refused child",
+         "source load-table-missing base",
+      ]);
+      const answer = await unauthorized(drifted, "a.malloy", "child");
+      expect(answer.status).toBe(403);
+      expect(answer).toEqual(await unauthorized(healthy, "a.malloy", "child"));
+   });
+
+   it("answers the refusal (409) for a source only an #(access_filter) gates, which hides nothing", async () => {
+      const model = (table: string) =>
+         [
+            ...GIVENS,
+            "#(access_filter) region = $ROLE",
+            `source: filtered is duckdb.table('${table}') extend {}`,
+            `source: ok is ${T}`,
+            "",
+         ].join("\n");
+      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      const answer = await unauthorized(drifted, "m.malloy", "filtered");
+      expect([answer.status, answer.reason]).toEqual([
          409,
          "SOURCE_UNAVAILABLE",
       ]);

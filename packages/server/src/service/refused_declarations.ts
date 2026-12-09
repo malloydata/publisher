@@ -18,7 +18,12 @@ import { pathToFileURL } from "url";
 import type { components } from "../api";
 import { isOnRoute, sigilLineOpens } from "./annotation_reader";
 import type { LoadFinding } from "./load_findings";
-import { annotationNotesIn, lexAll, type Token } from "./malloy_lexer_core";
+import {
+   annotationNotesIn,
+   definitionNotesIn,
+   lexAll,
+   type Token,
+} from "./malloy_lexer_core";
 import { rollupSourceIDOfNote } from "./materialization";
 import { topLevelStatements, type TopLevelStatement } from "./refusal_text";
 
@@ -123,9 +128,11 @@ export function refusedStoredDeclarations(
       }
    }
    for (const { st, name, code } of refused) {
-      const notes = annotationNotesIn(text, tokens, st.from, st.head).map(
-         (n) => n.text,
-      );
+      // The statement's notes and the definition's own, as the compiler
+      // attaches them (`source:\n #(materialize) …\n gone is …`).
+      const notes =
+         definitionNotesIn(text, tokens, st.from, st.head, st.end, name) ??
+         annotationNotesIn(text, tokens, st.from, st.head).map((n) => n.text);
       if (st.keyword === "query") {
          if (notes.some(isPersist)) {
             const build = queryBuildName(name);
@@ -139,7 +146,17 @@ export function refusedStoredDeclarations(
       } else if (notes.some(isPersist)) {
          add(name, `${name}@${url}`, "persist", code, name);
       }
-      for (const note of annotationNotesIn(text, tokens, st.head, st.end)) {
+      // The body's notes: after the definition's name, so its own notes
+      // (read above) are not read as a view's or a measure's.
+      const nameToken = tokens.find(
+         (t) =>
+            t.kind === "word" &&
+            t.text === name &&
+            t.start > st.head &&
+            t.start < st.end,
+      );
+      const bodyFrom = nameToken?.end ?? st.head;
+      for (const note of annotationNotesIn(text, tokens, bodyFrom, st.end)) {
          const field = taggedName(tokens, note.to);
          if (!field) continue;
          if (isPersist(note.text)) {

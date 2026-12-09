@@ -397,6 +397,54 @@ export function annotationNotesIn(
 }
 
 /**
+ * The notes the compiler attaches to definition `name` of the statement
+ * whose keyword is at `head` (from {@link lexAll}'s `tokens`): the
+ * statement's own notes (from `from` to its keyword), and the notes written
+ * before `name` within the statement (after its `:`, or after the `,` that
+ * ends the definition before it). Undefined when `name` is not a definition
+ * of that statement.
+ */
+export function definitionNotesIn(
+   text: string,
+   tokens: readonly Token[],
+   from: number,
+   head: number,
+   end: number,
+   name: string,
+): string[] | undefined {
+   const inStatement = tokens.filter((t) => t.start >= head && t.start < end);
+   const keyword = inStatement[0];
+   if (!keyword) return undefined;
+   const depth = keyword.depth;
+   let boundary = keyword.end;
+   let found: Token | undefined;
+   for (let k = 1; k < inStatement.length; k++) {
+      const t = inStatement[k];
+      if (t.depth !== depth) continue;
+      const prev = inStatement[k - 1];
+      if (t.text === ":" || t.text === ",") {
+         boundary = t.end;
+         continue;
+      }
+      // A definition's name follows the keyword's `:` or a `,`.
+      if (
+         t.kind === "word" &&
+         t.text === name &&
+         prev !== undefined &&
+         prev.end <= boundary
+      ) {
+         found = t;
+         break;
+      }
+   }
+   if (!found) return undefined;
+   return [
+      ...annotationNotesIn(text, tokens, from, head),
+      ...annotationNotesIn(text, tokens, boundary, found.start),
+   ].map((n) => n.text);
+}
+
+/**
  * Where the annotations tagging the statement at `at` start, `#|` blocks
  * included: `at` when it has none. `floor` is where the token before it ends,
  * so only trivia lies between; a `##` annotation is the file's, so the run

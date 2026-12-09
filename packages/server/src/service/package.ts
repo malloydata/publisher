@@ -2669,6 +2669,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       outcome: Pick<LoadPackageOutcome, "models">,
    ): void {
       this.loadFindings = [...refusals.values()].flat();
+      // A refused part's lock may be declared in another file it imports.
+      for (const model of this.models.values()) {
+         model.setSiblingLocks((name, seen, asker) =>
+            [...this.models.values()].some(
+               (other) => other !== asker && other.locksName(name, seen),
+            ),
+         );
+      }
       // Its curation refused for drift: nothing may be served uncurated, so
       // every file is kept as one that serves nothing, answering a query as
       // a package that is not there (404) and listing nothing, until a load

@@ -55,6 +55,18 @@ describe("refusedStoredDeclarations", () => {
       ]);
    });
 
+   it("reads a note on the definition itself, after the keyword", () => {
+      const text = [
+         "source:",
+         '  #(materialize) name="gone_t"',
+         "  gone is duckdb.table('data/gone.csv') extend {}",
+         "",
+      ].join("\n");
+      expect(listed(text, [refused("gone")])).toEqual([
+         ["materialize", "gone", "load-table-missing"],
+      ]);
+   });
+
    it("lists a #@ persist source, its persisted views and a persisted query", () => {
       const text = [
          "#@ persist",

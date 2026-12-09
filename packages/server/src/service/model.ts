@@ -1,8 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { authorizeAnnotationRoute } from "./authorize";
-import { annotationNotesIn, lexAll } from "./malloy_lexer_core";
+import { isOnRoute } from "./annotation_reader";
+import { AUTHORIZE_ROUTE } from "./authorize_routes";
+import { definitionNotesIn, lexAll } from "./malloy_lexer_core";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -2914,12 +2915,13 @@ export class Model {
       const finding = refusals?.parts.get(name);
       if (!finding) return undefined;
       // A gate's decision comes before a refusal: a refused source an
-      // `#(authorize)` locks (its own, or one on a source it is built from)
+      // `#(authorize)` locks (its own, or one on a source it extends or
+      // derives from, in any file)
       // cannot be decided, since nothing of it compiled, so every caller
       // hears the gate's 403, exactly what an unauthorized caller hears of
       // a healthy one. Only a caller past the gates (the bypass) is told it
       // is refused; `/status` tells the operator.
-      if (!privileges.bypassAuthorize && this.refusedPartGated(name)) {
+      if (!privileges.bypassAuthorize && this.refusedPartLocked(name)) {
          return AccessDeniedError.forSource(name, "lock");
       }
       return new RefusedPartError(finding, {
@@ -2929,29 +2931,66 @@ export class Model {
    }
 
    /**
-    * Whether a gate may apply to refused `name`: an authorize or access
-    * filter note on its own declaration, or a source it is built from that
-    * is gated (live) or itself refused and gated. Fail closed: a
-    * declaration that does not read counts as gated.
+    * Whether an `#(authorize)` may lock refused `name`, which would deny a
+    * caller access outright: a note on its own definition (the statement's
+    * notes, or the definition's own, as the compiler attaches them), or a
+    * lock on a source it extends or derives from, in this file or another
+    * (gates follow the extend/derive chain, never a join). An
+    * `#(access_filter)` alone filters rows and hides nothing, so it is no
+    * lock. Fail closed: a declaration that does not read counts as locked.
     */
-   private refusedPartGated(name: string, seen = new Set<string>()): boolean {
-      if (seen.has(name)) return false;
-      seen.add(name);
+   private refusedPartLocked(name: string, seen = new Set<string>()): boolean {
+      if (seen.has(`${this.modelPath}:${name}`)) return false;
+      seen.add(`${this.modelPath}:${name}`);
       const declaration = this.refusals?.declarations.get(name);
-      if (declaration === undefined) return this.governor.gatesSource(name);
+      if (declaration === undefined) {
+         return (
+            this.governor.locksSource(name) ||
+            (this.siblingLocks?.(name, seen, this) ?? false)
+         );
+      }
       const tokens = lexAll(declaration);
       if (!tokens) return true;
       const head = tokens[0]?.start ?? declaration.length;
-      const own = annotationNotesIn(declaration, tokens, 0, head).some(
-         (note) => authorizeAnnotationRoute(note.text) !== undefined,
+      const notes = definitionNotesIn(
+         declaration,
+         tokens,
+         0,
+         head,
+         declaration.length,
+         name,
       );
-      if (own) return true;
+      if (notes === undefined) return true;
+      if (notes.some((note) => isOnRoute(note, AUTHORIZE_ROUTE))) return true;
       const bases = buildDerivationBaseMap(declaration).get(name) ?? [];
-      return [...bases].some((base) =>
-         this.refusals?.parts.has(base)
-            ? this.refusedPartGated(base, seen)
-            : this.governor.gatesSource(base),
-      );
+      return [...bases].some((base) => this.refusedPartLocked(base, seen));
+   }
+
+   /**
+    * Whether a lock applies to `name` as another file of the package declares
+    * it: set by the package, so a refused base in an imported file is seen.
+    */
+   private siblingLocks:
+      | ((name: string, seen: Set<string>, asker: Model) => boolean)
+      | undefined;
+
+   /** See {@link siblingLocks}. */
+   public setSiblingLocks(
+      resolve: (name: string, seen: Set<string>, asker: Model) => boolean,
+   ): void {
+      this.siblingLocks = resolve;
+   }
+
+   /**
+    * Whether this file locks `name` (for {@link siblingLocks}): a refused
+    * definition of it here, by {@link refusedPartLocked}, or a live source of
+    * it an `#(authorize)` gates.
+    */
+   public locksName(name: string, seen: Set<string>): boolean {
+      if (this.refusals?.declarations.has(name)) {
+         return this.refusedPartLocked(name, seen);
+      }
+      return this.governor.locksSource(name);
    }
 
    /** The names of this file's refused sources and named queries. */

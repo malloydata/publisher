@@ -1312,9 +1312,11 @@ export class QueryGovernor {
       return structs;
    }
 
-   /** Whether an entry-point gate applies to `sourceName` (any gate, lock or row filter). */
-   public gatesSource(sourceName: string): boolean {
-      return (this.entryPointGatesBySource.get(sourceName)?.length ?? 0) > 0;
+   /** Whether an `#(authorize)` entry-point gate applies to `sourceName`. */
+   public locksSource(sourceName: string): boolean {
+      return (this.entryPointGatesBySource.get(sourceName) ?? []).some(
+         (entry) => entry.route === AUTHORIZE_ROUTE,
+      );
    }
 
    /**
