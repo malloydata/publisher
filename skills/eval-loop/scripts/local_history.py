@@ -154,6 +154,10 @@ def events(files: Iterable[pathlib.Path]) -> Iterable[tuple[str, dict[str, Any],
             yield event, rec, rec.get("timestamp") or session or fallback, rid
 
 
+# What `left_out` counts a query of the `logs` environment under.
+LOGS_READ = "of the logs environment"
+
+
 def from_log(log: pathlib.Path, left_out: dict[str, int] | None = None
              ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(queries, builds) from a server log and its rotated file.
@@ -162,12 +166,17 @@ def from_log(log: pathlib.Path, left_out: dict[str, int] | None = None
     `outcome` is not `ok`: `denied_filter`, `denied_lock`, `refused_surface`,
     `bad_request` on 0.22) ran nothing, so it is no row: its few ms would
     read as a fast live query. It is counted in `left_out` by outcome. A
-    query of the server's own `logs` package is no row either: it is this
-    history being read (by `--publisher`, say), not traffic."""
+    query of an environment named `logs` is no row either, and is counted
+    under LOGS_READ: on a server with the logs store it is this history being
+    read (by `--publisher`, say), not traffic. A config can declare its own
+    `logs` environment, whose real traffic this leaves out, so it is counted
+    rather than dropped silently."""
     queries, built = [], []
     for event, rec, at, rid in events(log_files(log)):
         if event == "Access record":
             if rec.get("environment") == publisher_rest.LOGS_ENVIRONMENT:
+                if left_out is not None:
+                    left_out[LOGS_READ] = left_out.get(LOGS_READ, 0) + 1
                 continue
             outcome = rec.get("outcome")
             if outcome not in (None, "ok"):
@@ -195,8 +204,10 @@ def from_store(base: str, left_out: dict[str, int] | None = None
     """(queries, builds) from the server's logs store, the rows `from_log`
     makes from the same events. A row's id is the store's `event_id` and its
     time the store's `recorded_at`. A refused query is left out and counted,
-    as in `from_log`, and so is a query of the `logs` package; a refused build
-    is left out, as the log path never sees one."""
+    as in `from_log`; a refused build is left out, as the log path never sees
+    one. A query of the `logs` environment is filtered out by the server and
+    so not counted: the store never holds a configured `logs` environment's
+    traffic, because the built-in one, and its store, step aside for it."""
     queries = []
     not_logs = f"environment != {publisher_rest.malloy_literal(publisher_rest.LOGS_ENVIRONMENT)}"
     for r in publisher_rest.logs_rows(base, "queries", ["event_id", "recorded_at", "record"],
@@ -301,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
             queries, built = from_log(a.log, left_out)
         write(a.out / "queries.jsonl", queries)
         print(f"{len(queries)} queries -> {a.out / 'queries.jsonl'}"
-              + (f"; left out {sum(left_out.values())} refused or failed ("
+              + (f"; left out {sum(left_out.values())} ("
                  + ", ".join(f"{n} {o}" for o, n in sorted(left_out.items())) + ")" if left_out else ""))
     if a.builds:
         cfg = config.load(pathlib.Path(a.set_dir))

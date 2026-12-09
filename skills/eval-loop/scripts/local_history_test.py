@@ -78,6 +78,16 @@ class Log(unittest.TestCase):
         self.assertEqual(len(queries), 1)
         self.assertEqual(left, {"denied_filter": 1, "denied_lock": 1, "refused_surface": 1, "bad_request": 1})
 
+    def test_a_query_of_the_logs_environment_is_no_row_and_is_counted(self):
+        # A config may declare its own `logs` environment, so its queries are
+        # said to be left out, never dropped silently.
+        logs_read = "info: Access record " + json.dumps({**REC, "environment": "logs"})
+        left: dict = {}
+        with tempfile.TemporaryDirectory() as d:
+            queries, _ = lh.from_log(self.write(d, "publisher.log", [HEAD, ACCESS, logs_read]), left)
+        self.assertEqual(len(queries), 1)
+        self.assertEqual(left, {lh.LOGS_READ: 1})
+
     def test_two_identical_queries_are_two_rows_and_a_rotation_adds_nothing_twice(self):
         with tempfile.TemporaryDirectory() as d:
             log = self.write(d, "publisher.log", [HEAD, ACCESS, ACCESS])

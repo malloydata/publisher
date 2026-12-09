@@ -42,7 +42,8 @@ counted apart. Identical queries (same text, model and givens) are one line.
 
 `count` is runs a day, which is how `simulate` reads it: the runs in the
 window divided by the window's days. The window is `--days`, else the span of
-the input's timestamps (`at` or `timestamp`), at least one day. Input with no
+the input's timestamps (`at` or `timestamp`), at least one day, counting the
+rows that were left out too. Input with no
 timestamps and no `--days` is refused: a count over an unknown window cannot
 be made a rate. A summary goes to stderr.
 """
@@ -135,17 +136,18 @@ def from_publisher_log(lines: Iterable[str], package: str,
             rec = json.loads(m["json"])
         except ValueError:
             continue
+        at = stamp(rec.get("timestamp"))
         payload = rec.get("payload")
         if not isinstance(payload, dict):
-            yield {"skip": "no request body (the log is not at debug level)"}
+            yield {"skip": "no request body (the log is not at debug level)", "at": at}
             continue
         why = refusal(int(rec.get("statusCode") or 0), rec.get("outcome"))
         if why:
-            yield {"skip": why}
+            yield {"skip": why, "at": at}
             continue
         yield {"query": query_text(payload), "modelPath": urllib.parse.unquote(m["model"]),
                "givens": payload.get("givens") or None, "count": 1, "environment": env,
-               "at": stamp(rec.get("timestamp"))}
+               "at": at}
 
 
 def logs_client():
@@ -169,20 +171,21 @@ def from_store(base: str, package: str,
               "requested_source", "ad_hoc", "outcome", "status", "given_names"]
     for r in publisher_rest.logs_rows(base, "queries", fields, where=where,
                                       fallback="--publisher-log <its log at debug level>"):
+        at = stamp(r.get("recorded_at"))
         why = refusal(r.get("status"), r.get("outcome"))
         if why:
-            yield {"skip": why}
+            yield {"skip": why, "at": at}
             continue
         if r.get("given_names"):
-            yield {"skip": "names givens without their values"}
+            yield {"skip": "names givens without their values", "at": at}
             continue
         if r.get("ad_hoc") or not r.get("query_name"):
-            yield {"skip": "ad-hoc query text is not in the logs store"}
+            yield {"skip": "ad-hoc query text is not in the logs store", "at": at}
             continue
         yield {"query": query_text({"queryName": r["query_name"],
                                     "sourceName": r.get("requested_source")}),
                "modelPath": r.get("model_path"), "givens": None, "count": 1,
-               "environment": r.get("environment"), "at": stamp(r.get("recorded_at"))}
+               "environment": r.get("environment"), "at": at}
 
 
 def from_rows(lines: Iterable[str], package: str,
@@ -195,19 +198,20 @@ def from_rows(lines: Iterable[str], package: str,
             continue
         if environment is not None and r.get("environment") not in (None, environment):
             continue
+        at = stamp(r.get("at") or r.get("timestamp"))
         status = r.get("status")
         why = refusal(int(status) if str(status or "").isdigit() else None,
                       r.get("outcome") or (status if isinstance(status, str) and not status.isdigit() else None))
         if why:
-            yield {"skip": why}
+            yield {"skip": why, "at": at}
             continue
         if r.get("givenKeys") and not r.get("givens"):
-            yield {"skip": "names givens without their values"}
+            yield {"skip": "names givens without their values", "at": at}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
                "givens": r.get("givens") or None, "count": int(r.get("count") or 1),
                "surface": r.get("surface") or None, "environment": r.get("environment") or None,
-               "at": stamp(r.get("at") or r.get("timestamp"))}
+               "at": at}
 
 
 def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -278,7 +282,10 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     lines, skipped = workload(items)
-    days = a.days or window_days(it for it in items if "skip" not in it)
+    # Every row's time, a left-out one's included: the window is how long the
+    # logs cover, and a run of named views among mostly ad-hoc traffic is still
+    # that many runs over the whole window.
+    days = a.days or window_days(items)
     if lines and days is None:
         print("Invalid input: no query carries a timestamp, so the window it covers is unknown and "
               "its counts cannot be made runs a day. Fix: pass --days <the window in days>",

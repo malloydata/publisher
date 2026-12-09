@@ -147,7 +147,7 @@ one access record (a query) or one table a materialization run built:
   server's `logs` package over REST, one row per query and one per table a
   run built, each with the store's own id and time, so a pull that overlaps
   an earlier one adds nothing twice. For an older release, or a server with
-  the store or its package off (serve.py turns the package off on its
+  the store or its package off (serve.py turns the store off on its
   servers), read its log instead: `--log <server root>/publisher.log`. That
   reads its `Access record` lines (one per query) and
   `materialization.build.finished` lines (one per table built), the rotated

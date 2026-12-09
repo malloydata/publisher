@@ -145,6 +145,17 @@ class PerDay(unittest.TestCase):
         self.assertIn("left out 1: the query failed (bad_request)", err)
 
 
+    def test_the_window_spans_the_left_out_rows_too(self):
+        # Two runs of a named view on one day among a month of ad-hoc traffic
+        # are two runs in thirty days, not two runs a day.
+        rows = [{**self.ROW, "at": "2026-11-15T10:00:00Z"}] * 2 + [
+            {**self.ROW, "query": "run: s -> x", "outcome": "denied_filter", "status": 403,
+             "at": at} for at in ("2026-11-01T10:00:00Z", "2026-12-01T10:00:00Z")]
+        code, got, err = self.run_main(rows)
+        self.assertEqual((code, got[0]["count"]), (0, round(2 / 30, 4)))
+        self.assertIn("2 runs over 30 days, from the timestamps", err)
+
+
 class Rows(unittest.TestCase):
     def test_rows_with_given_names_and_no_values_are_left_out_not_guessed(self):
         rows = [json.dumps(r) for r in (
@@ -179,8 +190,8 @@ class Store(unittest.TestCase):
         self.assertEqual(store_skipped, {"ad-hoc query text is not in the logs store": 4,
                                          "the query failed (bad_request)": 1})
         self.assertEqual(log_skipped, {"the query failed": 1})
-        # The store times every run, so the window needs no --days.
-        self.assertTrue(all(it["at"] for it in items if "skip" not in it))
+        # The store times every row, a left-out one too, so the window needs no --days.
+        self.assertTrue(all(it["at"] for it in items))
 
     def test_a_server_without_the_store_says_to_use_the_log(self):
         err = io.StringIO()

@@ -410,17 +410,20 @@ HARNESS_ROW_LIMIT = 100_000
 ROW_LIMIT_ENV = "PUBLISHER_DEFAULT_QUERY_ROW_LIMIT"
 
 
-# The server's built-in logs package holds every earlier query and tool call
-# on that server, so an answerer could look up how an earlier attempt answered.
-# It also adds an environment, which changes what a bare get_context lists.
-# A variable, not a flag: a release without the logs store ignores it.
-LOGS_PACKAGE_ENV = "PUBLISHER_LOGS_PACKAGE_ENABLED"
+# The server's logs store holds every earlier query and tool call on that
+# server, and its built-in `logs` environment serves them, so an answerer could
+# look up how an earlier attempt answered. The environment also changes what a
+# bare get_context lists. Off on every harness server, even when the caller's
+# shell or a release's default turns it on: no harness step reads the store of
+# a server the harness started. A variable, not a flag: a release without the
+# logs store ignores it.
+LOGS_ENV = "PUBLISHER_LOGS_ENABLED"
 
 
 def server_env(base: dict[str, str], root: pathlib.Path, derived: bool) -> dict[str, str]:
     """The environment every harness server starts with."""
     env = {**base, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root),
-           LOGS_PACKAGE_ENV: "false"}
+           LOGS_ENV: "false"}
     if not derived:
         env[ROW_LIMIT_ENV] = str(HARNESS_ROW_LIMIT)
     return env

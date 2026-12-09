@@ -698,13 +698,18 @@ def logs_missing_said(base: str, fallback: str) -> str:
     """The one-line fix for a server with no logs package to read."""
     return (f"{base} has no logs package to read (404 for environment `{LOGS_ENVIRONMENT}`, "
             f"package `{LOGS_PACKAGE}`): the logs store is off there (PUBLISHER_LOGS_ENABLED or "
-            f"PUBLISHER_LOGS_PACKAGE_ENABLED is false; serve.py turns the package off on the "
+            f"PUBLISHER_LOGS_PACKAGE_ENABLED is false; serve.py turns the store off on the "
             f"servers it starts), or the release is older than the store. Fix: read its log "
             f"instead, with {fallback}")
 
 
 def malloy_literal(text: str) -> str:
-    """A Malloy string literal."""
+    """A Malloy string literal, quotes included.
+
+    Single quotes and backslashes are escaped rather than stripped: an id is an
+    opaque token from a host, and silently rewriting one produces a query for a
+    DIFFERENT row that returns data and looks like a success.
+    """
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
