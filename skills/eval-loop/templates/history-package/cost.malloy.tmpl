@@ -1,8 +1,8 @@
 // A rough estimate in dollars of what each replayed row and each simulated
 // option costs the warehouse, at each target's prices (the `prices` source in
 // history.malloy): its price card, the set's [performance] prices as a run
-// last priced its options, or, for a target with no card, BigQuery on demand's
-// public list prices. `price_basis` says which: `price_card` or `list_price`.
+// last priced its options, or, for a target with no card, the default list
+// prices for a warehouse billed by bytes scanned (costmodel.LIST_PRICES). `price_basis` says which: `price_card` or `list_price`.
 // Not a bill: a discount, a reservation or a flat-rate plan changes it. The history app
 // shows bytes and time, never these dollars; read them here when you want a
 // price.

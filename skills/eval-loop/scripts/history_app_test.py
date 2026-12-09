@@ -63,5 +63,18 @@ class AppText(unittest.TestCase):
                 self.assertNotIn("optimize-agents", f.read_text())
 
 
+class NoWarehouseNamed(unittest.TestCase):
+    def test_the_history_and_speed_options_packages_name_no_one_warehouse(self):
+        # Their numbers come from the cost model, which prices any warehouse.
+        templates = APP.parents[2]
+        files = [templates / "history-package" / "cost.malloy.tmpl",
+                 *sorted((templates / "history-package" / "public").glob("*.*")),
+                 *sorted((templates / "speed-options-package").rglob("*.*"))]
+        self.assertGreater(len(files), 4)
+        for f in files:
+            with self.subTest(file=f.name):
+                self.assertNotIn("BigQuery", f.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

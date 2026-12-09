@@ -51,7 +51,7 @@ function optionRow(o, max) {
     b.title = num(v);
     bars.append(b);
   }
-  // BigQuery bytes a day, queries and builds; unknown when either is.
+  // Warehouse bytes a day, queries and builds; unknown when either is.
   const has = (v) => v != null && v !== "";
   const scan = has(o.live_bytes_per_day) && has(o.build_bytes_per_day)
     ? ` · ${(Number(o.live_bytes_per_day) + Number(o.build_bytes_per_day)) / 1e9 >= 0.01
