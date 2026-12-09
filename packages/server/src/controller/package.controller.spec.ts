@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import sinon from "sinon";
 
 import type { components } from "../api";
@@ -348,9 +348,18 @@ type EmbeddingIndex =
    | components["schemas"]["PackageEmbeddingIndex"]
    | undefined;
 
+// The inline `embeddingIndex`, on a package response only while
+// PUBLISHER_PACKAGE_INLINE_FIELDS is on.
 describe("PackageController.getPackage embeddingIndex", () => {
+   let restoreInline: () => void = () => {};
+   beforeEach(() => {
+      restoreInline = installSettings({
+         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
+      }).restore;
+   });
    afterEach(() => {
       sinon.restore();
+      restoreInline();
    });
 
    /**

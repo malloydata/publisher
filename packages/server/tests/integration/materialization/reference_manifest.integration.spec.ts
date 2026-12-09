@@ -120,15 +120,13 @@ describe("Materialization reference manifest, always strict (E2E)", () => {
       return { id, ...settled };
    }
 
-   /** The planned sources keyed by name (off Package.buildPlan). */
+   /** The planned sources keyed by name (`…/build-plan`). */
    async function planSourcesByName(): Promise<
       Record<string, Record<string, unknown>>
    > {
-      const res = await fetch(url(""));
+      const res = await fetch(url("/build-plan"));
       expect(res.status).toBe(200);
-      const pkg = (await res.json()) as Record<string, unknown>;
-      const plan = pkg.buildPlan as Record<string, unknown>;
-      expect(plan).toBeDefined();
+      const plan = (await res.json()) as Record<string, unknown>;
       const sources = plan.sources as Record<string, Record<string, unknown>>;
       const byName: Record<string, Record<string, unknown>> = {};
       for (const s of Object.values(sources)) {

@@ -102,7 +102,16 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
    async function getPackage(reload = false): Promise<Record<string, unknown>> {
       const res = await fetch(url(reload ? "?reload=true" : ""));
       expect(res.status).toBe(200);
-      return (await res.json()) as Record<string, unknown>;
+      return withServingState((await res.json()) as Record<string, unknown>);
+   }
+
+   /** `pkg` with the package's serving state (`…/status`), where the binding fields are read. */
+   async function withServingState(
+      pkg: Record<string, unknown>,
+   ): Promise<Record<string, unknown>> {
+      const res = await fetch(url("/status"));
+      expect(res.status).toBe(200);
+      return { ...pkg, ...((await res.json()) as Record<string, unknown>) };
    }
 
    async function patchPackage(
@@ -140,12 +149,12 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
 
    /** Read the package's build plan and return the persist source's real sourceEntityId. */
    async function orderSummarySourceEntityId(): Promise<string> {
-      const res = await fetch(url(""));
+      const res = await fetch(url("/build-plan"));
       expect(res.status).toBe(200);
-      const pkg = (await res.json()) as {
-         buildPlan?: { sources?: Record<string, { sourceEntityId?: string }> };
+      const plan = (await res.json()) as {
+         sources?: Record<string, { sourceEntityId?: string }>;
       };
-      const sources = pkg.buildPlan?.sources ?? {};
+      const sources = plan.sources ?? {};
       const sourceEntityId = Object.values(sources)[0]?.sourceEntityId;
       expect(typeof sourceEntityId).toBe("string");
       return sourceEntityId as string;
@@ -264,7 +273,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
             manifestLocation: manifestFile,
          });
          expect(patchRes.status).toBe(200);
-         const patched = await patchRes.json();
+         const patched = await withServingState(await patchRes.json());
          expect(patched.manifestLocation).toBe(manifestFile);
          expect(patched.manifestBindingStatus).toBe("bound");
          expect(patched.manifestEntryCount).toBe(1);
@@ -284,7 +293,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
          // Clearing reverts to live (unbound) and survives a reload.
          const clearRes = await patchPackage({ manifestLocation: null });
          expect(clearRes.status).toBe(200);
-         const cleared = await clearRes.json();
+         const cleared = await withServingState(await clearRes.json());
          expect(cleared.manifestLocation ?? null).toBeNull();
          expect(cleared.manifestBindingStatus).toBe("unbound");
          expect(cleared.manifestEntryCount).toBe(0);
@@ -320,7 +329,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
             manifestLocation: manifestFile,
          });
          expect(patchRes.status).toBe(200);
-         const patched = await patchRes.json();
+         const patched = await withServingState(await patchRes.json());
          expect(patched.manifestBindingStatus).toBe("bound");
          expect(patched.manifestEntryCount).toBe(1);
 
@@ -356,9 +365,11 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
          // live_fallback while healthily bound, which reads as degraded to a
          // caller that alerts on it.
          const manifestFile = await writeManifest();
-         const bound = (await (
-            await patchPackage({ manifestLocation: manifestFile })
-         ).json()) as Record<string, unknown>;
+         const bound = await withServingState(
+            (await (
+               await patchPackage({ manifestLocation: manifestFile })
+            ).json()) as Record<string, unknown>,
+         );
          expect(bound.manifestBindingStatus).toBe("bound");
          expect(bound.boundManifestUri).toBe(manifestFile);
          expect(bound.manifestEntryCount).toBe(1);
@@ -375,9 +386,11 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
          await getPackage(true); // start from live (unbound)
 
          const manifestFile = await writeManifest();
-         const bound = (await (
-            await patchPackage({ manifestLocation: manifestFile })
-         ).json()) as Record<string, unknown>;
+         const bound = await withServingState(
+            (await (
+               await patchPackage({ manifestLocation: manifestFile })
+            ).json()) as Record<string, unknown>,
+         );
          expect(bound.manifestBindingStatus).toBe("bound");
          expect(bound.manifestEntryCount).toBe(1);
          expect(bound.boundManifestUri).toBe(manifestFile);
@@ -414,9 +427,11 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
          // table the host no longer vouches for.
          await getPackage(true);
          const withEntry = await writeManifest();
-         const bound = (await (
-            await patchPackage({ manifestLocation: withEntry })
-         ).json()) as Record<string, unknown>;
+         const bound = await withServingState(
+            (await (
+               await patchPackage({ manifestLocation: withEntry })
+            ).json()) as Record<string, unknown>,
+         );
          expect(bound.manifestEntryCount).toBe(1);
 
          // Rebind to a DIFFERENT manifest URI that carries no entries.
@@ -426,9 +441,11 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
             JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
             "utf8",
          );
-         const rebound = (await (
-            await patchPackage({ manifestLocation: empty })
-         ).json()) as Record<string, unknown>;
+         const rebound = await withServingState(
+            (await (
+               await patchPackage({ manifestLocation: empty })
+            ).json()) as Record<string, unknown>,
+         );
          // An empty manifest is still a manifest that was fetched and applied, so
          // it reports bound with nothing populated. That combination — bound
          // with a zero count — is what tells a caller the manifest carried

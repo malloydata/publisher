@@ -127,13 +127,11 @@ describe("Materialization REST API: single-call (E2E)", () => {
       await fetch(url(`/materializations/${id}`), { method: "DELETE" });
    }
 
-   /** Read Package.buildPlan and return its first planned source. */
+   /** Read the package's build plan and return its first planned source. */
    async function firstPlanSource(): Promise<Record<string, unknown>> {
-      const res = await fetch(url(""));
+      const res = await fetch(url("/build-plan"));
       expect(res.status).toBe(200);
-      const pkg = (await res.json()) as Record<string, unknown>;
-      const plan = pkg.buildPlan as Record<string, unknown>;
-      expect(plan).toBeDefined();
+      const plan = (await res.json()) as Record<string, unknown>;
       const sources = plan.sources as Record<string, Record<string, unknown>>;
       const values = Object.values(sources);
       expect(values.length).toBeGreaterThan(0);
@@ -202,7 +200,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
 
    describe("orchestrated build (buildInstructions)", () => {
       it(
-         "builds directly into caller-assigned names from Package.buildPlan",
+         "builds directly into caller-assigned names from the build plan",
          async () => {
             // Read the plan off the package, derive one caller-assigned
             // instruction, and create the materialization already building it.

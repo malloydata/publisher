@@ -6698,8 +6698,8 @@ components:
         manifest rewritten in place from the one bound. The rest of the
         package's serving state is at `GET …/packages/{packageName}/status`.
 
-        While `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this
-        release, an entry is the package's whole response, so it is declared as a
+        While `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default),
+        an entry is the package's whole response, so it is declared as a
         `Package`: every field beyond the ones below is deprecated on this entry
         and absent once the setting is off; a later release removes them.
       allOf:
@@ -6876,13 +6876,13 @@ components:
           type: boolean
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.loaded`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.loaded`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         archived:
           deprecated: true
           type: boolean
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.archived`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.archived`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         description:
           type: string
           description: Package description
@@ -7272,19 +7272,19 @@ components:
             - bind_failed
             - live_fallback
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestBindingStatus`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestBindingStatus`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         manifestEntryCount:
           deprecated: true
           type: integer
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestEntryCount`). Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestEntryCount`). Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         boundManifestUri:
           deprecated: true
           type: ["string", "null"]
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestUri`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestUri`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         boundManifestDigest:
           type: ["string", "null"]
           readOnly: true
@@ -7296,7 +7296,7 @@ components:
             - $ref: "#/components/schemas/PackageStatus"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         serveVerdicts:
           type: array
           readOnly: true
@@ -7317,7 +7317,7 @@ components:
             - type: "null"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/build-plan`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/build-plan`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
 
             Server-computed, read-only: the persist build plan for this package
             version (per-source sourceEntityId, output columns, build SQL,
@@ -7338,14 +7338,14 @@ components:
             - type: "null"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/embedding-index`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/embedding-index`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         classification:
           deprecated: true
           allOf:
             - $ref: "#/components/schemas/ClassificationSummary"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/classification`. On the single-package read only (never a listing or `GET /status`), absent when nothing published is classified, and only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/classification`. On the single-package read only (never a listing or `GET /status`), absent when nothing published is classified, and only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
 
             Server-computed, read-only: the state of this package's semantic
             discovery index, which is what `get_context` ranks against
@@ -7356,19 +7356,19 @@ components:
           type: string
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.servedRevision`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it from all but the reload response.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.servedRevision`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it from all but the reload response.
         sourceContentSha:
           deprecated: true
           type: string
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.sourceContentSha`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it from all but the reload response.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.sourceContentSha`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it from all but the reload response.
         secureGivens:
           deprecated: true
           type: array
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/entities`, where each model's `givens` carries `secure` (`.malloy` models only). Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/entities`, where each model's `givens` carries `secure` (`.malloy` models only). Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
 
             Server-computed, read-only: every `#(secure)` given the package's
             compiled models surface, so a host that sets those values learns

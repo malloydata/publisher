@@ -135,12 +135,12 @@ describe("Per-query freshness gate (E2E)", () => {
    }
 
    async function orderSummarySourceEntityId(): Promise<string> {
-      const res = await fetch(url(""));
+      const res = await fetch(url("/build-plan"));
       expect(res.status).toBe(200);
-      const pkg = (await res.json()) as {
-         buildPlan?: { sources?: Record<string, { sourceEntityId?: string }> };
+      const plan = (await res.json()) as {
+         sources?: Record<string, { sourceEntityId?: string }>;
       };
-      const sources = pkg.buildPlan?.sources ?? {};
+      const sources = plan.sources ?? {};
       const id = Object.values(sources)[0]?.sourceEntityId;
       expect(typeof id).toBe("string");
       return id as string;
@@ -224,7 +224,10 @@ describe("Per-query freshness gate (E2E)", () => {
          }),
       });
       expect(patchRes.status).toBe(200);
-      const patched = (await patchRes.json()) as Record<string, unknown>;
+      const patched = (await (await fetch(url("/status"))).json()) as Record<
+         string,
+         unknown
+      >;
       // The bind is recorded regardless of per-query freshness — freshness is
       // evaluated per query, not at bind.
       expect(patched.manifestBindingStatus).toBe("bound");

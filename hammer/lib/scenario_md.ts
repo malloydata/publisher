@@ -2574,18 +2574,16 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             }
             case "buildRefusals": {
                const rest = await serverFor(step.pub, step.env);
-               const pkg = (await rest.getPackage(step.pkg)) as {
-                  buildPlan?: {
-                     refusedSources?: Record<
-                        string,
-                        {
-                           name?: string;
-                           tier?: string;
-                           reason?: string;
-                           origin?: string;
-                        }
-                     >;
-                  };
+               const plan = (await rest.getBuildPlan(step.pkg)) as {
+                  refusedSources?: Record<
+                     string,
+                     {
+                        name?: string;
+                        tier?: string;
+                        reason?: string;
+                        origin?: string;
+                     }
+                  >;
                };
                // The plan's second collection: sources compiled, EXAMINED and
                // refused, distinct from a source the plan never contained at all
@@ -2593,9 +2591,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                // host-binding-of-unplanned-source). An empty Expect table asserts
                // exactly that nothing was refused, which is the only way to pin
                // the absence side positively.
-               const refused = Object.values(
-                  pkg.buildPlan?.refusedSources ?? {},
-               );
+               const refused = Object.values(plan.refusedSources ?? {});
                // One row per DISTINCT source name, sorted both sides so the
                // comparison is order-independent — plan iteration order is not a
                // contract. `tier`, `reason` and `origin` are opt-in columns, the
@@ -2634,19 +2630,17 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             }
             case "buildTargets": {
                const rest = await serverFor(step.pub, step.env);
-               const pkg = (await rest.getPackage(step.pkg)) as {
-                  buildPlan?: {
-                     sources?: Record<
-                        string,
-                        {
-                           name?: string;
-                           sourceEntityId?: string;
-                           annotationFields?: { name?: string };
-                        }
-                     >;
-                  };
+               const plan = (await rest.getBuildPlan(step.pkg)) as {
+                  sources?: Record<
+                     string,
+                     {
+                        name?: string;
+                        sourceEntityId?: string;
+                        annotationFields?: { name?: string };
+                     }
+                  >;
                };
-               const sources = Object.values(pkg.buildPlan?.sources ?? {});
+               const sources = Object.values(plan.sources ?? {});
                // One row per DISTINCT source name: `source | writes` (the resolved
                // `name=`, else the source name). Sorted both sides so the
                // comparison is order-independent — build iteration order is not a

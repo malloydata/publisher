@@ -663,7 +663,10 @@ describe("Environment loading: races, listings and bookkeeping", () => {
          expect(
             (await env.listVersionEntries({ includeLoading: true })).size,
          ).toBe(0);
-         const [listed] = await env.listPackages({ includeLoading: true });
+         const [listed] = await env.listPackages({
+            includeLoading: true,
+            operational: true,
+         });
          expect(listed.status).toMatchObject({ serving: true, loading: true });
          held.release();
          await publishing;
