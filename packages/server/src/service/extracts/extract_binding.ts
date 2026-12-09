@@ -3418,14 +3418,22 @@ export class ExtractBinder {
       return scan.readerStored ?? [];
    }
 
-   /** The package files the served scan re-roots (extract targets answered from their copies). */
-   rerootedModelPaths(): string[] {
-      return [
-         ...new Set([
-            ...(this.adopted?.rewrites?.keys() ?? []),
-            ...(this.adopted?.originals?.keys() ?? []),
-         ]),
-      ];
+   /**
+    * Each file the served scan re-roots, by package-relative path, as
+    * {@link rerootedText} gives its text on disk.
+    */
+   async rerootedTexts(): Promise<ReadonlyMap<string, string>> {
+      const scan = await this.current();
+      const out = new Map<string, string>();
+      for (const modelPath of new Set([
+         ...(scan.rewrites?.keys() ?? []),
+         ...(scan.originals?.keys() ?? []),
+      ])) {
+         const text = scan.texts?.get(modelPath);
+         if (text === undefined) continue;
+         out.set(modelPath, await this.rerootedOnce(scan, modelPath, text));
+      }
+      return out;
    }
 
    /** Read the bound manifest's extract entries through `read`. */

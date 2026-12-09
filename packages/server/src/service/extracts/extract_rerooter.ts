@@ -20,6 +20,12 @@ export interface ExtractRerooter {
     */
    boundFiles?(): Promise<{ modelPath: string; sha256: string }[]>;
    /**
+    * Each package file the served scan re-roots, by package-relative path,
+    * as the package's compile reads it: for a compile that serves its own
+    * copies of the package's files to start from.
+    */
+   rerootedTexts?(): Promise<ReadonlyMap<string, string>>;
+   /**
     * This binder as a compile that serves its own copies of the package's
     * files asks it (a served copy).
     */
