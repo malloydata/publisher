@@ -55,7 +55,9 @@ import {
    governanceRouteOf,
    routeOfNote,
    sigilLineNames,
+   routeGroup,
    unreadRouteKeys,
+   writesPath,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -3633,8 +3635,8 @@ function readDeclaration(
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
-   const metadata = tag.has("query_metadata")
-      ? readQueryMetadataGroup(tag.tag("query_metadata"))
+   const metadata = writesPath(tag, "query_metadata")
+      ? readQueryMetadataGroup(routeGroup(tag, "query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
       fail(metadata.code ?? "extract-invalid", metadata.problem);

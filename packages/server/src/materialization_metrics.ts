@@ -146,6 +146,7 @@ export const ANNOTATION_FINDING_CODES = [
    "annotation-malformed-route",
    "annotation-gate-near-miss",
    "annotation-old-key-form",
+   "annotation-deleted-key-reset",
    // A query_metadata property that is not a plain name with a string value.
    "query-metadata-invalid",
 ] as const;

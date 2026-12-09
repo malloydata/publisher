@@ -7,7 +7,9 @@
  * package's materialization config, most specific first.
  */
 
+import { routeGroup } from "../../annotation_reader";
 import type { PersistSource } from "@malloydata/malloy";
+import type { Tag } from "@malloydata/malloy-tag";
 import { components } from "../../../api";
 import { readRoute } from "./declaration";
 import {
@@ -23,15 +25,8 @@ export type WirePackageMaterialization =
 /** One layer's contribution to the resolved freshness (all optional). */
 type FreshnessLayer = DeclaredFreshness;
 
-/**
- * Minimal reader over a Malloy `Tag`: scalar reads by path, plus the subtree read
- * a property collection like `queryMetadata { … }` needs.
- */
-export interface ReadableTag {
-   text(...path: string[]): string | undefined;
-   tag(...path: string[]): ReadableTag | undefined;
-   entries?(): Iterable<[string, { text(): string | undefined }]>;
-}
+/** A layer's tag; a group in it is read through `routeGroup`. */
+export type ReadableTag = Tag;
 
 /**
  * Read `freshness.window` / `freshness.fallback` from one tag layer, keeping only
@@ -61,10 +56,7 @@ export function tagFreshnessLayer(
 function modelTagLayers(
    tag: ReadableTag | undefined,
 ): (ReadableTag | undefined)[] {
-   const envelope =
-      tag && typeof tag.tag === "function"
-         ? tag.tag("materialization")
-         : undefined;
+   const envelope = routeGroup(tag, "materialization");
    return [envelope, tag];
 }
 
@@ -161,14 +153,13 @@ export function resolveFreshness(
  * bag contract: publish warns and the runtime clamps, so a typo stays visible.
  */
 function tagQueryMetadataLayer(tag: ReadableTag | undefined): QueryMetadata {
-   const subtree =
-      tag && typeof tag.tag === "function"
-         ? tag.tag("query_metadata")
-         : undefined;
-   if (!subtree || typeof subtree.entries !== "function") return {};
+   const subtree = routeGroup(tag, "query_metadata");
+   if (!subtree) return {};
    const layer: QueryMetadata = {};
    try {
       for (const [name, value] of subtree.entries()) {
+         // A deleted property is not written, whatever it held.
+         if (!subtree.has(name)) continue;
          const text = value.text();
          if (text !== undefined) layer[name] = text;
       }
