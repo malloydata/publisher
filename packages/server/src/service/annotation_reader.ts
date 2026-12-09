@@ -178,6 +178,30 @@ export function governanceRouteOf(text: string): string | undefined {
 }
 
 /**
+ * The payloads of every note in `texts` on the governance route `route`, as
+ * {@link governanceRouteOf} reads it, in order: a near-miss spelling's
+ * payload is what follows its bracketed route word.
+ */
+export function governancePayloads(
+   texts: ReadonlyArray<string>,
+   route: string,
+): string[] {
+   const out: string[] = [];
+   for (const text of texts) {
+      if (governanceRouteOf(text) !== route) continue;
+      const note = text.trimStart();
+      const read = readNote(note);
+      if (read && foldRouteName(read.route) === foldRouteName(route)) {
+         out.push(read.payload);
+         continue;
+      }
+      const spaced = SPACED_BRACKET_ROUTE.exec(note);
+      out.push(spaced ? note.slice(spaced[0].length).trimStart() : "");
+   }
+   return out;
+}
+
+/**
  * Whether a given's notes mark it secure: any note on the `secure` route as
  * {@link governanceRouteOf} reads it, the glued `#(secure)x` and a spacing
  * or case variant included. The one reader of the route, so the given's
