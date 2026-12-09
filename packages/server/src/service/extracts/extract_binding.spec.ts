@@ -3820,7 +3820,11 @@ query: red_a is pg.table('main.src_orders') -> { select: id }
          internalErrorToHttpError(refused, { log: false }).json,
       );
       expect(body).toContain("extractFindings");
-      for (const leak of leaks) expect(body).not.toContain(leak);
+      // A finding may name the author's own URL, so the URL stays; every
+      // credential in it, or anywhere, is masked.
+      for (const leak of ["hunter2pg", "hunter2kw", "sigzzz", "tokzzz"]) {
+         expect(body).not.toContain(leak);
+      }
       expect(JSON.stringify(refused.findings)).not.toContain("hunter2");
    });
 

@@ -83,7 +83,7 @@ import * as nodePath from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
 import { errorCodeOf } from "../../error_code";
-import { redactDriverText } from "../../pg_helpers";
+import { redactCredentials, redactDriverText } from "../../pg_helpers";
 import { logger } from "../../logger";
 import {
    confinedPackagePath,
@@ -326,17 +326,17 @@ interface ExtractPackage {
 export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
    constructor(findings: Parameters<typeof formatExtractFindings>[0]) {
       super(
-         redactDriverText(
+         redactCredentials(
             `${EXTRACT_DECLARATIONS_HEADER}\n${formatExtractFindings(findings)}`,
          ),
          findings.map((f) => ({
             code: f.code,
             modelPath: f.modelPath,
             ...(f.line !== undefined ? { line: f.line + 1 } : {}),
-            message: redactDriverText(f.message),
+            message: redactCredentials(f.message),
             ...(f.connection !== undefined ? { connection: f.connection } : {}),
             ...(f.detail !== undefined
-               ? { detail: redactDriverText(f.detail) }
+               ? { detail: redactCredentials(f.detail) }
                : {}),
          })),
       );

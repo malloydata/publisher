@@ -371,3 +371,13 @@ export function initFailedLine(message: string): string {
 export function redactDriverText(s: string): string {
    return redactStorageUrls(redactConnectionSecretShapes(s));
 }
+
+/**
+ * Text that may name an author's own URL (a finding about the URL an
+ * extract reads) with every credential in it masked: each connection
+ * credential shape, and each signed URL's credential parameters, the URL
+ * itself kept so the author sees which one.
+ */
+export function redactCredentials(s: string): string {
+   return redactSignedUrlParams(redactConnectionSecretShapes(s));
+}
