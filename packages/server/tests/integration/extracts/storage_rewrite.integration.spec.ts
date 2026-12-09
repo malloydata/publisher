@@ -721,9 +721,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          .map((w) => w.message);
       expect(rewritten).toHaveLength(2);
       for (const message of rewritten) {
-         expect(message).toContain(
-            "its query_metadata (team) rides its extract's origin reads",
-         );
+         expect(message).toContain('query_metadata.team="growth"`');
       }
    });
 
