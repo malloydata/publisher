@@ -27,6 +27,8 @@ merged to `main`.
 | #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394, #2399, #2402 | Annotation, extract, materialization and API changes below | Merged |
 | #2400 | One name, one casing and one status per API value: renames and deletions | **Pending** |
 | #2401 | One `-key` deletion policy on every route, read as the compiler merges it | **Pending** |
+| #2403 | One redactor for every error body and log line | **Pending** |
+| #2404 | A manifest bind or a run's commit serves only model text the load checks passed | **Pending** |
 
 When a pending pull request merges, drop its **Pending** markers here and move its row in the table
 above to Merged. Where #2400 renames a code a merged row cites, the row gives both: the code on
@@ -139,6 +141,16 @@ the warning or the log. Add `extract` to the `serves` values and to `ServeVerdic
 it as answered from an extract: neither from a table of the source's own nor live. A client that
 reads an unknown verdict as `live` keeps working but reports these sources as live. A generated
 client with closed enums needs the new values (#2390).
+
+### Error text (pending #2403)
+
+| Where | 0.22.x | 0.23.0 | PR |
+| --- | --- | --- | --- |
+| HTTP error bodies, MCP error answers and check mode's output | Could name a storage location (a `gs://`, `s3://`, `az://` or `abfss://` URL, or an object-store HTTPS URL) | The location reads `<storage path>`. Other links, such as documentation links, are kept | **Pending #2403** |
+| Every error body, MCP error answer, compile diagnostic, log line and startup stderr line | Some surfaces masked only some credential forms | One redactor masks every credential form on every surface. A connection's digest, and so every stored table's address, is unchanged | **Pending #2403** |
+
+A client that parsed a storage URL out of an error message reads `<storage path>` instead. Log
+lines keep a URL's scheme, host and path, so an operator can still see which object failed.
 
 ### Extract findings
 
@@ -351,6 +363,15 @@ A dashboard that reads a removed label shows nothing for it after the upgrade.
 - Log codes: `duckdb_connection_unrecoverable` → `duckdb_instance_unrecoverable`; the store's
   `duckdb_instance_unrecoverable` → `store_unrecoverable`; the kept-table guards and plan findings are
   lower_snake. The error kind `dashboard_not_found` → `report_not_found` (**Pending #2400**).
+
+### Manifest binds and run commits (pending #2404)
+
+A manifest bind (a `manifestLocation` PATCH, a host's bind, a store restore) or a materialization
+run's commit now serves only the model text the package's load checks passed. When the package's
+files changed on disk since it loaded (a watch-mode save, say), the bind keeps serving the models
+that loaded, binds the new tables to them, and keeps their build plan and discovery. A reload serves
+the changed files after running the load checks, and watch mode runs one on every save; a save the
+checks refuse leaves the package reported stale until a save passes them (**Pending #2404**).
 
 ## 4. Check before you upgrade
 
