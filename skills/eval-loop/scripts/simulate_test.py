@@ -1027,6 +1027,18 @@ class DeclaredTables(unittest.TestCase):
         self.assertEqual(got["materialized"], {"usage": "lake", "old": ""})
         self.assertEqual(got["rollups"], [("usage", ("event_date",))])
 
+    def test_a_rollup_in_any_spelling_malloy_routes_is_declared_and_a_retired_one_is_not(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "m.malloy").write_text(
+            "source: a is bq.table('a') extend {\n"
+            "  #|(rollup)\n    grain=[\"x\"]\n  |#\n  measure: n is count()\n"
+            "  #(preaggregate) grain=[\"y\"]\n  measure: m is count()\n"
+            "  #@ preaggregate grain=\"z\"\n  measure: k is count()\n"
+            "  #(doc) see #(rollup) grain=[\"w\"]\n  measure: j is count()\n}\n")
+        self.assertEqual(sim.declared_tables(d)["rollups"],
+                         [("a", ("x",))])
+
     def test_a_declared_table_is_not_proposed_again_and_is_reported(self):
         obj = {"declared": sim.declared_tables(self.model())}
         rows = [row("a", ["event_date"], ["total"], 900, source="usage"),
