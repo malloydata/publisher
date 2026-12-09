@@ -59,6 +59,10 @@ import {
    preparedQueryView,
    probeFilterList,
 } from "./governance/ir/prepared_query";
+import {
+   AuthorizeGrammarError,
+   parseAuthorizeGrammarBody,
+} from "./authorize_grammar";
 
 /**
  * A caller-text pattern for an `authorize` annotation, and deliberately a
@@ -367,6 +371,119 @@ function lexProseRanges(text: string): [number, number][] | undefined {
    } catch {
       return undefined;
    }
+}
+
+/**
+ * What the load's gate grammar check (`parseAuthorizeGrammarBody`) would say
+ * of each gate note in `text`, read from the text alone: one refusal message
+ * per note it refuses, worded as the load words it. Nothing is compiled, so
+ * it reads only what the text shows: the source a note sits on is the next
+ * `source:` it declares, and a given's type is known only when the text
+ * declares the given (otherwise the arity check is skipped, as at load).
+ * Empty when the text does not lex, or every gate it holds parses.
+ *
+ * For `/compile`, which refuses a gate note in caller text without compiling
+ * it ({@link assertNoCallerAuthorizeAnnotation}): the refusal can still say
+ * that the gate itself would not load.
+ */
+export function gateGrammarRefusalsInText(text: string): string[] {
+   const factory = malloyParserFactory();
+   if (!factory || !AUTHORIZE_ANNOTATION_ANYWHERE.test(text)) return [];
+   let tokens: LexedToken[];
+   let nameOf: (type: number) => string | undefined;
+   try {
+      const quiet = (): ErrorCounter => ({ errors: 0, syntaxError() {} });
+      const { tokenStream, parser } = factory(text, {
+         lexerErrorListener: quiet(),
+         parserErrorListener: quiet(),
+      });
+      parser.malloyDocument();
+      const vocabulary = tokenStream.tokenSource?.vocabulary;
+      if (typeof vocabulary?.getSymbolicName !== "function") return [];
+      tokens = tokenStream.getTokens();
+      nameOf = (type) => vocabulary.getSymbolicName?.(type) ?? undefined;
+   } catch {
+      return [];
+   }
+   // ANTLR indexes code points; slices run over UTF-16 units.
+   const utf16: number[] = [];
+   for (let i = 0; i < text.length; ) {
+      utf16.push(i);
+      i += (text.codePointAt(i) as number) > 0xffff ? 2 : 1;
+   }
+   utf16.push(text.length);
+   const textOf = (from: LexedToken, to: LexedToken = from) =>
+      text.slice(utf16[from.startIndex] ?? 0, utf16[to.stopIndex + 1] ?? 0);
+   const NOTE = new Set([
+      "ANNOTATION",
+      "DOC_ANNOTATION",
+      "BLOCK_ANNOTATION_BEGIN",
+      "DOC_BLOCK_ANNOTATION_BEGIN",
+      "BLOCK_ANNOTATION_TEXT",
+      "BLOCK_ANNOTATION_END",
+   ]);
+   // The code after a note, never another note, a comment or white space.
+   const code = (i: number) => {
+      const name = nameOf(tokens[i].type) ?? "";
+      const t = textOf(tokens[i]).trim();
+      return (
+         !NOTE.has(name) && name !== "EOF" && t !== "" && !/^(\/\/|--)/.test(t)
+      );
+   };
+   // The lexer reads `source:` as one token; the name is the next code.
+   const sourceAfter = (i: number): string | undefined => {
+      for (let j = i + 1; j < tokens.length; j++) {
+         if (!code(j) || !/^source\s*:$/i.test(textOf(tokens[j]))) continue;
+         for (let k = j + 1; k < tokens.length; k++) {
+            if (code(k)) return textOf(tokens[k]).replace(/^`|`$/g, "");
+         }
+      }
+      return undefined;
+   };
+   const givenTypes = new Map<string, string>();
+   for (const m of text.matchAll(
+      /^[ \t]*([A-Za-z_]\w*)[ \t]*::[ \t]*([A-Za-z_]\w*(?:\[\])?)/gmu,
+   )) {
+      givenTypes.set(m[1], m[2]);
+   }
+   const refusals: string[] = [];
+   for (let i = 0; i < tokens.length; i++) {
+      const name = nameOf(tokens[i].type);
+      let last = i;
+      if (
+         name === "BLOCK_ANNOTATION_BEGIN" ||
+         name === "DOC_BLOCK_ANNOTATION_BEGIN"
+      ) {
+         while (
+            last + 1 < tokens.length &&
+            nameOf(tokens[last].type) !== "BLOCK_ANNOTATION_END"
+         )
+            last++;
+      } else if (name !== "ANNOTATION" && name !== "DOC_ANNOTATION") {
+         continue;
+      }
+      let note: ParsedAuthorizeAnnotation | null;
+      try {
+         note = parseAuthorizeAnnotation(textOf(tokens[i], tokens[last]));
+      } catch {
+         note = null;
+      }
+      i = last;
+      const sourceName = note ? sourceAfter(last) : undefined;
+      if (!note || sourceName === undefined) continue;
+      try {
+         parseAuthorizeGrammarBody(
+            sourceName,
+            note.expr,
+            givenTypes,
+            note.route,
+         );
+      } catch (error) {
+         if (error instanceof AuthorizeGrammarError)
+            refusals.push(error.message);
+      }
+   }
+   return refusals;
 }
 
 /**
