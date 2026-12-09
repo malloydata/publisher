@@ -16,13 +16,18 @@ SPDX-License-Identifier: MIT
 > [annotation rules](annotation-rules.md).
 >
 > **Decided:** tags come first; a `test:` statement in the language comes later, only if tags prove
-> awkward. Every test is written on the `#(test)` route, never as a bare `# test.*`. D1 to D3
-> [below](#decided) settle what a failing test does, where `#(test)`
-> attaches, and how custom tests are written. In the
+> awkward. Every test is written on the `#(test)` route, never as a bare `# test.*`. D1 to D9
+> [below](#decided) settle what a failing test does (it warns, and may only hold a new build from
+> binding), where `#(test)` attaches, how custom tests are written, how tests are named, who sees a
+> result, who a data test runs as, what a test on an unpublished object reports, and where dbt's
+> own results stand. In the
 > [appendix](#appendix-consistency-across-dbt-extracts-and-testing), rows 1, 2 and 4 are decided,
 > and rows 3 and 5 to 8 stand as the verdicts given there. The practices taken from current test
 > frameworks ([2b](#2b-what-modern-test-frameworks-offer); T1, T1b and later phases) are decided as
-> direction; their key spellings stay sketches. Open question 12 is resolved, and open questions 18
+> direction; their key spellings stay sketches. Open question 12 is resolved, and open questions 1
+> (`max_failures=` plus `severity=`, with per-test overrides), 2 (one test per line), 3 (a test runs
+> on the object that declares it), 5 (an explicit `run_as=`), 14 (`use=` as written, plus composite
+> keys), 15 (one stream, if dbt's results are imported), 17 (no host gate on a code version), 18
 > (`cases=` is a list of tag objects with an `id`) and 19 (a test that reads the clock without
 > `now=` is `test-not-run`) are decided.
 > **Open:** the questions in [section 7](#7-open-questions-for-reviewers), each with a
@@ -30,8 +35,9 @@ SPDX-License-Identifier: MIT
 
 ## Decided
 
-- **D1. A failing test only warns.** It reports `test-failed` and never fails a load, a publish or
-  serving. There is no `publish.requireTests`. `severity=` decides only whether a CI run fails. A
+- **D1. A failing test only warns, and may hold a new build.** It reports `test-failed`. A test
+  never fails a load, a publish or serving. It may stop a new build from binding (D8). There is no
+  `publish.requireTests`. Outside a build, `severity=` decides only whether a CI run fails. A
   malformed `#(test)` note is different: it is an error in the model, and it still fails the load.
 - **D2. `#(test)` becomes a real route in T1.** It attaches to a source, a named query, a dimension
   and a measure, and its keys are checked per placement. A misplaced note, one that does not parse
@@ -41,6 +47,48 @@ SPDX-License-Identifier: MIT
   deployed packages for `#(test)` notes the new checks would refuse.
 - **D3. The key set is closed.** A package cannot declare test names of its own. A custom test is
   written `use="<view or named query>"`, naming a view or query that returns the failing rows.
+- **D4. Every test has a stable name.** By default it is derived as `<subject>.<kind>`, for example
+  `orders.order_key.unique` or `orders.recency`; a named query's test is named for the query, and
+  a case adds `[<id>]`. An optional `name=` key names a second test of the same kind on one
+  subject (`#(test) range.max=10000 name="orders.revenue.range_hard"`). Two tests with one name in
+  a package version are `test-invalid`. The name keys per-test overrides in `publisher.json`, a
+  test's result history and the results read ([3.7](#37-where-results-go)).
+- **D5. A result has an audience.** `audience="readers"` or `audience="maintainers"`. `get_context`
+  carries only reader-facing results, so an agent and the people reading its answers see the
+  caveats meant for them. `/status`, `get_status`, the Console and the results read carry every
+  result. The default is `readers` for `severity="error"` and `maintainers` for `severity="warn"`.
+- **D6. Who a data test runs as is explicit:** `run_as="system"` or `run_as="caller"`. Whether a
+  test sets givens does not decide it, because many givens are not about access: a snapshot, an
+  as-of date, deployment configuration. A non-access given is allowed in either mode. A
+  [`#(secure)`](annotation-reference.md#secure) given is allowed only with `run_as="caller"`; a system run that sets one
+  is `test-invalid`. The default is `system` for field, source and `use=` tests, and `caller` for
+  a test whose intent needs the gates: one that writes `expect.refused` or sets a `#(secure)`
+  given. A system run goes through the mechanism of the
+  [data-management bypass](authorize.md#authorize-bypass-for-trusted-data-management-callers),
+  invoked by the runner. Default givens for data tests are set in `publisher.json`, and a
+  `test-runs` request may supply givens of its own, since deployment configuration usually lives
+  with the host. Consequences: a result never carries row values; `test-runs` joins the requests a
+  gateway must restrict, like the bypass header
+  ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)); MCP
+  accepts no bypass, so `run_tests` over MCP runs fixture and access tests only; and the access
+  record marks a test's queries, a system run as bypassed.
+- **D7. A test on an unpublished object is not applicable.** A test on an object outside the
+  package version's published set, curated out by `index.malloy` or absent from this build, is
+  reported as `test-not-applicable` in the run's detail and in the results read, never as a
+  package warning. A package built per deployment from a shared model, shipping only the sources
+  that deployment has inputs for, carries no noise for the sources it does not serve.
+- **D8. A failing test may hold a new build, never a serving table.** An `error`-severity data test
+  on the output of an extract or a stored table runs after the build and before the bind. When it
+  fails, the previous generation keeps serving, and the run reports `test-failed` and the build's
+  refusal. Nothing a test finds takes a serving table away. It is the rule the dbt roadmap's
+  [S6](https://github.com/malloydata/publisher/blob/docs/dbt-roadmap-refresh/docs/dbt-roadmap.md)
+  applies to a failed dbt model, whose dependents keep their last good tables, extended to a failed
+  test. Activating a code version is not gated ([open question 17](#7-open-questions-for-reviewers)).
+- **D9. Importing dbt's test results (the dbt roadmap's S9) comes after native data runs (T2).**
+  It is deprioritized, not dropped. Wiring test results to the agent once, through the native path,
+  saves a deployment that writes its tests in dbt today from building to a bridge and then again to
+  the native path. When S9 is built, [open question 15](#7-open-questions-for-reviewers)'s answer
+  (a) stands.
 
 ### Already settled on main
 
@@ -100,8 +148,9 @@ and what an agent is told can be tested, not only tables.
    `--format junit` are renderings of it.
 6. **A test result is a signal** (D1). `severity=` routes CI: fail where the model owner owns the
    fix, warn where the data owner does. In Publisher, nothing a test finds stops a load, a publish
-   or a source serving; whether a host may gate on results is
-   [open question 17](#7-open-questions-for-reviewers).
+   or a source serving. An `error` data test on a build's output may hold that new build from
+   binding (D8), and no host gates a code version on results
+   ([open question 17](#7-open-questions-for-reviewers)).
 7. **Open source first.** The declaration surface, the runner and the checks land in Malloy and the
    open-source Publisher. A managed offering adds scheduling, history, alerting and UI.
 
@@ -132,7 +181,7 @@ but the query runs in the warehouse and column types are read from live relation
 Current practice for severity-routed checks is SQLMesh's audits: a query that returns bad rows,
 run after each model build, blocking by default and a warning when marked non-blocking. That is the
 split `severity=` makes here, with one difference: under D1 neither level stops a load or a
-publish, only a CI run.
+publish, only a CI run or, for an `error` test on a build's output, that new build (D8).
 
 ## 2b. What modern test frameworks offer
 
@@ -181,7 +230,7 @@ unit test of a function. The dependency-injection row is what makes that replace
 | **Access test** | a caller with given values sees exactly these rows and fields, or is refused | in-process DuckDB, fixtures | none |
 | **Property test** | an invariant of the model holds on generated rows (a sum is additive, a join does not fan out, a caller's rows are a subset of all rows) | in-process DuckDB, generated fixtures | none |
 | **Mutation run** | the tests would notice a wrong model: each mutant of a measure, a filter or a join fails some test | in-process DuckDB, fixtures | none |
-| **Eval set** | an agent answers the set's questions correctly: a blind answerer answers each case, and a judge scores the answer against the case's verified golden and which entities retrieval delivered, as the bundled `eval-loop` skill runs it | a served package (a fixture set in T10) | none |
+| **Eval set** | an agent answers the set's questions correctly: a blind answerer answers each case, and a judge scores the answer against the case's verified golden and which entities retrieval delivered, as the bundled `eval-loop` skill runs it. It tests the agent, its prompt and its model, not the package, so it is never a `#(test)` and never reports as a package warning (T10) | a served package (a fixture set in T10) | none |
 
 ### 3.2 Fixtures: the hermetic mechanism
 
@@ -348,15 +397,30 @@ Where a test attaches decides what it may say (D2). Keys are proposed; the set i
 |---|---|---|
 | a named query (`query:`) | unit or access test | an expectation: exactly one of `expect.rows=[{…}]`, `expect.file="<csv>"` or the bare flag `expect.empty`, or else a refusal, `expect.refused="<outcome>"` and/or `expect.error="<code>"`; `tolerance.abs=`, `tolerance.rel=`; `fixtures="<set>"`; `fixture_rows=[{ table="…" rows=[{…}] }]`; `givens.<NAME>=`; `cases=[{ id="…" … }, …]` |
 | a dimension or measure | field test | the bare flags `unique` and `not_null`; `accepted_values=["a","b"]`; `relationships="<source>.<field>"`; `range.min=`, `range.max=` |
-| a source | source test | `recency.field="<field>"` with its age bound; `rows.min=`, `rows.max=` |
+| a source | source test | `recency.field="<field>"` with its age bound; `rows.min=`, `rows.max=`; composite keys: `unique=["<field>","<field>"]` and `relationships.fields=["…","…"]` with `relationships.to=["<source>.<field>","<source>.<field>"]` |
 | any of the four | custom test (D3) | `use="<view or named query>"`, which returns the failing rows |
 
 Every test may also take `on="fixtures"`, `on="data"` or `on="both"`; `severity="error"` or
-`severity="warn"`; `where="<Malloy filter>"`, which narrows the rows checked; `tags=["nightly"]`,
-for selection; `now="<ISO timestamp>"` and `timezone="<IANA zone>"`, which freeze the clock;
-`skip="<reason>"` or `xfail="<reason>"`; and a failure threshold, whose spelling is
-[open question 1](#7-open-questions-for-reviewers). The examples use the recommended spelling,
-`max_failures=N` and `recency.max_age=`; both parse today.
+`severity="warn"`; `max_failures=N`, the failure threshold
+([open question 1](#7-open-questions-for-reviewers), decided); `where="<Malloy filter>"`, which
+narrows the rows checked; `tags=["nightly"]`, for selection; `now="<ISO timestamp>"` and
+`timezone="<IANA zone>"`, which freeze the clock; `skip="<reason>"` or `xfail="<reason>"`;
+`name="<name>"`, needed only for a second test of one kind on one subject (D4);
+`description="<text>"`, what a failure means, which an agent reads to judge what it does to an
+answer; `audience="readers"` or `audience="maintainers"` (D5); and `run_as="system"` or
+`run_as="caller"` (D6). A recency bound is `recency.max_age=`. All of these parse today.
+
+**Composite keys.** A grain is often two fields, a snapshot and an id, so single-field `unique` and
+`relationships` rarely apply to it. On a source, `unique=["snapshot_date","order_id"]` checks that
+the pair is unique, and `relationships.fields=["snapshot_date","customer_id"]` with
+`relationships.to=["customers.snapshot_date","customers.customer_id"]` checks that every pair is
+found in `customers`, the fields matched in the order written. Both lists must be the same length
+and `relationships.to` must name one source, or the note is `test-invalid`. The single-field forms
+stay on the field. Both composite notes parse with no log (probed with `@malloydata/malloy-tag`
+0.0.436). A `#(test)` note above `primary_key:` is `test-invalid`, with a fix naming
+`unique=[…]` on the source or `unique` on the key's field; `primary_key:` never implies a test.
+Malloy drops that note today, so the load finds it with the note-placement scan that finds a note
+before a multi-field statement.
 
 A key at the wrong placement is `test-invalid`, and the message names where the key belongs. A view
 or a join is not a placement: test a view as a named query (`query: t is orders -> by_region`), or
@@ -486,13 +550,15 @@ Field and source tests sit on the model, where the author already documents the 
 generic tests):
 
 ```malloy
-// models/orders.malloy (sketch: three #(test) lines on one source assume open question 2(a),
-// one test group per line; use= naming a view of the source is open question 14)
-#(test) recency.field="loaded_at" recency.max_age="24h" severity="warn"
+// models/orders.malloy (sketch: each #(test) line is one test, open question 2;
+// use= names a view of the source, open question 14)
+#|(test) recency.field="loaded_at" recency.max_age="24h" severity="warn" audience="readers"
+  description="Orders load hourly; older data means today's figures are incomplete"
+|#
 #(test) rows.min=1
 #(test) use="negative_totals" max_failures=0
 source: orders is shop.table('orders')::OrdersT extend {
-  primary_key: order_id                    // a note here is dropped: order_id's tests are on the shape
+  primary_key: order_id                    // a #(test) note here is test-invalid; key tests go on the shape or the source
   #(test) accepted_values=["emea","amer","apac"] severity="warn"
   dimension: region_code is region
   #(test) relationships="customers.customer_id" max_failures=10
@@ -550,14 +616,16 @@ Probed on Malloy 0.0.442, the version main pins, by compiling each note and read
 - **Several `#(test)` lines on one object merge into one tag,** and a later key overwrites an
   earlier one. `#(test) unique severity="error"` above `#(test) accepted_values=["emea"]
   severity="warn"` reads back as one tag with `severity="warn"`, and nothing reports the lost
-  `error` ([open question 2](#7-open-questions-for-reviewers)).
+  `error`. From T1 each line is read as its own test ([open question 2](#7-open-questions-for-reviewers),
+  decided).
 - **`extend` inherits tests.** `source: b is a extend {…}` carries `a`'s source-level `#(test)`
   notes, and `b`'s fields carry those of `a`'s fields. A runner that reads every note on every
   source runs each test once per source in the chain
   ([open question 3](#7-open-questions-for-reviewers)).
 - **A note above `primary_key:` is dropped,** for every route, not only `#(test)`: no source or
-  field carries it, and the compile reports nothing. Write a key test on the shape's field or on
-  the dimension the key names.
+  field carries it, and the compile reports nothing. From T1 a `#(test)` note there is
+  `test-invalid` ([open question 14](#7-open-questions-for-reviewers)). Write a key test on the
+  shape's field, on the dimension the key names, or as `unique=[…]` on the source.
 - **A note on `rename:` lands on the renamed field.** `#(test) unique` above
   `rename: oid is order_id` reads back on `oid`. Renaming a dimension keeps the dimension's own
   notes too: a `#(test) not_null` above `rename: rc2 is region_code` reads back on `rc2` merged with
@@ -578,14 +646,14 @@ every `*.test.malloy` file and the `tests/` directory, as the dbt roadmap's S1 d
 
 | dbt | Here (sketch) |
 |---|---|
-| `severity`, `warn_if`, `error_if` | `severity="error"` or `"warn"` on the test, which routes CI only (D1), plus a threshold ([open question 1](#7-open-questions-for-reviewers)); defaults in a `publisher.json` `tests` block, per directory or tag. SQLMesh's blocking and non-blocking audits are the same split |
+| `severity`, `warn_if`, `error_if` | `severity="error"` or `"warn"` on the test, which routes CI (D1) and, on a build's output, holds the new build (D8), plus `max_failures=N` ([open question 1](#7-open-questions-for-reviewers)); defaults in a `publisher.json` `tests` block, per directory or tag, and per-test overrides by name, `tests.overrides["<name>"].severity` and `.max_failures` (D4), so a deployment changes a shared package's levels without editing the model. SQLMesh's blocking and non-blocking audits are the same split |
 | `fail_calc` | the test is a query; the failure measure is whatever it aggregates |
 | `where` | a `where:` in the query, or `where="…"` on a field test (`#(test) unique where="status = 'complete'"`) |
 | `limit` | `limit=` on the failing rows returned |
 | `store_failures` | held (see the [held list](#7-open-questions-for-reviewers)): it would write a new kind of stored table, which has to fit the materialization model before it is designed. It belongs with T9 when it is taken up |
 | tags, selectors | `tags=["nightly","finance"]`; `--select tag:`, `path:`, `source:`, `changed` ([3.6](#36-selection-and-ci)) |
 | `--warn-error` | `--check-fail-on-warnings`, as check mode spells it today |
-| overrides (vars, env vars, macros) | [givens](givens.md): `givens.<NAME>=` sets a given for the test; there is no templating to override |
+| overrides (vars, env vars, macros) | [givens](givens.md): `givens.<NAME>=` sets a given for the test; default givens for data tests in `publisher.json`, and givens on a `test-runs` request (D6); there is no templating to override |
 | custom generic tests | `use="<view or named query>"` (D3); the standard keys cover dbt's four core tests and row-count bounds |
 | `is_incremental` and `this` | incremental tests: a fixture set provides the stored table's prior state (`<table>.prior.csv`); the test asserts the table after the delta |
 
@@ -665,17 +733,38 @@ warehouse. The checks below are proposed.
 - **Publisher API (sketch):** a v1 resource, `POST /api/v1/…/packages/{pkg}/test-runs` (a job, 202)
   and `GET /api/v1/…/test-runs/{id}`, and an MCP `run_tests` tool. A publish runs no tests and
   never waits on one (D1).
+- **Run all.** A `test-runs` request with no selection runs every `on="data"` test in the package
+  version, as the same pollable job (202). An orchestrator that transforms outside Publisher calls
+  it when a transform finishes, and again after a new version is activated. Starting the tests of
+  the affected sources from the dbt roadmap's `table-changes` call is a follow-up that waits for its
+  S6, and is on the [held list](#7-open-questions-for-reviewers) as "new data arrived" as a trigger.
+- **A build's tests.** When an extract or a stored table builds, its `error`-severity data tests run
+  on the new output before it binds. A failure keeps the previous generation serving and reports
+  `test-failed` with the build's refusal (D8). A `warn` test on the output runs and reports, and
+  never holds the build.
+- **The latest result per test (sketch):** `GET /api/v1/…/packages/{pkg}/test-results` returns the
+  latest result of every test in the package version, one record per test: its name (D4), subject
+  (a source, a field or a named query), `severity`, failure count, `max_failures`, `description`,
+  `audience` (D5), run time, `dataAsOf` and the id of the run that produced it. It carries no row
+  values. A record also has an `affects` field, reserved: the fields, views and named queries a
+  failure affects. It is filled from Malloy's field lineage once Malloy exposes it, and empty until
+  then; Publisher does not walk lineage itself. A test on an object outside the published set reads
+  `test-not-applicable` here (D7). Results are per package version, never mixed across packages or
+  versions.
 - **Package warnings.** `test-failed` (the failing rows exceed the threshold, or the rows differ
   from the expected ones) and `test-not-run` (the run was refused, timed out or did not compile)
-  appear where warnings already do: `/status`, `get_status`, the Console's package warnings, and on
-  `get_context` where an agent retrieves the source ("failed `unique` on `order_key`, 2h ago").
-  They come from the latest run on that version; a new version starts with none. A run also
-  reports `test-skipped` (a `skip=` test, not run), `test-xfailed` (an `xfail=` test that failed, as
-  expected) and `test-xpassed` (an `xfail=` test that passed, which fails CI under strict `xfail`).
-  These are results of a run, like `test-failed`: under D1 none of them touches a load, a publish or
-  serving.
-- **No row values in a warning.** A warning is visible to anyone who can read `/status`, so it
-  carries counts and the test's name. Failing rows go back only to the caller who started the run.
+  appear where warnings already do: `/status`, `get_status` and the Console's package warnings,
+  every result whatever its audience. `get_context` carries only the results whose `audience` is
+  `readers` (D5), where an agent retrieves the source, with the test's description ("failed
+  `unique` on `order_key`, 2h ago: …"). They come from the latest run on that version; a new
+  version starts with none. A run also reports `test-skipped` (a `skip=` test, not run),
+  `test-xfailed` (an `xfail=` test that failed, as expected) and `test-xpassed` (an `xfail=` test
+  that passed, which fails CI under strict `xfail`). These are results of a run, like
+  `test-failed`: under D1 none of them touches a load, a publish or serving. `test-not-applicable`
+  (D7) is in the run's detail and the results read, never a package warning.
+- **No row values in a warning or a result record.** A warning is visible to anyone who can read
+  `/status`, so it carries counts and the test's name. Failing rows go back only to the caller who
+  started the run.
 - **A managed offering:** scheduled data-test runs per environment, result history, alerts routed by
   severity and owner, a test tab per package, and failing rows as a governed stored table (T9).
 
@@ -735,7 +824,7 @@ frameworks' ([2b](#2b-what-modern-test-frameworks-offer)).
 | Static analysis | yes | fully offline against declared shapes |
 | Semantic-layer validation | yes | metrics are unit-testable; reconciliation against MetricFlow numbers |
 | Observability packages | later phase | results land where agents and reports read, not only in a report of their own |
-| — | new | access tests, join-integrity tests, stored-equals-live reconciliation, eval sets, generated and captured fixtures |
+| — | new | access tests, join-integrity tests, stored-equals-live reconciliation, generated and captured fixtures |
 
 **Explicit interfaces.** dbt's model contracts (`contract: enforced`) do declare column names and
 types, but they check a built model's output. A unit test's inputs are still typed from the live
@@ -775,9 +864,10 @@ The rest land later:
 
 | Phase | Contents | Depends on | Breaks |
 |---|---|---|---|
-| **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now` and `timezone` checked too; the fixture connection and sets; unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` as a list of tag objects, each with an `id`, run and reported in the order written (a repeated `id` is `test-invalid`; the `test-unparseable` message for a `cases=` note says list elements need commas); `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`, and a test that reads the clock without `now=` reported as `test-not-run` naming `now=` (Malloy's `now` found in the compiled SQL, a `.sql()` source's current-time call best effort); `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 1 to 4, 7 and 9; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
+| **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now`, `timezone`, `max_failures`, `description`, `name`, `audience` and `run_as` checked too; each `#(test)` line read as its own test; derived test names, a duplicate name `test-invalid` (D4); composite `unique=[…]` and `relationships.fields`/`relationships.to` on a source; a `#(test)` note above `primary_key:` `test-invalid`; a `#(secure)` given on a `run_as="system"` test `test-invalid` (D6); the fixture connection and sets; unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` as a list of tag objects, each with an `id`, run and reported in the order written (a repeated `id` is `test-invalid`; the `test-unparseable` message for a `cases=` note says list elements need commas); `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`, and a test that reads the clock without `now=` reported as `test-not-run` naming `now=` (Malloy's `now` found in the compiled SQL, a `.sql()` source's current-time call best effort); `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 4, 7 and 9; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
 | **T1b runner practices** | random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; golden-file review (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite of `expect.rows`); `fixture-set.json` table defaults, each set loaded once per run | T1's fixture connection and runner only: not the route's load checks, so not the hosted scan | nothing: runner behaviour, no load check |
-| **T2 data runs and surfacing** | `on="data"` through the serve path; the run identity; `test-runs` (v1) and MCP `run_tests`; `test-failed` and `test-not-run` as package warnings and on `get_context`; tests in the access record; the results channel for hosted deployments | T1; open questions 5, 6 and 8 | nothing: new warning codes only |
+| **T2 data runs and surfacing** | `on="data"` through the serve path, run as `run_as=` says, with default givens from `publisher.json` and the request (D6); the run identity; `test-runs` (v1), its run-all form, and MCP `run_tests`; the results read, `test-results`, per package version, with `affects` reserved; `test-failed` and `test-not-run` as package warnings, and on `get_context` for reader-facing results only (D5); `test-not-applicable` in the run's detail and the results read, never a warning (D7); per-test overrides in `publisher.json` (D4); tests in the access record; the results channel for hosted deployments | T1; open questions 6 and 8 | nothing: new warning codes only |
+| **T2b the build gate** | an `error`-severity data test on an extract's or a stored table's output runs after the build and before the bind; a failure keeps the previous generation serving and reports `test-failed` with the build's refusal (D8) | T2; the extract and stored-table build path (on main) | nothing: a build that fails its tests is refused as a build is today, and the serving table stays |
 | **T3 declared shapes** | shapes for sources, written `conn.virtual('h')::T`, so the binding injects each implementation per source; every binding (fixture table, warehouse relation) checked against its shape; fixtures checked against shapes; the offline compile check; the upstream contract at load; `#(column) type=` read | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing: `#(column) type=` goes from a load failure to read |
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage; logic coverage (`pick` and `case` arms, filter predicates); mutation testing; doc tests from `#(doc)` examples | T3 for contracts; T1 alone for logic coverage, mutation testing and doc tests | `contract` un-reserved: the same scan as T1 |
 | **T5 join integrity** | generated join-integrity tests on the fixture set (no fan-out past the declared key) | T1 | nothing |
@@ -785,7 +875,7 @@ The rest land later:
 | **T7 reconciliation** | stored-equals-live, rollup against base, MetricFlow reconciliation; each reports a keyed diff (rows only on one side, and the cells that differ), as keyed table-diff tools do, not only pass or fail | T2; the dbt roadmap's reconciliation harness (P1) | nothing |
 | **T8 fixtures at scale** | generated rows, `test capture` with classification masking; property tests with shrinking (additivity, filter monotonicity, join no-fanout, access subset, stored equals live), each failure written as a reviewable fixture set and reproducible from its printed seed | T3; [classification](classification.md) (exists); T5 for join no-fanout on generated rows | nothing |
 | **T9 managed surfaces** | scheduled runs, history, alerts, UI; `store_failures`, which is held | T2; the held freshness and schedule rework | nothing |
-| **T10 eval sets and anomaly tests** | eval sets over a fixture set: the bundled `eval-loop` skill's cases, goldens, blind answerer and judge, with the server swapped for fixture connections; distribution and volume anomaly tests, which need T9's history | T1; T9 for anomaly tests | nothing |
+| **T10 eval sets and anomaly tests** | eval sets that may reuse a fixture set: the bundled `eval-loop` skill's cases, goldens, blind answerer and judge, with the server swapped for fixture connections. An eval set tests the agent, not the package: it never reports through the `#(test)` route or as a package warning, and a fixture set is the only piece it shares; distribution and volume anomaly tests, which need T9's history | T1; T9 for anomaly tests | nothing |
 
 Only T1's load checks on the route need the hosted scan; its fixture connection and runner do not,
 so T1b can ship as soon as the runner exists, without waiting on the scan. T1 and T2 alone reach
@@ -799,38 +889,54 @@ replaced by.
 
 ## 7. Open questions for reviewers
 
-Each question gives the options and a recommendation. Questions 1 to 4, 7 and 9 block T1
-(question 7 decides how check mode's `--check-tests` is built); questions 5, 6 and 8 block T2.
-Question 12 is resolved, and questions 18 and 19 are decided.
+Each question gives the options and a recommendation, or the decision once one is made. Questions
+4, 7 and 9 block T1 (question 7 decides how check mode's `--check-tests` is built); questions 6 and
+8 block T2. Question 12 is resolved, and questions 1, 2, 3, 5, 14, 15, 17, 18 and 19 are decided.
 
-1. **The threshold spelling.**
+1. **The threshold spelling** (decided).
    - (a) dbt's `warn_if=">10"` and `error_if=">100"`: two levels on one test, but an expression
      grammar inside a string, and under D1 both levels only route CI.
    - (b) `max_failures=N` (an unquoted number, default 0) plus `severity=`. Two levels are two
      lines. Recency becomes `recency.max_age="24h"`.
    - (c) Both.
 
-   **Recommend (b):** one spelling per concept and no mini-grammar. dbt's `error_if: ">N"` imports
+   **Decided: (b),** one spelling per concept and no mini-grammar. dbt's `error_if: ">N"` imports
    as `max_failures=N`, and any other dbt expression becomes an importer finding. A ratio
    (`max_failure_ratio=`) can be added later. Nothing has shipped, so the earlier `recency.warn` and
-   `recency.error` sketch changes for free.
+   `recency.error` sketch changes for free. A shared package's tests need their levels changed per
+   deployment without editing the model, so `publisher.json` sets `severity` and `max_failures`
+   per directory, per tag, and per test by name, `tests.overrides["<name>"]` (D4):
 
-2. **Several tests on one object.** Malloy merges every `#(test)` line on an object into one tag,
+   ```json
+   {
+     "tests": {
+       "overrides": {
+         "orders.order_key.unique": { "severity": "warn", "max_failures": 10 }
+       }
+     }
+   }
+   ```
+
+2. **Several tests on one object** (decided). Malloy merges every `#(test)` line on an object into one tag,
    and the last `severity` wins.
    - (a) Each `#(test)` line is one group, parsed on its own.
    - (b) One `#(test)` note per object; a second is `test-invalid`.
    - (c) Nested config per test (`unique.severity="warn"`).
 
-   **Recommend (a).** It reads naturally, and it is the only option in which two thresholds on one
+   **Decided: (a).** It reads naturally, and it is the only option in which two thresholds on one
    field work. It needs a `test` reader that parses each note separately instead of the merged tag.
+   Each test also has a stable name, derived or set with `name=` (D4), and may carry
+   `description=`.
 
-3. **Inherited tests.** A source that `extend`s another carries its tests.
+3. **Inherited tests** (decided). A source that `extend`s another carries its tests.
    - (a) A test runs once, on the object whose own note declares it; its result shows on every
      entry point that extends it.
    - (b) A test runs once per entry point.
 
-   **Recommend (a):** no duplicate runs, and one subject per result. A test meant to hold per entry
-   point (under a different gate, say) is written on that entry point.
+   **Decided: (a):** no duplicate runs, and one subject per result. A test meant to hold per entry
+   point (under a different gate, say) is written on that entry point. A test whose object is not
+   in the package version's published set is `test-not-applicable`, never `test-not-run` and never
+   a warning (D7).
 
 4. **Test files and the load.**
    - (a) The load skips `*.test.malloy` and `tests/`. The runner applies the same `test-*` codes
@@ -841,7 +947,7 @@ Question 12 is resolved, and questions 18 and 19 are decided.
    **Recommend (a).** A `#(test)` on a named query in a model file is still load-checked: placement
    goes by object, not by file name.
 
-5. **Who a data test runs as**, given `#(authorize)` and `#(access_filter)`.
+5. **Who a data test runs as** (decided), given `#(authorize)` and `#(access_filter)`.
    - (a) Always as a caller with default givens. `unique` then passes for one tenant and misses
      duplicates across tenants, and a gated source answers 403.
    - (b) Always as the system, gates skipped. Access tests then cannot test gates.
@@ -851,7 +957,14 @@ Question 12 is resolved, and questions 18 and 19 are decided.
      invoked by the runner; a test with `givens.*` runs as a caller with those givens, gates
      enforced.
 
-   **Recommend (c).** Consequences: messages never carry row values; `test-runs` joins the list of
+   **Decided: neither as written; an explicit `run_as=` (D6).** (c)'s intent stands: a data-quality
+   test does not run as an end user, and access givens belong to access tests. But (c) switched on
+   whether a test sets givens, and many givens are not about access: a snapshot, an as-of date,
+   deployment configuration that changes what a measure computes. A data-quality test needs those
+   to check the right rows and the right definition. So `run_as="system"` or `"caller"` is its own
+   key; a non-access given is allowed in either mode, a `#(secure)` given only with `caller`; and
+   default givens for data tests come from `publisher.json` or the `test-runs` request. The
+   consequences of (c) are kept: messages never carry row values; `test-runs` joins the list of
    requests a gateway must restrict, like the bypass header
    ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)); MCP
    accepts no bypass, so `run_tests` over MCP runs fixture and access tests only; and the access
@@ -864,9 +977,12 @@ Question 12 is resolved, and questions 18 and 19 are decided.
      and every replica reads, as the build manifest is today.
    - (c) No server-side results: the host owns surfacing.
 
-   **Recommend (b).** `get_context` and `/status` agree across replicas. It is a new host contract
-   in T2, the one place testing needs host work before T9. Option (c) takes the signal away from
-   open-source users and agents.
+   **Recommend (b).** `get_context` and `/status` agree across replicas; results that differed by
+   replica would make an agent's context depend on which replica answered. It is a new host
+   contract in T2, the one place testing needs host work before T9. Option (c) takes the signal
+   away from open-source users and agents. Under any option, results are kept per package version:
+   a package's results never mix with another package's, nor one version's with another's, so a
+   deployment that serves one package per tenant never shows one tenant's results to another.
 
 7. **Where the runner lives.** `malloy-pub` is a REST client (#2062): it has no compiler and no
    loader, so it cannot compile or run tests by itself, offline or not.
@@ -932,21 +1048,29 @@ Question 12 is resolved, and questions 18 and 19 are decided.
     **Recommend (a).** Consequence: some tests are warehouse-only until T6, and no emulation layer
     has to track each warehouse.
 
-14. **`use=` details.**
+14. **`use=` details** (decided).
     - (a) On a source or field, `use=` names a view of that source; on a named query, a named query.
       No arguments in v1 (parameterize through `givens.*`). On a field, the field is only the
       result's subject.
     - (b) `use=` takes arguments, as dbt's generic tests do.
 
-    **Recommend (a).** Consequence: no package-declared names, so the key set stays closed (D3), at
-    the cost of a little wordiness against dbt's generic tests.
+    **Decided: (a).** Consequence: no package-declared names, so the key set stays closed (D3), at
+    the cost of a little wordiness against dbt's generic tests. The tests used most often should not
+    need a `use=` view, so the closed set gains composite keys on a source: `unique=["a","b"]` and
+    `relationships.fields=[…]` with `relationships.to=[…]` ([3.3](#33-writing-a-test)). A `#(test)`
+    note above `primary_key:`, which Malloy drops silently today, is `test-invalid`, with a fix
+    naming the source-level `unique=[…]`; `primary_key:` never implies a test.
 
-15. **dbt's own test results** (the dbt roadmap's S9 reads them from `run_results.json`).
+15. **dbt's own test results** (decided; the dbt roadmap's S9 reads them from `run_results.json`).
     - (a) The same `test-failed` code with `upstream { tool: "dbt", id }` set.
     - (b) A separate `dbt-test-*` family.
 
-    **Recommend (a):** an agent sees one stream. Consequence: the dbt importer does not copy dbt's
-    data tests into `#(test)` notes, because dbt already runs them, so each runs once.
+    **Decided: (a), when S9 is built:** an agent sees one stream. S9 itself comes after native data
+    runs (D9). Consequences: the dbt importer does not copy dbt's data tests into `#(test)` notes,
+    because dbt already runs them, so each runs once. That one stream holds package tests only:
+    agent evals (T10) test the agent, its prompt and its model, are nondeterministic and cost model
+    calls, so they never report through the `#(test)` route or as package warnings. An eval set may
+    reuse a fixture set, and shares nothing else.
 
 16. **A note on `rename:`.** D2's placements are source, named query, dimension and measure. Probed
     on 0.0.442, Malloy carries a note on `rename:` onto the renamed field, merged with the notes the
@@ -957,16 +1081,19 @@ Question 12 is resolved, and questions 18 and 19 are decided.
     **Recommend (a).** Consequence: authors test a field where they rename it, and the merge means a
     renamed dimension keeps its own tests, which question 2's per-line rule keeps apart.
 
-17. **A host gate on test results.** D1 says a test never fails a load, a publish or serving in
+17. **A host gate on test results** (decided). D1 says a test never fails a load, a publish or serving in
     Publisher. Activating a new version is host lifecycle, which D1 does not literally cover.
     - (a) No host gates activation on test results either.
     - (b) A host may gate activation on results as its own policy.
 
-    **Recommend (a).** Under (a), a hosted deployment and a standalone one serve the same versions,
+    **Decided: (a) for code versions.** Under (a), a hosted deployment and a standalone one serve the same versions,
     and a flaky data test cannot hold back a release; the cost is that an operator who wants a hard
     gate has to build it outside the host. Under (b), a hosted deployment can refuse a version that
     fails its tests, but hosted and standalone then diverge, and a host gate recreates the
-    `publish.requireTests` that D1 dropped.
+    `publish.requireTests` that D1 dropped. Builds are different: once Publisher builds tables
+    (extracts and stored tables), an `error` data test on a build's output holds the new generation
+    from binding and the previous one keeps serving (D8, T2b). That is Publisher's own rule, the
+    same in hosted and standalone deployments, and it never takes a serving table away.
 
 18. **The shape of `cases=`** (decided). Both forms parse on 0.0.442.
     - (a) A list of tag objects, each with an `id`: `cases=[{ id="emea" givens.REGION="emea" … },
@@ -1033,11 +1160,11 @@ roadmap's sketch should become a link to this document.
 | Fixture set | `fixtures="two_orders"` | `fixtures="<set>"` |
 | Expected rows | `expect=[{ revenue=42.50 }]` | `expect.rows=[{ revenue=42.50 }]`, so `expect` also carries `expect.file="<path>"` and the bare flag `expect.empty` |
 | Where it runs | not written | `on="fixtures"`, `on="data"` or `on="both"` |
-| Severity | not written | `severity="error"` or `severity="warn"`, which routes CI only (D1) |
+| Severity | not written | `severity="error"` or `severity="warn"`, which routes CI (D1) and may hold a new build (D8) |
 | Givens | `givens={ REGION="emea" }`, which does not parse | `givens.REGION="emea"`, applied in #2063 |
 | Field tests | not written | `#(test) unique not_null`, `#(test) accepted_values=["emea","amer"] severity="warn"`, `#(test) relationships="customers.customer_id"`, `#(test) range.min=0`; never `# test.*` |
 | Custom tests | not written | `#(test) use="<view or named query>"` (D3) |
-| Recency | not written | `#(test) recency.field="loaded_at"` on a source, with its bound spelled per [open question 1](#7-open-questions-for-reviewers) |
+| Recency | not written | `#(test) recency.field="loaded_at" recency.max_age="24h"` on a source ([open question 1](#7-open-questions-for-reviewers), decided) |
 | Warehouse rerun | `--warehouse` | `--warehouse` |
 | Fixture files | `fixtures/<set>/<shape>.csv` | open: this design writes `tests/fixtures/<set>/<connection>.<table>.csv` ([open question 9](#7-open-questions-for-reviewers)) |
 
@@ -1095,7 +1222,8 @@ resolve      publish / load             each shape resolved to the relation that
                                         broken binding follows its kind's rule (row 7)
 serve        queries, agents            stored tables, extracts and live sources by one verdict
 watch        data runs                  data and recency tests, reconciliation, as warnings, never
-                                        a gate (D1); scheduling is held
+                                        a gate on serving (D1); an error test holds a new build
+                                        (D8); scheduling is held
 ```
 
 The same model file runs in every row. Only what fills each shape changes between a laptop, CI, a
