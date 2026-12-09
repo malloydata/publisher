@@ -25,7 +25,6 @@ merged to `main`.
 | Pull request | What it changes | Status |
 | --- | --- | --- |
 | #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394, #2399 | Annotation, extract, materialization and API changes below | Merged |
-| #2372 | Schema drift: a published version refuses only its broken parts | **Pending** |
 | #2400 | One name, one casing and one status per API value: renames and deletions | **Pending** |
 | #2401 | One `-key` deletion policy on every route, read as the compiler merges it | **Pending** |
 | Branch `agent-hidden-no-effect` | `#(agent-hidden)` has no effect | **Pending**: no pull request yet |
@@ -120,12 +119,6 @@ A reminder, not a 0.23.0 change: `#(index_values)`, in any form, has failed the 
 | A publish with a `materialization.freshness` mistake in `publisher.json` | 424 | 400, as the same mistake on an annotation | #2373 |
 | A publish or dry run of a file declaring an `#(extract)` that has a syntax error | Could answer 500 | 424 with its compile errors; any other unbound extract file is `[extract-invalid]`, 424 | #2377 |
 | SQL that BigQuery rejects as `invalidQuery` (connection SQL, schema and table listing routes) | 502 "Upstream connection error" | 400 with BigQuery's message | #2373 |
-| A query reaching a model file refused for schema drift | Whole version failed to load | 409 `MODEL_REFUSED`, `finding` in the body | **Pending #2372** |
-| A query reaching a source or named query refused for schema drift | Whole version failed to load | 409 `SOURCE_REFUSED`, `finding` in the body | **Pending #2372** |
-| A load of a version whose own content cannot serve (its `index.malloy` refused, or a strict load with nothing servable) | Load failed | 422 `VERSION_LOAD_REFUSED`: republish to fix it; retrying on another server will not help. One reason for v0 and v1 | **Pending #2372** |
-| A load whose database or environment changed under it (drift, a lost connection) | Load failed | 200, loaded degraded with its findings; it recovers on the next reload or re-check. Never 422 | **Pending #2372** |
-| A strict placement whose `columnRecord` disagrees with the accepted one | n/a | 424 `COLUMN_RECORD_REFUSED` (v0 and v1) | **Pending #2372** |
-| A `columnRecord` key that is not `<connection>:<table>` | n/a | 400 | **Pending #2372** |
 
 ### Materialization: manifest, ledger and serve verdicts
 
@@ -160,7 +153,6 @@ client with closed enums needs the new values (#2390).
 | `ExtractFinding.detail`, `ExtractDeclarationFinding.detail` | n/a | **Operator-facing, not for end users.** It may hold the SQL sent to the warehouse, its literals and physical names; only credentials (and, on an `ExtractFinding`, storage URLs) are redacted. The gateway decides who reads `/status` and refusals ([security-posture.md](security-posture.md)) | #2377, #2394 |
 | `query_metadata` on `#(extract)` with a value it cannot read | `extract-unknown-key` | `query-metadata-invalid` | #2382, #2389 |
 | A `query_metadata` property on `#(materialize)` / `#(extract)` that is not plain | `materialize-invalid` / `extract-invalid` | `query-metadata-invalid` | #2389 |
-| `ExtractFinding` | No `scope` or `cause` | `scope` and `cause`; a refused extract's finding is also listed with its package's findings | **Pending #2372** |
 
 ### Package warnings and finding codes
 
@@ -175,25 +167,6 @@ client with closed enums needs the new values (#2390).
 | `persist-reads-current-time` on a `#(materialize)` view or query | `materialize-reads-current-time` | #2373 |
 | A refused persisted view's or query's `*-not-built` `subject`: its build source (`<source>__<view>__view`, `<query>__query`) | `<source> -> <view>`, or the query's name | #2373 |
 | n/a | New, glued `#(secure)x` and other near-miss governance spellings: `annotation-near-miss` (a warning; it never refuses) | #2392 |
-| n/a | New load-finding codes: `load-compile-failed`, `load-table-missing`, `load-table-unreadable`, `load-connection-unavailable`, `load-import-refused`, `load-dependency-refused`, `load-gate-compare-changed`, `load-type-changed`, `load-refusal-unbounded`, `load-curation-refused`, `load-nothing-servable`; `baseline-from-first-load`, `column-record-conflict`, `column-record-unused` (each a `warn` finding); package warning `column-record-ignored`. The finding codes are as listed. A load-refused source stays in `refusedSources` with `reason: load_refused` (v1 `LOAD_REFUSED`) and the finding's own code in `loadFinding` | **Pending #2372** |
-
-### New fields and routes (pending #2372)
-
-- `findings` on the package resource every load returns; a new `degraded` array on
-  `GET /api/v0/status` and in MCP `get_status`; `versionId` and `findings` on `loadErrors` entries.
-- A finding carries `id`, `scope`, `cause`, `code`, `message`, `why`, `location`, `phase` and
-  `detectedAt`. Its `detail` (physical table, connection, compiler code) is on operator surfaces only.
-- `POST …/packages/{pkg}/versions/{version}/checks` (`mode` `refusals` or `gates`).
-- A published version's manifest bind refuses a file that stopped compiling, instead of keeping it
-  serving as `stale` with `model-recompile-failed`. Watch-mode and registered-directory packages
-  keep `stale`.
-
-### Host-only request parameters (pending #2372)
-
-| Parameter | Where | Who may send it |
-| --- | --- | --- |
-| `columnRecord` | `POST …/packages` body (v0); `Version.columnRecord` (v1). A publish's response carries the record it stored | **The host only**, copied unchanged from that publish's response. The gateway removes it from every other caller's publish ([security-posture.md](security-posture.md)) |
-| `strict` | Publish, dry run and reload (`?strict=true\|false`) | **The host only.** The gateway strips it from an author's publish, or forces `strict=true`. `strict=false` loads a version as a placement: text that does not compile is refused in parts and the rest served degraded with a 200 |
 
 ### API value renames and deletions (pending #2400)
 
@@ -307,7 +280,6 @@ day** it runs a 0.23.0 server, or its generated client stops parsing, or its beh
 - Treat `database-table-unreadable` as not serving, as `database-table-unread` was.
 - Read `CompiledReportManifest` where it read `DashboardManifest`, and `ReportTile` for `DashboardTile`.
 - Read `MaterializationItem.state: bound` as built.
-- With #2372: do not retry a 422 `VERSION_LOAD_REFUSED` on another server; it is the content.
 
 And these **with the release** (nothing breaks at runtime without them): match `deprecated-filter`
 beside `deprecated-filter-annotation`, `incremental-late-rows` beside `persist-incremental-late-rows`,
@@ -321,9 +293,8 @@ workers reads both spellings for one release.
 | Migration | What it does | Back to 0.22.x | PR |
 | --- | --- | --- | --- |
 | `0021_incremental_ledger_mark_rule` | Adds the nullable column `incremental_ledger.mark_rule` | `compatibleWithPrior: true`: 0.22.x opens the store | #2390 |
-| `0022_versions_column_record` | Adds the nullable column `versions.column_record`, the column types a publish records | `compatibleWithPrior: true` | **Pending #2372** |
 
-Both apply on the first boot of 0.23.0 with no action. [migrations.md](migrations.md) explains the
+It applies on the first boot of 0.23.0 with no action. [migrations.md](migrations.md) explains the
 ledger and the downgrade window.
 
 ### Downgrade caveats
@@ -364,8 +335,6 @@ A dashboard that reads a removed label shows nothing for it after the upgrade.
 | Setting | Change | PR |
 | --- | --- | --- |
 | `packageInlineFields` (`PUBLISHER_PACKAGE_INLINE_FIELDS`) | Default `on` → `off`: package responses drop the deprecated inline fields, and a `/status` package entry is slim ([the field map](#package-responses-packageinlinefields-is-off)). Set it `on` to keep them for this release | **Pending #2400** |
-| `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish` / `--no-strict-publish`) | New, default on: a publish loads strictly. Off, an absent `strict` means `false` for every publish | **Pending #2372** |
-| `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift` / `--no-refuse-on-drift`) | New, default on: a published version whose database changed refuses only its broken parts. Off keeps 0.22.x's behaviour | **Pending #2372** |
 
 ### Logs and other operator-facing changes
 
@@ -400,7 +369,6 @@ A dashboard that reads a removed label shows nothing for it after the upgrade.
    It runs every publish check and discards the result. A 400 or 424 lists what fails, with the
    rewrite; a 200's `warnings` list the deprecations. `compile_model` at `file` scope reports the same
    annotation errors at their line.
-4. **Update clients** for the values in [section 2](#2-api-clients-and-hosts), and, if you run a
-   gateway, strip `columnRecord` and `strict` from non-host callers (**Pending #2372**).
+4. **Update clients** for the values in [section 2](#2-api-clients-and-hosts).
 5. **Plan the rebuild** of each `#(rollup)` that used `namespace=`: it is rebuilt once under its new
    name after the upgrade.
