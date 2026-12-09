@@ -33,6 +33,11 @@ describe("runSQLBounded refuses a read-shaped statement that writes", () => {
       // MySQL reads `\'` as an escaped quote, so this INTO is outside the string.
       "SELECT 'a\\'' INTO OUTFILE '/tmp/x' -- '",
       "SELECT 'a\\'';\nDELETE FROM t -- '",
+      // Postgres and Snowflake read $$ … $$ as a string, so this INTO is outside it.
+      "SELECT $$'$$ INTO x -- '",
+      "SELECT $q$'$q$ INTO x -- '",
+      // MySQL reads # as a comment, so this quote is in it and INTO is not.
+      "SELECT 1 # '\nINTO OUTFILE '/tmp/x' -- '",
    ]) {
       it(sql.replace(/\s+/g, " "), async () => {
          await expect(runSQLBounded(connection, sql)).rejects.toBeInstanceOf(
@@ -51,6 +56,8 @@ describe("runSQLBounded refuses a read-shaped statement that writes", () => {
          // A function, not the statement keyword: MySQL's INSERT(), Snowflake's TRUNCATE().
          "SELECT INSERT(name, 1, 2, 'x') AS n, TRUNCATE (amount, 2) AS a FROM t",
          "SELECT 'a\\\\' AS backslash FROM t",
+         // A dollar quote or a # that hides nothing, and a positional parameter.
+         "SELECT $$it's$$ AS q, a # b AS x FROM t WHERE id = $1",
       ]) {
          expect(await boundedRows(connection, sql)).toEqual([]);
       }

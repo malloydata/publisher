@@ -65,16 +65,30 @@ const WRITES =
    /\b(INSERT|UPDATE|DELETE|MERGE|INTO|TRUNCATE|DROP|CREATE|ALTER)\b(?!\s*\()/i;
 
 /**
+ * How a dialect reads what is not a word: whether a backslash escapes the
+ * character after it inside a literal (MySQL, BigQuery, Snowflake), whether
+ * `#` starts a comment (MySQL), and whether `$$ … $$` or `$tag$ … $tag$`
+ * quotes a string (Postgres, Snowflake). The dialect and its settings decide,
+ * so a statement is read every way its text allows ({@link readings}).
+ */
+interface Lexing {
+   escapes: boolean;
+   hashComments: boolean;
+   dollarQuotes: boolean;
+}
+
+/** A dollar quote's opening tag: `$$` or `$name$`. */
+const DOLLAR_TAG = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
+
+/**
  * `sql` with its leading space, comments and open parentheses off; its
  * words outside a quoted string, a quoted identifier or a comment; and
  * whether it holds a `;` outside them with more after it: a second
- * statement. A literal ends at its closing quote, or, when `escapes`, a
- * backslash escapes the character after it (MySQL's, BigQuery's and
- * Snowflake's strings).
+ * statement. Read as `lexing` says.
  */
 function statementHead(
    sql: string,
-   escapes = false,
+   lexing: Lexing,
 ): {
    head: string;
    bare: string;
@@ -93,17 +107,37 @@ function statementHead(
    }
    let many = false;
    let bare = "";
+   const toLineEnd = (j: number) => {
+      const end = sql.indexOf("\n", j);
+      return end < 0 ? sql.length : end;
+   };
    for (let j = i, quote = ""; j < sql.length && !many; j++) {
       const c = sql[j];
-      if (quote) {
-         if (escapes && c === "\\") j++;
+      if (quote.length > 1) {
+         // Inside a dollar quote, which only its own tag closes.
+         if (sql.startsWith(quote, j)) {
+            j += quote.length - 1;
+            quote = "";
+         }
+      } else if (quote) {
+         if (lexing.escapes && c === "\\") j++;
          else if (c === quote) quote = "";
       } else if (c === "'" || c === '"' || c === "`") {
          quote = c;
          bare += " ";
-      } else if (sql.startsWith("--", j)) {
-         const end = sql.indexOf("\n", j);
-         j = end < 0 ? sql.length : end;
+      } else if (
+         lexing.dollarQuotes &&
+         c === "$" &&
+         ((DOLLAR_TAG.lastIndex = j), DOLLAR_TAG.test(sql))
+      ) {
+         quote = sql.slice(j, DOLLAR_TAG.lastIndex);
+         j = DOLLAR_TAG.lastIndex - 1;
+         bare += " ";
+      } else if (
+         sql.startsWith("--", j) ||
+         (lexing.hashComments && c === "#")
+      ) {
+         j = toLineEnd(j);
          bare += " ";
       } else if (sql.startsWith("/*", j)) {
          const end = sql.indexOf("*/", j + 2);
@@ -118,6 +152,26 @@ function statementHead(
       }
    }
    return { head: sql.slice(i), bare, many };
+}
+
+/**
+ * `sql` read every way its text allows: each of {@link Lexing}'s choices
+ * that a character in it could turn (a backslash, a `#`, a `$`), so a
+ * statement one dialect reads as a write is never read as a read here.
+ */
+function readings(sql: string): ReturnType<typeof statementHead>[] {
+   const choices = (present: boolean) => (present ? [false, true] : [false]);
+   const out: ReturnType<typeof statementHead>[] = [];
+   for (const escapes of choices(sql.includes("\\"))) {
+      for (const hashComments of choices(sql.includes("#"))) {
+         for (const dollarQuotes of choices(sql.includes("$"))) {
+            out.push(
+               statementHead(sql, { escapes, hashComments, dollarQuotes }),
+            );
+         }
+      }
+   }
+   return out;
 }
 
 /**
@@ -141,19 +195,20 @@ export async function runSQLBounded<R>(
    sql: string,
    { maxRows = INTERNAL_READ_ROW_LIMIT, ...options }: BoundedOptions = {},
 ): Promise<R> {
-   // Whether a backslash escapes depends on the dialect and its settings,
-   // so a statement is read both ways and refused if either reading writes.
-   const { head, bare, many } = statementHead(sql);
-   const escaped = sql.includes("\\") ? statementHead(sql, true) : undefined;
-   if (many || escaped?.many) {
+   // How a backslash, a `#` or a `$` reads depends on the dialect and its
+   // settings, so the statement is refused if any reading writes.
+   const read = readings(sql);
+   const { head } = read[0];
+   if (read.some((r) => r.many)) {
       throw new NotABoundedReadError("this is more than one statement");
    }
    const verb = head.match(/^\S*/)![0].toUpperCase();
    if (!READS.test(head)) {
       throw new NotABoundedReadError(`a ${verb} statement is not a read`);
    }
-   const writes = (bare.match(WRITES) ??
-      escaped?.bare.match(WRITES))?.[1].toUpperCase();
+   const writes = read
+      .map((r) => r.bare.match(WRITES)?.[1].toUpperCase())
+      .find((w) => w !== undefined);
    if (writes !== undefined) {
       throw new NotABoundedReadError(
          `a ${verb} statement that holds ${writes} may write`,
