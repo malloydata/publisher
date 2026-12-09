@@ -477,6 +477,59 @@ describe("incremental refresh fallback reasons", () => {
       },
    );
 
+   it("drops a repeated key from the manifest entry when the rebuild's check that follows cannot run", async () => {
+      const merge = {
+         ...LINEAGE,
+         mergeKeys: ["id"],
+         strategy: "merge",
+      } as unknown as typeof LINEAGE;
+      const noted: string[] = [];
+      const ctx = {
+         ...context(),
+         noteIncrementalCheck: (
+            _id: string,
+            f: { check: string; outcome: string },
+         ) => noted.push(`${f.check}:${f.outcome}`),
+      };
+      // The delta repeats a key and is rolled back...
+      await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "delta",
+            start: { malloyType: "date", value: "2024-06-01" },
+            end: { malloyType: "date", value: "2024-07-01" },
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+            statements: ["MERGE INTO t USING s ON true"],
+         },
+         target: {
+            ...target(merge),
+            runner: async () => {
+               throw new Error(
+                  `invalid input syntax for type integer: "${MERGE_KEY_GUARD_MESSAGE}"`,
+               );
+            },
+         },
+         sourceName: "daily",
+      });
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({
+         mergeKeyNotUnique: { mergeKeys: ["id"] },
+      });
+      // ...then the rebuild's check fails, so whether it repeats is unknown,
+      // as the warning, now check-failed, says.
+      await advanceLedgerAfterSeed({
+         context: ctx,
+         lineage: merge,
+         quotedTablePath: `"analytics"."daily"`,
+         dialect: "postgres",
+         runner: async () => {
+            throw new Error("warehouse suspended");
+         },
+      });
+      expect(noted).toEqual(["merge_key:not_unique", "merge_key:failed"]);
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
+   });
+
    it("tells the package when the repeated-key check after a rebuild fails, and records no boundary", async () => {
       const merge = {
          ...LINEAGE,

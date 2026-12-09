@@ -840,6 +840,8 @@ function judgeMergeKey(
          outcome: "failed",
          errorCode: found.errorCode ?? "unknown",
       });
+      // Unknown now, as the package warning says: no repeat to report.
+      context.repeatedMergeKeys?.delete(lineage.sourceEntityId);
       return false;
    }
    if (found.repeated) {
