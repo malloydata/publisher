@@ -165,7 +165,7 @@ from the source, derive one of a class the source carries and declare it, or add
 An unclassified field on a `#(carries)` source is a leak too, since it has no class to be on
 the list; on such a source every field must be classified. A `#(carries)` that names nothing is
 refused rather than enforced, because it would make every field a leak. A refused load is a 400
-on publish and reload, and the package is absent from `list_packages` and reported in
+on publish and reload (a compile error is a 424; this is not one), and the package is absent from `list_packages` and reported in
 `get_status`'s `loadErrors` with the message, like any other load failure.
 
 ## The classification summary

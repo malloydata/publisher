@@ -240,7 +240,7 @@ The running server serves its full OpenAPI spec at `http://localhost:4000/api-do
   small table instead of the fact table — [docs/preaggregation.md](docs/preaggregation.md).
 - **Store it where you like.** Attach a [DuckLake](docs/ducklake.md) catalog read-only and run
   offline or air-gapped, or copy a query's rows into a lake with an
-  [extract](docs/extracts.md) (in development).
+  [extract](docs/extracts.md).
 - **Attribute every query.** [Query metadata](docs/query-metadata.md) tags each statement with a team,
   a workload, a request id, so the warehouse's own reporting can say who asked.
 
