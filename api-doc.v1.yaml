@@ -6058,7 +6058,9 @@ components:
         the same: the next request gets a fresh instance, so retry shortly, here or on another replica.
         CONNECTION_POOL_EXHAUSTED (503, `Retry-After`) means every session this server may open to one connection's
         database was busy for the whole wait; the message names the connection, and the server's other connections are
-        unaffected. ADMISSION_REFUSED is for server-wide causes only.
+        unaffected. DATABASE_BUSY (503, `Retry-After`) means a package load's schema read found one connection's
+        database itself out of room or lost its session; another server meets the same database, so wait and retry.
+        ADMISSION_REFUSED is for server-wide causes only.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
         than its files: `:reload` derives it again, a retry does not. BUILD_PLAN_REFRESHING (503, `Retry-After`) means
         the plan is being derived again after a connection edit; retry after `Retry-After`. MATERIALIZATION_REFUSED
@@ -6109,6 +6111,7 @@ components:
         - UNAVAILABLE
         - ADMISSION_REFUSED
         - CONNECTION_POOL_EXHAUSTED
+        - DATABASE_BUSY
         - CONNECTION_REPLACING
         - EXTRACT_CATALOG_UNREADABLE
         - CONNECTION_UNRECOVERABLE

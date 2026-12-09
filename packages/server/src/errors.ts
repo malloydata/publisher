@@ -137,15 +137,19 @@ export type ErrorReason =
    // 503: this server's own database (publisher.db) cannot be reopened;
    // liveness fails, so a supervised server restarts and a retry then succeeds.
    | "STORE_UNRECOVERABLE"
-   // 503 (with Retry-After): this server, or the database a package load
-   // reads, has no room for the request now (its memory limit, its
-   // concurrency or dry-run slots, or a busy database); the request itself is
-   // fine, so retry it later or elsewhere.
+   // 503 (with Retry-After): this server has no room for the request now
+   // (its memory limit, its concurrency or dry-run slots); the request itself
+   // is fine, so retry it later or elsewhere.
    | "ADMISSION_REFUSED"
    // 503 (with Retry-After): every database session one connection may open
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
    | "CONNECTION_POOL_EXHAUSTED"
+   // 503 (with Retry-After): a package load's schema read found one
+   // connection's database itself out of room (sessions, memory or time) or
+   // lost its session. The database is shared, so another server meets the
+   // same database: wait and retry. The message names the connection.
+   | "DATABASE_BUSY"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -2541,6 +2545,11 @@ export class DatabaseBusyError extends ServiceUnavailableError {
    /** The schema read's own error text: what the database said. */
    readonly detail: string;
 
+   /** Whether the read waited out this server's own session cap for the connection, not the database's room. */
+   get sessionCapReached(): boolean {
+      return databaseBusyMarker(this.detail) === NO_FREE_DATABASE_SESSION;
+   }
+
    constructor(connectionName: string, detail: string) {
       super(
          `Connection '${connectionName}' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: ${detail}`,
@@ -3863,12 +3872,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    service_unavailable: BACK_PRESSURE,
-   // A 503 like the others, but the room that ran out is the database's, not
-   // this server's, so the hints point there. Its message names the
-   // connection and the database's own words.
+   // A 503 like the others, but the room that ran out is the connection's:
+   // this server's session cap for it (CONNECTION_POOL_EXHAUSTED), or the
+   // database's own (DATABASE_BUSY). Its message names the connection and the
+   // database's own words.
    database_busy: {
       status: 503,
-      reason: "ADMISSION_REFUSED",
+      reason: (error) =>
+         error.sessionCapReached
+            ? "CONNECTION_POOL_EXHAUSTED"
+            : "DATABASE_BUSY",
       headers: () => ADMISSION_RETRY_AFTER,
       mcp: {
          advice: "fixed",

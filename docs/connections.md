@@ -691,7 +691,9 @@ When a package load reads a schema while its database has no room (this server's
 the connection are all taken, or the database answers too many connections, out of shared
 memory, starting up, shutting down or in recovery, or a statement timeout), or the session is
 lost or the connect refused or timed out, the whole package fails to load with a
-`database_busy` 503, its models on other connections included. A package that is already
+503, its models on other connections included: `reason` `CONNECTION_POOL_EXHAUSTED` when this server's
+sessions for the connection were all taken, `DATABASE_BUSY` otherwise (the load's status is `database_busy`
+either way). A package that is already
 serving keeps serving the models it compiled before, reported stale, until a reload compiles.
 A statement timeout shorter than the schema read never passes, so size it above that read.
 

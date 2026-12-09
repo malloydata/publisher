@@ -18,7 +18,8 @@ This release settles the values Publisher returns, so a client can branch on the
 | `MANIFEST_VERSION_MISSING`, `MANIFEST_VERSION_INVALID` | `PACKAGE_VERSION_MISSING`, `PACKAGE_VERSION_INVALID` |
 | `TABLE_OWNED_ELSEWHERE`, `TABLE_OWNERSHIP_UNVERIFIED` on a build: 400 | 409 (as the drop path already answered) |
 | `VERSION_NOT_LATEST`: 400 | 409 |
-| 503 with no reason (server busy, package admission, database busy, dry-run capacity, live-reload connection limit) | 503 `ADMISSION_REFUSED`, `Retry-After: 5` |
+| 503 with no reason (server busy, package admission, dry-run capacity, live-reload connection limit) | 503 `ADMISSION_REFUSED`, `Retry-After: 5` |
+| package load stopped by a busy database (`database_busy`): 503, no reason | 503 `CONNECTION_POOL_EXHAUSTED` when this server's sessions for the connection were all taken, otherwise `DATABASE_BUSY`; `Retry-After: 5` |
 | connection pool exhausted: 502, no reason | 503 `CONNECTION_POOL_EXHAUSTED`, `Retry-After: 5`, the connection named in the message |
 | version registry unbound: 503, no reason | 409 `VERSION_REGISTRY_UNBOUND` |
 | `unbuiltReason: unbuilt` | `unbuiltReason: awaiting_build` |

@@ -14,6 +14,7 @@ import {
    ConnectionError,
    ConnectionFailedError,
    ConnectionPoolExhaustedError,
+   DatabaseBusyError,
    databaseBusyMarker,
    databaseRefusedRead,
    noFreeDatabaseSessionMessage,
@@ -247,6 +248,29 @@ describe("internalErrorToHttpError", () => {
          reason: "CONNECTION_POOL_EXHAUSTED",
       });
       expect(headers).toEqual({ "Retry-After": "5" });
+   });
+
+   it("maps a load stopped by this server's session cap to CONNECTION_POOL_EXHAUSTED, and by the database's own room to DATABASE_BUSY", () => {
+      const reasonOf = (detail: string) => {
+         const { status, json, headers } = internalErrorToHttpError(
+            new DatabaseBusyError("pg", detail),
+         );
+         return [status, json.reason, headers];
+      };
+      const retry = { "Retry-After": "5" };
+      expect(
+         reasonOf(
+            "Error fetching schema for public.t: Connection 'pg' has no free database session: this server opens at most 5 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         ),
+      ).toEqual([503, "CONNECTION_POOL_EXHAUSTED", retry]);
+      expect(
+         reasonOf("Error fetching schema for public.t: out of shared memory"),
+      ).toEqual([503, "DATABASE_BUSY", retry]);
+      expect(reasonOf("sorry, too many clients already")).toEqual([
+         503,
+         "DATABASE_BUSY",
+         retry,
+      ]);
    });
 
    it("falls through to 500 for unrecognized errors with a generic body", () => {

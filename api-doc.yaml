@@ -5045,10 +5045,11 @@ components:
         Kubernetes probe, which answers `{"status":"DOWN"}` and keeps that
         shape):
         `ADMISSION_REFUSED` (with
-        `Retry-After: 5`) for the back-pressure cases above, the initialization
-        and draining states, and a database too busy for a package load's
-        schema read; `CONNECTION_POOL_EXHAUSTED` (with `Retry-After: 5`) for
-        one connection's full session pool; the others name their own.
+        `Retry-After: 5`) for the back-pressure cases above and the
+        initialization and draining states; `CONNECTION_POOL_EXHAUSTED` (with
+        `Retry-After: 5`) for one connection's full session pool;
+        `DATABASE_BUSY` (with `Retry-After: 5`) for a database too busy for a
+        package load's schema read; the others name their own.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
@@ -11887,15 +11888,22 @@ components:
             ADMISSION_REFUSED, on a 503 with `Retry-After: 5`, means this
             server has no room for the request now: its memory limit, its
             query concurrency or dry-run slots, its live-reload connections,
-            the package-load memory governor, or a database too busy to serve
-            a package load's schema read. The request is fine; retry it later,
-            here or on another server.
+            or the package-load memory governor. The request is fine; retry
+            it later, here or on another server.
 
             CONNECTION_POOL_EXHAUSTED, on a 503 with `Retry-After: 5`, means
             every session this server may open to one connection's database
             was busy for the whole wait. The message names the connection;
             the server's other connections are unaffected. Retry it later,
-            here or on another server.
+            here or on another server. A package load whose schema read waited
+            out that cap answers it too.
+
+            DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
+            load's schema read found one connection's database itself out of
+            room (too many connections, out of memory, starting up, shutting
+            down or in recovery, a statement timeout) or lost its session.
+            The message names the connection. The database is shared, so
+            another server meets the same one: wait and retry.
 
             CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
             the request crashed its connection's DuckDB instance (an INTERNAL
@@ -12177,7 +12185,7 @@ components:
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
             STORED_DATA_MISSING, ADMISSION_REFUSED,
-            CONNECTION_POOL_EXHAUSTED, ACCESS_DENIED,
+            CONNECTION_POOL_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
