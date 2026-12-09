@@ -573,9 +573,11 @@ The rewrite is exact:
 - `#(preaggregate) …` is `#(rollup) …`, its keys as written.
 - `#@ preaggregate …` is `#(rollup)` with its keys translated one to one: `grain` (a
   comma-separated string becomes a list: `grain="a, b"` is `grain=["a", "b"]`), `name`,
-  `namespace`, `storage` and every `freshness.*` key, written beside the directive or inside it
-  (`#@ preaggregate { grain="a" }`). A key `#(rollup)` has no equivalent for is named in the
-  message and left out of the rewrite.
+  `namespace` and every `freshness.*` key, written beside the directive or inside it
+  (`#@ preaggregate { grain="a" }`). `storage=`, which `#(rollup)` drops, and a key `#(rollup)`
+  has no equivalent for are named in the message and left out of the rewrite. A key that reads
+  the environment (`name=@env.TABLE`) is named, to write on `#(rollup)` by hand.
+- The word is read in any case: `#@ Preaggregate` and `#(PREAGGREGATE)` fail the same way.
 - `#@ -preaggregate`, which cleared the lines above it on that measure, is removed, with the lines
   it cleared.
 

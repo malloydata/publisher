@@ -14,7 +14,10 @@ orders.malloy line 7: `#@ preaggregate grain="category, region"` is no longer re
 | --- | --- |
 | `#(preaggregate) grain=["a"] name="s.t"` | `#(rollup) grain=["a"] name="s.t"`: the same keys |
 | `#@ preaggregate grain="a, b"` | `#(rollup) grain=["a", "b"]` |
-| `#@ preaggregate grain=["a"] namespace="s" storage="lake" freshness.window="1h"` | `#(rollup) grain=["a"] namespace="s" storage="lake" freshness.window="1h"`: `grain`, `name`, `namespace`, `storage` and every `freshness.*` key carry over one to one, beside the directive or inside it (`#@ preaggregate { grain="a" }`) |
+| `#@ preaggregate grain=["a"] namespace="s" freshness.window="1h"` | `#(rollup) grain=["a"] namespace="s" freshness.window="1h"`: `grain`, `name`, `namespace` and every `freshness.*` key carry over one to one, beside the directive or inside it (`#@ preaggregate { grain="a" }`) |
+| `#@ preaggregate grain=["a"] storage="lake"` | `#(rollup) grain=["a"]`: `storage=` is left out, since a rollup is built in its base's own warehouse |
+| `#@ preaggregate grain=["a"] name=@env.TABLE` | `#(rollup)` with the same keys, and `name=` written by hand: a value that reads the environment is not carried |
+| `#@ Preaggregate`, `#(PREAGGREGATE)` | the same: the word is read in any case |
 | a key `#(rollup)` has no equivalent for, such as `#@ preaggregate grain="a" refresh="full"` | `#(rollup) grain=["a"]`: the message names the key it leaves out |
 | `#@ -preaggregate` | nothing: remove it, and the lines above it that it cleared |
 

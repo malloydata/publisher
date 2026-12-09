@@ -108,6 +108,18 @@ describe("the retired rollup spellings, as a package loads them", () => {
             "`#@ preaggregate` is no longer read: `#@ preaggregate` is retired",
          rewrite: "#(rollup)",
       },
+      {
+         note: '#@ Preaggregate grain="status"',
+         message:
+            '`#@ Preaggregate grain="status"` is no longer read: `#@ preaggregate` is retired',
+         rewrite: '#(rollup) grain=["status"]',
+      },
+      {
+         note: '#(Preaggregate) grain=["status"]',
+         message:
+            '`#(Preaggregate) grain=["status"]` is no longer read: `#(preaggregate)` is retired; `#(rollup)` takes the same keys',
+         rewrite: '#(rollup) grain=["status"]',
+      },
    ];
 
    for (const { note, message, rewrite } of cases) {

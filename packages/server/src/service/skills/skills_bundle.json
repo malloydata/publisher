@@ -596,8 +596,8 @@
                "size": 16858
             },
             "scripts/simulate.py": {
-               "digest": "sha256:6a2ddda7efce39eb79a92bdfaefd050f8d529f004b26e15f57d0b7767eb3ce9d",
-               "size": 180212
+               "digest": "sha256:f8345a069ff9a6c2582b431b10f3caeda249433e22234c25bc2b1de0af2f53a9",
+               "size": 180175
             },
             "scripts/topic_map.py": {
                "digest": "sha256:a9884dab380f43f29b37838013b5862d0a2d41aa0aa22a74dd2a47cb99fada98",

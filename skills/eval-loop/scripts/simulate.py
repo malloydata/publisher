@@ -977,7 +977,7 @@ def with_version(location: pathlib.Path) -> pathlib.Path:
 
 # Dry-run warnings that say an annotation is an old form the server rewrote:
 # the server's word on it, beside the text check in rules.check_annotations.
-OLD_FORM_WARNINGS = ("storage-rewritten", "deprecated-preaggregate-annotation")
+OLD_FORM_WARNINGS = ("storage-rewritten",)
 
 
 # The line a failed load starts its `#(extract)` findings with, each after it

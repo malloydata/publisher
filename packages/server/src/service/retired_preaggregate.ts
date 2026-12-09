@@ -8,11 +8,13 @@
  *
  *  - `#(preaggregate) …` is `#(rollup) …`, the same keys as written;
  *  - `#@ preaggregate …` is `#(rollup)` with its keys translated one to one:
- *    `grain` (a comma-separated string becomes a list), `name`, `namespace`,
- *    `storage` and every `freshness.*` key. A key `#(rollup)` has no
- *    equivalent for is named, and left out of the rewrite;
+ *    `grain` (a comma-separated string becomes a list), `name`, `namespace`
+ *    and every `freshness.*` key. `storage=`, which `#(rollup)` drops, and a
+ *    key `#(rollup)` has no equivalent for are named, and left out of the
+ *    rewrite; a key that reads the environment is named, to write by hand;
  *  - `#@ -preaggregate`, which cleared the lines above it, is removed.
  *
+ * The word is matched in any case (`#@ Preaggregate`, `#(PREAGGREGATE)`).
  * The keys may be written beside the directive or inside it
  * (`#@ preaggregate { grain="a" }`); the nested form wins, key by key.
  */
@@ -29,17 +31,19 @@ import {
    type AnnotationFinding,
 } from "./annotation_reader";
 import { annotationValue } from "./malloy_text";
-import { parseBounded } from "./motly";
+import { hasEnvReference, parseBounded } from "./motly";
 
 /** The retired bracketed spelling. */
 const RETIRED_ROUTE = "preaggregate";
 
 /** The `#@` keys carried onto `#(rollup)` with their value as written. */
-const PLACEMENT_KEYS: ReadonlySet<string> = new Set([
-   "name",
-   "namespace",
-   "storage",
-]);
+const PLACEMENT_KEYS: ReadonlySet<string> = new Set(["name", "namespace"]);
+
+/** The retired word as a bare word, in any case: never inside quotes. */
+const RETIRED_WORD = /(^|[\s{(@-])preaggregate(?=[\s)}]|$)/gim;
+
+/** A key whose value reads the environment: `name=@env.TABLE`. */
+const ENV_KEY = /([A-Za-z_][\w.]*)\s*=\s*@env\./g;
 
 /** A key the rewrite can spell bare. */
 const BARE_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -54,7 +58,7 @@ const SAME_KEYS =
  * `preaggregate` directive.
  */
 export function isRetiredPreaggregate(text: string): boolean {
-   const trimmed = text.trimStart();
+   const trimmed = canonical(text);
    if (publisherRouteOf(trimmed) === RETIRED_ROUTE) return true;
    if (
       sigilLineOpens(trimmed, "@", "preaggregate") ||
@@ -77,11 +81,13 @@ export function retiredPreaggregateFinding(
    at?: DocumentLocation,
 ): AnnotationFinding | undefined {
    if (!isRetiredPreaggregate(text)) return undefined;
-   const trimmed = text.trimStart();
-   const written = trimmed.split(/[\r\n]/, 1)[0]?.trimEnd() ?? "";
+   const trimmed = canonical(text);
+   const firstLine = (line: string) =>
+      line.split(/[\r\n]/, 1)[0]?.trimEnd() ?? "";
+   const written = firstLine(text.trimStart());
    const { why, rewrite } =
       publisherRouteOf(trimmed) === RETIRED_ROUTE
-         ? routeRewrite(written)
+         ? routeRewrite(firstLine(trimmed))
          : directiveRewrite(trimmed);
    return {
       route: "rollup",
@@ -91,6 +97,16 @@ export function retiredPreaggregateFinding(
       rewrite,
       ...(at ? { at } : {}),
    };
+}
+
+/** `text`, trimmed, with the retired word written in lower case. */
+function canonical(text: string): string {
+   return text
+      .trimStart()
+      .replace(
+         RETIRED_WORD,
+         (_match, before: string) => before + RETIRED_ROUTE,
+      );
 }
 
 /** `#(preaggregate) …` is `#(rollup) …`, its payload as written. */
@@ -113,18 +129,47 @@ function directiveRewrite(text: string): { why: string; rewrite: string } {
             "remove it, and the `#@ preaggregate` lines above it that it cleared",
       };
    }
-   const { tag, messages } = parseBounded([`# ${payloadOfNote(text)}`]);
+   const payload = payloadOfNote(text);
+   const env = hasEnvReference(payload)
+      ? [...payload.matchAll(ENV_KEY)].map((m) => m[1] + "=")
+      : [];
+   if (env.length > 0) {
+      return {
+         why:
+            retired +
+            "; " +
+            env.join(", ") +
+            " reads the environment, which a rewrite cannot carry",
+         rewrite: SAME_KEYS + ", and " + env.join(", ") + " written by hand",
+      };
+   }
+   const { tag, messages } = parseBounded([`# ${payload}`]);
    if (!tag || messages.length > 0) {
       return { why: retired, rewrite: SAME_KEYS };
    }
    const translated = rollupLineOf(tag);
    if (translated === undefined) return { why: retired, rewrite: SAME_KEYS };
-   const { line, dropped } = translated;
-   const none =
-      dropped.length === 0
-         ? ""
-         : `; \`#(rollup)\` has no equivalent for ${dropped.join(", ")}, so the rewrite leaves ${dropped.length === 1 ? "it" : "them"} out`;
-   return { why: `${retired}${none}`, rewrite: `write \`${line}\`` };
+   const { line, dropped, storage } = translated;
+   const notes = [
+      ...(storage
+         ? [
+              "storage= is left out: a rollup is built in its base's own warehouse",
+           ]
+         : []),
+      ...(dropped.length === 0
+         ? []
+         : [
+              "`#(rollup)` has no equivalent for " +
+                 dropped.join(", ") +
+                 ", so the rewrite leaves " +
+                 (dropped.length === 1 ? "it" : "them") +
+                 " out",
+           ]),
+   ];
+   return {
+      why: [retired, ...notes].join("; "),
+      rewrite: `write \`${line}\``,
+   };
 }
 
 /**
@@ -133,7 +178,7 @@ function directiveRewrite(text: string): { why: string; rewrite: string } {
  */
 function rollupLineOf(
    tag: Tag,
-): { line: string; dropped: string[] } | undefined {
+): { line: string; dropped: string[]; storage: boolean } | undefined {
    const inner = tag.tag("preaggregate");
    const keys = new Set<string>([
       ...[...tag.entries()]
@@ -146,10 +191,13 @@ function rollupLineOf(
    const from = (key: string): Tag => (inner?.has(key) ? inner : tag);
    const parts: string[] = [];
    const dropped: string[] = [];
+   let storage = false;
    for (const key of keys) {
       if (!BARE_KEY.test(key)) return undefined;
       const source = from(key);
-      if (key === "grain") {
+      if (key === "storage") {
+         storage = true;
+      } else if (key === "grain") {
          parts.push(
             `grain=[${grainOf(source).map(annotationValue).join(", ")}]`,
          );
@@ -172,7 +220,7 @@ function rollupLineOf(
          dropped.push(key);
       }
    }
-   return { line: ["#(rollup)", ...parts].join(" "), dropped };
+   return { line: ["#(rollup)", ...parts].join(" "), dropped, storage };
 }
 
 /**
