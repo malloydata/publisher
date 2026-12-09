@@ -153,7 +153,8 @@ driver's text can name a host or a user; it is in the server log.
 
 An MCP tool's error carries the same `reason` beside its `error` and `suggestions`, so an agent or
 harness can branch on `RESULT_TRUNCATED`, `CONNECTION_FAILED` or `CONNECTION_REPLACING` from `execute_query` as a REST client
-does from the status.
+does from the status. The fields the REST body carries beside `reason` (`refusalReason`, `unbuiltReason`, `extract`,
+`extractFindings`, `problems`) come in the MCP error's `details`, under the same names, when the error has any.
 
 A gate's refusal is a **403 with `reason: ACCESS_DENIED`**: supply the givens the gate reads.
 A **403 with `reason: INHERITED_FILTER_UNVERIFIED`** is not a gate's: a `where:` the source

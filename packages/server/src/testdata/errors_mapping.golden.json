@@ -2452,6 +2452,9 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "MATERIALIZATION_REFUSED",
+      "details": {
+        "refusalReason": "reads_given"
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3047,6 +3050,17 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "details": {
+        "extractFindings": [
+          {
+            "code": "extract-destination-unconfigured",
+            "modelPath": "m.malloy",
+            "line": 2,
+            "message": "lake.orders: lake is not a connection this environment configures",
+            "connection": "lake"
+          }
+        ]
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3276,6 +3290,27 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "details": {
+        "problems": [
+          {
+            "message": "'revenu' is not defined",
+            "severity": "error",
+            "code": "field-not-found",
+            "at": {
+              "range": {
+                "start": {
+                  "line": 0,
+                  "character": 6
+                },
+                "end": {
+                  "line": 0,
+                  "character": 12
+                }
+              }
+            }
+          }
+        ]
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3344,6 +3379,44 @@
       "suggestions": [
         "Suggestion: This query ran in restricted mode: ad-hoc query text may not use raw SQL (duckdb.sql(...) / connection.sql(...)), direct SQL function calls (name!type(...)), the sql_* function family (sql_number, sql_string, sql_date, sql_timestamp, sql_boolean), import statements, ##! flags, or new sources from connection.table(...). These constructs ARE allowed in the package's model files (.malloy): add the definition to a model file, validate it with compile_model, save, call reload_package, then query the new source or view by name. Any other diagnostics this compile produced are fallout from the refused construct, not separate problems."
       ],
+      "details": {
+        "problems": [
+          {
+            "message": "import statements cannot be used in a restricted query",
+            "severity": "error",
+            "code": "restricted-construct-forbidden",
+            "at": {
+              "range": {
+                "start": {
+                  "line": 0,
+                  "character": 6
+                },
+                "end": {
+                  "line": 0,
+                  "character": 12
+                }
+              }
+            }
+          },
+          {
+            "message": "'x' is not defined",
+            "severity": "error",
+            "code": "field-not-found",
+            "at": {
+              "range": {
+                "start": {
+                  "line": 0,
+                  "character": 6
+                },
+                "end": {
+                  "line": 0,
+                  "character": 12
+                }
+              }
+            }
+          }
+        ]
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3514,6 +3587,9 @@
         "Retry once the source's table is built."
       ],
       "reason": "INDEX_SOURCE_UNBUILT",
+      "details": {
+        "unbuiltReason": "awaiting_build"
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3550,6 +3626,9 @@
         "The package's build plan refuses to build that table (its refusedSources says why), so a retry fails the same way until the package or the server's settings change."
       ],
       "reason": "INDEX_SOURCE_UNBUILT",
+      "details": {
+        "unbuiltReason": "refused"
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3590,6 +3669,13 @@
         "Retry once the extract is built."
       ],
       "reason": "EXTRACT_AWAITING_BUILD",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3599,6 +3685,13 @@
         "Retry once the extract is built."
       ],
       "reason": "EXTRACT_AWAITING_BUILD",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3632,6 +3725,14 @@
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
       "reason": "EXTRACT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy",
+          "findingCode": "extract-type-unmapped"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3641,6 +3742,14 @@
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
       "reason": "EXTRACT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy",
+          "findingCode": "extract-type-unmapped"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3673,6 +3782,14 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.by_name",
+          "sourceName": "orders",
+          "viewName": "by_name",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3681,6 +3798,14 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.by_name",
+          "sourceName": "orders",
+          "viewName": "by_name",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3712,6 +3837,13 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.orders_q",
+          "queryName": "orders_q",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3720,6 +3852,13 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.orders_q",
+          "queryName": "orders_q",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3786,6 +3925,14 @@
         "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way."
       ],
       "reason": "EXTRACT_TIMEZONE_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.daily",
+          "sourceName": "daily",
+          "modelPath": "sales.malloy",
+          "field": "day"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3794,6 +3941,14 @@
         "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way."
       ],
       "reason": "EXTRACT_TIMEZONE_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.daily",
+          "sourceName": "daily",
+          "modelPath": "sales.malloy",
+          "field": "day"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3863,6 +4018,16 @@
         "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
       ],
       "reason": "EXTRACT_EXPIRED",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy",
+          "generation": 3,
+          "dataAsOf": "2026-12-02T00:00:00.000Z",
+          "freshnessMaxSeconds": 3600
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3872,6 +4037,16 @@
         "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
       ],
       "reason": "EXTRACT_EXPIRED",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy",
+          "generation": 3,
+          "dataAsOf": "2026-12-02T00:00:00.000Z",
+          "freshnessMaxSeconds": 3600
+        }
+      },
       "logs": [
         [
           "warn",

@@ -542,6 +542,23 @@ function bodyParserClientStatus(error: Error): number | undefined {
       : undefined;
 }
 
+/**
+ * The fields an error's HTTP body carries beside `reason`, under their v0
+ * names. MCP errors carry the same fields as their `details`.
+ */
+export interface ErrorDetailFields {
+   /** With `MATERIALIZATION_REFUSED`: the refusal's `RefusedSource.reason`. */
+   refusalReason?: string;
+   /** With `INDEX_SOURCE_UNBUILT`: why the source's table is not ready. */
+   unbuiltReason?: IndexSourceUnbuiltReason;
+   /** With an `EXTRACT_*` reason: the extract that refused the query. */
+   extract?: ExtractUnavailableDetails;
+   /** A refused package's `#(extract)` declaration findings. */
+   extractFindings?: ExtractDeclarationFinding[];
+   /** Query text that does not compile: the compiler's located problems. */
+   problems?: ReturnType<typeof toQueryTextProblem>[];
+}
+
 /** What {@link internalErrorToHttpError} answers with. */
 export interface HttpErrorAnswer {
    status: number;
@@ -551,16 +568,7 @@ export interface HttpErrorAnswer {
       code: number;
       message: string;
       reason?: ErrorReason;
-      /** With `MATERIALIZATION_REFUSED`: the refusal's `RefusedSource.reason`. */
-      refusalReason?: string;
-      /** With `INDEX_SOURCE_UNBUILT`: why the source's table is not ready. */
-      unbuiltReason?: IndexSourceUnbuiltReason;
-      /** With an `EXTRACT_*` reason: the extract that refused the query. */
-      extract?: ExtractUnavailableDetails;
-      /** A refused package's `#(extract)` declaration findings. */
-      extractFindings?: ExtractDeclarationFinding[];
-      problems?: ReturnType<typeof toQueryTextProblem>[];
-   };
+   } & ErrorDetailFields;
 }
 
 /**
@@ -601,25 +609,37 @@ export function internalErrorToHttpError(
    const message =
       row.message === undefined ? error.message : resolve(row.message, error);
    const headers = row.headers?.(error);
-   if (row.problems) {
-      return {
-         status,
-         ...(headers ? { headers } : {}),
-         json: { code: status, message, problems: row.problems(error) },
-      };
-   }
-   const answer = httpError(status, message, errorReason(error));
-   const refusalReason = row.refusalReason?.(error);
-   if (refusalReason !== undefined) answer.json.refusalReason = refusalReason;
-   const unbuiltReason = row.unbuiltReason?.(error);
-   if (unbuiltReason !== undefined) answer.json.unbuiltReason = unbuiltReason;
-   const extract = row.extract?.(error);
-   if (extract !== undefined) answer.json.extract = extract;
-   const extractFindings = row.extractFindings?.(error);
-   if (extractFindings !== undefined) {
-      answer.json.extractFindings = [...extractFindings];
-   }
+   const fields = errorDetailFields(error);
+   // A compile failure's body is its problems alone, with no reason.
+   const answer = row.problems
+      ? httpError(status, message)
+      : httpError(status, message, errorReason(error));
+   Object.assign(answer.json, fields);
    return headers ? { ...answer, headers } : answer;
+}
+
+/**
+ * The fields beside `reason` an error's mapping gives it, or undefined when
+ * it gives none: the HTTP body's, and an MCP error's `details`.
+ */
+export function errorDetailFields(
+   error: unknown,
+): ErrorDetailFields | undefined {
+   const row = errorMapping(error);
+   const e = error as Error;
+   const fields: ErrorDetailFields = {};
+   const refusalReason = row.refusalReason?.(e);
+   if (refusalReason !== undefined) fields.refusalReason = refusalReason;
+   const unbuiltReason = row.unbuiltReason?.(e);
+   if (unbuiltReason !== undefined) fields.unbuiltReason = unbuiltReason;
+   const extract = row.extract?.(e);
+   if (extract !== undefined) fields.extract = extract;
+   const extractFindings = row.extractFindings?.(e);
+   if (extractFindings !== undefined) {
+      fields.extractFindings = [...extractFindings];
+   }
+   if (row.problems) fields.problems = row.problems(e);
+   return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
 function resolve<E, T>(value: T | ((error: E) => T), error: E): T {

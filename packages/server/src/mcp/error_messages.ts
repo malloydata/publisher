@@ -6,6 +6,7 @@ import {
    ConnectionError,
    InvalidQueryRequestError,
    logInternalFailure,
+   type ErrorDetailFields,
 } from "../errors";
 import { redactStorageUrls } from "../pg_helpers";
 import {
@@ -19,6 +20,12 @@ export interface ErrorDetails {
    suggestions: string[];
    /** The `reason` the same error's REST body carries, for a client that branches on it. */
    reason?: string;
+   /**
+    * The fields the same error's REST body carries beside `reason`, under
+    * their v0 names (`refusalReason`, `unbuiltReason`, `extract`,
+    * `extractFindings`, `problems`). Absent when it carries none.
+    */
+   details?: ErrorDetailFields;
 }
 
 /**
