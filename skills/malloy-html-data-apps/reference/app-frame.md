@@ -171,12 +171,22 @@ dataApp({
   them, or the ones it names in its own `sources: ['eia']`; the footer credits them; `aboutPage()` lists them with
   their licences. An app on public data has `sources` and an About page.
 - **`givens`** (kit 1.1.0 and later): the givens every query sends, for a source gated by `#(authorize)` or
-  `#(access_filter)`. An object (`{ STATES: ['US-NY'] }`), or a function that returns one when the page lets a
-  reader pick (a persona on a local server). Without it, every query on a gated source answers 403. Answers are
-  cached per givens. When they change, reload the page (`location.reload()`): the filter menus and the data's date
-  span are read once at start, and a redraw would keep the old caller's values in them. The kit's own filters
-  still write literals, not givens. Behind a gateway, the gateway sets `#(secure)` givens and ignores what the page
-  sends (`reference/runtime.md`).
+  `#(access_filter)`. An object (`{ STATES: ['US-NY'] }`), or a function that returns one. Without it, every query
+  on a gated source answers 403. Answers are cached per givens. When they change, reload the page
+  (`location.reload()`): the filter menus and the data's date span are read once at start, and a redraw would keep
+  the old caller's values in them. The kit's own filters still write literals, not givens. Behind a gateway, the
+  gateway sets `#(secure)` givens and ignores what the page sends (`reference/runtime.md`). To let a reader switch
+  between people, use `personas` instead.
+- **`personas`** (kit 1.2.0 and later): the people a reader can look at the app as, on a local server with no
+  logins. `[{ id, label, givens, source, note }]`: `givens` are what every query sends as that person, `source`
+  (optional) replaces the app's `source` for them (an analyst's source and a coordinator's, when the model publishes
+  one per role), and `note` is one sentence on what they see ("Showing Minnesota and Ontario only."). The masthead
+  gets a "Viewing as" picker and the note goes under it. Choosing a person reloads the page with `?as=<id>`, keeping
+  the rest of the address, so the filter lists and the date span are read again as that person; with no `?as=`, the
+  first persona is used. `personas` sets the givens, so leave `givens` out. Only a local server reads the givens the
+  page sends: behind a gateway, the gateway sets them from the person's login and ignores the picker, so the picker
+  is a way to preview each person's view, never an access control. Ship it only where a reader may see every
+  persona's view.
 - **`search`**: an entity a reader looks up by name more often than they browse to it (a customer, a hospital, a
   ZIP code). The masthead gets a search box over its names; picking one opens its page.
 - **`articles`** (`{ title, outlet, date, url }`): the stories an app made from the news responds to. `news()` lists
@@ -282,10 +292,15 @@ Serve it and look at every page, at 1280 and 390 wide, light and dark (`?mode=da
 - Click through every path in the plan: a row to its page, that page's row to the next, the breadcrumb back. Pick a
   filter, change the period, make another figure the subject: every block redraws and the address keeps it.
 - Open "How it's made" on a block of each kind: the definitions are filled and the query runs.
-- `?check=1` puts a banner on the page saying whether any block failed or shows `undefined`, `NaN` or `null`.
-- `body[data-ready="true"]` is set once every block on the page has drawn. Blocks below the fold load only as they
-  near the screen, so on a short window it waits for a scroll: scroll to the bottom first, then wait on it. In a host
-  frame as tall as its content, the host page is what scrolls.
+- `?check=1` loads every block at once, without a scroll, and then puts a banner on the page saying whether any
+  block failed or shows `undefined`, `NaN` or `null`. A block the viewer's access rules refuse is listed under the
+  banner, not failed.
+- A block whose query the model's access rules refuse (a 403 from a gate, or a field the source keeps private)
+  shows "Not available to you" and Publisher's reason, in a calm `.state--locked`, never the red error a broken
+  block shows. Hide a block a persona can never see rather than leave it locked, when the app knows the rule.
+- `body[data-ready="true"]` is set once every block on the page has drawn, failed or been refused. Blocks below
+  the fold load only as they near the screen, so without `?check=1` it waits for a scroll: scroll to the bottom
+  first, then wait on it. In a host frame as tall as its content, the host page is what scrolls.
 - No console errors, no horizontal scroll at 390, layout shift under 0.1 (`reference/performance.md`). Measure layout
   shift on a cold load left still, before any scroll: a scroll while blocks load counts their arrival as shift.
   Then scroll to the bottom to load the rest and check those blocks drew.
