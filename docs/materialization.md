@@ -106,6 +106,17 @@ Out of scope, and left as before: a rename together with an edit to the source's
 
 A table that is not dropped is logged with the check that kept it (`Keeping a table a readable name replaced`, `guard`, which reads `author_name` for an author's name, `destination_missing` for a destination no longer configured, `may_be_served` for a table left under the served name in another place, and `still_served` for the served table itself). The run records each table it replaced, so one that is not dropped because the server stopped first, the drop failed or left it in place, the bind failed, or a check that may yet pass kept it (the replacement not committed or not yet served, another run still naming it) is tried again by the package's later runs. Reclaims count as `drop_tables_total{occasion="reclaim"}`. These checks read this server's records only: servers that share a schema must move to this release together, or one may drop a table another still serves.
 
+| `guard` | Why the replaced table is kept |
+|---|---|
+| `replacement_not_committed` | The run committed no table for the source. |
+| `not_serving_replacement` | The newest run of the serving line does not serve the replacement there yet. |
+| `not_in_package_records` | No earlier run of the package built the old table there. |
+| `still_served` | A served table at the old place may be the old table. |
+| `may_be_served` | A served table elsewhere shares the old name's table segment (listed in `keptTables`). |
+| `still_referenced` | A committed run off the serving line, or an active run, names the old table segment. |
+| `author_name` | The old name is an author's `name=`, which Publisher never drops (listed in `keptTables`). |
+| `destination_missing` | The old table is in a storage destination no longer configured (listed in `keptTables`). |
+
 ### `storage=` is rewritten into an extract
 
 `storage=` on a source is rewritten at load into an extract of that destination's catalog, read only from its copy, never live ([extracts.md](extracts.md#rewritten-storage-declarations)). On a rollup, `storage=` is dropped with a `storage-rewritten` warning, and the rollup is built in its base's warehouse. Each `storage-rewritten` warning names its rewrite: **`storage=` will fail the load in a future release.** On a view or a named query, `storage=` fails the load (`materialize-retired-key`, `persist-retired-key`), with the `#(extract) into=` line to write instead. A `storage=` that names nothing (empty, only whitespace, a list or a block) fails the publish and the load with the route's `*-invalid` code. A source on a `managed` DuckLake connection is built in that connection, like any database table.
@@ -951,6 +962,23 @@ entry's `nativeSchema` lists every column of that table with its warehouse type,
 the model marks private or internal. No row value is returned. Publisher does not authenticate
 callers, so the gateway in front of it must restrict the materialization routes to operators (see
 [the operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
+
+### Build failure codes
+
+A source a run could not build is one entry in the manifest's `failures`, with its `reason` in
+words and, where a client may branch on it, a `code`:
+
+| `code` | Means | Retryable |
+|---|---|---|
+| `contract_capture_failed` | The build wrote its table but could not read back its column contract. | yes |
+| `schema_incompatible` | An upstream's stored table is not what the build was planned over. | yes |
+| `definition_changed` | The instruction's source no longer compiles to the address it was dispatched for. | no, until the plan is read again |
+| `instruction_unresolved` | No source in the run's plan resolves to the instruction. | no, until the plan is read again |
+| `upstream_connection_unproven` | A stored upstream's entry does not prove it was built on this source's connection. | no (yes when only a digest could not be read) |
+| `table_owned_elsewhere` | The build's `name=` is held by a table this package does not own ([whose table it is](#whose-table-it-is)). | no |
+| `table_ownership_unverified` | Who holds the build's `name=` could not be read. | no |
+| `incremental_merge_key_null` | A stored incremental build's delta held a NULL merge key; nothing was written. | no |
+| `extract_finding` | An extract's build failed; `extractFinding` carries the finding, its `code` saying which ([extracts.md](extracts.md)). | only `extract-build-conflict` |
 
 ## Fails the load, or refused alone
 

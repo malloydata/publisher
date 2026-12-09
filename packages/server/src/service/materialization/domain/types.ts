@@ -74,6 +74,25 @@ export type IncrementalStrategy = "merge" | "range_replace";
 export type SourceFailure = components["schemas"]["SourceFailure"];
 
 /**
+ * Every `SourceFailure.code` a run sets, snake_case (docs/materialization.md,
+ * "Build failure codes"). An extract's failure is `extract_finding`, the
+ * finding's own code in `extractFinding`.
+ */
+export const SOURCE_FAILURE_CODES = [
+   "contract_capture_failed",
+   "schema_incompatible",
+   "definition_changed",
+   "instruction_unresolved",
+   "upstream_connection_unproven",
+   "table_owned_elsewhere",
+   "table_ownership_unverified",
+   "incremental_merge_key_null",
+   "extract_finding",
+] as const;
+
+export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];
+
+/**
  * One persist source a run did not attempt because the eligibility gate refused
  * it. The same shape the build plan reports under `refusedSources`; auto-run
  * records its refusals in the run's `metadata.refusedSources`, keyed by sourceID
