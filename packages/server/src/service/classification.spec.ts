@@ -26,7 +26,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "../package_load/package_load_pool";
-import { BadRequestError } from "../errors";
+import { BadRequestError, internalErrorToHttpError } from "../errors";
 import {
    CLASSIFICATION_COVERAGE,
    CLASSIFICATION_DOWNGRADE,
@@ -487,6 +487,11 @@ source: orders is ${ROWS} include { internal: id, region, ssn, amount } extend {
          await warnings();
       } catch (error) {
          expect(error).toBeInstanceOf(BadRequestError);
+         // A load check's refusal, not a compile error: publish and reload
+         // answer 400 (docs/classification.md), where a compile error is 424.
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(400);
          return (error as Error).message;
       }
       throw new Error(

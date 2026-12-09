@@ -126,6 +126,15 @@ export function builtButNotServed(
   );
 }
 
+/** The server's `MaterializationSummary`, the parts the CLI prints. */
+export interface Summary {
+  items: SummaryItem[];
+  /** Items off the package's published surface: counted, never named. */
+  hiddenItems: number;
+  /** Every item by state, hidden ones included. */
+  counts: Record<string, number>;
+}
+
 /**
  * The package's materialization summary as the server computes it, read off
  * its serving state; undefined (with a warning) when the server answers none.
@@ -136,18 +145,26 @@ async function readSummary(
   client: PublisherClient,
   environmentName: string,
   packageName: string,
-): Promise<SummaryItem[] | undefined> {
+): Promise<Summary | undefined> {
   try {
     const state = await client.getPackageStatus(environmentName, packageName);
-    const items = state?.materializationSummary?.items;
-    if (Array.isArray(items)) return items as SummaryItem[];
+    const summary = state?.materializationSummary;
+    const items = summary?.items;
+    if (Array.isArray(items)) {
+      return {
+        items: items as SummaryItem[],
+        hiddenItems:
+          typeof summary.hiddenItems === "number" ? summary.hiddenItems : 0,
+        counts: (summary.counts ?? {}) as Record<string, number>,
+      };
+    }
     if (Array.isArray(state?.serveVerdicts)) {
       logWarning(
         `No materialization summary for package ${packageName}: the server predates it`,
       );
       return undefined;
     }
-    return [];
+    return { items: [], hiddenItems: 0, counts: {} };
   } catch (error) {
     logWarning(
       `Could not read the materialization summary for package ${packageName}: ${
@@ -158,21 +175,54 @@ async function readSummary(
   return undefined;
 }
 
-/** Print the summary, one line per item, and return its items. */
+/**
+ * The summary's text. An item off the package's published surface (a
+ * building block its `index.malloy` does not export) is counted by the
+ * server and never named, so a package whose every item is hidden still
+ * materializes something: say how many, and their states from `counts`.
+ */
+export function summaryText(packageName: string, summary: Summary): string[] {
+  const { items, hiddenItems, counts } = summary;
+  const plural = (n: number) => (n === 1 ? "item" : "items");
+  if (items.length === 0) {
+    if (hiddenItems === 0) {
+      return [`Package ${packageName} materializes nothing.`];
+    }
+    const states = Object.entries(counts)
+      .filter(([, n]) => n > 0)
+      .map(([state, n]) => `${n} ${state.replace(/_/g, " ")}`)
+      .join(", ");
+    return [
+      `Materialization summary (${packageName}): ${hiddenItems} ${plural(
+        hiddenItems,
+      )} off the package's published surface, counted but not named${
+        states ? `: ${states}` : ""
+      }.`,
+    ];
+  }
+  return [
+    `Materialization summary (${packageName}):`,
+    ...summaryLines(items).map((line) => `  ${line}`),
+    ...(hiddenItems > 0
+      ? [
+          `  and ${hiddenItems} ${plural(
+            hiddenItems,
+          )} off the package's published surface, counted but not named`,
+        ]
+      : []),
+  ];
+}
+
+/** Print the summary and return its items. */
 async function printSummary(
   client: PublisherClient,
   environmentName: string,
   packageName: string,
 ): Promise<SummaryItem[] | undefined> {
-  const items = await readSummary(client, environmentName, packageName);
-  if (items === undefined) return undefined;
-  if (items.length === 0) {
-    logInfo(`Package ${packageName} materializes nothing it can name here.`);
-    return items;
-  }
-  logOutput(`Materialization summary (${packageName}):`);
-  for (const line of summaryLines(items)) logOutput(`  ${line}`);
-  return items;
+  const summary = await readSummary(client, environmentName, packageName);
+  if (summary === undefined) return undefined;
+  for (const line of summaryText(packageName, summary)) logOutput(line);
+  return summary.items;
 }
 
 // Each run records metadata.trigger (scheduler | on_demand; servers before

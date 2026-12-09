@@ -402,4 +402,54 @@ describe("Materialization Commands", () => {
       "m1",
     );
   });
+
+  describe("summaryText", () => {
+    const built = {
+      name: "orders",
+      kind: "materialize",
+      tier: "database",
+      destination: "duckdb",
+      state: "built",
+      serves: "serves",
+    };
+
+    test("says a package materializes nothing only when nothing is counted", () => {
+      expect(
+        materializationCommands.summaryText("pkg", {
+          items: [],
+          hiddenItems: 0,
+          counts: {},
+        }),
+      ).toEqual(["Package pkg materializes nothing."]);
+    });
+
+    test("counts the items off the published surface when none can be named", () => {
+      // The run built one source that index.malloy does not export: the
+      // server counts it in hiddenItems and leaves `items` empty. This used
+      // to print "Package pkg materializes nothing it can name here."
+      expect(
+        materializationCommands.summaryText("pkg", {
+          items: [],
+          hiddenItems: 1,
+          counts: { built: 1, awaiting_build: 0, failed: 0 },
+        }),
+      ).toEqual([
+        "Materialization summary (pkg): 1 item off the package's published surface, counted but not named: 1 built.",
+      ]);
+    });
+
+    test("adds a line for hidden items after the named ones", () => {
+      expect(
+        materializationCommands.summaryText("pkg", {
+          items: [built],
+          hiddenItems: 2,
+          counts: { built: 3 },
+        }),
+      ).toEqual([
+        "Materialization summary (pkg):",
+        "  materialize orders (database on duckdb): built; served from its table",
+        "  and 2 items off the package's published surface, counted but not named",
+      ]);
+    });
+  });
 });

@@ -1537,7 +1537,13 @@ async function compileVirtualFile(
       // which only a query re-roots, judged as the query route runs it.
       await assertExtractReads(ctx, queryMaterializer ?? undefined);
       if (scope !== "append") await assertViewCallAsServed(ctx);
-      if (includeSql && queryMaterializer) {
+      // `loadFinalQuery()` is lazy, so a model with no `run:` still yields a
+      // materializer, and its getSQL fails as a Malloy "compiler-bug"
+      // ("Model has no queries"). Text that only declares, such as the
+      // `query: q is src -> { … }` the tool description advises for a view
+      // body, compiles clean and has no SQL to show.
+      const hasRunnable = (model._modelDef.queryList?.length ?? 0) > 0;
+      if (includeSql && queryMaterializer && hasRunnable) {
          // A given value the compiled text's own filter types cannot read is
          // a 400, as on the query route; checked against the submitted text's
          // givens, since this is the only place /compile binds values.

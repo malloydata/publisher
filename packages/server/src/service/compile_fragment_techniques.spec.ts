@@ -127,6 +127,31 @@ describe("compile_model: checking part of a source", () => {
             ),
          ).toEqual([]);
       });
+
+      it("compiles clean with includeSql, and has no SQL to show", async () => {
+         // A named query is not a `run:`, so the model has no final query.
+         // This used to answer "Internal compiler error ... Model has no
+         // queries." (code compiler-bug).
+         const result = await env.compileSource(
+            "pkg",
+            "model.malloy",
+            "query: check is sales -> { group_by: points, aggregate: record_count }",
+            true,
+         );
+         expect(result.problems ?? []).toEqual([]);
+         expect(result.sql).toBeUndefined();
+      });
+
+      it("still returns SQL with includeSql for a run: statement", async () => {
+         const result = await env.compileSource(
+            "pkg",
+            "model.malloy",
+            "run: sales -> { group_by: points, aggregate: record_count }",
+            true,
+         );
+         expect(result.problems ?? []).toEqual([]);
+         expect(result.sql).toContain("points");
+      });
    });
 
    describe("the throwaway extend form", () => {
