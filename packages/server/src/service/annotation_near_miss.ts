@@ -98,6 +98,7 @@ import {
    oldKeyForms,
 } from "./old_key_forms";
 import { indexNoteFindings } from "./index_note";
+import { filterNoteFindings } from "./filter";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -443,6 +444,17 @@ export function annotationNearMisses(
                ...f,
                ...where,
             })),
+         );
+         continue;
+      }
+      if (
+         !note.output &&
+         publisherRouteOf(note.text.trimStart()) === "filter"
+      ) {
+         findings.push(
+            ...filterNoteFindings(note.text, note.placement, note.at).map(
+               (f) => ({ ...f, ...where }),
+            ),
          );
          continue;
       }

@@ -7,10 +7,12 @@
 
 /**
  * A `#(filter)` note the query path cannot apply as written is reported in
- * `getPackageMetadata().warnings`, coded, on the source and in the file that
- * declares it: a note that does not parse (`filter-annotation-invalid`), and
- * a note written where filters are not read (`filter-annotation-not-read`).
- * The package still loads. Drives `Package.create` on the worker path.
+ * `getPackageMetadata().warnings`, coded by the route registry, on the source
+ * and in the file that declares it: `filter-unparseable`,
+ * `filter-unknown-key` and `filter-invalid` (a bad value, a note where
+ * nothing reads it, a malformed `required` or `implicit` note that makes the
+ * source refuse its queries). The route's enforcement is `warn`, so the
+ * package still loads. Drives `Package.create` on the worker path.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
@@ -76,14 +78,12 @@ describe("warnings for #(filter) notes the query path cannot apply", () => {
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
       const pkg = await Package.create("env", "pkg", tempDir, config);
-      return (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) =>
-            w.code === "filter-annotation-invalid" ||
-            w.code === "filter-annotation-not-read",
+      return (pkg.getPackageMetadata().warnings ?? []).filter((w) =>
+         w.code?.startsWith("filter-"),
       );
    }
 
-   it("reports each malformed note, an error when it is required and a warning when it is not", async () => {
+   it("reports each malformed note, and an error beside a required one, whose source refuses its queries", async () => {
       write(
          "models/orders.malloy",
          `#(filter) dimension=region type=in
@@ -101,25 +101,18 @@ source: orders is ${ROWS} extend { measure: n is count() }
 
       const found = await noteWarnings();
 
-      expect(found).toHaveLength(2);
-      const bad = found.find((w) => w.message?.includes("name=bad"));
-      expect(bad).toMatchObject({
-         model: "models/orders.malloy",
-         subject: "orders",
-         code: "filter-annotation-invalid",
-         severity: "warn",
-      });
-      expect(bad!.message).toContain(
-         "it is ignored and the source's other filters still apply",
-      );
-      const tenant = found.find((w) => w.message?.includes("name=tenant"));
-      expect(tenant).toMatchObject({
-         model: "models/orders.malloy",
-         subject: "orders",
-         code: "filter-annotation-invalid",
-         severity: "error",
-      });
-      expect(tenant!.message).toContain(
+      const of = (name: string) =>
+         found
+            .filter((w) => w.message?.includes(`name=${name}`))
+            .map((w) => [w.code, w.severity]);
+      expect(of("bad")).toEqual([["filter-invalid", "warn"]]);
+      expect(of("tenant").sort()).toEqual([
+         ["filter-invalid", "error"],
+         ["filter-invalid", "warn"],
+      ]);
+      expect(found.every((w) => w.model === "models/orders.malloy")).toBe(true);
+      expect(found.every((w) => w.subject === "orders")).toBe(true);
+      expect(found.find((w) => w.severity === "error")?.message).toContain(
          "the source answers no query until it is fixed",
       );
    });
@@ -135,21 +128,21 @@ source: orders is ${ROWS} extend { measure: n is count() }
 
       const found = await noteWarnings();
 
-      expect(found).toHaveLength(1);
-      expect(found[0]).toMatchObject({
+      const error = found.filter((w) => w.severity === "error");
+      expect(error).toHaveLength(1);
+      expect(error[0]).toMatchObject({
          subject: "orders",
-         code: "filter-annotation-invalid",
-         severity: "error",
+         code: "filter-invalid",
       });
-      expect(found[0]!.message).toContain(
+      expect(error[0]!.message).toContain(
          "has an implicit #(filter) annotation",
       );
-      expect(found[0]!.message).toContain(
+      expect(error[0]!.message).toContain(
          "the source answers no query until it is fixed",
       );
    });
 
-   it("reports a note written on the source's name, which filters are not read from", async () => {
+   it("reports a note written on the source's name, which filters are not read from, as filter-invalid", async () => {
       write(
          "models/orders.malloy",
          `source:
@@ -164,8 +157,66 @@ source: orders is ${ROWS} extend { measure: n is count() }
       expect(found[0]).toMatchObject({
          model: "models/orders.malloy",
          subject: "orders",
-         code: "filter-annotation-not-read",
+         code: "filter-invalid",
          severity: "warn",
       });
+   });
+
+   it.each([
+      [
+         "a key it does not read",
+         "#(filter) dimension=region type=in colour=red",
+         "filter-unknown-key",
+      ],
+      [
+         "a key in another case, matched as written",
+         "#(filter) Dimension=region type=in",
+         "filter-unknown-key",
+      ],
+      [
+         "a note that does not parse",
+         "#(filter) dimension=region type=in {",
+         "filter-unparseable",
+      ],
+   ])("warns on %s, and the package loads", async (_what, note, code) => {
+      write(
+         "models/orders.malloy",
+         `${note}\nsource: orders is ${ROWS} extend { measure: n is count() }\n`,
+      );
+      const found = await noteWarnings();
+      expect(found.map((w) => [w.code, w.severity])).toContainEqual([
+         code,
+         "warn",
+      ]);
+   });
+
+   it("names the JSON form on a field as a notebook filter-bar setting, pointing at a report", async () => {
+      write(
+         "models/orders.malloy",
+         `source: orders is ${ROWS} extend {
+  #(filter) {"type": "Star"}
+  dimension: r is region
+}
+`,
+      );
+      const found = await noteWarnings();
+      expect(found).toEqual([
+         expect.objectContaining({
+            code: "filter-invalid",
+            severity: "warn",
+            subject: "orders.r",
+         }),
+      ]);
+      expect(found[0]!.message).toContain("notebook filter-bar setting");
+      expect(found[0]!.message).toContain("docs/reports.md");
+      expect(found[0]!.message).toContain("given:");
+   });
+
+   it("reports nothing on a valid note beyond its deprecation", async () => {
+      write(
+         "models/orders.malloy",
+         `#(filter) name="Region" dimension=region type=in implicit required\nsource: orders is ${ROWS} extend { measure: n is count() }\n`,
+      );
+      expect(await noteWarnings()).toEqual([]);
    });
 });

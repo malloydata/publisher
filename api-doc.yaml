@@ -7453,15 +7453,33 @@ components:
             `deprecated-filter-annotation`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
-            `filter-annotation-invalid`: a `#(filter)` annotation that does
-            not parse; it is ignored and the source's other filters still
-            apply (`warn`), or, when it is `required` or `implicit`, the
-            source answers no query until it is fixed (`error`); one per annotation, `model`
-            naming its file and `subject` the source.
-            `filter-annotation-not-read`: a `#(filter)` annotation written
-            where filters are not read (on the source's name rather than
-            above its statement), so it does not apply (`warn`); one per
-            annotation, `model` naming its file and `subject` the source.
+            `filter-unparseable`, `filter-unknown-key` and
+            `filter-invalid`: a `#(filter)` annotation that does not
+            parse, sets a key the route does not read (keys are matched
+            as written), or has a missing or bad value, or is written
+            where nothing reads it (anywhere but above a `source:`
+            statement, the JSON form on a field included, which is a
+            notebook filter-bar setting); it is ignored and the source's
+            other filters still apply (`warn`, while the route's
+            enforcement is `warn`). A malformed `required` or `implicit`
+            annotation also makes the source answer no query until it is
+            fixed, and says so in a second `filter-invalid` (`error`, the
+            package still loads); one per annotation, `model` naming its
+            file and `subject` the source or field.
+            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, still
+            read (one per mark; `warn`); `index.malloy` curation replaces
+            it only where answering 404 by name is acceptable.
+            `deprecated-filters`: a model file's `##(filters)`, which
+            nothing reads (one per note; `warn`).
+            `given-control-unknown-key`, `drill-unknown-key` and
+            `dashboard-unknown-key`: a key on a tag Publisher owns on the
+            `#` route that it does not read: on a given, any key that is
+            not a control's (`label`, `description`, `control`,
+            `range_min`, `range_max`, `suggest` and its keys); on
+            `# drill`, any key but `to` and `given`; on the model's
+            `## dashboard`, any key but `columns` (`warn`).
+            `agent-hidden-invalid`: a `#(agent-hidden)` where nothing
+            reads it, on a field (`warn`).
             `deprecated-preaggregate-annotation`: a measure declaring
             `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
             whose v2 spelling is `#(rollup)`; the message names the
@@ -7564,7 +7582,12 @@ components:
             `materialize-invalid` and `rollup-invalid` there too), and on
             a tag that does not parse, with its `-unparseable` code
             (`dbmeta-unparseable`, `index-unparseable`); a `#(dbmeta)`
-            key other than `description=` is `dbmeta-unknown-key`;
+            key other than `description=` is `dbmeta-unknown-key`; a
+            retired route fails with `<route>-retired` and its rewrite
+            (`text-retired`: a `##(text)` note, written `##(markdown)`
+            now); a route whose enforcement is `warn` (`#(filter)`,
+            `#(agent-hidden)`, `##(filters)`) reports these codes as
+            warnings instead;
             docs/annotation-reference.md lists where each route attaches.
             `preaggregate-malformed` is retained and no
             longer produced: it is `rollup-invalid` or

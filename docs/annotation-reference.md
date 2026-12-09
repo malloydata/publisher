@@ -76,6 +76,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(dbt)` | reserved | tag | none |
 | `#(doc)` | anywhere | prose | none |
 | `#(extract)` | source, query, view | tag | closed |
+| `#(filter)` | source | tag | closed |
 | `#(filters)` | deprecated | list | none |
 | `#(index)` | dimension | tag | closed |
 | `#(index_values)` | retired | tag | none |
@@ -168,6 +169,14 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 - **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
 - **Does not parse:** `extract-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `extract-invalid`, which fails the load.
+
+### `#(filter)`
+
+- **Attaches to:** A source. The model file (`##`), a named query, a given, a dimension, a measure, a view or a join: `filter-invalid`, naming the JSON form on a field as the notebook filter-bar setting it is.
+- **Payload:** Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement: `dimension` the dimension to filter, `type` one of `equal`, `in`, `like`, `greater_than`, `less_than`, `name` the filter's name (the dimension's, by default), and `implicit` and `required`, each a bare flag (`required`, never `required=true`). Keys are matched as written: `Dimension=` is an unknown key. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.
+- **Keys:** `dimension`, `implicit`, `name`, `required`, `type`. Closed: any other key is `filter-unknown-key`, which warns (the route's enforcement is `warn`).
+- **Does not parse:** `filter-unparseable`; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`, which fails the load.
+- **Before a statement that declares two or more fields:** `filter-invalid`, which warns (the route's enforcement is `warn`).
 
 ### `#(filters)`
 

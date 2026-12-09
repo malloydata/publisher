@@ -261,3 +261,51 @@ describe("##(text), retired", () => {
       ]);
    });
 });
+
+describe("#(filter), on the registry, warning", () => {
+   it("reads a valid note on a source with no finding", async () => {
+      expect(
+         await findings(`#(filter) dimension=a type=equal required\n${RAW}\n`),
+      ).toEqual([]);
+   });
+
+   it.each([
+      [
+         "a key it does not read",
+         "#(filter) dimension=a type=equal colour=red",
+         "filter-unknown-key",
+      ],
+      [
+         "a key in another case",
+         "#(filter) Dimension=a type=equal",
+         "filter-unknown-key",
+      ],
+      ["a bad value", "#(filter) dimension=a type=between", "filter-invalid"],
+      [
+         "a flag given a value",
+         "#(filter) dimension=a type=equal required=true",
+         "filter-invalid",
+      ],
+      [
+         "a note that does not parse",
+         "#(filter) dimension=a type=equal {",
+         "filter-unparseable",
+      ],
+   ])("warns on %s, never failing the load", async (_what, note, code) => {
+      const out = await findings(`${note}\n${RAW}\n`);
+      expect(out.map((f) => [f.code, f.severity])).toContainEqual([
+         code,
+         "warn",
+      ]);
+      expect(out.every((f) => f.severity === "warn")).toBe(true);
+   });
+
+   it("warns filter-invalid on a note anywhere but a source", async () => {
+      const out = await findings(
+         `${RAW} extend {\n  #(filter) dimension=a type=equal\n  measure: n is count()\n}\n`,
+      );
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["filter-invalid", "warn"],
+      ]);
+   });
+});

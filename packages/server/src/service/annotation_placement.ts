@@ -125,6 +125,19 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
       covers: ["model", "given", "dimension", "measure", "join"],
       reports: "`extract-invalid`",
    },
+   filter: {
+      covers: [
+         "model",
+         "query",
+         "given",
+         "dimension",
+         "measure",
+         "view",
+         "join",
+      ],
+      reports:
+         "`filter-invalid`, naming the JSON form on a field as the notebook filter-bar setting it is",
+   },
 };
 
 /**
@@ -145,6 +158,11 @@ export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
       reports: "`index-unparseable`, or `index-invalid` for a value list",
    },
    index_values: { covers: true, reports: "`index-invalid`" },
+   filter: {
+      covers: true,
+      reports:
+         "`filter-unparseable`; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`",
+   },
 };
 
 /** A misplaced note's code: `secure-invalid`. */

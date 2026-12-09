@@ -97,7 +97,7 @@ import {
    type NotebookReaderError,
 } from "./notebook";
 import {
-   FILTER_ANNOTATION_PREFIX,
+   isFilterNote,
    type FilterDefinition,
    type InvalidFilterNote,
    parseFilterNotes,
@@ -710,7 +710,7 @@ export class Model {
          const own = entry.annotations?.blockNotes ?? [];
          const declares = own.some(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
                this.declaredHere(note.at.url),
          );
@@ -733,7 +733,7 @@ export class Model {
       ) =>
          notes.filter(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
                this.declaredHere(note.at.url),
          );

@@ -4,14 +4,25 @@
 /**
  * Filter annotation parsing and query filter injection.
  *
- * Annotation format on a Malloy source:
+ * Annotation format on a Malloy source, MOTLY tag properties on the
+ * registry's `filter` route (`PUBLISHER_ROUTES.filter`):
  *   #(filter) [name=NAME] dimension=DIMENSION_NAME type=[equal|in|like|greater_than|less_than] [implicit] [required]
+ * `implicit` and `required` are bare flags. Keys are matched as written.
  *
  * At query time, Publisher injects `+ {where: <clause>}` into the Malloy query
  * based on the provided filter values and the declared filter definitions.
  */
 
-import { editDistance } from "./annotation_reader";
+import type { DocumentLocation } from "@malloydata/malloy";
+import {
+   editDistance,
+   isOnRoute,
+   payloadsOnRoute,
+   unreadRouteKeys,
+   type AnnotationFinding,
+   type Placement,
+} from "./annotation_reader";
+import { hasEnvReference, parseBounded } from "./motly";
 import { escapeString, quotedIdentifier } from "./malloy_text";
 
 // ---------------------------------------------------------------------------
@@ -86,79 +97,180 @@ export type FilterParams = Record<string, string | string[]>;
 
 export const FILTER_ANNOTATION_PREFIX = "#(filter)";
 
+/** The route a filter is declared on: `#(filter)`. */
+export const FILTER_ROUTE = "filter";
+
+/** Whether a note declares a filter: it is on the `#(filter)` route, as the registry reads it. */
+export function isFilterNote(text: string): boolean {
+   return isOnRoute(text.trim(), FILTER_ROUTE);
+}
+
+/** Why a `#(filter)` note cannot be read, coded by the registry's codes. */
+export interface FilterNoteProblem {
+   code: "filter-unparseable" | "filter-unknown-key" | "filter-invalid";
+   message: string;
+}
+
+/**
+ * A `#(filter)` note read through the registry: its definition, or every
+ * problem that keeps it from one. `undefined` for a note on another route.
+ */
+export function readFilterNote(
+   annotation: string,
+):
+   | { definition: FilterDefinition; problems: [] }
+   | { definition?: undefined; problems: FilterNoteProblem[] }
+   | undefined {
+   const text = annotation.trim();
+   if (!isFilterNote(text)) return undefined;
+   const fail = (code: FilterNoteProblem["code"], message: string) => ({
+      problems: [{ code, message }],
+   });
+   if (hasEnvReference(text)) {
+      return fail(
+         "filter-invalid",
+         "filter annotation reads the environment (`@env.`); write the value itself",
+      );
+   }
+   const [payload = ""] = payloadsOnRoute([text], FILTER_ROUTE);
+   const { tag, messages } = parseBounded([`# ${payload}`]);
+   if (!tag || messages.length > 0) {
+      return fail(
+         "filter-unparseable",
+         `filter annotation does not parse (${messages[0] ?? "unreadable"})`,
+      );
+   }
+   const problems: FilterNoteProblem[] = unreadRouteKeys(tag, FILTER_ROUTE, {
+      countOldForms: true,
+   }).map(({ path, near }) => ({
+      code: "filter-unknown-key",
+      message: `${tag.tag(path)?.getEq() === undefined ? `Unknown filter flag "${path}"` : `Unknown filter parameter "${path}"`}${near ? ` (did you mean "${near}"?)` : ""}`,
+   }));
+   const flag = (key: "implicit" | "required"): boolean => {
+      if (!tag.has(key)) return false;
+      const value = tag.tag(key);
+      if (value?.getEq() !== undefined || value?.hasProperties()) {
+         problems.push({
+            code: "filter-invalid",
+            message: `"${key}" is a bare flag: write \`${key}\`, not \`${key}=…\``,
+         });
+      }
+      return true;
+   };
+   const implicit = flag("implicit");
+   const required = flag("required");
+   const name = tag.has("name") ? tag.text("name") : undefined;
+   if (tag.has("name") && !name) {
+      problems.push({
+         code: "filter-invalid",
+         message: "filter annotation 'name' parameter has no value",
+      });
+   }
+   const dimension = tag.text("dimension");
+   if (!dimension) {
+      problems.push({
+         code: "filter-invalid",
+         message: "filter annotation missing required 'dimension' parameter",
+      });
+   }
+   const typeText = tag.text("type");
+   if (!typeText) {
+      problems.push({
+         code: "filter-invalid",
+         message: "filter annotation missing required 'type' parameter",
+      });
+   } else if (!VALID_FILTER_TYPES.has(typeText as FilterType)) {
+      problems.push({
+         code: "filter-invalid",
+         message: `Invalid filter type "${typeText}". Must be one of: ${[...VALID_FILTER_TYPES].join(", ")}`,
+      });
+   }
+   if (problems.length > 0 || !dimension || !typeText) return { problems };
+   return {
+      definition: {
+         name: name ?? dimension,
+         dimension,
+         type: typeText as FilterType,
+         implicit,
+         required,
+      },
+      problems: [],
+   };
+}
+
 /**
  * Parse a single `#(filter)` annotation string into a definition.
  * Returns `null` if the string is not a filter annotation.
- * Throws on malformed annotations (missing required fields, bad type).
+ * Throws on a malformed annotation, with its first problem.
  */
 export function parseFilterAnnotation(
    annotation: string,
 ): FilterDefinition | null {
-   const trimmed = annotation.trim();
-   if (!trimmed.startsWith(FILTER_ANNOTATION_PREFIX)) {
-      return null;
+   const read = readFilterNote(annotation);
+   if (read === undefined) return null;
+   if (read.definition) return read.definition;
+   throw new Error(
+      read.problems[0]?.message ?? "filter annotation is malformed",
+   );
+}
+
+/** How a placement is named in a filter finding. */
+const PLACED_ON: Readonly<Record<Placement, string>> = {
+   model: "the model file",
+   source: "a source",
+   query: "a named query",
+   given: "a given",
+   dimension: "a field",
+   measure: "a field",
+   view: "a view",
+   join: "a join",
+};
+
+/**
+ * The registry's findings on one `#(filter)` note: written anywhere but a
+ * source, `filter-invalid` (the JSON form on a field named as the notebook
+ * filter-bar setting it is); on a source, each problem
+ * {@link readFilterNote} finds, `filter-unparseable`, `filter-unknown-key` or
+ * `filter-invalid`. Each is malformed, and the route's `enforcement` decides
+ * whether it fails the load or warns.
+ */
+export function filterNoteFindings(
+   text: string,
+   placement: Placement | undefined,
+   at?: DocumentLocation,
+): AnnotationFinding[] {
+   const trimmed = text.trim();
+   const written = trimmed.split(/\r?\n/, 1)[0] ?? "";
+   const where = at ? { at } : {};
+   if (placement !== undefined && placement !== "source") {
+      const [payload = ""] = payloadsOnRoute([trimmed], FILTER_ROUTE);
+      const filterBar = payload.trim().startsWith("{");
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: "filter-invalid",
+            message: filterBar
+               ? `\`${written}\` on ${PLACED_ON[placement]} is a notebook filter-bar setting, which Publisher does not read`
+               : `\`${written}\` is on ${PLACED_ON[placement]}, where nothing reads it: a filter is declared above a \`source:\` statement`,
+            rewrite: filterBar
+               ? "convert the notebook to a report, with a `given:` for each filter bound on the report's tiles (docs/reports.md, docs/givens.md)"
+               : "declare a `given:` instead (docs/givens.md), or move the note above the `source:` statement",
+            ...where,
+         },
+      ];
    }
-
-   const body = trimmed.slice(FILTER_ANNOTATION_PREFIX.length).trim();
-   const tokens = tokenize(body);
-
-   let name: string | undefined;
-   let dimension: string | undefined;
-   let type: FilterType | undefined;
-   let implicit = false;
-   let required = false;
-
-   for (const token of tokens) {
-      if (token.includes("=")) {
-         const eqIndex = token.indexOf("=");
-         const key = token.slice(0, eqIndex).toLowerCase();
-         const value = token.slice(eqIndex + 1);
-         switch (key) {
-            case "name":
-               name = value;
-               break;
-            case "dimension":
-               dimension = value;
-               break;
-            case "type":
-               if (!VALID_FILTER_TYPES.has(value as FilterType)) {
-                  throw new Error(
-                     `Invalid filter type "${value}". Must be one of: ${[...VALID_FILTER_TYPES].join(", ")}`,
-                  );
-               }
-               type = value as FilterType;
-               break;
-            default:
-               throw new Error(`Unknown filter parameter "${key}"`);
-         }
-      } else {
-         const flag = token.toLowerCase();
-         if (flag === "implicit") {
-            implicit = true;
-         } else if (flag === "required") {
-            required = true;
-         } else {
-            throw new Error(`Unknown filter flag "${token}"`);
-         }
-      }
-   }
-
-   if (!dimension) {
-      throw new Error(
-         "filter annotation missing required 'dimension' parameter",
-      );
-   }
-   if (!type) {
-      throw new Error("filter annotation missing required 'type' parameter");
-   }
-
-   return {
-      name: name ?? dimension,
-      dimension,
-      type,
-      implicit,
-      required,
-   };
+   const read = readFilterNote(trimmed);
+   if (!read || read.definition) return [];
+   return read.problems.map((problem) => ({
+      route: FILTER_ROUTE,
+      outcome: "malformed" as const,
+      code: problem.code,
+      message: `\`${written}\`: ${problem.message}`,
+      rewrite:
+         "declare a `given:` instead (docs/givens.md), or write `#(filter) dimension=… type=…`",
+      ...where,
+   }));
 }
 
 /** The annotation chain a source's `#(filter)` notes are read from. */
@@ -252,18 +364,22 @@ function meansFlag(tokens: string[], flag: string): boolean {
 }
 
 function invalidNote(annotation: string, error: unknown): InvalidFilterNote {
-   const tokens = tokenize(
-      annotation.trim().slice(FILTER_ANNOTATION_PREFIX.length).trim(),
-   );
+   const text = annotation.trim();
+   const [payload = ""] = payloadsOnRoute([text], FILTER_ROUTE);
+   // The note may not parse, so its intent is read word by word.
+   const words = payload.split(/[ \t]+/).filter(Boolean);
+   const { tag } = parseBounded([`# ${payload}`]);
    const valueOf = (key: string): string | undefined => {
-      const token = tokens.find((t) => t.toLowerCase().startsWith(`${key}=`));
-      return token === undefined ? undefined : token.slice(key.length + 1);
+      const read = tag?.text(key);
+      if (read) return read;
+      const word = words.find((w) => w.toLowerCase().startsWith(`${key}=`));
+      return word?.slice(key.length + 1).replace(/^["']|["']$/g, "");
    };
    return {
-      annotation: annotation.trim(),
+      annotation: text,
       message: error instanceof Error ? error.message : String(error),
-      required: meansFlag(tokens, "required"),
-      implicit: meansFlag(tokens, "implicit"),
+      required: meansFlag(words, "required"),
+      implicit: meansFlag(words, "implicit"),
       name: valueOf("name") ?? valueOf("dimension"),
    };
 }
@@ -457,42 +573,4 @@ export class FilterValidationError extends Error {
       super(message);
       this.name = "FilterValidationError";
    }
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/** Split on whitespace, respecting quotes: `name="Foo Bar" dimension=status`. */
-function tokenize(input: string): string[] {
-   const tokens: string[] = [];
-   let current = "";
-   let inQuote = false;
-   let quoteChar = "";
-
-   for (const ch of input) {
-      if (inQuote) {
-         if (ch === quoteChar) {
-            inQuote = false;
-         } else {
-            current += ch;
-         }
-      } else if (ch === '"' || ch === "'") {
-         inQuote = true;
-         quoteChar = ch;
-      } else if (ch === " " || ch === "\t") {
-         if (current) {
-            tokens.push(current);
-            current = "";
-         }
-      } else {
-         current += ch;
-      }
-   }
-
-   if (current) {
-      tokens.push(current);
-   }
-
-   return tokens;
 }
