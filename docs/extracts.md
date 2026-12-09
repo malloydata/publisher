@@ -720,7 +720,9 @@ its place. On a view or a named query `storage=` already fails the load, as
     it builds in <conn> itself`.
   - `extract-not-query`, for a source whose compiled root is a table, directly or through other
     sources: `<q>'s storage="<dest>" is retired, and <q> is not a query: write it as a query, e.g.
-    source: <name> is <connection>.table('x') -> { select: * } extend { … }, or drop storage=`, the
+    source: <name> is <connection>.table('x') -> { select: id, amount } extend { … }, naming the
+    columns it needs (select: * also copies a column an extract cannot hold, such as a GEOGRAPHY),
+    or drop storage=`, the
     example's read the root's own (`<connection>.table('<path>')`) when the compile names it. And
     for a source built on a head whose compiled definition holds what a copy of its rows cannot
     carry: `<q>'s storage="<dest>" is retired, and <q> builds on <head>, whose <what> a copy of its

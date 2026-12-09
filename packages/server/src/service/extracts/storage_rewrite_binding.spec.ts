@@ -1652,7 +1652,7 @@ source: alias is over
          [10, "alias"],
       ] as const) {
          expect(message).toContain(
-            `m.malloy:${line}: [extract-not-query] ${name}'s storage="lake" is retired, and ${name} is not a query: write it as a query, e.g. source: ${name} is pg.table('main.src_orders_r') -> { select: * } extend { … }, or drop storage=`,
+            `m.malloy:${line}: [extract-not-query] ${name}'s storage="lake" is retired, and ${name} is not a query: write it as a query, e.g. source: ${name} is pg.table('main.src_orders_r') -> { select: id, amount } extend { … }, naming the columns it needs (select: * also copies a column an extract cannot hold, such as a GEOGRAPHY), or drop storage=`,
          );
       }
    });

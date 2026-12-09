@@ -117,7 +117,8 @@ describe("#@ persist with no dataset-qualified name= on BigQuery", () => {
          expect(coded("persist-query-not-built")).toEqual(["totals__query"]);
          for (const w of warnings) {
             expect(w.message).toContain("needs a dataset");
-            expect(w.message).toContain("dataset-qualified name=");
+            // The fix it names is the current form, never a retired #@ persist key.
+            expect(w.message).toContain('`#(materialize) name="dataset.table"`');
          }
       },
       { timeout: 60000 },

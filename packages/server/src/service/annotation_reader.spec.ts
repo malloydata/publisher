@@ -150,7 +150,7 @@ describe("the #@ route's keys", () => {
          [
             "persist-unknown-key",
             "malformed",
-            "`freshness.windw=` is not a key `#@` reads, so it does nothing (did you mean `freshness.window=`?)",
+            "`freshness.windw=` is not a key `#@` reads, so it does nothing (did you mean `#(materialize) freshness.window=`? Publisher's keys are written on `#(materialize)`, in place of the `#@ persist` line)",
          ],
       ]);
       // On a view or a named query; on a source it is an old key form
@@ -164,7 +164,7 @@ describe("the #@ route's keys", () => {
       ).toEqual([
          [
             "persist-unknown-key",
-            "`nmae=` is not a key `#@ persist { … }` reads, so it does nothing (did you mean `name=`?)",
+            "`nmae=` is not a key `#@ persist { … }` reads, so it does nothing (did you mean `#(materialize) name=`? Publisher's keys are written on `#(materialize)`, in place of the `#@ persist` line)",
          ],
       ]);
       expect(persistKeysRetiredFindings(nested, "source")).toEqual([]);
@@ -327,7 +327,7 @@ describe("persist annotation findings", () => {
          annotationsOf(['#@ persist name="t" mergekey="id"']),
          "daily",
       );
-      expect(finding?.message).toContain("did you mean `merge_key=`?");
+      expect(finding?.message).toContain("did you mean `#(materialize) merge_key=`?");
       // Nothing near: no suggestion.
       const [far] = persistAnnotationFindings(
          annotationsOf(['#@ persist name="t" colour="red"']),

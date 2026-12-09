@@ -409,8 +409,9 @@ function assertDatabaseTablePlaceable(
             : `Source '${sourceName}' cannot be materialized (database): ` +
               `its connection '${persistSource.connectionName}' is ` +
               `BigQuery, where a table needs a dataset, and its name= ` +
-              `names none. The source serves live. Give it a ` +
-              `dataset-qualified name= (\`dataset.table\`).`,
+              `names none. The source serves live. Name a dataset on ` +
+              `\`#(materialize)\`: \`#(materialize) name="dataset.table"\`, ` +
+              `in place of a \`#@ persist\` line.`,
    });
 }
 

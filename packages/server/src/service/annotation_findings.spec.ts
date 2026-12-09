@@ -254,7 +254,7 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          const message = await loadError(
             `${RAW}#@ persist nmae="t"\n${ROLLUP}\n`,
          );
-         expect(message).toContain("did you mean `name=`?");
+         expect(message).toContain("did you mean `#(materialize) name=`?");
          expect(message).toContain("[persist-unknown-key]");
       },
       { timeout: 30000 },
