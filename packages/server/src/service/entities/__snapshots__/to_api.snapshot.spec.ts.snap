@@ -869,7 +869,7 @@ exports[`the surface package's entities 1`] = `
     ],
     "sources": [
       {
-        "agentHidden": true,
+        "agentHidden": false,
         "authorize": [
           {
             "expression": "false",
@@ -883,7 +883,7 @@ exports[`the surface package's entities 1`] = `
         "queryable": false,
       },
       {
-        "agentHidden": true,
+        "agentHidden": false,
         "joinOnly": false,
         "modelPath": "base.malloy",
         "name": "open_orders",

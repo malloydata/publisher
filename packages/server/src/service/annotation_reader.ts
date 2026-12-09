@@ -447,32 +447,28 @@ export function isIndexFamilyNote(text: string): boolean {
    );
 }
 
-/** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
+/** A deprecated mark nothing reads: every note on it warns, in every spelling. */
 export const AGENT_HIDDEN_ROUTE = "agent-hidden";
 
 /**
- * Every spelling of the mark that hides, past Malloy's own route: a malformed
- * prefix (`#( agent-hidden )`, `#agent-hidden`, `#(agent-hidden)x`) and a
- * MOTLY tag naming it (`# agent-hidden`, `# (agent-hidden)`). Read wide on
- * purpose: a missed mark exposes a source the author meant to withhold, and
- * the hosted service reads the plan's verdict.
+ * Every spelling of the mark past Malloy's own route: a malformed prefix
+ * (`#( agent-hidden )`, `#agent-hidden`, `#(agent-hidden)x`) and a MOTLY tag
+ * naming it (`# agent-hidden`, `# (agent-hidden)`). Each one warns, so an
+ * author who meant to hide a source learns that nothing does.
  */
 const AGENT_HIDDEN_MARK = /^#\|?\s*[([{<]?\s*agent-hidden\b/;
 
 /**
- * Whether a note marks agent-hidden at `level`: `#(agent-hidden)` on a
- * source, `##(agent-hidden)` on a model file. Every bracket pair Malloy
- * routes and a block note (`#|(agent-hidden) … |#`) count, as do the
- * near-miss spellings {@link AGENT_HIDDEN_MARK} lists.
+ * Whether a note is an agent-hidden mark, `#(agent-hidden)` or
+ * `##(agent-hidden)`, so it warns as one: every bracket pair Malloy routes, a
+ * block note (`#|(agent-hidden) … |#`) and the near-miss spellings
+ * {@link AGENT_HIDDEN_MARK} lists count, so `#( agent-hidden )` is no near
+ * miss.
  */
-export function marksAgentHidden(
-   text: string,
-   level: "source" | "file",
-): boolean {
-   if (!text.startsWith("#")) return false;
-   const fileLevel = text.startsWith("##");
-   if (fileLevel !== (level === "file")) return false;
-   const note = fileLevel ? text.slice(1) : text;
+export function marksAgentHidden(text: string): boolean {
+   const trimmed = text.trimStart();
+   if (!trimmed.startsWith("#")) return false;
+   const note = trimmed.startsWith("##") ? trimmed.slice(1) : trimmed;
    return (
       routeOfNote(note) === AGENT_HIDDEN_ROUTE || AGENT_HIDDEN_MARK.test(note)
    );
@@ -594,6 +590,11 @@ export interface RouteSpec {
     * `<route>-retired` (`"fail"`).
     */
    deprecation?: "warn" | "fail";
+   /**
+    * With `deprecation: "warn"`: nothing reads the route, so its warning says
+    * the note has no effect and is ignored.
+    */
+   ignored?: true;
    /**
     * On the `#` route: the tags Publisher owns there, by top-level key, each
     * where it attaches. Malloy's render tags on the route stay Malloy's.
@@ -1091,18 +1092,18 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
       keys: COLUMN_KEYS,
    },
-   // Deprecated. Hides a source from agent retrieval and the agent catalog;
-   // it stays queryable by name (retrieval/model/catalog.ts,
-   // entities/source_extraction.ts). Read in every spelling
-   // `marksAgentHidden` lists, and each one warns.
+   // Deprecated, and read by nothing: a marked source is served to agents
+   // and retrieval like any other. Every spelling `marksAgentHidden` lists
+   // warns.
    "agent-hidden": {
       payload: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "None. On a source it keeps the source out of agent retrieval and the agent catalog; `##(agent-hidden)` on a model file does so for every source the file declares. The source stays queryable by name. Still read while it warns.",
+         "None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.",
       replacedBy:
-         "where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now",
+         "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
+      ignored: true,
       enforcement: "warn",
    },
    // Deprecated, still read (service/filter.ts): every source declaring one
