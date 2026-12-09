@@ -438,6 +438,8 @@ export interface LoadPackageOutcome {
    indexReach?: LoadPackageResult["indexReach"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
+   /** See {@link LoadPackageResult.notebookDigests}. */
+   notebookDigests?: Readonly<Record<string, string>>;
    /** See {@link LoadPackageResult.sourceContentSha}. */
    sourceContentSha?: string;
    /** See {@link LoadPackageResult.refused}. */
@@ -1992,6 +1994,9 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       buildPlan: result.buildPlan,
       ...(result.indexReach ? { indexReach: result.indexReach } : {}),
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
+      ...(result.notebookDigests
+         ? { notebookDigests: result.notebookDigests }
+         : {}),
       ...(result.sourceContentSha !== undefined
          ? { sourceContentSha: result.sourceContentSha }
          : {}),

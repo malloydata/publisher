@@ -17,7 +17,7 @@ Every comment starts with a label and where the problem comes from, such as
 | Label | Use for |
 | --- | --- |
 | **Must fix (blocking)** | Something breaks, is lost, leaks or misleads if this ships |
-| **Nit** | A small, optional improvement. At most five per review; add "and N similar" |
+| **Nit** | A small, optional improvement |
 | **Follow-up** | Worth doing, but not in this pull request |
 
 | Origin | Meaning |
@@ -26,15 +26,15 @@ Every comment starts with a label and where the problem comes from, such as
 | **made worse** | It is on `main`, and this pull request makes it worse or more frequent |
 | **pre-existing** | It is on `main` and unchanged; always a Follow-up, never blocking |
 
-## What is worth a comment
+## What to comment on
 
-Post a finding when all of these hold:
-
-- **It is concrete.** Name the file and function, and the input or state that goes wrong.
-- **The author would fix it if they knew.** Not a preference.
-- **It is not deliberate.** If the description or a code comment says the behavior is intended,
-  it is not a finding.
-- **It is checked.** The callers, tests and `main` were read. If unsure, ask a question instead.
+Comment on every problem you find, each as an inline comment on the line it concerns (or, when
+that line is outside the diff, where GitHub cannot anchor a comment, in the review body with the
+file and line): bugs,
+risks, missing or weak tests, unclear code, docs the change made wrong, and smaller improvements
+as nits. Name the file and function and the input or state that goes wrong. When the description
+or a code comment says a behavior is deliberate, say so rather than calling it a bug. When you
+are not sure, comment anyway and say what you would check.
 
 ## Always check
 
@@ -120,9 +120,7 @@ Each rule starts with what the diff changes.
   checksums, the skills bundle, the error table's completeness, the never-log rule in
   materialization and query serving, and the main-thread budget.
 - Generated files: the REST clients and `src/api.ts` are built at build time and never in a diff.
-- Pre-existing problems in code the pull request does not touch.
-- Style the formatter owns, and naming preference.
-- Rules the code deliberately silences with a comment saying why.
+- Style the formatter owns.
 
 ## Comment format
 

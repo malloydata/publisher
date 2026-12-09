@@ -1390,10 +1390,8 @@ describe("package workflows", () => {
          try {
             const pending = pkg.getSkillSetFile(HOUSE, `${LISTED}/index.html`);
             await hold.reached;
-            write(
-               "model.malloy",
-               `source: t is duckdb.sql("select 2 as id")\n`,
-            );
+            // A skill file, which a reload installs as it reads it.
+            write(`${ASSETS}/other.html`, "<h1>new</h1>");
             await pkg.reloadAllModels({});
             expect(pkg.getSourceContentSha()).not.toBe(began.sourceContentSha);
             hold.release();

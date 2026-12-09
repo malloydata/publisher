@@ -6,7 +6,9 @@
  * with a model-level `## artifact` note), driven through `Package.create` on
  * the package-load worker pool, the way a real load and reload run.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { PackageLoadPool } from "../../src/package_load/package_load_pool";
+import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -230,6 +232,10 @@ describe("served notebooks (worker path)", () => {
       }
    }
 
+   /** The load a reload of the package runs, over the files as they are now. */
+   const reload = (cfg: ReturnType<typeof duckdbMalloyConfig>) =>
+      Package.create("env", "pkg", tempDir, cfg.malloyConfig);
+
    it("is a served notebook only with an artifact note, and stays a model", async () => {
       manifest();
       write(
@@ -308,7 +314,7 @@ describe("served notebooks (worker path)", () => {
       write("notebooks/cells.malloy", `## artifact {}\n${BASE}`);
       write("notebooks/plain.malloy", BASE);
       write("other.malloy", BASE);
-      await withPackage(async (pkg) => {
+      await withPackage(async (pkg, cfg) => {
          // A file written as cells is no report, so it lists as the model it is.
          expect((await pkg.listModels()).map((m) => m.path).sort()).toEqual([
             "notebooks/cells.malloy",
@@ -316,8 +322,8 @@ describe("served notebooks (worker path)", () => {
             "other.malloy",
          ]);
          write("index.malloy", `import "other.malloy"\nexport { base }\n`);
-         await pkg.reloadAllModels({});
-         expect((await pkg.listModels()).map((m) => m.path)).toEqual([
+         const reloaded = await reload(cfg);
+         expect((await reloaded.listModels()).map((m) => m.path)).toEqual([
             "index.malloy",
          ]);
       });
@@ -330,7 +336,7 @@ describe("served notebooks (worker path)", () => {
          "notebooks/loses.malloy",
          `## artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
-      await withPackage(async (pkg) => {
+      await withPackage(async (pkg, cfg) => {
          expect(pkg.getModel("notebooks/gains.malloy")!.isNotebook()).toBe(
             false,
          );
@@ -342,11 +348,11 @@ describe("served notebooks (worker path)", () => {
             `## artifact { layout="linear" tiles=[] }\n${BASE}`,
          );
          write("notebooks/loses.malloy", BASE);
-         await pkg.reloadAllModels({});
-         expect(pkg.getModel("notebooks/gains.malloy")!.isNotebook()).toBe(
+         const reloaded = await reload(cfg);
+         expect(reloaded.getModel("notebooks/gains.malloy")!.isNotebook()).toBe(
             true,
          );
-         expect(pkg.getModel("notebooks/loses.malloy")!.isNotebook()).toBe(
+         expect(reloaded.getModel("notebooks/loses.malloy")!.isNotebook()).toBe(
             false,
          );
       });
@@ -374,16 +380,21 @@ describe("served notebooks (worker path)", () => {
          `## artifact { tiles=["base -> v"] }\n` +
             `source: base is duckdb.sql("select 1 as id") extend { view: v is { group_by: id } }\n`,
       );
-      await withPackage(async (pkg) => {
+      await withPackage(async (pkg, cfg) => {
          expect(gridReports(pkg).map((d) => d.path)).toEqual([
             "dashboards/x.malloy",
          ]);
+         // A bind keeps the dashboard the load served; the load refuses the
+         // broken text.
          write(
             "dashboards/x.malloy",
             `##|"\n## artifact kinds\n|##\nsource: oops is\n`,
          );
-         await pkg.reloadAllModels({});
-         expect(gridReports(pkg)).toEqual([]);
+         expect(await pkg.reloadAllModels({})).toBe(false);
+         expect(gridReports(pkg).map((d) => d.path)).toEqual([
+            "dashboards/x.malloy",
+         ]);
+         await expectRefused(reload(cfg), /x\.malloy/);
       });
    });
 
@@ -519,35 +530,56 @@ describe("served notebooks (worker path)", () => {
       });
    });
 
-   it("lists a notebook that failed to compile with its error, after a reload", async () => {
+   it("keeps listing a notebook whose table a recompile finds dropped, from its last good model", async () => {
       manifest();
+      write("notebooks/t.csv", "id\n1\n");
       write(
          "notebooks/nb.malloy",
-         `## artifact { layout="linear" tiles=[] }\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\nsource: nb is duckdb.table('notebooks/t.csv')\n`,
       );
       await withPackage(async (pkg) => {
-         write(
-            "notebooks/nb.malloy",
-            `## artifact { layout="linear" tiles=[] }\n##|"\n## artifact kinds\n|##\nsource: oops is\n`,
-         );
-         await pkg.reloadAllModels({});
+         const before = pkg.getModel("notebooks/nb.malloy");
+         fs.rmSync(path.join(tempDir, "notebooks/t.csv"));
+         // This process still holds the table's schema, so the recompile's
+         // failure is the pool's outcome, as a worker that rereads it gives.
+         const original = PackageLoadPool.prototype.loadPackage;
+         const loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockImplementation(async function (this: PackageLoadPool, request) {
+            const outcome = await original.call(this, request);
+            return {
+               ...outcome,
+               models: outcome.models.map((m) =>
+                  m.modelPath === "notebooks/nb.malloy"
+                     ? {
+                          ...m,
+                          compilationError: {
+                             name: "Error",
+                             message: "Not found: Table notebooks/t.csv",
+                          },
+                       }
+                     : m,
+               ),
+            };
+         });
+         try {
+            expect(await pkg.reloadAllModels({})).toBe(true);
+         } finally {
+            loads.mockRestore();
+         }
+         expect(pkg.getModel("notebooks/nb.malloy")).toBe(before);
          const listed = linearReports(pkg);
          expect(listed.map((n) => n.path)).toEqual(["notebooks/nb.malloy"]);
-         expect(listed[0].error).toBeTruthy();
+         expect(listed[0].error).toBeFalsy();
          expect(pkg.getReportLayout("notebooks/nb.malloy")).toBe("linear");
-      });
-   });
-
-   it("does not take a broken file for a notebook on a block body's prose alone", async () => {
-      manifest();
-      write("notebooks/nb.malloy", BASE);
-      await withPackage(async (pkg) => {
-         write(
-            "notebooks/nb.malloy",
-            `##|"\n## artifact kinds\n|##\nsource: oops is\n`,
-         );
-         await pkg.reloadAllModels({});
-         expect(linearReports(pkg)).toEqual([]);
+         expect(
+            (pkg.getPackageMetadata().warnings ?? []).some(
+               (w) =>
+                  w.code === "model-recompile-failed" &&
+                  w.model === "notebooks/nb.malloy",
+            ),
+         ).toBe(true);
       });
    });
 
