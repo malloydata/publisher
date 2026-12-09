@@ -44,7 +44,7 @@ Each page below is that address plus the part after `#`.
 |---|---|---|
 | fw-baseline | baseline check: measurements `q-261209072412_6222e8-1a` and `-1b` | `#/run/261209072412_6222e8` |
 | fw-improve | candidate check `-2a`, `-2b`, then reruns `-c1r1c1..3` (candidate) and `-c1r1b1..3` (base) | `#/candidate/261209072412_6222e8_c1` |
-| fw-latency | live replay `l-261209092146_b6a14e-1`, and the improve-latency run that proposed tables | `#/run/261209092146_b6a14e`, `#/candidate/261209092236_adcc6e_c1`, `#/latency` |
+| fw-latency | live replay `l-261209092146_b6a14e-1`, the improve-latency run that proposed tables, and the confirm replay over the built tables | `#/run/261209092146_b6a14e`, `#/candidate/261209092236_adcc6e_c1`, `#/run/261209160521_4cdd25`, `#/latency` |
 | avg-feeders | the question the model's README leaves in as a known gap | `#/question/feederwatch-avg-feeders-2023` |
 | void run | the first attempt, voided by the key audit (below) | `#/run/261209065848_68f517` |
 
@@ -155,17 +155,60 @@ dry run on the local server said both tables would serve.
 | species richness by state, 2023 | 219 ms | 40 ms |
 | observations by season, four measures | 853 ms | 853 ms (its distinct counts fit no grain) |
 
-These numbers are a forecast. A local server cannot build a table. The measured effect comes
-only after a host builds the tables and a confirm replay runs there. The candidate stands as
-`predicted`.
+Those were forecasts. The option also rolled up `birds_counted`. That measure is declared on
+`observations_base`, which is not on the published surface, and the dry run showed that rollup
+served no query, so it was dropped. One query (birds by season, 157 ms) stays live.
 
-The option also rolled up `birds_counted`. That measure is declared on `observations_base`,
-which is not on the published surface, and the dry run showed that rollup served no query, so
-it was dropped. One query (birds by season, 157 ms) stays live.
+### Measured: the tables built, and one query broke
+
+The forecast was then checked by building the tables. The data is local DuckDB, a direct
+connection, so a local Publisher builds tables for real; only a table behind a proxy to a host
+cannot be built here. Workflow run `261209160521_4cdd25` (`#/run/261209160521_4cdd25`):
+
+1. The candidate branch was served on Publisher 0.22.1, simulation off, and built with
+   `malloy-pub materialize --wait`. Both tables built and were served from: `checklists`,
+   971,180 rows in 1,330 ms; the rollup, 19,756 rows in 245 ms. That is 1.6 s a refresh, inside
+   the forecast's 3 s.
+2. `R measure --confirm 261209092236_adcc6e_c1` replayed the workload as the baseline was
+   replayed: cold, 3 repeats each. Three queries were answered from the `checklists` table.
+3. The base model was then replayed on the same server, so the times compare like with like.
+
+| | Baseline (overnight) | Base, replayed beside | Candidate | Forecast |
+|---|---|---|---|---|
+| p50 | 156 ms | 63 ms | 13 ms | 40 ms |
+| p95 | 2,116 ms | 844 ms | 333 ms | 853 ms |
+| Over 1 second | 11.5% | 0% | 0% | 0% |
+| Each query once | 5,391 ms | 2,292 ms | 1,003 ms (17 of 18) | |
+
+**The candidate was refused.** "Species richness by state, 2023", 12 runs a day, failed with
+403 on the candidate. The rollup's served query re-reads the `where: VALID = 1` that
+`observations` inherits from `observations_base`. Publisher 0.22.1 could not find where that
+`where:` is declared from `index.malloy`, so it denied the query instead of answering it live.
+This is a Publisher bug, not a fault in the edit. The fix is on an unmerged branch (commit
+b32c5c3a7), and no release has it. Same answers is a hard rule, so the record says
+`answers_changed`. The other 17 queries returned the same rows.
+
+**Against the forecast:**
+
+- A query on the stored `checklists` copy took 4 to 7 ms. The simulator assumed 40 ms, its
+  default read time for a table of under a million rows.
+- The by-season query, which no table serves, took 333 ms against a forecast of 853 ms. The
+  forecast reused the overnight live time. Replayed beside it, that query took 341 ms live.
+- The same base model was 2.5 times faster in the afternoon than overnight (p95 2,116 ms and
+  844 ms). So most of the gap between the overnight baseline and the candidate is the machine,
+  not the tables. Against the base replayed beside it, the candidate cut p50 from 63 to 13 ms,
+  p95 from 844 to 333 ms, and each query once from 2,206 to 1,003 ms over the 17 that answered.
+- The dry run said both tables would serve. It does not run the workload over a built table,
+  so it could not see the 403.
+
+Two notes on the record. The confirm is compared, in the app, with the overnight baseline; the
+side-by-side base replay is its own measurement in the same run. The run's last step reads
+stopped, `key_audit_failed`: `R end` ran before the conducting agent's transcript held its mark.
+The audit, run on that transcript afterwards, found 0 reads of a held-out key.
 
 ## 4. The history app
 
-`history_model.py` wrote the app once into the history package. Every view the workflow lists
+`history_model.py` wrote the app into the history package, and wrote it again after the confirm replay. That rebuild counts an answer Publisher reports as `database` or `extract` as one from a stored table. Before it, the app counted only `storage`, so it showed no confirm from a current server. Every view the workflow lists
 ran on the working copy. On this committed copy, loaded into a plain 0.22.1 server as above,
 nine of them were run again and all answered. The page itself was not opened in a browser for
 this recording.
