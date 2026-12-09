@@ -193,34 +193,22 @@ function ownedRoute(text: string) {
 }
 
 /**
- * The deprecated route (`replacedBy`) a note is on, as its reader reads it:
- * `#(agent-hidden)` in every spelling the retrieval reader hides on
- * ({@link readsAsAgentHidden}), any other on its route.
+ * The deprecated route (`replacedBy`) a note is on: `#(agent-hidden)` in
+ * every spelling {@link marksAgentHidden} names, any other on its route.
  */
 export function deprecatedRouteOf(text: string): string | undefined {
    const route = publisherRouteOf(text.trimStart());
    if (route !== undefined && PUBLISHER_ROUTES[route]?.replacedBy !== undefined)
       return route;
-   return readsAsAgentHidden(text) &&
+   return marksAgentHidden(text) &&
       PUBLISHER_ROUTES[AGENT_HIDDEN_ROUTE]?.replacedBy !== undefined
       ? AGENT_HIDDEN_ROUTE
       : undefined;
 }
 
 /**
- * Whether the retrieval reader hides on a note (`marksAgentHidden`), so it
- * is read whatever its spelling: `#( agent-hidden )` is no near miss.
- */
-export function readsAsAgentHidden(text: string): boolean {
-   const trimmed = text.trimStart();
-   return (
-      marksAgentHidden(trimmed, "source") || marksAgentHidden(trimmed, "file")
-   );
-}
-
-/**
- * The `agent-hidden-invalid` finding for a mark the retrieval reader hides on
- * written where it reads none (a field, a query's output), in a spelling the
+ * The `agent-hidden-invalid` finding for an agent-hidden mark written where
+ * it does not attach (a field, a query's output), in a spelling the
  * placement check does not see: a legacy one (`# agent-hidden`), or any
  * spelling on an output field. A `#(agent-hidden)` on a declared field is the
  * placement check's. Warns: the route's enforcement is `"warn"`.
@@ -242,9 +230,8 @@ export function agentHiddenPlacementFinding(
       code: invalidCode(AGENT_HIDDEN_ROUTE),
       message:
          `\`${shownLine}\` is misplaced: it is on ` +
-         `${PLACEMENT_WORDS[placement]}, where nothing reads it, and it ` +
-         `attaches to ${listed(spec.attachesTo)}`,
-      rewrite: `move it onto ${listed(spec.attachesTo)}, or remove it`,
+         `${PLACEMENT_WORDS[placement]}, and it has no effect anywhere`,
+      rewrite: "remove it",
       ...whereOf(note),
    };
 }
@@ -277,9 +264,11 @@ export function deprecatedRouteFinding(
       route,
       outcome: warns ? "deprecated" : "malformed",
       code: deprecatedRouteCode(route),
-      message: warns
-         ? `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``
-         : `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`,
+      message: !warns
+         ? `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
+         : spec?.ignored
+           ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and a later release fails the load on it`
+           : `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``,
       rewrite: aliasRewrite(note, route) ?? spec?.replacedBy ?? "remove it",
       ...whereOf(note),
    };

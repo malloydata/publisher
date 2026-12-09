@@ -1181,7 +1181,7 @@ Annotations live in users' model files, so each gets the same treatment: in step
 |---|---|---|
 | `#(filter)` (source) | `given:` | Warned (`deprecated-filter`), counted (`filter_annotation`). In the route registry; a malformed or misplaced note warns `filter-unparseable`, `filter-unknown-key` or `filter-invalid` (enforcement `warn`). |
 | `##(filters)` (model; configured a notebook's filter panel) | givens | The panel is gone (`docs/givens.md`). No server reader; Credible's report view reads it through the SDK. Warned (`deprecated-filters`). |
-| `#(agent-hidden)` (source, model) | `index.malloy` curation, where 404 by name is acceptable | Still read. Warned (`deprecated-agent-hidden`). |
+| `#(agent-hidden)` (source, model) | `index.malloy` curation, which also makes a source unqueryable by name | No effect: read by nothing, the source is served to agents like any other. Warned (`deprecated-agent-hidden`). |
 | `##(text)` (model) | `##(markdown)` | Retired: fails the load (`text-retired`), with the rewrite. |
 | `#(index_values …)` | `#(index)` | Fails the load (`index-values-retired`); `index-invalid` for any spelling of `#(index)` but the exact one, a bare word, an unknown key and another note on its line. |
 | `# artifact` on a `query:` (the original dashboard form) | `## artifact { layout="grid" tiles=["<query>"] }` | Read as a grid report; the spec calls it deprecated. No warning or metric. |

@@ -22,23 +22,16 @@
 
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import { createHash } from "crypto";
-import {
-   isIndexNote,
-   marksAgentHidden,
-   marksSecure,
-} from "../../service/annotation_reader";
+import { isIndexNote, marksSecure } from "../../service/annotation_reader";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
 import { splitSourceId } from "../../service/source_id";
 import { forEachFieldPath } from "../../service/governance/ir/array_query";
-import { directlyDeclaredNotes } from "../../service/entities/field_helpers";
-import { modelCodeOf, type ModelCode } from "../../service/entities/model_text";
 import {
    collectRecordMembers,
    entityDocs,
    enterJoin,
    type FieldType,
-   makeSourceTextReader,
    MAX_RECORD_MEMBERS_PER_SOURCE,
    memberSegment,
    modelPathOfUrl,
@@ -195,12 +188,6 @@ export interface CatalogReport {
    gatedSources: number;
    /** Field references an expression makes that resolve to no catalog node. */
    unresolvedReferences: number;
-   /**
-    * Sources left out because they are marked `#(agent-hidden)` on the
-    * source itself, or served only through files marked `##(agent-hidden)`.
-    * Their fields are reached only through a served source's joins.
-    */
-   hiddenSources: number;
    /** Join paths the walk recorded, over every source. */
    joinPaths: number;
    /** Joins in the longest recorded path. */
@@ -244,9 +231,6 @@ export interface CatalogModel {
    sourceInfos: readonly unknown[];
 }
 
-/** A model file's compiled text, lexed, by the file URL its IR reports. */
-type ModelCodeReader = (url: string) => ModelCode | undefined;
-
 /** The gate columns a source's values are split by, and the given naming each. */
 /**
  * The columns a gate splits a source's rows by, with the given each is
@@ -273,8 +257,6 @@ interface CatalogInput {
    /** Deny-all sources, by (model path, source): nothing they document is copied. */
    droppedSources?: ReadonlySet<string>;
    models: readonly CatalogModel[];
-   /** Each model file's text as it compiled, lexed; absent: read by line contiguity. */
-   modelCode?: ModelCodeReader;
    /**
     * PROVISIONAL (`retrieval.fcj.unservedCopies`, 3 by default there), 0
     * when absent from this input. Above 0, a
@@ -511,125 +493,6 @@ function ownNotesOf(
       .filter((n) => !inherited.has(noteKey(n)))
       .map((n) => n.text ?? "")
       .filter(Boolean);
-}
-
-/** A compiled source anywhere in the package, by its `sourceID` (`name@url`). */
-function compiledById(
-   models: readonly CatalogModel[],
-   id: string | undefined,
-): CompiledSource | undefined {
-   if (!id) return undefined;
-   for (const model of models) {
-      const contents = (
-         model.modelDef as { contents?: Record<string, unknown> }
-      )?.contents;
-      for (const c of Object.values(contents ?? {})) {
-         if ((c as CompiledSource).sourceID === id) return c as CompiledSource;
-      }
-   }
-   return undefined;
-}
-
-/** The source a source was made from: the one it extends or plainly names. */
-function parentIdOf(compiled: CompiledSource | undefined): string | undefined {
-   return compiled?.extends ?? compiled?.referenceID;
-}
-
-/**
- * The notes a source writes itself. The compiler hands an extension (or a
- * plain reference) with no notes of its own its parent's notes as its own
- * `blockNotes`. When the parent is known (`extends`, `referenceID`), a note
- * is the source's own when the parent, or anything the parent inherits,
- * does not hold the same note at the same place. A table source's
- * extension does not record its parent; then its own notes are read from
- * its file's text by discovery's rule, so the two never disagree.
- */
-function ownNoteTexts(
-   models: readonly CatalogModel[],
-   compiled: CompiledSource,
-   codeOf: ModelCodeReader,
-): string[] {
-   const notes = compiled.annotations?.blockNotes ?? [];
-   const parent = compiledById(models, parentIdOf(compiled));
-   let own: typeof notes;
-   if (parent) {
-      const inherited = new Set(allNotes(parent.annotations).map(noteKey));
-      own = notes.filter((n) => !inherited.has(noteKey(n)));
-   } else {
-      own = directlyDeclaredNotes(notes, compiled.location, codeOf);
-   }
-   return own.map((n) => n.text ?? "").filter(Boolean);
-}
-
-/**
- * Whether a source is marked `#(agent-hidden)` on its own notes. A parent's
- * mark never carries through `extend`, and the mark goes with the source into
- * every file that imports it. Deprecated, but models still use it to keep
- * internal bases out of retrieval, and hosted get_context honours it the
- * same way.
- */
-function isAgentHidden(
-   models: readonly CatalogModel[],
-   compiled: CompiledSource | undefined,
-   codeOf: ModelCodeReader,
-): boolean {
-   if (!compiled) return false;
-   return ownNoteTexts(models, compiled, codeOf).some((t) =>
-      marksAgentHidden(t, "source"),
-   );
-}
-
-/**
- * The model paths whose own file carries `##(agent-hidden)`, and the sources
- * those files define that a file without the mark imports. The mark hides
- * the sources served through that file, and only there: a source it defines
- * stays served when a file without the mark imports it, as hosted
- * get_context reads it. A `##` mark never carries through `import`.
- */
-function agentHiddenFiles(
-   models: readonly CatalogModel[],
-   modelPaths: readonly string[],
-): { files: Set<string>; importedOpenly: Set<string> } {
-   const files = new Set<string>();
-   for (const model of models) {
-      const entries =
-         (
-            model.modelDef as {
-               modelAnnotations?: Record<
-                  string,
-                  { ownNotes?: { notes?: Array<{ text?: string }> } }
-               >;
-            }
-         )?.modelAnnotations ?? {};
-      for (const [url, entry] of Object.entries(entries)) {
-         if (modelPathOfUrl(url, modelPaths) !== model.modelPath) continue;
-         if (
-            (entry.ownNotes?.notes ?? []).some((n) =>
-               marksAgentHidden(n.text ?? "", "file"),
-            )
-         ) {
-            files.add(model.modelPath);
-         }
-      }
-   }
-   // `name@modelPath` of each source a hidden file defines that a file
-   // without the mark has in its namespace.
-   const importedOpenly = new Set<string>();
-   for (const model of models) {
-      if (files.has(model.modelPath)) continue;
-      const contents =
-         (model.modelDef as { contents?: Record<string, unknown> })?.contents ??
-         {};
-      for (const c of Object.values(contents)) {
-         const id = splitSourceId((c as CompiledSource).sourceID);
-         if (!id) continue;
-         const at = modelPathOfUrl(id.url, modelPaths);
-         if (at && at !== model.modelPath && files.has(at)) {
-            importedOpenly.add(`${id.source}@${at}`);
-         }
-      }
-   }
-   return { files, importedOpenly };
 }
 
 /**
@@ -934,7 +797,6 @@ function unservedCopies(args: {
  */
 export function buildCatalog(input: CatalogInput): Catalog {
    const modelPaths = input.models.map((m) => m.modelPath);
-   const codeOf: ModelCodeReader = input.modelCode ?? (() => undefined);
    const modelByPath = new Map(input.models.map((m) => [m.modelPath, m]));
    const sourceKeyByContext = new Map<string, string>();
    const sources = new Map<string, CatalogSource>();
@@ -967,31 +829,10 @@ export function buildCatalog(input: CatalogInput): Catalog {
       };
    };
    const extendsOf = new Map<string, string>();
-   // An `#(agent-hidden)` source is left out like an unserved one: no node
-   // of its own, so none of its fields is ever a home card; a served
-   // source's joins still reach it (joined copies, unservedCopies). A
-   // `##(agent-hidden)` file leaves out only what is served through it, so a
-   // source it defines that another file imports stays.
-   const hiddenFiles = agentHiddenFiles(input.models, modelPaths);
-   const hidden = new Set<string>();
-   const served = new Set<string>();
    /** Sources whose `gated` came from the file that defines them. */
    const gatedByDefinition = new Set<string>();
    for (const e of input.entities) {
       if (e.kind !== "source") continue;
-      if (
-         (hiddenFiles.files.has(e.modelPath) &&
-            !hiddenFiles.importedOpenly.has(`${e.name}@${e.modelPath}`)) ||
-         isAgentHidden(
-            input.models,
-            compiledSource(modelByPath.get(e.modelPath)?.modelDef, e.name),
-            codeOf,
-         )
-      ) {
-         hidden.add(e.name);
-         continue;
-      }
-      served.add(e.name);
       const { definedIn, extendsKey } = definitionOf(e.modelPath, e.name);
       const key = sourceKeyOf(e.name, definedIn);
       sourceKeyByContext.set(sourceContextKey(e.modelPath, e.name), key);
@@ -1300,7 +1141,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
          indexedDimensions: [...nodes.values()].filter((n) => n.indexed).length,
          gatedSources: [...sources.values()].filter((s) => s.gated).length,
          unresolvedReferences: unresolved,
-         hiddenSources: [...hidden].filter((n) => !served.has(n)).length,
          joinPaths: allPaths.length,
          deepestJoinPath: allPaths.reduce(
             (n, h) => Math.max(n, h.path.length),
@@ -1384,20 +1224,6 @@ export async function catalogInputOf(
       authorizedByContext,
       droppedSources: pkgIndex.droppedSources,
       models,
-      modelCode: modelCodeReader(pkgIndex.pkg),
-   };
-}
-
-/** Each file's compile snapshot (never disk), lexed once per catalog input. */
-function modelCodeReader(pkg: PackageIndex["pkg"]): ModelCodeReader {
-   const textOf = makeSourceTextReader(pkg);
-   const codes = new Map<string, ModelCode | undefined>();
-   return (url) => {
-      if (!codes.has(url)) {
-         const text = textOf(url);
-         codes.set(url, text === undefined ? undefined : modelCodeOf(text));
-      }
-      return codes.get(url);
    };
 }
 

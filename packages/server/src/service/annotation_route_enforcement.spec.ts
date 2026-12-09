@@ -46,6 +46,7 @@ async function findings(text: string) {
       code: f.code,
       severity: findingSeverity(f),
       subject: f.subject,
+      message: f.message,
       rewrite: f.rewrite,
    }));
 }
@@ -80,12 +81,13 @@ describe("#(agent-hidden), deprecated", () => {
       ]);
    });
 
-   it("names curation only where 404 by name is acceptable, never as equivalent", async () => {
+   it("says it has no effect, and names curation, which also makes a source unqueryable by name", async () => {
       const [finding] = await findings(`#(agent-hidden)\n${RAW}\n`);
+      expect(finding?.message).toContain("has no effect");
+      expect(finding?.message).toContain("is ignored");
+      expect(finding?.rewrite).toContain("remove it");
       expect(finding?.rewrite).toContain("index.malloy");
-      expect(finding?.rewrite).toContain("404");
-      expect(finding?.rewrite).toContain("not the same");
-      expect(finding?.rewrite).toContain("keep `#(agent-hidden)` for now");
+      expect(finding?.rewrite).toContain("not queryable by name");
    });
 
    it("warns on a model file's mark", async () => {
@@ -98,7 +100,7 @@ describe("#(agent-hidden), deprecated", () => {
    });
 
    it.each(["#[agent-hidden]", "# agent-hidden", "#( agent-hidden )"])(
-      "warns once on %s, a spelling the reader hides on",
+      "warns once on %s, a spelling of the mark",
       async (mark) => {
          expect(
             (await findings(`${mark}\n${RAW}\n`)).map((f) => [
@@ -109,7 +111,7 @@ describe("#(agent-hidden), deprecated", () => {
       },
    );
 
-   it("warns agent-hidden-invalid on a field, where nothing reads it, never failing the load", async () => {
+   it("warns agent-hidden-invalid on a field, never failing the load", async () => {
       const out = await findings(
          `${RAW} extend {\n  #(agent-hidden)\n  dimension: c is a\n}\n`,
       );

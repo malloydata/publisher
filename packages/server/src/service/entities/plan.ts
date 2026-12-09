@@ -50,7 +50,6 @@ import {
    recordBuildIds,
 } from "./index_reach_record";
 import { errMessage, packageURLReader } from "../../utils";
-import { marksAgentHidden } from "../annotation_reader";
 import {
    BoundaryDescents,
    type QueryabilityGuard,
@@ -200,11 +199,6 @@ async function plan(
    const source = file.text;
    const modelUrl = new URL("file://" + file.absolutePath);
    const boundary = new BoundaryDescents(options.provisional);
-   // `##(agent-hidden)` on the model file, in every bracket pair Malloy
-   // routes: `#[agent-hidden]` routes exactly as `#(agent-hidden)` does.
-   const isAgentHiddenTagPresentOnModelFile = compiledModel
-      .getTaglines()
-      .some((t) => marksAgentHidden(t, "file"));
 
    // Every annotation the index refuses, so the load names them all.
    const findings: Guarded<EntitiesFinding>[] = [];
@@ -224,7 +218,6 @@ async function plan(
    const metadata = sourceExtraction.planMetadataFromExplores(
       explores,
       file.relativePath,
-      isAgentHiddenTagPresentOnModelFile,
       modelUrl.href,
       modelGivens,
       modelAuthorize,
