@@ -104,6 +104,9 @@ def newest_acceptance(workdir: pathlib.Path) -> dict[str, Any]:
     return json.loads(files[-1].read_text()) if files else {}
 
 
+NO_EDIT = "the agent made no edit"
+
+
 def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | None:
     """Why an improve step's result is not put to the acceptance check, or None
     when it is. The most specific reason first: a reader acts differently on a
@@ -127,7 +130,7 @@ def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | No
     if code != 0:
         return f"the improve step failed (exit {code})"
     if not edited:
-        return f"the agent made no edit: {said or result.get('agentError') or 'it gave no reason'}"
+        return f"{NO_EDIT}: {said or result.get('agentError') or 'it gave no reason'}"
     return None
 
 
@@ -188,7 +191,11 @@ def make_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     if stop:
         git(repo, "checkout", "--", ".")
         git(repo, "clean", "-fdq", "--", ".")
-        return {**out, "outcome": "skipped", "why": stop}, cluster, False
+        # The agent looked and declined: no edit, no failure, nothing for a
+        # person to settle. The routine does not page anyone over it.
+        declined = stop.startswith(NO_EDIT)
+        return {**out, "outcome": "skipped", "why": stop, **({"noEdit": True} if declined else {})}, \
+            cluster, False
     git(repo, "add", "-A", "--", ".")
     checked = annotation_check(repo)
     if checked["legacy"]:

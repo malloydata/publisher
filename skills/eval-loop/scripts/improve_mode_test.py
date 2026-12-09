@@ -297,9 +297,12 @@ class Mode(unittest.TestCase):
         self.assertIn("the key is wrong", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "branch", "--list", "eval/night"), "")
         self.assertEqual([n.split()[0] for n, _ in R.ran], ["improve"])
+        # Declining is marked, so the routine does not page anyone over it.
+        self.assertTrue(r["edits"][0].get("noEdit"))
 
     def test_an_edit_the_improve_step_stopped_is_dropped_and_not_measured(self):
         r, R = self.go(improve_exit=2)
+        self.assertNotIn("noEdit", r["edits"][0])
         self.assertEqual(r["edits"][0]["outcome"], "skipped")
         self.assertIn("check of the answer key failed", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "status", "--porcelain"), "")

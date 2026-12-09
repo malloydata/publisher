@@ -76,6 +76,7 @@ EVAL = HERE / "eval.py"
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 import ledger  # noqa: E402
+import rules  # noqa: E402
 from score_retrieval import split_line  # noqa: E402
 
 DONE, STEP_FAILED, CANNOT_START, NEEDS_A_LOOK, NO_NUMBER = 0, 1, 3, 4, 5
@@ -137,11 +138,7 @@ def quality_number(run: pathlib.Path, set_dir: pathlib.Path | None = None) -> di
 
 
 def median(xs: list[float]) -> float | None:
-    xs = sorted(x for x in xs if x is not None)
-    if not xs:
-        return None
-    m = len(xs) // 2
-    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+    return rules.percentile(xs, 0.5)
 
 
 def secondary(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, Any]:
@@ -194,10 +191,12 @@ def improve_said(imp: dict[str, Any]) -> str:
 
 
 def improve_blocked(imp: dict[str, Any] | None) -> bool:
-    """An edit was made and none reached the acceptance check: something
+    """An edit was tried and none reached the acceptance check: something
     stopped it (the answer key's check, a doubted key, a leaked answer) that
-    a person has to settle, so the routine exits 4, not 0."""
-    return bool(imp and imp.get("edits") and not imp.get("measured") and not imp.get("accepted"))
+    a person has to settle, so the routine exits 4, not 0. An agent that
+    looked and made no edit (`noEdit`) is a correct no-op, not a block."""
+    stopped = [e for e in (imp or {}).get("edits") or [] if not e.get("noEdit")]
+    return bool(stopped and not imp.get("measured") and not imp.get("accepted"))
 
 
 def improve_outcome(imp: dict[str, Any]) -> str:

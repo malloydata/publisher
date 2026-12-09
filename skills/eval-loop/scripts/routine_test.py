@@ -378,6 +378,13 @@ class ImproveBlocked(unittest.TestCase):
         self.assertFalse(routine.improve_blocked({"edits": [{}], "measured": 1}))
         self.assertFalse(routine.improve_blocked({"edits": []}))
         self.assertFalse(routine.improve_blocked(None))
+        # The agent looked and declined: a correct no-op, not a page.
+        self.assertFalse(routine.improve_blocked(
+            {"edits": [{"outcome": "skipped", "why": "the agent made no edit: 7 ms", "noEdit": True}],
+             "measured": 0}))
+        self.assertTrue(routine.improve_blocked(
+            {"edits": [{"noEdit": True}, {"why": "the edit states a case's answer"}], "measured": 0}))
+        self.assertEqual(routine.median([3.0, None, 1.0, 2.0, 10.0]), 2.5)
 
 
 if __name__ == "__main__":
