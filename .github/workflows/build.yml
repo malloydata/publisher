@@ -33,8 +33,47 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether this change is documentation only (scripts/ci/docs-only.mjs). The
+  # required jobs below skip their work when it is, and still report success,
+  # so a docs-only pull request is not held for the suites. A push to main
+  # always runs everything. If this job fails, `docs_only` is empty and every
+  # job runs: the gate fails closed.
+  changes:
+    name: Docs-only change
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.check.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name != 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Node.js
+        if: github.event_name != 'push'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            # The checkout is the PR merged into its base as it is now, so the
+            # base is that merge's first parent (as release-check.yml reads it).
+            pull_request) node scripts/ci/docs-only.mjs "$(git rev-parse HEAD^1)" ;;
+            merge_group) node scripts/ci/docs-only.mjs "$QUEUE_BASE_SHA" ;;
+            *) echo "docs_only=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
   lint:
     name: Typecheck
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -69,6 +108,8 @@ jobs:
           bun run typecheck
   lint_format:
     name: Lint and check formatting
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -149,6 +190,8 @@ jobs:
   # Bun bin entry).
   runtime_test:
     name: ${{ matrix.runtime }} test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
@@ -274,8 +317,26 @@ jobs:
   # polls /api/v0/status until the server reports operationalState=serving.
   # This proves the image produced by `docker build` actually boots — not just
   # that the bundled .mjs executes under Bun (which runtime_test covers).
+  # The same two checks on a docs-only change, passed without running. A matrix
+  # job skipped by `if:` reports its name unexpanded ("${{ matrix.runtime }}
+  # test"), which would leave the required "npx test" pending, so this job runs
+  # the matrix and does nothing instead.
+  runtime_test_docs_only:
+    name: ${{ matrix.runtime }} test
+    needs: changes
+    if: ${{ needs.changes.outputs.docs_only == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        runtime: [npx, bun-direct]
+    steps:
+      - run: echo "Documentation-only change; the runtime test has nothing to test."
+
   docker_smoke_test:
     name: Docker smoke test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 45
     # id-token is used only on main, to write the donated runners' layer cache;
@@ -654,7 +715,10 @@ jobs:
   # and on a PR labelled `cross-platform` (cross-platform-nightly.yml).
   cross_platform_test:
     name: Cross Platform Tests
+    needs: changes
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/cross-platform-tests.yml
     with:
       linux: true
       macos_windows: false
+      docs_only: ${{ needs.changes.outputs.docs_only == 'true' }}

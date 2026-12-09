@@ -36,6 +36,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether this change is documentation only (scripts/ci/docs-only.mjs). The
+  # required jobs below skip their work when it is, and still report success,
+  # so a docs-only pull request is not held for the suites. If this job fails,
+  # `docs_only` is empty and every job runs: the gate fails closed.
+  changes:
+    name: Docs-only change
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.check.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name != 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Node.js
+        if: github.event_name != 'push'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            # The checkout is the PR merged into its base as it is now, so the
+            # base is that merge's first parent (as release-check.yml reads it).
+            pull_request) node scripts/ci/docs-only.mjs "$(git rev-parse HEAD^1)" ;;
+            merge_group) node scripts/ci/docs-only.mjs "$QUEUE_BASE_SHA" ;;
+            *) echo "docs_only=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
   # The suite in three shards, each on its own runner with its own Publisher
   # (playwright.config.ts starts one through `webServer`), so no state is
   # shared between them; inside a shard it still runs on one worker. The
@@ -48,6 +84,8 @@ jobs:
   # None of these is the required check: the `playwright` gate below is.
   playwright_shard:
     name: "Playwright shard (${{ matrix.shard }}/3)"
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -200,6 +238,7 @@ jobs:
     name: Playwright (packages/app)
     if: ${{ !cancelled() }}
     needs:
+      - changes
       - playwright_shard
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -207,9 +246,14 @@ jobs:
       - name: Require every Playwright shard to pass
         env:
           NEEDS: ${{ toJSON(needs) }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
         run: |
-          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
+          if [ "$DOCS_ONLY" = "true" ]; then
+            echo "Documentation-only change; the Playwright shards were skipped."
+            exit 0
+          fi
+          echo "$NEEDS" | jq -r 'to_entries[] | select(.key != "changes") | "\(.key): \(.value.result)"'
+          failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.key != "changes" and .value.result != "success") | .key] | join(", ")')
           if [ -n "$failed" ]; then
             echo "::error::Playwright shards did not pass: $failed"
             exit 1
