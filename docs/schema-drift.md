@@ -15,10 +15,26 @@ SPDX-License-Identifier: MIT
 > **Decided (2026-12-08, recorded in the service design):** the rule in [section 1](#1-the-rule).
 > **Settled first, because the service builds against it:** the finding
 > ([section 2](#2-the-finding)) and the two new query reasons ([section 3](#3-two-new-query-reasons)).
-> **Differences from the service design, to settle with it:** a stored source whose definition no
-> longer compiles ([open question 2](#14-open-questions)), and type and collation changes
-> ([open question 3](#14-open-questions)). **A contract item for the service:** a refused
-> `index.malloy` leaves a version absent ([open question 4](#14-open-questions)).
+> **Agreed with the service** (ms2data/service#8601, its §7 and §8, 2026-12-08), and recorded
+> below:
+> - a built table whose definition no longer compiles is refused, copy and all
+>   ([section 10](#materialization-extracts-and-the-load-versus-refused-policy));
+> - a Malloy type change refuses everywhere; a collation change refuses only where a gate compares
+>   the column, fail-closed ([section 10](#collation-and-type-changes)). Collation on Snowflake and
+>   BigQuery is an accepted risk until covered (the service's D-B4);
+> - a refused `index.malloy` parks the version; a version whose every part is refused for drift stays
+>   loaded as degraded, nothing served (the service's D-B3);
+> - `strict` is accepted on every load, bind and reload ([section 7](#7-strictness));
+> - the drift baseline is a record captured at the accepted publish and carried in the version
+>   ([section 10](#collation-and-type-changes));
+> - a whole-version refusal on a load answers a status and code of its own; 404 stays for query
+>   routes ([section 3](#3-two-new-query-reasons));
+> - Publisher has no periodic timer: the re-check is an endpoint the control plane calls
+>   ([section 9](#9-recovery));
+> - a lost managed table refuses only its readers;
+> - `degraded` is per version;
+> - on an accepted version the control plane treats every finding as drift, whatever its `cause`.
+>
 > **Open:** the questions in [section 14](#14-open-questions), each with a recommendation.
 
 ## 1. The rule
@@ -51,7 +67,7 @@ problem in the [check format](check-format.md#a-problem) with `scope`, `cause`, 
 | Field | Required | What it is |
 |---|---|---|
 | `id` | yes | stable across loads, restarts and replicas, so a host de-duplicates the same finding reported by many loads ([below](#the-id)) |
-| `scope` | yes | what is refused: `package` (the package did not load), `model`, `source` or `extract`. `field` is reserved for [field-level refusal](#11-field-level-refusal-later). An open set: read an unknown value as "something in this package is refused" |
+| `scope` | yes | what is refused: `package` (the whole version), `model`, `source` or `extract`. `field` is reserved for [field-level refusal](#11-field-level-refusal-later). An open set: read an unknown value as "something in this package is refused" |
 | `cause` | yes | `model_text` (the package's own text does not compile or does not check), `origin` (a table or column the text reads is gone or changed) or `connection` (a connection cannot be opened, or refuses to read what the text reads) |
 | `code` | yes | kebab-case, from the shared namespace: a `load-*` code below, an `extract-*` code, or any code that already fails a load (the annotation codes, `package-load-failed`, the extract declaration and configuration codes) |
 | `severity` | yes | always `error`: every finding refuses something. A notice is a package warning, never a finding |
@@ -121,6 +137,9 @@ it depends on. Physical names and the dependency go in `detail`, which only oper
 - `model_text` otherwise: text that has never compiled in this version (a first publish, a draft
   checkpoint, an edited watch-mode file), and every annotation finding.
 
+`cause` is decided per process and is informational for a host: on an accepted version, the hosted
+control plane treats every finding as drift, whatever its `cause`.
+
 ### Mapping to the other shapes
 
 - **To a check-format problem:** `location.file` is `file`; `location.line` plus one is `line`;
@@ -138,7 +157,7 @@ it depends on. Physical names and the dependency go in `detail`, which only oper
   Its `fix: []` maps to an absent `fix`. `ExtractFinding` gains `scope` (always `extract`) and
   `cause` as additive fields, so a reader of today's shape is unaffected; an extract finding is
   also copied, as a finding, into its package's `findings` on `/status` (`degraded`, or `loadErrors`
-  when the package did not load), so a host reads one list.
+  when the version did not load), so a host reads one list.
 
 ### Codes
 
@@ -156,28 +175,34 @@ The `load-` family. Like the extract family, its outcome is set by `scope`, not 
 | `load-gate-compare-changed` | `source` | a column a gate compares changed collation or Malloy type, so it may compare differently |
 | `load-type-changed` | `source` | a column the text reads changed Malloy type (a string became a number, say) although the text still compiles |
 | `load-refusal-unbounded` | `model` | source-level refusal did not converge within its bound, so the whole file is refused ([section 5](#5-source-level-refusal-the-target)) |
-| `load-curation-refused` | `package` | `index.malloy` is refused, so the package did not load ([section 6](#6-refusing-never-widens-access)) |
-| `load-nothing-servable` | `package` | every model is refused, so the package did not load |
+| `load-curation-refused` | `package` | `index.malloy` is refused, so the version is refused on its load and parked ([section 6](#6-refusing-never-widens-access)) |
+| `load-nothing-servable` | `package` | every part is refused for drift; the version stays loaded as degraded, nothing served, and the re-check keeps checking it |
+| `load-managed-table-lost` | `extract` or `source` | a table built in a managed database is gone; only its readers are refused, and recovery is a rebuild, not a re-check |
 
 ### Where it appears
 
 - **The load response** (operator): `findings` on the package resource every load returns, the
   publish (`POST …/packages`), the reload (`GET …/packages/{pkg}?reload=true`, `reload_package`), and
   a manifest bind that recompiles. Each finding with its `detail`.
-- **`/status`** (operator), with `detail`:
-  - **`degraded`, a new array** beside `loadErrors`: one entry per package and version that loaded
-    with refused parts, `{ environment, package, versionId, message, codes, findings }`. The package
-    stays listed and serving under `environments`. Present only when some package is degraded.
-  - **`loadErrors` keeps its rules unchanged:** an entry without `stale` is a package that did not
-    load and is absent, and there is at most one stale entry per package. Its entries gain
-    `versionId` and `findings` (a `package`-scope finding, or the annotation and configuration
-    findings that fail a load), both additive.
+- **`/status`** (operator), with `detail`. **Every entry is per version**, keyed by `package` and
+  `versionId`, since a server can hold several versions of one package:
+  - **`degraded`, a new array** beside `loadErrors`: one entry per version that loaded with refused
+    parts, `{ environment, package, versionId, message, codes, findings }`, a version with nothing
+    served (`load-nothing-servable`) included. The version stays listed and loaded. Present only
+    when some version is degraded.
+  - **`loadErrors`:** an entry without `stale` is a version that did not load (a load refusal, below,
+    or any other load failure); its entries gain `versionId` and `findings`, both additive. There is
+    at most one stale entry per version.
+  - **The package reads as absent only when every version it serves is refused on its load.** One
+    refused version beside a serving one leaves the package listed; requests for the refused
+    version answer 404. A reader that takes a `loadErrors` entry as "package absent" stays right for
+    a package with one served version, today's common case.
   - A version can appear in both: a `stale` entry (a transient bind, say) in `loadErrors`, and its
-    refused parts in `degraded`. Each array keeps one entry per package and version.
-  - **Why a separate array:** an entry in `loadErrors` without `stale` already means "absent", and
-    today's readers (the service among them) act on that. Putting a serving package there would
-    make every such reader drop it. A new array is invisible to today's readers, which then see a
-    degraded package as serving, its true state, and the only thing they miss is the new detail.
+    refused parts in `degraded`.
+  - **Why a separate array:** an entry in `loadErrors` without `stale` means "did not load", and
+    today's readers act on that. Putting a serving version there would make every such reader drop
+    it. A new array is invisible to today's readers, which then see a degraded version as serving,
+    its true state, and miss only the new detail.
 - **MCP `get_status`** (operator): the same `degraded` and `loadErrors`.
 - **The 409 body and MCP `get_context`** (caller): the finding without `detail`.
 
@@ -257,9 +282,14 @@ query on another replica, where it would be refused the same way.
   as a `Problem` with extension members (section 2's mapping), following the one-`Problem` rule
   (decision A45, R4), added to the per-reason list beside `ExtractUnavailableDetails`.
 - A query that reaches several refused parts names the first it meets.
-- **A package that did not load is absent,** as any package that fails to load is today: its routes
-  answer 404, and `/status` names it with its `package`-scope finding (`load-nothing-servable`,
-  `load-curation-refused`). `MODEL_UNAVAILABLE` is only for a refused file in a package that loaded.
+- **A version refused on its load** (a problem in its own text or curation, `load-curation-refused`
+  among them, or any finding under `strict`) answers the load request (publish, reload, bind) with
+  **422 `VERSION_LOAD_REFUSED`**, its findings in the body (v1: each a `Problem`), never 404 and never
+  read as "declined". Its query routes answer 404, as for any version that did not load, and
+  `/status` names it in `loadErrors`.
+- **A version whose every part is refused for drift** (`load-nothing-servable`) loads: each of its
+  query routes answers `MODEL_UNAVAILABLE` or `SOURCE_UNAVAILABLE`, and the re-check keeps checking
+  it.
 
 **Gates answer first.** Curation and `#(authorize)` are checked before the refusal, as for an
 extract: a source `index.malloy` hides still answers its 404, and a caller `#(authorize)` denies still
@@ -292,10 +322,12 @@ errors, and so is every file that imports it, since its import does not compile.
 with the rest. A query entering a refused file answers `MODEL_UNAVAILABLE`. This alone ends the
 whole-package failure, and is the first step to ship.
 
-What still fails the whole load: an annotation finding the annotation rules say fails the load, an
-author's or configuration's extract finding, a `publisher.json` that cannot be read, a refused
-`index.malloy`, and a load with nothing servable. The first three are about text or configuration,
-which a published version cannot change; the last two leave nothing that may be served.
+What still refuses the whole version on its load (422 `VERSION_LOAD_REFUSED`): an annotation
+finding the annotation rules say fails the load, an author's or configuration's extract finding, a
+`publisher.json` that cannot be read, and a refused `index.malloy`. Each is a problem in the
+version's own text, curation or configuration, so the host parks it. Drift never refuses a whole
+version: when it refuses every part, the version loads as degraded, nothing served
+(`load-nothing-servable`).
 
 ## 5. Source-level refusal (the target)
 
@@ -346,8 +378,9 @@ gated source, never serve it ungated. The rules:
 **A refused `index.malloy`.** `index.malloy` is refused when an error in it lands outside a
 statement source-level refusal can remove (an import path, a parse error), or when its loop does not
 converge. Curation decides what is visible and queryable, so without it there is no safe answer:
-serving the package's files uncurated would expose what curation hides. The package does not load
-(`load-curation-refused`, `scope: package`) and is absent, as in [section 3](#3-two-new-query-reasons). The service must park such a version rather than read it as drift ([open question 4](#14-open-questions)).
+serving the package's files uncurated would expose what curation hides. The version is refused on
+its load (`load-curation-refused`, `scope: package`, 422 `VERSION_LOAD_REFUSED`), and the service
+parks it, as for any problem in a version's own curation, never reading it as drift.
 
 Gates follow the entry point's extend and derive chain, never a join, as today. Every gate check
 runs again over the result of the edits, and a gate that no longer resolves refuses its source; the
@@ -358,13 +391,15 @@ gated source too ([section 10](#collation-and-type-changes)).
 
 ## 7. Strictness
 
-- **A load option, `strict`.** On any load (publish, reload, bind), `strict: true` turns any finding
-  into a failed load, with every finding in the response, and serves nothing new. The hosted control
-  plane uses it, or its own gate on `findings`, for a publish, a promotion and a draft checkpoint.
-- **A setting for OSS Publisher's upload path, `strictPublish`** (`PUBLISHER_STRICT_PUBLISH`,
-  `--strict-publish` / `--no-strict-publish`, default on): a version published through
-  `POST …/packages`, or a configured package's first load on a fresh server root, loads strict. A
-  version that has loaded once loads tolerantly on every later load: a restart, a rebind, a reload.
+- **A load option, `strict`, accepted on every load, bind and reload.** `strict: true` turns any
+  finding into a refused load (422 `VERSION_LOAD_REFUSED`, every finding in the body) and serves
+  nothing new; `strict: false` loads tolerantly. The hosted control plane sends `strict=true` on a
+  publish, a dry run and a draft checkpoint, and `strict=false` on a placement load, a bind and a
+  reload.
+- **The default when a request leaves it out:** strict on OSS Publisher's upload path, as the
+  setting `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish` / `--no-strict-publish`,
+  default on) says, which covers `POST …/packages` and a configured package's first load on a fresh
+  server root; tolerant on every other load, bind and reload, a restart included.
 - **A switch for the new behaviour, `refuseOnDrift`** (default on). Off keeps today's: a file that
   stops compiling is kept from its last compiled model (`stale`), or fails the load.
 
@@ -427,14 +462,20 @@ materialization run or an extract refresh, which re-checks the refused parts tha
 it reads. A restart re-checks everything, as a load. Healthy parts are refused only when a compile
 fails, so a re-check never takes away a working part on a guess.
 
-**A refused part is re-checked on use, after a backoff.** Without this, a query-time refusal (a
-revoked grant, then restored) would last until someone reloads, an outage of its own. A query that
-reaches a refused part still answers 409 at once, and, when the part's backoff has passed, starts
-one background re-check of it (single flight, the same schedule as section 8: 60 seconds, doubling
-to 15 minutes while the cause stays). Cost follows demand and is bounded per part; a part nobody
-queries is re-checked by the next reload, refresh or the service's sweep (its phase 4). A part comes
-back only when a re-check compiles it, so it cannot flap between refused and serving on query
-traffic.
+**The re-check is an endpoint, and Publisher runs no timer.** The control plane coordinates every
+periodic re-check, with its own per-connection and per-organization caps (the service's D-S7), by
+calling `POST …/packages/{pkg}/recheck?versionId=<v>` (v1: `…/versions/{v}:recheck`) with a mode:
+
+- `refused`: re-read the tables behind the version's refused parts and recompile them; a part
+  whose cause is gone serves again. This is how a query-time refusal (a revoked grant, then
+  restored) clears without a reload.
+- `gates`: a metadata-only read of the type and collation of every column the version's gates
+  compare, against the version's baseline (section 10); a change refuses the gated source. This is
+  the service's gate-column re-check (D-B4).
+
+It answers the findings it added and cleared. A lost managed table is not re-checked into service:
+its recovery is a rebuild. A part comes back only when a re-check or a load compiles it, so it
+cannot flap between refused and serving on query traffic.
 
 **This changes the versions contract.** [package-versions.md](package-versions.md) says a reload
 returns a published version unchanged. Under this design the version's text and files still never
@@ -462,51 +503,54 @@ unchanged: that is the database failing to answer, not the schema changing.
 
 ### Materialization, extracts and the load-versus-refused policy
 
-- **Extracts keep their rule.** The origin-state row of the [extracts outcome table](extracts.md#findings)
-  already refuses one extract alone and holds a bound generation; this design reports those as
-  `scope: extract` findings and changes nothing about when they refuse or hold. A refused extract's
-  readers keep answering `EXTRACT_REFUSED`, never live.
-- **A deleted managed database, on a published version, refuses the extracts and stored sources in
-  it** (`scope: extract` or `source`, `cause: connection`) instead of failing the load as
-  `extract-destination-unconfigured`. On a new publish it still rejects.
-- **A stored source whose definition no longer compiles is refused**, not answered from its table
-  and not answered live. Its gates (`#(authorize)`, `#(access_filter)`, a `#(secure)` given's
-  `where:`) are evaluated against its definition, which no longer compiles, so serving its table
-  would serve rows nobody can check a caller against. A rollup and a persisted view over it are
-  refused with it. A stored source whose definition still compiles but whose refresh fails keeps
-  serving its last good table within its freshness settings, as the service design says. This is a
-  deliberate difference from the service design's "a built table keeps serving its last good copy",
-  which this doc reads as covering extracts and the refresh case only (open question 2).
+- **A built table serves its last good copy only while its definition compiles.** When the
+  definition of a stored source or an extract no longer compiles on a load (a column it reads is
+  gone, or its connection can no longer describe its tables), it is refused, copy and all: every
+  query on it is compiled against that definition, so its gates cannot be evaluated, and serving
+  the copy would serve its rows without them. A rollup and a persisted view over it are refused with
+  it. A refresh that fails while the definition still compiles (the origin down, a permission
+  refused on the build) is a refresh failure, not a finding: the copy keeps serving within its
+  freshness settings.
+- **Extracts otherwise keep their rule.** The origin-state rows of the
+  [extracts outcome table](extracts.md#findings) still refuse one extract alone, or hold a bound
+  generation, except that an extract whose definition no longer compiles is refused with its copy,
+  as above, rather than held. An unreachable origin still holds. A refused extract's readers keep
+  answering `EXTRACT_REFUSED`, never live; this design reports them as `scope: extract` findings.
+- **A lost managed table refuses only its readers.** A table built in a managed database that is
+  gone (the table, or the whole database) refuses the extracts and stored sources that read it
+  (`load-managed-table-lost`, `cause: connection`), instead of failing the load as
+  `extract-destination-unconfigured`; the rest of the version serves. Its recovery is a rebuild, not
+  a re-check. On a new publish it still rejects.
 - **`-not-built` is unchanged.** A valid declaration the plan cannot build still answers live with a
   `refusedSources` record. A finding here is different: it answers an error, never live.
 - **Annotation findings still fail the load.** They are about the text, not the database.
 
 ### Collation and type changes
 
-The version records, at publish, the Malloy type of each column its text reads, and the collation of
-each column a gate compares, as an extract's describe already reads its columns'. A load compares
-against that record.
+**The baseline is captured at the accepted publish and carried in the version.** It records the
+Malloy type of each column the text reads, and the type and collation of each column a gate compares
+(as an extract's describe already reads its columns'), and travels with the version (in its manifest
+or archive), so every worker that loads the version compares against the same record, never one it
+captured itself. A version published before the baseline existed has none: its compile failures
+still refuse, and its type and collation checks start when it is republished.
 
 - **A type change that stops the text compiling** is refused as any compile failure.
-- **A change of Malloy type that still compiles** (a string column that became a number, used only
-  in a `group_by:`) refuses the sources that read the column, as `load-type-changed`. The published
-  model's meaning changed with it: its filters, measures and answers are typed by the old type.
-- **A database type change within one Malloy type** (an `INT` widened to `BIGINT`, a `VARCHAR(50)`
-  to `VARCHAR(200)`) is not a finding, on a gated column or an ungated one: the model reads the same
+- **A change of Malloy type refuses everywhere:** every source that reads the column is refused
+  (`load-type-changed`), gated or not, even when the text still compiles. The published model's
+  filters, measures and answers are typed by the old type.
+- **A database type change within one Malloy type** (an `INT` widened to `BIGINT`, a `VARCHAR(50)` to
+  `VARCHAR(200)`) is not a change, on a gated column or an ungated one: the model reads the same
   values the same way.
-- **A collation change on an ungated column** is not a finding. A live query compares as the
-  database now compares, which is what the model reads.
-- **A column a gate compares** (in an `#(access_filter)`, a `#(secure)` given's `where:`, or an
-  `#(authorize)` expression): a change of Malloy type or of collation refuses the gated source as
-  `load-gate-compare-changed`, `cause: origin`. A comparison that turns case-insensitive, or
-  compares another type, can widen what an allow-list term matches, so the gate no longer means
-  what was published. A database type change within one Malloy type does not refuse a gated source
-  either: an `INT` widened to `BIGINT` is a number before and after, so the gate compares the same
-  values the same way.
-
-The service design refuses a part for any type or collation change. This doc matches it for a
-change of Malloy type anywhere and for a collation change on a gated column, and differs for a database type change
-within one Malloy type and a collation change on an ungated column (open question 3).
+- **A collation change refuses only where a gate compares the column** (an `#(access_filter)`, a
+  `#(secure)` given's `where:`, an `#(authorize)` expression): the gated source is refused as
+  `load-gate-compare-changed`, `cause: origin`, because a comparison that turns case-insensitive can
+  widen what an allow-list term matches. **Fail-closed:** when the columns a gate compares cannot be
+  resolved with certainty, every column the gated source reads counts as compared. Elsewhere a
+  collation change is not a finding: a live query compares as the database now compares.
+- **Detected on load and by the `gates` re-check** (section 9), not only on a reload.
+- **Dialects.** The collation check is specified for Postgres, DuckDB, Snowflake and BigQuery.
+  Until Snowflake and BigQuery are covered, a collation change there goes undetected: an accepted
+  risk with an owner (the service's D-B4).
 
 ## 11. Field-level refusal (later)
 
@@ -521,9 +565,9 @@ and refuses a source whose gate reads a broken field (section 6).
 | Phase | Delivers | Depends on |
 |---|---|---|
 | 0 | this doc; the finding and the two reasons agreed | |
-| 2.1 | findings on the load response, `/status` (with `versionId`) and `get_status`; `scope` and `cause` on `ExtractFinding`; model-file refusal; `MODEL_UNAVAILABLE` (v0 `finding`, v1 `Problem` details); the `strict` option and `strictPublish`; the `refuseOnDrift` switch; recovery on reload, bind and refresh | 0 |
-| 2.2 | source-level refusal by text edits, with the bound; the dependency rules of section 6, a refused `index.malloy` included; gate collation checks; `SOURCE_UNAVAILABLE`; `get_context` marks | 2.1 |
-| 2.3 | query-time drift: the per-dialect classifier, the check, permission confirmation, the rate limit, and the on-use re-check | 2.2 |
+| 2.1 | findings on the load response, `/status` (per version, with `degraded`) and `get_status`; `scope` and `cause` on `ExtractFinding`; model-file refusal; `MODEL_UNAVAILABLE` (v0 `finding`, v1 `Problem` details); 422 `VERSION_LOAD_REFUSED`; `strict` on every load, bind and reload, and `strictPublish`; the `refuseOnDrift` switch; the baseline carried in the version; a lost managed table refusing only its readers; recovery on reload, bind and refresh, and the `recheck` endpoint | 0 |
+| 2.2 | source-level refusal by text edits, with the bound; the dependency rules of section 6, a refused `index.malloy` included; type and gate collation checks, and the `gates` re-check mode; `SOURCE_UNAVAILABLE`; `get_context` marks | 2.1 |
+| 2.3 | query-time drift: the per-dialect classifier, the check, permission confirmation and the rate limit | 2.2 |
 | later | field-level refusal | malloydata/malloy#3320 |
 
 The numbering follows the service design: its phase 1 (the publish gate on today's extract findings)
@@ -536,22 +580,24 @@ refusal and every other query answering:
 - a column dropped, and a column renamed: the source that reads it is refused, a source joining it
   is refused, and an unrelated source in the same file answers;
 - a table dropped: the sources on it and what joins them are refused;
-- a type changed: refused when the text stops compiling; a collation changed: no finding on an
-  ungated column, the gated source refused when a gate compares it, and the extract outcome table
-  for an extract;
+- a Malloy type changed: every source reading it refused, compiling or not; `INT` to `BIGINT`: no
+  finding; a collation changed: no finding on an ungated column, the gated source refused when a gate
+  compares it or its compared columns cannot be resolved;
 - a grant revoked (Postgres `REVOKE SELECT`): the parts reading that table are refused as
   `load-table-unreadable`, at load and, confirmed by the zero-row read, at query time; credentials
   made invalid: the parts on that connection are refused as `load-connection-unavailable`; a connect
   refused: today's transient handling, no refusal;
-- a managed database deleted: the extracts and stored sources in it are refused, the rest serves.
+- a managed table lost: only its readers are refused, the rest serves, and a re-check does not bring
+  them back; a built table whose definition stops compiling is refused with its copy;
+- every part refused for drift: the version loads as degraded, nothing served.
 
 And for the design's own rules: a gated source whose gate reads a refused definition is refused (and
-never answers a query a caller's gate would deny); a refused `index.malloy` leaves the package
-absent; a dependency chain longer than the bound refuses the file as `load-refusal-unbounded`; a
+never answers a query a caller's gate would deny); a refused `index.malloy` answers the load 422
+`VERSION_LOAD_REFUSED` and leaves the package absent only when no other version serves; a dependency chain longer than the bound refuses the file as `load-refusal-unbounded`; a
 query-time drop answers `SOURCE_UNAVAILABLE` on the first query and every later one without reaching
 the warehouse; a timeout, an unconfirmed permission error and a caller's misspelled column refuse
-nothing; a restored grant serves again through the on-use re-check, and a restored column after a
-reload; no 409 body names a physical table or a hidden source; the same finding from two loads keeps
+nothing; a restored grant serves again through the `refused` re-check, and a restored column after a
+reload; two workers loading one version compare against the same baseline; no 409 body names a physical table or a hidden source; the same finding from two loads keeps
 one `id`; a strict publish rejects each of the above.
 
 ## 13. Release
@@ -562,32 +608,16 @@ today's behaviour turns `refuseOnDrift` off.
 
 ## 14. Open questions
 
+The built-table, type, collation and `index.malloy` questions earlier drafts left open are decided
+with the service and recorded above. What remains:
+
 1. **Permission errors as a query-time signal.** **Recommend counting them**, with the two-step
    confirmation of section 8, since a revoked grant is in scope and connections use server-held
    credentials. Revisit if a host adds per-request credentials, where one caller's denial says
    nothing about another's.
-2. **A stored source whose definition no longer compiles (to settle with the service).**
-   **Recommend refusing it**, rather than serving its last table, because its gates cannot be
-   evaluated against a definition that no longer compiles (section 10). The service design's "a
-   built table keeps serving its last good copy" then holds for extracts, and for a stored source
-   whose refresh fails while its definition still compiles.
-3. **Type and collation changes (to settle with the service).** **Recommend** refusing for a change
-   of Malloy type and for a collation change on a column a gate compares, and no finding for a database
-   type change within one Malloy type or a collation change on an ungated column (section 10). The
-   service design refuses for any type or collation change; the cases left are ones where the model
-   reads the same values the same way.
-4. **A refused `index.malloy` leaves the package absent (a contract item for the service).** A
-   version that served can stop loading this way after it was published, so the service sees a
-   load failure on a version it expected to degrade. `WorkerFailureClassifier.isTerminalModelFault`
-   should treat `load-curation-refused`, like `load-nothing-servable`, as a load with nothing
-   servable, which parks the version, and not as drift. **Recommend** the service read these two
-   codes from the `package`-scope finding rather than infer them from the message.
-5. **The bound.** **Recommend 16 rounds per file**, and a time budget of 30 seconds per file. Each
+2. **The bound.** **Recommend 16 rounds per file**, and a time budget of 30 seconds per file. Each
    round removes at least one statement, so the bound matters only for long dependency chains.
-6. **Re-running a query after a query-time check found its source still compiles.** **Recommend
+3. **Re-running a query after a query-time check found its source still compiles.** **Recommend
    once**, so a query whose source survived a recompile does not fail for drift it did not touch.
-7. **Re-checking refused parts between reloads.** **Recommend the on-use re-check after a backoff**
-   (section 9) over a periodic timer in Publisher: it costs nothing for a part nobody queries, and
-   the service's sweep covers the rest.
-8. **Watch-mode model-text errors.** **Recommend keeping `stale`** for them (section 10), rather than
+4. **Watch-mode model-text errors.** **Recommend keeping `stale`** for them (section 10), rather than
    refusing the edited file, because the author is iterating and the previous model is still right.
