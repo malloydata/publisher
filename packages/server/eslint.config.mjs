@@ -644,22 +644,27 @@ const publisherPlugin = {
 };
 
 // A `runSQL` call whose result is used must name its `rowLimit`: with none,
-// DuckDB and BigQuery return their first 10 rows, without error.
+// DuckDB and BigQuery return their first 10 rows, without error. Prefer
+// runSQLBounded, which refuses anything but one read (a limit wraps a
+// statement in a SELECT on Trino and Presto).
 //
 // Exempt: a bare statement, or one that only `.catch`es, whose rows nobody
-// reads; and SQL written as one literal, of one statement, that starts with a
-// keyword returning no rows (`SET`, `DROP`, …; a `;` and a second statement
-// lose the exemption). Options passed as a parameter named `options`, or
-// spread from one, are a caller's own, forwarded; any other options variable
-// or spread must sit beside a `rowLimit` written out.
+// reads; and SQL written as one literal, of one statement, that starts with
+// a DDL keyword (`SET`, `DROP`, `COMMENT`, …): `SET …; SELECT …` is two
+// statements, and must be split. Options passed as a parameter named
+// `options`, or spread from one, are a caller's own, forwarded; any other
+// options variable or spread must sit beside a `rowLimit` written out, and a
+// spread after `rowLimit` (which could override it) is refused.
 //
-// Caught as well: `x["runSQL"](…)`, `x.runSQL.call/apply/bind`, a
-// destructured `runSQL`, and `rowLimit: undefined`. Not caught statically: a
-// `runSQL` assigned to another name (`const run = x.runSQL`) or reached
-// through `any`; a wrapper that forwards a parameter named `options` whose
-// caller set no `rowLimit`; a `rowLimit` held in a variable that is undefined
-// at run time; and SQL in a variable, which is not read for a second
-// statement.
+// Caught as well: `x["runSQL"](…)`, `x.runSQL` or `x["runSQL"]` with
+// `.call/apply/bind`, a destructured `runSQL` (renamed or not: calls through
+// the new name cannot be checked, so a legitimate one takes a disable), and
+// `rowLimit: undefined` or `void 0`. Not caught statically: a `runSQL`
+// assigned to another name (`const run = x.runSQL`) or reached through
+// `any`; a computed `[key]: …` that is `rowLimit` at run time; a wrapper that
+// forwards a parameter named `options` whose caller set no `rowLimit`; a
+// `rowLimit` held in a variable that is undefined at run time; and SQL in a
+// variable, which runSQLBounded checks at run time instead.
 const RUN_SQL_CALLEE =
    ":matches(CallExpression[callee.property.name='runSQL'], CallExpression[callee.property.value='runSQL'])";
 const NO_ROWS_KEYWORD =
@@ -672,6 +677,8 @@ const RUN_SQL_RESULT_USED =
    ":not(ExpressionStatement > AwaitExpression > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
    `:not([arguments.0.value=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])` +
    `:not([arguments.0.quasis.length=1][arguments.0.quasis.0.value.raw=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])`;
+const ROW_LIMIT_KEY =
+   ":matches(Property[key.name='rowLimit'][computed=false], Property[key.value='rowLimit'])";
 const UNBOUNDED_RUN_SQL_MESSAGE =
    "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
@@ -683,9 +690,14 @@ const UNBOUNDED_RUN_SQL = [
       // An options object with no `rowLimit`, unless it spreads `options`.
       selector:
          `${RUN_SQL_RESULT_USED}[arguments.1.type='ObjectExpression']` +
-         ":not(:has(Property[key.name='rowLimit']))" +
+         `:not(:has(${ROW_LIMIT_KEY}))` +
          ":not(:has(SpreadElement[argument.name='options']))",
       message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      // A spread after `rowLimit` can override it.
+      selector: `${RUN_SQL_CALLEE} > ObjectExpression > ${ROW_LIMIT_KEY} ~ SpreadElement`,
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (put the spread before rowLimit)`,
    },
    {
       // Options in a variable, unless the caller's own `options`.
@@ -693,13 +705,12 @@ const UNBOUNDED_RUN_SQL = [
       message: UNBOUNDED_RUN_SQL_MESSAGE,
    },
    {
-      selector:
-         "Property[key.name='rowLimit'][value.type='Identifier'][value.name='undefined']",
+      selector: `${ROW_LIMIT_KEY}:matches([value.type='Identifier'][value.name='undefined'], [value.type='UnaryExpression'][value.operator='void'])`,
       message: UNBOUNDED_RUN_SQL_MESSAGE,
    },
    {
       selector:
-         "MemberExpression[object.property.name='runSQL'][property.name=/^(call|apply|bind)$/]",
+         "MemberExpression:matches([object.property.name='runSQL'], [object.property.value='runSQL'])[property.name=/^(call|apply|bind)$/]",
       message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it directly, so its options can be checked)`,
    },
    {

@@ -27,7 +27,7 @@ import {
    stripTrailingSlashes,
 } from "../../dialects/ducklake_catalog";
 import { redactStorageUrls } from "../../../pg_helpers";
-import { runInternalSQL } from "../../duckdb_lockdown";
+import { runInternalSQL, runInternalStatement } from "../../duckdb_lockdown";
 import { escapeSQL, installAndLoadExtension } from "../../duckdb_session_setup";
 import { commitMessageSql } from "../domain/duckdb_sql";
 import {
@@ -458,8 +458,8 @@ function setCommitRecord(
    message: string,
    record?: LoadRecord | TableRecord,
    author: string = LOAD_COMMIT_AUTHOR,
-): Promise<unknown> {
-   return runInternalSQL(
+): Promise<void> {
+   return runInternalStatement(
       session,
       commitMessageSql(
          destinationName,

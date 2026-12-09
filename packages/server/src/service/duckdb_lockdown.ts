@@ -1369,6 +1369,20 @@ export function runInternalSQL<R>(
 }
 
 /**
+ * Run Publisher's own statement `sql` (a `CREATE SECRET`, a commit message)
+ * on `connection`, admitted by the gate on a locked instance. Its rows, if
+ * any, are not read.
+ */
+export async function runInternalStatement(
+   connection: { runSQL(sql: string): Promise<unknown> },
+   sql: string,
+): Promise<void> {
+   await runAsInternalStatement(sql, async () => {
+      await connection.runSQL(sql);
+   });
+}
+
+/**
  * The span of a connection's own setup (Malloy's baseline and the operator's
  * setupSQL), which runs before any caller statement and may issue several
  * statements at once. Like {@link internalStatement}, it belongs to the setup's

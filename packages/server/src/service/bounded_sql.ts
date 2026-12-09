@@ -39,13 +39,70 @@ export function rowsOf(result: unknown): Record<string, unknown>[] {
    return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
 }
 
+/** A read `runSQLBounded` runs: anything else is refused, never limited. */
+export class NotABoundedReadError extends Error {
+   constructor(why: string) {
+      super(`runSQLBounded reads rows, and ${why}; run a statement unbounded`);
+      this.name = "NotABoundedReadError";
+   }
+}
+
+/** Statements that only read, by their first word. */
+const READS = /^(SELECT|WITH|VALUES|FROM|TABLE|DESCRIBE|SHOW|SUMMARIZE)\b/i;
+/** What Trino's and Presto's drivers can wrap in `SELECT * FROM (…) LIMIT n`. */
+const WRAPPABLE = /^(SELECT|WITH|VALUES|TABLE)\b/i;
+
+/**
+ * `sql` with its leading space, comments and open parentheses off, and
+ * whether it holds a `;` outside a quoted string or comment with more
+ * after it: a second statement.
+ */
+function statementHead(sql: string): { head: string; many: boolean } {
+   let i = 0;
+   for (;;) {
+      while (i < sql.length && /[\s(]/.test(sql[i])) i++;
+      if (sql.startsWith("--", i)) {
+         const end = sql.indexOf("\n", i);
+         i = end < 0 ? sql.length : end + 1;
+      } else if (sql.startsWith("/*", i)) {
+         const end = sql.indexOf("*/", i + 2);
+         i = end < 0 ? sql.length : end + 2;
+      } else break;
+   }
+   let many = false;
+   for (let j = i, quote = ""; j < sql.length && !many; j++) {
+      const c = sql[j];
+      if (quote) {
+         if (c === quote) quote = "";
+      } else if (c === "'" || c === '"' || c === "`") {
+         quote = c;
+      } else if (sql.startsWith("--", j)) {
+         const end = sql.indexOf("\n", j);
+         j = end < 0 ? sql.length : end;
+      } else if (sql.startsWith("/*", j)) {
+         const end = sql.indexOf("*/", j + 2);
+         j = end < 0 ? sql.length : end + 1;
+      } else if (c === ";") {
+         many = /\S/.test(
+            sql.slice(j + 1).replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, ""),
+         );
+      }
+   }
+   return { head: sql.slice(i), many };
+}
+
 /**
  * Run `sql` on `connection` and return its whole result, or throw
  * {@link InternalReadTooLargeError} when it has more than `maxRows` rows.
  * Asks the driver for one row past the limit, so a result that fills it
- * is told from one that overflows it. Trino's driver applies a limit by
- * wrapping the statement in `SELECT * FROM (…) LIMIT n`, so on Trino pass
- * only a SELECT.
+ * is told from one that overflows it.
+ *
+ * Only one statement that reads: a limit is a driver option, and Trino's
+ * and Presto's drivers apply it by wrapping the statement in
+ * `SELECT * FROM (…) LIMIT n`, which breaks a `COMMENT`, a `CREATE` or any
+ * other statement. So anything but a read, or more than one statement, is
+ * refused ({@link NotABoundedReadError}), and on Trino and Presto so is a
+ * `DESCRIBE` or a `SHOW`.
  */
 export async function runSQLBounded<R>(
    connection: {
@@ -54,6 +111,18 @@ export async function runSQLBounded<R>(
    sql: string,
    { maxRows = INTERNAL_READ_ROW_LIMIT, ...options }: BoundedOptions = {},
 ): Promise<R> {
+   const { head, many } = statementHead(sql);
+   if (many) throw new NotABoundedReadError("this is more than one statement");
+   const verb = head.match(/^\S*/)![0].toUpperCase();
+   if (!READS.test(head)) {
+      throw new NotABoundedReadError(`a ${verb} statement is not a read`);
+   }
+   const dialect = (connection as { dialectName?: unknown }).dialectName;
+   if ((dialect === "trino" || dialect === "presto") && !WRAPPABLE.test(head)) {
+      throw new NotABoundedReadError(
+         `${dialect} wraps a limited statement in a SELECT, which a ${verb} cannot be`,
+      );
+   }
    const result = await connection.runSQL(sql, {
       ...options,
       rowLimit: maxRows + 1,

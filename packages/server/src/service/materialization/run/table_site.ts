@@ -20,7 +20,6 @@ import { onWritableConnection } from "./managed_build";
 import { withDestinationSession } from "./materialization_build_session";
 import { pathSegments } from "./table_mark_sql";
 import { STORAGE_DIALECT } from "../domain/dialect";
-import { runSQLBounded } from "../../bounded_sql";
 
 /** A table's site, in its dialect. */
 export interface TableSite {
@@ -43,8 +42,11 @@ export function databaseTableSite(
    return {
       dialect: connection.dialectName,
       segments: pathSegments,
-      run: async (sql) =>
-         rowsOf(await runSQLBounded(connection, sql, runOptions)),
+      // Runs the ownership mark (`COMMENT ON TABLE`) as well as the probe,
+      // which reads a row per place one name resolves: a `rowLimit` would
+      // wrap the mark in a SELECT on Trino and Presto.
+      // eslint-disable-next-line no-restricted-syntax
+      run: async (sql) => rowsOf(await connection.runSQL(sql, runOptions)),
    };
 }
 
@@ -62,7 +64,10 @@ export function storageTableSite(
       dialect: STORAGE_DIALECT,
       segments: (name) =>
          pathSegments(storageTablePath(destinationName, name, schema)),
-      run: async (sql) => rowsOf(await runSQLBounded(session, sql)),
+      // The mark and the probe, as on a database site; the session reads
+      // whole (createIsolatedBuildSession).
+      // eslint-disable-next-line no-restricted-syntax
+      run: async (sql) => rowsOf(await session.runSQL(sql)),
    };
 }
 

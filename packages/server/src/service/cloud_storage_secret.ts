@@ -19,6 +19,7 @@ import {
    cloudStorageAllowPrefixes,
    duckDBInstanceOf,
    runInternalSQL,
+   runInternalStatement,
 } from "./duckdb_lockdown";
 import {
    escapeSQL,
@@ -194,7 +195,7 @@ export async function attachCloudStorage(
          // disturbed. Admitted past a locked instance's secret gate for this
          // one statement only (duckdb_lockdown.ts).
          const sql = buildCloudStorageSecretSQL(secretName, credentials);
-         await runInternalSQL(target, sql);
+         await runInternalStatement(target, sql);
       };
       renewable.setStorageSecretRenewer(() => renewOn(connection));
       // The secret is the instance's: a later connection joining the locked

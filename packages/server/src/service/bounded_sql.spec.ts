@@ -16,6 +16,8 @@ import {
    boundedRows,
    INTERNAL_READ_ROW_LIMIT,
    InternalReadTooLargeError,
+   NotABoundedReadError,
+   runSQLBounded,
 } from "./bounded_sql";
 import { isDatabaseAttached } from "./connection";
 import {
@@ -33,6 +35,9 @@ import {
    warehouseDeltaTarget,
 } from "./materialization/run/incremental_apply";
 import { mixedKeyTypes } from "./materialization/run/key_type_probe";
+import { markOwnedTable } from "./materialization/run/table_ownership";
+import { parseOwnedTableComment } from "./materialization/run/table_mark_sql";
+import { databaseTableSite } from "./materialization/run/table_site";
 import { catalogIO } from "./materialization/serve/collation/catalog_io";
 import { DUCKDB_COLLATION } from "./materialization/serve/collation/duckdb";
 import { managedTablesReadableOn } from "./same_catalog_tables";
@@ -364,5 +369,86 @@ describe("a stored DuckDB table's collation", () => {
       expect(
          await DUCKDB_COLLATION.storedTable(catalogIO(connection), "z.t"),
       ).toBe("unknown");
+   });
+});
+
+/**
+ * A Trino or Presto connection as its Malloy driver runs a statement: given
+ * a `rowLimit`, it wraps the statement in `SELECT * FROM (…) LIMIT n`.
+ */
+function wrappingDriver(dialectName: "trino" | "presto") {
+   const sent: string[] = [];
+   return {
+      sent,
+      connection: {
+         dialectName,
+         runSQL: async (sql: string, options: { rowLimit?: number } = {}) => {
+            sent.push(
+               options.rowLimit
+                  ? `SELECT * FROM(${sql}) LIMIT ${options.rowLimit}`
+                  : sql,
+            );
+            return { rows: [] };
+         },
+      },
+   };
+}
+
+describe.each(["trino", "presto"] as const)("on %s", (dialect) => {
+   it("sends the ownership mark unwrapped, and marks the table", async () => {
+      const { sent, connection } = wrappingDriver(dialect);
+      await markOwnedTable(
+         databaseTableSite(connection as never),
+         "cat.sch.t",
+         "env/pkg",
+      );
+      const mark = sent.find((sql) => /COMMENT ON TABLE/i.test(sql));
+      expect(mark).toBeDefined();
+      expect(mark).toStartWith("COMMENT ON TABLE");
+      // The comment the mark writes reads back as this package's.
+      expect(parseOwnedTableComment(mark?.match(/ IS '(.*)'$/)?.[1])).toBe(
+         "env/pkg",
+      );
+   });
+
+   it("refuses a bounded read it would wrap into nonsense", async () => {
+      const { sent, connection } = wrappingDriver(dialect);
+      await expect(
+         runSQLBounded(connection, "SHOW TABLES"),
+      ).rejects.toBeInstanceOf(NotABoundedReadError);
+      await runSQLBounded(connection, "SELECT 1");
+      expect(sent).toEqual([
+         `SELECT * FROM(SELECT 1) LIMIT ${INTERNAL_READ_ROW_LIMIT + 1}`,
+      ]);
+   });
+});
+
+describe("runSQLBounded refuses what is not one read", () => {
+   const connection = { runSQL: async () => ({ rows: [] }) };
+   for (const sql of [
+      "COMMENT ON TABLE t IS 'x'",
+      "CREATE TABLE t AS SELECT 1",
+      "CALL ducklake_cleanup_old_files('lake')",
+      "INSERT INTO t SELECT 1",
+      "SET threads = 4; SELECT 1",
+      "  -- a note\n  DROP TABLE t",
+   ]) {
+      it(sql.trim(), async () => {
+         await expect(runSQLBounded(connection, sql)).rejects.toBeInstanceOf(
+            NotABoundedReadError,
+         );
+      });
+   }
+
+   it("but runs one read, a trailing semicolon or a quoted one included", async () => {
+      for (const sql of [
+         "SELECT 1;",
+         "SELECT ';' AS c -- ; DROP",
+         "(SELECT 1)",
+         "/* x */ WITH a AS (SELECT 1) SELECT * FROM a",
+         "DESCRIBE t",
+      ]) {
+         expect(await boundedRows(connection, sql)).toEqual([]);
+      }
    });
 });
