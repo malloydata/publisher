@@ -69,6 +69,7 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
    routeDeletesKey,
+   routeGroup,
 } from "../../annotation_reader";
 import {
    declares,
@@ -1380,7 +1381,7 @@ function addModelFreshnessFindings(
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
    for (const path of [["freshness"], ["materialization", "freshness"]]) {
-      const group = tag.tag(...path);
+      const group = routeGroup(tag, ...path);
       if (!group) continue;
       const problem = freshnessValueProblem(group);
       if (problem === undefined) continue;
@@ -1733,7 +1734,7 @@ function addOwnFreshnessFindings(
 ): void {
    const tag = ownAtTag(annotations);
    if (!tag) return;
-   const group = tag.tag("freshness");
+   const group = routeGroup(tag, "freshness");
    const problem = group ? freshnessValueProblem(group) : undefined;
    if (problem !== undefined) {
       addAnnotationFinding(parts, {

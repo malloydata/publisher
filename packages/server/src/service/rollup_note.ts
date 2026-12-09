@@ -57,7 +57,6 @@ export function rollupNoteFindings(
       );
    }
    for (const { path, group, near } of unreadRouteKeys(tag, "rollup", {
-      countDeleted: true,
       countOldForms: true,
    })) {
       if (!group && path === namespaceKey) continue;

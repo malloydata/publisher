@@ -24,6 +24,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 const WARNING_CODES = new Set([
   "deprecated-persist-keys",
   "storage-rewritten",
+  "annotation-deleted-key-reset",
   "reserved",
 ]);
 

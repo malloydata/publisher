@@ -983,7 +983,7 @@ Every problem with a materialization annotation has one of two outcomes.
 **A mistake fails the load.** An annotation that is wrong as written, or code it covers that Publisher cannot plan, fails the package on every path that loads it: a publish or PATCH, a reload, a restart, a watch-mode save, and a load from a control plane's storage that never passes a publish. A publish answers 400; a load reports the package in `/status` `loadErrors`. A failed reload or watch-mode save keeps serving the model compiled before it, marked `stale: true`, as a compile error does. The message has one line per mistake, each ending with its code in brackets:
 
 ```
-model.malloy: … #(materialize) does not accept `nmae=`; it reads name, inline, … (did you mean `name=`?) [materialize-unknown-key]
+model.malloy: … `nmae=` is not a key `#(materialize)` reads, so it does nothing (did you mean `name=`?) [materialize-unknown-key]
 ```
 
 Fix the annotation each line names, then publish or reload. What fails the load:

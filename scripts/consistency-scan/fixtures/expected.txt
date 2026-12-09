@@ -8,8 +8,11 @@ FAILS org/env/declarations
   org/env/declarations/model.malloy:19 storage-rewritten
   org/env/declarations/model.malloy:22 storage-rewritten
   org/env/declarations/model.malloy:23 rollup-invalid
-  org/env/declarations/model.malloy:26 materialize-invalid
   org/env/declarations/model.malloy:30 rollup-invalid
+FAILS org/env/deletions
+  org/env/deletions/model.malloy:2 index-unknown-key
+  org/env/deletions/model.malloy:17 annotation-deleted-key-reset
+  org/env/deletions/model.malloy:23 materialize-unknown-key
 FAILS org/env/mixed
   org/env/mixed/model.malloy:3 index-retired-key
   org/env/mixed/model.malloy:5 doc-invalid
