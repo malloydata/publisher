@@ -492,7 +492,8 @@ export function unusableStoreRemedy(
 
 /**
  * A store this boot cannot use and will not recreate. Startup fails: the
- * server prints PUBLISHER_INIT_FAILED with the reason and the remedy.
+ * server prints PUBLISHER_INIT_FAILED with the reason and the remedy, and
+ * the process exits (main_server.ts).
  */
 export class StoreUnusableError extends Error {
    readonly code: string;

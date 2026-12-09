@@ -637,7 +637,8 @@ export class EnvironmentStore
 
    /**
     * The store this boot could not use and did not recreate, when that is
-    * why initialization failed.
+    * why initialization failed: the composition root exits the process
+    * (main_server.ts) rather than staying up with no API that works.
     */
    public storeUnusable: StoreUnusableError | undefined;
    private environmentMutexes = new Map<string, Mutex>();
@@ -1406,7 +1407,8 @@ export class EnvironmentStore
          markNotReady();
          // Redacted because initialization errors can carry connection strings.
          this.initError = redactSecrets(messageWithFilesystemCause(error));
-         // A store this boot cannot use: startup fails with its reason and remedy.
+         // A store this boot cannot use: startup fails, and the composition
+         // root exits once initialization has settled (main_server.ts).
          if (error instanceof StoreUnusableError) this.storeUnusable = error;
          // A store the migration runner refused is an operator's outcome with a
          // coded reason, not a crash: logged once, without a stack trace.

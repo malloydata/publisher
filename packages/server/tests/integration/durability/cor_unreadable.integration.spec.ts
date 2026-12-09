@@ -8,9 +8,8 @@
  * stopped. Each case damages a copy of it, restarts without
  * `--initialize-storage`, and checks the boot refuses with DuckDB's own
  * reason instead of rebuilding over the file: PUBLISHER_INIT_FAILED with the
- * reason and the ways to recover, the reason in /status `initError`,
- * readiness 503, liveness 200, the process still up, and publisher.db and its
- * WAL byte-identical afterwards.
+ * reason and the ways to recover, the process exiting 1, and publisher.db and
+ * its WAL byte-identical afterwards.
  *
  * With `store.onUnusable: recreate` the same damage is set aside whole under
  * `.unusable/` and the boot reaches ready on an empty store, loaded from the
@@ -194,16 +193,9 @@ describe.skipIf(process.platform === "win32")(
                expect(line).toMatch(damage.reason);
                expect(line).toContain("DuckDB cannot read it");
                expect(line).toContain("To recover: restore a backup");
-
-               const status = await get(server, "/api/v0/status");
-               expect(status.status).toBe(200);
-               expect(status.body.initError).toMatch(damage.reason);
-               expect(status.body.operationalState).not.toBe("serving");
-               expect((await get(server, "/health/readiness")).status).toBe(
-                  503,
-               );
-               expect((await get(server, "/health/liveness")).status).toBe(200);
-               expect(server.exited()).toBe(false);
+               // Startup fails: the process exits, since a restart would
+               // reopen the same store.
+               expect(await server.waitForExit(30_000)).toBe(1);
             } finally {
                await server.stop();
             }

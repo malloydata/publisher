@@ -1,0 +1,9 @@
+---
+"@malloy-publisher/server": minor
+---
+
+A publisher.db the server cannot use fails startup: the process exits 1 instead of staying up, not ready
+
+**[breaking] A boot that refuses its store now exits.** Under `store.onUnusable: refuse`, the default, a `publisher.db` the server cannot use fails startup. That is a store a newer release migrated past what this one reads (`PUBLISHER_STORE_TOO_NEW`), one with a changed migration (`PUBLISHER_STORE_MIGRATION_CHANGED`), one with a schema no migration explains (`PUBLISHER_STORE_SCHEMA_MISMATCH`), or one DuckDB cannot read (`PUBLISHER_STORE_UNREADABLE`). The process prints `PUBLISHER_INIT_FAILED` with the code, the reason in words and the ways to recover, then exits 1. Before, it stayed up, not ready, with liveness answering 200 and the reason on `/status` `initError`. But no API worked, and a restart would reopen the same store. Under `store.onUnusable: recreate`, a changed migration or a schema mismatch now exits the same way. A store another process holds is not an unusable store: that boot stays up, not ready, as before.
+
+**Migrating:** read the reason from the `PUBLISHER_INIT_FAILED` line or the logs, not from `/status`, which no longer answers after such a boot. Under Kubernetes the pod now shows CrashLoopBackOff instead of Running and never Ready; a StatefulSet's rolling update still stops on it, as before. To fix the store before the next boot, follow the line: run the release that migrated it, restore a backup, set `store.onUnusable=recreate` where the store is a projection the orchestrator rebuilds, or start once with `--initialize-storage`. For `PUBLISHER_STORE_MIGRATION_CHANGED`, repair the checksum with the DuckDB CLI while the server is stopped (`docs/migrations.md`); the refused server no longer holds the process open, so nothing holds `publisher.db`.

@@ -65,8 +65,8 @@
 //   ## Hook <exportName>                -> call hooks.ts export(api, assert)
 //   ## Restart [(init, refused)]        -> reboot the active publisher (store kept unless `init`);
 //                                        `(refused)` + `cites: <substring>` asserts the boot refuses
-//                                        its store: up, readiness 503, liveness 200, the reason in
-//                                        /api/v0/status initError
+//                                        its store: PUBLISHER_INIT_FAILED citing the reason, with the
+//                                        ways to recover, and the process exits 1
 //   ## Stop                             -> stop the active publisher, keeping its server root, so
 //                                        its store can be read (`## Ledger`) or edited (`## Store`)
 //   ## Store <label>                    + ```sql -> run the SQL on the stopped publisher's
@@ -3175,20 +3175,24 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   "it reached ready",
                );
                if (refusal === undefined) break;
-               const base = activeRest.baseUrl;
-               const readiness = (await fetch(`${base}/health/readiness`))
-                  .status;
-               const liveness = (await fetch(`${base}/health/liveness`)).status;
-               const status = (await (
-                  await fetch(`${base}/api/v0/status`)
-               ).json()) as { initError?: string };
-               assert.eq("restart refused: readiness", readiness, 503);
-               assert.eq("restart refused: liveness", liveness, 200);
                assert.ok(
-                  `restart refused: initError cites "${step.cites}"`,
-                  (status.initError ?? "").includes(step.cites ?? ""),
-                  `initError: ${status.initError ?? "(none)"}`,
+                  `restart refused: the line cites "${step.cites}"`,
+                  refusal.includes(step.cites ?? ""),
+                  refusal,
                );
+               assert.ok(
+                  "restart refused: the line says how to recover",
+                  refusal.includes("To recover"),
+                  refusal,
+               );
+               // Startup fails: the process exits, rather than staying up unready.
+               const exit = await Promise.race([
+                  ctx.refusalExitOf(activeName) ?? Promise.resolve(undefined),
+                  new Promise<"running">((resolve) =>
+                     setTimeout(() => resolve("running"), 15_000),
+                  ),
+               ]);
+               assert.eq("restart refused: the process exits 1", exit, 1);
                break;
             }
             case "stop": {

@@ -43,8 +43,10 @@ flowchart TD
 
 A refusal stops startup with `PUBLISHER_INIT_FAILED`: its message names the code, says in words why the store
 cannot be used, and lists the ways to recover for that reason. Readiness never turns `200`, and `publisher.db`
-is not changed by the refusal. The server stays up, not ready, with `publisher.db` closed, until it is
-restarted. A store DuckDB cannot read at all is refused the same way, with `PUBLISHER_STORE_UNREADABLE`.
+is not changed by the refusal. The process then exits 1: a restart would reopen the same store, so staying up
+would leave a server with no API that works. A store DuckDB cannot read at all is refused the same way, with
+`PUBLISHER_STORE_UNREADABLE`. A store another process holds is not an unusable store: that boot stays up, not
+ready, as before.
 
 That is the default, `store.onUnusable: refuse`. The refusal writes nothing, but a
 `PUBLISHER_STORE_SCHEMA_MISMATCH` comes after this release has applied the migrations the store lacked, which
@@ -56,7 +58,7 @@ logs why the store was unusable and where it was set aside (`store_recreated`), 
 `publisher_store_recreations_total{reason}`. The move is journalled, so a boot that stops partway is finished by
 the next. A changed migration or a schema mismatch are refused under either setting: they mean this release
 disagrees with the store, and recreating would hide a broken release. A store another process holds or has
-replaced is never set aside (`store_recreate_refused`), and the boot refuses. What was created through the API
+replaced is never set aside (`store_recreate_refused`), and startup fails as under `refuse`. What was created through the API
 is gone from the running server, so a standalone server keeps `refuse` ([configuration.md](configuration.md)).
 
 | Code | Means | What to do |
@@ -207,8 +209,8 @@ hand-edited, and this release's copy has 5a24aefea6c36e8a969874e017334ee34f963f9
    ```
 
    If the refusal says the migration was renamed (`0005_old, which this release names 0005_new`), set `name` the
-   same way. A server that refused the store stays up, not ready, and has closed `publisher.db`, so this works
-   while it runs; on a server that is serving, DuckDB refuses with a lock error, so stop it first.
+   same way. A server that refused the store has exited, so nothing holds `publisher.db`; on a server that is
+   serving, DuckDB refuses with a lock error, so stop it first.
 3. **Restart the server.** The next boot checks every checksum again, and still runs the shape check: a store
    whose tables differ is refused with `PUBLISHER_STORE_SCHEMA_MISMATCH`, which this does not repair.
 
@@ -332,7 +334,7 @@ The embedded store's engine sets three limits worth knowing before writing the S
 - `hammer/scenarios/store-migrations/`: the same flows as hammer scenarios against the built server, in
   markdown: `## Stop`, `## Store` (SQL on the stopped store), `## Ledger` (asserts and prints
   `schema_migrations`), `## Move store` (the server root moved to another directory, as a volume at a new mount
-  point, and the next boot on other ports) and `## Restart (refused)` (up, not ready, the reason cited). Run them
+  point, and the next boot on other ports) and `## Restart (refused)` (`PUBLISHER_INIT_FAILED` citing the reason, with the ways to recover, and an exit 1). Run them
   with `bun hammer/run.ts --tags store-migrations`; the grammar is in `hammer/GRAMMAR.md`.
 - `.github/workflows/store-migrations.yml`, on a pull request that changes `src/storage/` or these tests:
   `hammer/upgrade/run.ts` (the latest release builds, this build serves) and `hammer/store/downgrade.ts` (this

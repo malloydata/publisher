@@ -749,6 +749,11 @@ function fatalListenError(
    };
 }
 
+/** Exit 1 on a store the boot cannot use, as every other startup refusal does. */
+function exitOnUnusableStore(): never {
+   process.exit(1);
+}
+
 /**
  * What server.ts runs for the main API: build the app, bind its listeners and
  * install the SIGTERM handler that drains and closes them.
@@ -758,6 +763,13 @@ export async function startMainServer(
 ): Promise<{ app: BuiltApp; servers: RunningServers }> {
    const app = await buildApp(settings);
    const servers = app.listen();
+   // A publisher.db this boot cannot use, and did not recreate, fails startup:
+   // the store printed PUBLISHER_INIT_FAILED with the reason and the ways to
+   // recover, and the process exits rather than staying up with no API that
+   // works. A restart would reopen the same store.
+   void app.environmentStore.finishedInitialization.then(() => {
+      if (app.environmentStore.storeUnusable) exitOnUnusableStore();
+   });
    registerSignalHandlers(
       servers.rest,
       servers.mcp,

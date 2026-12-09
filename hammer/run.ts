@@ -198,6 +198,7 @@ class PublisherCluster {
    private freshPortsNext = new Set<string>();
    /** The PUBLISHER_INIT_FAILED line of a publisher booted with `refused`. */
    private refusals = new Map<string, string>();
+   private refusalExits = new Map<string, Promise<number | null>>();
 
    constructor(
       private readonly cfg: {
@@ -298,6 +299,11 @@ class PublisherCluster {
       return this.refusals.get(name);
    }
 
+   /** The exit code of `name`'s last boot, if it refused its store, once it exits. */
+   refusalExitOf(name: string): Promise<number | null> | undefined {
+      return this.refusalExits.get(name);
+   }
+
    /** Stop `name`, keeping its root and ports, so its store can be read or edited. */
    async stopPublisher(name: string): Promise<void> {
       const p = this.pubs.get(name);
@@ -393,6 +399,7 @@ class PublisherCluster {
       if (server.refused) {
          // Up, not ready: no environment loaded, so nothing more to read here.
          this.refusals.set(name, server.refused);
+         if (server.exitCode) this.refusalExits.set(name, server.exitCode);
          this.pubs.set(name, { server, rest, extraEnv });
          return rest;
       }
@@ -851,6 +858,7 @@ async function main(): Promise<void> {
                ),
             restOf: (name) => bind(mgr.restOf(name)),
             refusalOf: (name = "default") => mgr.refusalOf(name),
+            refusalExitOf: (name = "default") => mgr.refusalExitOf(name),
             stopPublisher: (name = "default") => mgr.stopPublisher(name),
             isRunning: (name = "default") => mgr.isRunning(name),
             storePathOf: (name = "default") =>

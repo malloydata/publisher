@@ -98,7 +98,8 @@ export interface ServerOptions {
    legacyFlags?: boolean;
    /**
     * Return a server that reports PUBLISHER_INIT_FAILED instead of throwing:
-    * it stays up, not ready, and the handle's `refused` carries the line. For
+    * the handle's `refused` carries the line and `exitCode` its exit. A store
+    * the boot cannot use fails startup and the process exits. For
     * `## Restart (refused)`, which asserts on a store the server refuses.
     */
    allowRefusal?: boolean;
@@ -121,6 +122,8 @@ export interface ServerHandle {
    mcpUrl: string;
    /** With `allowRefusal`: the PUBLISHER_INIT_FAILED line the server printed. */
    refused?: string;
+   /** With `refused`: the process's exit code, once it exits. */
+   exitCode?: Promise<number | null>;
    stop(): Promise<void>;
 }
 
@@ -284,6 +287,8 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
    const exitedEarly = proc.exited.then(async () => {
       if (ready) return;
       await Promise.race([Promise.allSettled(pumps), sleep(2000)]);
+      // A refused store fails startup and exits: the line, not the exit, decides.
+      if (ready || refusedLine) return;
       const taken = await portsTakenAtExit(tail, [opts.port, opts.mcpPort]);
       const where = opts.logFile ?? "stdio";
       if (taken.length > 0) {
@@ -306,8 +311,14 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
    // The race subscribed to every loser, so a later rejection is handled.
 
    if (refusedLine) {
-      log.ok("server up, not ready: it refused its store");
-      return { baseUrl, mcpUrl, refused: refusedLine, stop };
+      log.ok("server refused its store");
+      return {
+         baseUrl,
+         mcpUrl,
+         refused: refusedLine,
+         exitCode: proc.exited,
+         stop,
+      };
    }
    log.ok("server serving");
    return { baseUrl, mcpUrl, stop };

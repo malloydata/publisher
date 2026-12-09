@@ -5,8 +5,8 @@
 // a fresh store, a restart, ledger rows deleted and edited by hand, the
 // repairs docs/migrations.md gives, a ledger row from a newer release, and a
 // drifted retrieval cache table cleared by --initialize-storage. After every
-// step the server's answer (ready, or refused with readiness 503, liveness
-// 200 and the reason in /api/v0/status) and the ledger are asserted, and the
+// step the server's answer (ready, or refused: PUBLISHER_INIT_FAILED with the
+// reason and the ways to recover, and an exit 1) and the ledger are asserted, and the
 // ledger is printed, so a failing run shows where the store stood.
 
 import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
@@ -29,6 +29,8 @@ interface Boot {
    readiness: number;
    liveness: number;
    initError: string | null;
+   /** A refused store fails startup: the process's exit code. */
+   exitCode?: number | null;
    log: string;
 }
 
@@ -47,6 +49,19 @@ async function boot(args: string[] = []): Promise<Boot> {
          120_000,
          100,
       );
+      const refused = /PUBLISHER_INIT_FAILED[^\n]*/.exec(server.stderr());
+      if (refused) {
+         // Startup failed: the reason and the remedy are on the line, and the
+         // process exits rather than staying up unready.
+         return {
+            ready: false,
+            readiness: 0,
+            liveness: 0,
+            initError: refused[0],
+            exitCode: await server.waitForExit(30_000),
+            log: server.output(),
+         };
+      }
       const base = `http://127.0.0.1:${server.restPort}`;
       const readiness = (await fetch(`${base}/health/readiness`)).status;
       const liveness = (await fetch(`${base}/health/liveness`)).status;
@@ -120,8 +135,7 @@ const asRecorded = (rows: Row[]) =>
 
 function expectRefused(b: Boot, code: string, detail: string): void {
    expect(b.ready).toBe(false);
-   expect(b.readiness).toBe(503);
-   expect(b.liveness).toBe(200);
+   expect(b.exitCode).toBe(1);
    expect(b.initError).toContain(code);
    expect(b.initError).toContain(detail);
    expect(b.initError).toContain("To recover");

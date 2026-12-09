@@ -63,13 +63,15 @@ export interface ServerControl {
    reboot(opts?: {
       name?: string;
       init?: boolean;
-      /** Let the boot refuse its store (up, not ready); see `refusalOf`. */
+      /** Let the boot refuse its store (it fails startup); see `refusalOf`. */
       allowRefusal?: boolean;
    }): Promise<Rest>;
    /** The REST client of an already-running publisher (for cross-publisher steps). */
    restOf(name: string): Rest;
    /** The PUBLISHER_INIT_FAILED line of the publisher's last boot, if it refused its store. */
    refusalOf(name?: string): string | undefined;
+   /** The exit code of the publisher's last boot, if it refused its store, once it exits. */
+   refusalExitOf(name?: string): Promise<number | null> | undefined;
    /** Stop a publisher, keeping its server root, so its store can be read or edited. */
    stopPublisher(name?: string): Promise<void>;
    /** Whether the publisher is running. */
