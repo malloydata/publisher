@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { CompileRefusedError } from "../errors";
+import { BadRequestError, CompileRefusedError } from "../errors";
 import { logger } from "../logger";
 import { Environment } from "./environment";
 
@@ -127,6 +127,72 @@ describe("compile scopes (compileSource)", () => {
       // Not also reported as an ordinary near-miss warning.
       expect(problems.filter((p) => p.code === "annotation-near-miss")).toEqual(
          [],
+      );
+   });
+
+   // The oracle is a real reload of the same text: each refusal below is the
+   // reload's own message, compared whole.
+   const reloadRefusal = async (text: string): Promise<string> => {
+      await fs.writeFile(
+         path.join(rootDir, "env", "pkg", "tracks.malloy"),
+         text,
+      );
+      const err = await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch((e: unknown) => e);
+      await fs.writeFile(
+         path.join(rootDir, "env", "pkg", "tracks.malloy"),
+         TRACKS_MODEL,
+      );
+      return (err as Error).message;
+   };
+
+   it("file: reports a check the load runs on each compiled model, in the load's words", async () => {
+      // A retired route marker is refused by the load's model checks
+      // (model_load_checks.ts), not by the compiler.
+      const marked = TRACKS_MODEL.replace(
+         "source: tracks is",
+         "#(partition) n\nsource: tracks is",
+      );
+      const { problems } = await compile("tracks.malloy", marked, "file");
+      const errors = problems.filter((p) => p.severity === "error");
+      expect(errors.map((p) => p.message)).toEqual([
+         await reloadRefusal(marked),
+      ]);
+   });
+
+   it("a gate the load's grammar refuses is named in the 400, at every scope that takes text", async () => {
+      // A gate in submitted text is refused without compiling it; the grammar
+      // reads the note's text alone, so the 400 still says what the load would.
+      const gated = `##! experimental.givens
+given:
+  ROLE :: string
+  STATES :: string[]
+${TRACKS_MODEL.replace(
+   "source: tracks is",
+   "#(access_filter) $ROLE = 'coordinator' or n in $STATES\nsource: tracks is",
+)}`;
+      const loadSays = await reloadRefusal(gated);
+      expect(loadSays).toContain("a compound boolean (`or`) is not allowed");
+      for (const scope of ["file", "package"] as const) {
+         const err = await compile("tracks.malloy", gated, scope).catch(
+            (e: unknown) => e,
+         );
+         expect(err).toBeInstanceOf(BadRequestError);
+         expect((err as Error).message.startsWith(`${loadSays}\n\n`)).toBe(
+            true,
+         );
+         expect((err as Error).message).toContain(
+            "not permitted in caller-submitted Malloy text",
+         );
+      }
+      // A gate the grammar accepts is refused as before, with nothing added.
+      const fine = gated.replace("$ROLE = 'coordinator' or ", "");
+      const plain = await compile("tracks.malloy", fine, "file").catch(
+         (e: unknown) => e,
+      );
+      expect((plain as Error).message).toStartWith(
+         "An `authorize` annotation is not permitted",
       );
    });
 
