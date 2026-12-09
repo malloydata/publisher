@@ -141,8 +141,6 @@ export const ANNOTATION_FINDING_CODES = [
    "materialize-extension-full-refresh",
    "materialize-extension-keeps-moved-rows",
    "incremental-no-merge-key",
-   "deprecated-preaggregate-annotation",
-   "deprecated-rollup-namespace",
    "deprecated-agent-hidden",
    "deprecated-filters",
    "deprecated-filter",
@@ -172,8 +170,7 @@ export type MaterializationMode = (typeof MATERIALIZATION_MODES)[number];
 
 /**
  * What a build makes: `materialize` a `#(materialize)` table, `persist` a
- * `#@ persist` table, `rollup` a `#(rollup)` or `#@ preaggregate`
- * rollup, `view` a persisted view, `pair` a pair table (an inlined join_many),
+ * `#@ persist` table, `rollup` a `#(rollup)` rollup, `view` a persisted view, `pair` a pair table (an inlined join_many),
  * `extract` an extract's generation (tier `extract`), which is no stored
  * table's kind.
  */

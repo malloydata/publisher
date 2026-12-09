@@ -16,7 +16,7 @@
  * an extension of the zoned base), and a stage that inherits its base's
  * zone, read with no zone, in the zone the stage computed in, and in
  * another, for a day, a week and an hour truncation, over a DST boundary,
- * declared by `#(rollup)` and by `#@ preaggregate`. Every answer equals live as strings.
+ * declared by `#(rollup)`. Every answer equals live as strings.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";

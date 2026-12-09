@@ -1586,7 +1586,7 @@ async function compileNotebookModel(
          checked && checked.warnings.length > 0 ? checked.warnings : undefined,
       governsAccess: modelDef ? governsAccess(modelDef) : undefined,
       annotationFindings: modelDef
-         ? [...modelAnnotationFindings(modelDef)]
+         ? [...modelAnnotationFindings(modelDef, { notebook: true })]
          : undefined,
       authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
    };

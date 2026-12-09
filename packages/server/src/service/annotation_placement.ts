@@ -43,7 +43,6 @@ import {
    routeCodeWord,
    routeSpelling,
    attachesToOf,
-   sigilLineNames,
    type AnnotationFinding,
    type Placement,
 } from "./annotation_reader";
@@ -80,8 +79,6 @@ export interface NoteStatement {
 interface OwnCheck<T> {
    /** What it refuses. */
    covers: T;
-   /** The notes it reads, when not every note on the route. */
-   reads?: (text: string) => boolean;
    /** It reads a source's own fields only, never those inside a join. */
    topLevel?: true;
    /** What it reports, as the reference page names it. */
@@ -107,18 +104,7 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
          "the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`)",
       topLevel: true,
    },
-   "@": {
-      covers: ["source", "dimension", "view", "join"],
-      reads: (text) => sigilLineNames(text, "@", "preaggregate"),
-      reports: "`rollup-not-a-measure` for a `#@ preaggregate` line",
-      topLevel: true,
-   },
    rollup: {
-      covers: ["source", "dimension", "view", "join"],
-      reports: "`rollup-not-a-measure`",
-      topLevel: true,
-   },
-   preaggregate: {
       covers: ["source", "dimension", "view", "join"],
       reports: "`rollup-not-a-measure`",
       topLevel: true,
@@ -152,7 +138,6 @@ export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    "@": { covers: true, reports: "`persist-unparseable`" },
    materialize: { covers: true, reports: "`materialize-unparseable`" },
    rollup: { covers: true, reports: "`rollup-unparseable`" },
-   preaggregate: { covers: true, reports: "`rollup-unparseable`" },
    extract: { covers: true, reports: "`extract-unparseable`" },
    column: { covers: true, reports: "`column-unparseable`" },
    index: {
@@ -369,7 +354,6 @@ function ownCheckCovers(route: string, note: PlacedNote): boolean {
       own !== undefined &&
       note.placement !== undefined &&
       own.covers.includes(note.placement) &&
-      (own.reads?.(note.text) ?? true) &&
       !(own.topLevel && note.nested)
    );
 }
@@ -505,7 +489,7 @@ export function placementCodes(): string[] {
       )
          return [];
       const own = OWN_PLACEMENT_CHECKS[route];
-      const ownCheck = own && !own.reads ? own.covers : [];
+      const ownCheck = own?.covers ?? [];
       const reported = EVERY_PLACEMENT.filter(
          (p) => !spec.attachesTo.includes(p) && !ownCheck.includes(p),
       );

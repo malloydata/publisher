@@ -308,7 +308,7 @@ a gate that cannot be grafted denies. It is built only when every field the gate
 rollup's grain dimensions (so filtering the rollup's groups admits exactly the rows live admits), and
 read only when the gates on the rollup equal the live entry point's; otherwise the rollup is not built,
 or the query is answered live. One table holds every caller's groups, filtered per caller at read, so the
-staleness contract above applies to it as to any database table. (A legacy `#@ preaggregate` line is read as the `#(rollup)` it means, on the same terms.) See [preaggregation.md](preaggregation.md#rollup-materialization-v2).
+staleness contract above applies to it as to any database table. See [preaggregation.md](preaggregation.md#rollup-materialization-v2).
 
 Declare the gate the same way as on any other source — directly above the `source:` line, whether or
 not the source is also tagged `#(materialize)`:

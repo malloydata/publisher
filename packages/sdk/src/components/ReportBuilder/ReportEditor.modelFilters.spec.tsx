@@ -141,7 +141,7 @@ source: recalls_tiles is recalls extend {
       packageFile = `## artifact { title="Recalls" tiles=["recalls_tiles -> by_year"] } dashboard { columns=12 }
 import "auto_recalls.malloy"
 
-#(control) label="Since"
+# label="Since"
 given: SINCE :: date is @2020-01-01
 
 source: recalls_tiles is recalls extend {
@@ -173,7 +173,7 @@ source: recalls_tiles is recalls extend {
       packageFile = `## artifact { title="Recalls" tiles=["recalls_tiles -> by_year"] } dashboard { columns=12 }
 import "auto_recalls.malloy"
 
-#(control) label="Since"
+# label="Since"
 given: SINCE :: date is @2020-01-01
 
 source: recalls_tiles is recalls extend {

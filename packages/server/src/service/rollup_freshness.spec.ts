@@ -3,8 +3,7 @@
 
 /**
  * Freshness declarations: a rollup's `freshness.window=` and
- * `freshness.fallback=` on `#(rollup)` and on `#@ preaggregate`, read
- * as `#@ persist` reads them, over what its base declares, then the model file
+ * `freshness.fallback=` on `#(rollup)`, read as `#@ persist` reads them, over what its base declares, then the model file
  * and the package; and one grammar on every mechanism, where a malformed
  * group fails the load with the route's own codes.
  */
@@ -80,11 +79,11 @@ source: persisted is ${ROWS} -> { select: * } extend {
   measure: total is amount.sum()
 }
 source: plain is ${ROWS} extend {
-  #@ preaggregate grain="category" freshness.fallback="live"
+  #(rollup) grain=["category"] freshness.fallback="live"
   measure: total is amount.sum()
 }
 source: inherits is ${ROWS} -> { select: * } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -105,7 +104,7 @@ source: inherits is ${ROWS} -> { select: * } extend {
          `${HEAD}
 ## freshness.window="48h"
 source: plain is ${ROWS} extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -143,18 +142,13 @@ describe("a malformed rollup freshness fails the load", () => {
          "rollup-unknown-key",
       ],
       [
-         "an unknown key in the group on #@ preaggregate",
-         `#@ preaggregate grain="category" freshness.fallbak="live"`,
-         "rollup-unknown-key",
-      ],
-      [
          "a window that is not a duration on #(rollup)",
          `#(rollup) grain=["category"] freshness.window="a day"`,
          "rollup-invalid",
       ],
       [
-         "a fallback outside live, stale_ok on #@ preaggregate",
-         `#@ preaggregate grain="category" freshness.fallback="serve_stale"`,
+         "a fallback outside live, stale_ok on #(rollup)",
+         `#(rollup) grain=["category"] freshness.fallback="serve_stale"`,
          "rollup-invalid",
       ],
       [
@@ -182,7 +176,7 @@ source: plain is ${ROWS} extend {
 source: plain is ${ROWS} extend {
   #(rollup) grain=["category"] freshness.window="1h"
   measure: total is amount.sum()
-  #@ preaggregate grain="category" freshness.window="2h"
+  #(rollup) grain=["category"] freshness.window="2h"
   measure: n is count()
 }
 `),
@@ -191,7 +185,7 @@ source: plain is ${ROWS} extend {
 
    for (const spelling of [
       '#(rollup) grain=["category"]',
-      '#@ preaggregate grain="category"',
+      '#(rollup) grain=["category"]',
    ]) {
       it(`two measures of one rollup with different windows (${spelling.split(" ")[0]} ${spelling.split(" ")[1]})`, async () => {
          await expect(
@@ -308,16 +302,6 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
          `${HEAD}
 source: plain is ${ROWS} extend {
   #(rollup) grain=["category"] freshness.fallback="fail"
-  measure: total is amount.sum()
-}
-`,
-         "rollup-invalid",
-      ],
-      [
-         "#@ preaggregate",
-         `${HEAD}
-source: plain is ${ROWS} extend {
-  #@ preaggregate grain="category" freshness.fallback="fail"
   measure: total is amount.sum()
 }
 `,

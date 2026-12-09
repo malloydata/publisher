@@ -71,10 +71,9 @@ interface Assignment {
    line: number;
 }
 
-/** A note's assignments and its flags (`persist`, `preaggregate`, `break`). */
+/** A note's assignments. */
 interface ReadNote {
    assignments: Assignment[];
-   flags: Set<string>;
 }
 
 const NUMBER_TEXT = /^-?\d+(?:\.\d+)?$/;
@@ -160,10 +159,7 @@ function walk(
    for (const statement of statements) {
       if (statement.kind === "clearAll") continue;
       const path = [...prefix, ...statement.path];
-      if (statement.kind === "define") {
-         if (!statement.deleted) out.flags.add(path.join("."));
-         continue;
-      }
+      if (statement.kind === "define") continue;
       if (statement.kind === "setEq" || statement.kind === "assignBoth") {
          const offset = valueOffset(text, statement.span.begin.offset);
          out.assignments.push({
@@ -198,7 +194,7 @@ function readNote(note: string): ReadNote | undefined {
    const payload = note.replace(/\|##?\s*$/, "");
    for (const text of [payload, blankFilterLiterals(payload)]) {
       try {
-         const out: ReadNote = { assignments: [], flags: new Set() };
+         const out: ReadNote = { assignments: [] };
          walk(parse(text), [], text, out);
          return out;
       } catch {
@@ -360,24 +356,10 @@ function shownAssignment(a: Assignment): string {
  */
 function persistForms(note: ReadNote): OldKeyForm[] {
    const out: OldKeyForm[] = [];
-   const preaggregate = note.flags.has("preaggregate");
    for (const a of note.assignments) {
       const typed = invalidQueryMetadata(a);
       if (typed) {
          out.push(typed);
-         continue;
-      }
-      if (
-         preaggregate &&
-         key(a) === "grain" &&
-         a.value.kind === "string" &&
-         a.value.text.includes(",")
-      ) {
-         out.push({
-            written: written(a),
-            rewrite: `write \`#(rollup) grain=${listOf(commaNames(a.value.text))}\``,
-            line: a.line,
-         });
          continue;
       }
       const nested = a.path[0] === "persist" && a.path.length > 1;

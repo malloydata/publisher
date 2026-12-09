@@ -9,6 +9,20 @@ import {
 } from "./codeDisplay";
 
 describe("stripDocAnnotations", () => {
+   it("drops a block or bracket doc note, keeping any other note", () => {
+      const code = [
+         "#|(doc)",
+         "  Year the recall was reported",
+         "|#",
+         "#[doc] Truncated to Jan 1",
+         "#(index)",
+         "    recall_year is `Report Received Date`.year",
+      ].join("\n");
+      expect(stripDocAnnotations(code)).toBe(
+         "#(index)\n    recall_year is `Report Received Date`.year",
+      );
+   });
+
    it("drops a `#(doc)` line, leaving the definition", () => {
       const code = [
          "#(doc) Year the recall was reported (truncated to Jan 1)",

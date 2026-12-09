@@ -12,8 +12,7 @@
  *
  * (`@PERSIST()` renders no `name=`, so the table takes the source's name.)
  * `@PREAGG(dim)` (or `@PREAGG(a, b)`) marks a rollup measure
- * (`#@ preaggregate grain=…` for `database`, `#(rollup) grain=[…]` for
- * `materialize_database`), and `@PVIEW(name)` a persisted view
+ * (`#(rollup) grain=[…]`), and `@PVIEW(name)` a persisted view
  * (`#@ persist name=…`).
  *
  * `storage` and `materialize` render the same markers with `storage="lake"`,
@@ -214,8 +213,8 @@ export function renderFiles(
       }
       return out;
    }
-   // `@PREAGG(a, b)`: v1 takes the list as one string, v2 as a list.
-   const v2Grain = (grain: string) =>
+   // `@PREAGG(a, b)`: the grain as a list.
+   const grainList = (grain: string) =>
       grain
          .split(",")
          .map((g) => `"${g.trim()}"`)
@@ -223,13 +222,9 @@ export function renderFiles(
    for (const [file, text] of Object.entries(shape.files)) {
       out[file] = text
          .replace(/@PREAGG\(([^)]*)\)/g, (_m, grain: string) =>
-            variant === "storage"
-               ? `#@ preaggregate grain="${grain}" storage="lake"`
-               : variant === "database"
-                 ? `#@ preaggregate grain="${grain}"`
-                 : variant === "materialize_database"
-                   ? `#(rollup) grain=[${v2Grain(grain)}]`
-                   : `#(rollup) grain=[${v2Grain(grain)}] storage="lake"`,
+            variant === "storage" || variant === "materialize"
+               ? `#(rollup) grain=[${grainList(grain)}] storage="lake"`
+               : `#(rollup) grain=[${grainList(grain)}]`,
          )
          .replace(/@PVIEW\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"
@@ -1570,8 +1565,8 @@ source: east_west_ext is east_west extend {
       ],
    },
    {
-      name: "v1 rollup on annotated measures",
-      about: "A #@ preaggregate rollup over measures carrying # currency and #(doc) (v2: #(rollup)); the v1 cutover's G4",
+      name: "rollup on annotated measures",
+      about: "A #(rollup) rollup over measures carrying # currency and #(doc)",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"

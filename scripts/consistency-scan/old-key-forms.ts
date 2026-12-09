@@ -14,14 +14,12 @@
 //
 // Exit code 1 when any old form is found, 0 otherwise, 2 on a usage error.
 //
-// Text-only limits: a `#` note's placement is not known, so a given's
-// `range_min`/`range_max` are checked only on a note that writes `control`,
-// `suggest` or a range; the server checks every given note.
+// Notes are placed from Malloy's parse-step tokens (notes.ts), so a given's
+// note is checked as a given's and a block note is read like a line note.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-
-type OldFormPlacement = "model" | "given" | "field";
+import { resolve } from "node:path";
+import { malloyFiles, openCheckout } from "./notes";
 
 const args = process.argv.slice(2);
 const json = args.includes("--json");
@@ -33,68 +31,33 @@ if (!checkout || roots.length === 0) {
   );
   process.exit(2);
 }
-const { oldKeyForms, ANNOTATION_OLD_KEY_FORM_CODE } = await import(
+const { nearMiss, fileNotes } = await openCheckout(checkout);
+const { ANNOTATION_OLD_KEY_FORM_CODE } = await import(
   resolve(checkout, "packages/server/src/service/old_key_forms.ts")
 );
 
-interface Note {
-  route: string;
-  payload: string;
-  placement?: OldFormPlacement;
-  line: number;
-}
-
-const SKIP_DIRS = new Set(["node_modules", ".git", "publisher_data"]);
-
-function files(paths: string[]): string[] {
+/** Markdown files under `p`, when `--md` asks for them. */
+function markdownFiles(p: string): string[] {
   const out: string[] = [];
-  const visit = (p: string) => {
-    const st = statSync(p);
-    if (st.isDirectory()) {
-      for (const name of readdirSync(p)) {
-        if (!SKIP_DIRS.has(name)) visit(join(p, name));
-      }
-    } else if (/\.malloy(nb)?$/.test(p) || (markdown && p.endsWith(".md"))) {
-      out.push(p);
+  const visit = (q: string) => {
+    const st = statSync(q);
+    if (st.isFile()) {
+      if (q.endsWith(".md")) out.push(q);
+      return;
+    }
+    for (const name of readdirSync(q).sort()) {
+      if (name === "node_modules" || name.startsWith(".")) continue;
+      visit(`${q}/${name}`);
     }
   };
-  for (const p of paths) visit(p);
-  return out.sort();
+  visit(p);
+  return out;
 }
 
-/** `#@`, `#(route)`, `##(route)`, `#`, `##`, optionally a block (`|`), and the rest of the line. */
-const PREFIX = /^(\s*)(##?)(\|)?(?:(@)|\((\w+)\))?(?=[\s]|$)([\s\S]*)$/;
-
-/** The annotation notes in a file's text, block notes joined. */
-function notes(text: string): Note[] {
-  const lines = text.split("\n");
-  const out: Note[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const match = PREFIX.exec(lines[i]);
-    if (!match) continue;
-    const [, , hashes, block, at, named] = match;
-    let payload = match[6];
-    const route = at ? "@" : (named ?? "");
-    const start = i;
-    if (block) {
-      const close = /\|##?\s*$/;
-      const body = [payload];
-      while (!close.test(body[body.length - 1]) && i + 1 < lines.length) {
-        i += 1;
-        body.push(lines[i]);
-      }
-      payload = body.join("\n").replace(close, "");
-    }
-    out.push({
-      route,
-      payload,
-      line: start,
-      ...(hashes === "##" && route === ""
-        ? { placement: "model" as const }
-        : {}),
-    });
-  }
-  return out;
+function files(paths: string[]): string[] {
+  return paths
+    .flatMap((p) => [...malloyFiles(p), ...(markdown ? markdownFiles(p) : [])])
+    .sort();
 }
 
 /** A Markdown file's text with every line outside a fenced code block blanked, so line numbers hold. */
@@ -116,29 +79,29 @@ const found: {
   file: string;
   line: number;
   code: string;
-  written: string;
+  message: string;
   rewrite: string;
 }[] = [];
 for (const file of files(roots)) {
   const raw = readFileSync(file, "utf8");
   const text = file.endsWith(".md") ? fencedOnly(raw) : raw;
-  for (const note of notes(text)) {
-    for (const form of oldKeyForms(note)) {
-      found.push({
-        file,
-        line: note.line + form.line + 1,
-        code: ANNOTATION_OLD_KEY_FORM_CODE,
-        written: form.written,
-        rewrite: form.rewrite,
-      });
-    }
+  const notes = fileNotes(file, text) ?? [];
+  for (const f of nearMiss.annotationNearMisses(notes)) {
+    if (f.code !== ANNOTATION_OLD_KEY_FORM_CODE) continue;
+    found.push({
+      file,
+      line: (f.at?.range.start.line ?? 0) + 1,
+      code: f.code,
+      message: f.message,
+      rewrite: f.rewrite ?? "",
+    });
   }
 }
 if (json) {
   console.log(JSON.stringify(found, null, 2));
 } else {
   for (const f of found) {
-    console.log(`${f.file}:${f.line}: \`${f.written}\` -> ${f.rewrite}`);
+    console.log(`${f.file}:${f.line}: ${f.message} -> ${f.rewrite}`);
   }
   console.error(`${found.length} old key form(s)`);
 }
