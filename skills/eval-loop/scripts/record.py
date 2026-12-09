@@ -222,7 +222,8 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "nothing_to_do": "there was nothing to do",
                      "blocked": "it was blocked and needs a person",
                      "needs_person": "incomplete: a question needs a person",
-                     "key_read": "an agent of the run read a held-out answer key"}
+                     "key_read": "an agent of the run read a held-out answer key",
+                     "key_audit_skipped": "no transcript to audit, so nobody checked the held-out keys"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
 # accept.py's rule names, as enums. A rejection stores these and nothing else.
@@ -1763,7 +1764,8 @@ def cmd_end(a) -> int:
     except AuditUnavailable as exc:
         strong, unaudited = [], exc
     status = "stopped" if strong or unaudited else a.status
-    reason = "key_read" if strong else "key_audit_failed" if unaudited else reason
+    reason = ("key_read" if strong else "key_audit_failed" if unaudited
+              else reason or ("key_audit_skipped" if st.get("key_audit_skipped") else ""))
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
     st["step"] = None
     st.save()
@@ -1822,9 +1824,21 @@ def key_audit_gate(a, st: State) -> list[dict]:
         return []
     paths = audit_transcripts(a)
     if not paths:
-        print("# key audit: no transcript to read, so nothing is audited. Run inside Claude Code, or "
-              "pass --transcript (or set R_TRANSCRIPT) on a host that keeps it elsewhere.", file=sys.stderr)
+        # A conductor with no transcript on this machine (another agent CLI,
+        # a hosted conductor) is not refused: the skip is recorded, on the
+        # step `R end` writes and in the audit file, and said.
+        why = ("no transcript to read: not run inside Claude Code, and neither --transcript nor "
+               "R_TRANSCRIPT names one")
+        st["key_audit_skipped"] = why
+        st.save()
+        d = a.out / "audit"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{st.wf}.json").write_text(json.dumps({"skipped": True, "why": why}, indent=1))
+        print(f"# key audit: SKIPPED, not audited: {why}. Nothing shows this run left the held-out keys "
+              f"alone. Fix: pass --transcript (or set R_TRANSCRIPT) on a host that keeps it elsewhere.",
+              file=sys.stderr)
         return []
+    st["key_audit_skipped"] = None
     import key_audit
     since = key_audit.parse_time(st.get("started_at") or run_started(st.wf))
     marks = [m["mark"] for m in st.get("audit_marks") or [] if m.get("mark")]

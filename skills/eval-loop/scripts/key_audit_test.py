@@ -143,6 +143,21 @@ class AuditTest(unittest.TestCase):
         ])
         self.assertEqual(self.hits(), [])
 
+    def test_a_harness_command_does_not_exempt_the_rest_of_its_line(self):
+        self.write([
+            tool_use(1, "Bash", {"command": "R status && cat evals/s/held-out/cases.jsonl"}),
+            tool_use(2, "Bash", {"command": "R status; cat held-out/gold/q-7.json | head"}),
+            dict(tool_use(3, "Bash", {"command": "cd held-out && cat cases.jsonl"}), cwd=str(self.set)),
+            tool_use(4, "Bash", {"command": "ls held-out"}),
+            tool_use(5, "Bash", {"command": "R status $(cat held-out/cases.jsonl)"}),
+            # Still not reads: a harness line alone, a quoted separator in a
+            # harness argument, and a search for the word.
+            tool_use(6, "Bash", {"command": 'R decide --why "not from held-out/ && x" && R status'}),
+            tool_use(7, "Bash", {"command": "grep -rn held-out /repo/skills | head"}),
+        ])
+        self.assertEqual([h["tool_use_id"] for h in self.hits()],
+                         [f"toolu_{i}" for i in (1, 2, 3, 4, 5)])
+
     def test_show_values_counts_even_from_the_harness(self):
         self.write([tool_use(1, "Bash", {"command": "python3 verify_goldens.py --show-values"})])
         self.assertEqual([h["what"] for h in self.hits()], [["--show-values"]])

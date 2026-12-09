@@ -46,7 +46,10 @@ Each is a strong hit:
 - `--show-values`.
 
 A harness command (`R`, the `scripts/R` wrapper, `record.py`, `eval.py`) is
-not counted: it reads keys by design and prints only statuses. The report
+not counted: it reads keys by design and prints only statuses. A shell line
+is split into its commands (on `;`, `&&`, `||`, `|`), and only the harness
+commands among them are exempt, so `R status && cat held-out/cases.jsonl`
+is a read. `cd held-out` names the sealed folder as a bare word and counts. The report
 never prints a key: it names the file, the line and the tool call.
 
 What it cannot catch: a command that reads the sealed folder without naming
@@ -98,6 +101,58 @@ KEY_PLACES = [
 # is the wrapper that runs record.py, called by its path.
 HARNESS = re.compile(r"(?:^|[;&|(]\s*|\s)(?:R|EVAL)\s+[a-z]|\bscripts/R\s+[a-z]|record\.py|eval\.py|run_baseline\.py|"
                      r"verify_goldens\.py|derive_keys\.py|import_cases\.py|pull_set\.py|key_audit\.py")
+# A shell command that searches text: its first argument is a pattern, not a
+# place it reads, so a bare `held-out` there names nothing.
+SEARCH_CMDS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
+
+
+def shell_parts(cmd: str) -> list[str]:
+    """A shell command split into the commands it runs: on `;`, `&&`, `||`,
+    `|`, `&` and newlines outside quotes. `R status && cat held-out/x` is two
+    commands, and only the first is a harness command."""
+    parts, cur, quote, i = [], [], None, 0
+    while i < len(cmd):
+        ch = cmd[i]
+        if quote:
+            cur.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(cmd):
+                cur.append(cmd[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch == "\\" and i + 1 < len(cmd):
+            cur += [ch, cmd[i + 1]]
+            i += 1
+        elif ch in ";|&\n":
+            parts.append("".join(cur))
+            cur = []
+            while i + 1 < len(cmd) and cmd[i + 1] in "|&":
+                i += 1
+        else:
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def bare_sealed(part: str) -> bool:
+    """Whether one shell command names the sealed folder as a bare word, as in
+    `cd held-out` or `ls held-out`. A search's pattern is not a place."""
+    import shlex
+    try:
+        words = shlex.split(part)
+    except ValueError:
+        words = part.split()
+    if words and pathlib.PurePath(words[0]).name in SEARCH_CMDS:
+        rest = words[1:]
+        pattern = next((i for i, w in enumerate(rest) if not w.startswith("-")), None)
+        words = [w for i, w in enumerate(rest) if i != pattern]
+    return any(w.rstrip("/") == ledger.SEALED for w in words)
+
+
 # Other tools that read something: an MCP query, read or search.
 READS = re.compile(r"^NotebookRead$|^mcp__.*(?:query|read|get|fetch|search|context|list)", re.I)
 TS = re.compile(r'"timestamp"\s*:\s*"([^"]+)"')
@@ -326,11 +381,22 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                 for b in tool_uses(e):
                     inp = what_it_reads(b)
                     cmd = (b.get("input") or {}).get("command") if isinstance(b.get("input"), dict) else None
-                    harness = bool(cmd and HARNESS.search(cmd)) and "--show-values" not in cmd
-                    named = [w for rx, w in KEY_PLACES if rx.search(inp)]
-                    if set_cases and names_the_set(inp, set_cases, e.get("cwd")):
-                        named.append("the set's cases.jsonl, which still holds held-out keys")
-                    if named and not harness:
+                    # A shell command is checked one command at a time, and
+                    # only a harness command is exempt: `R status && cat
+                    # held-out/cases.jsonl` is a read. A harness command that
+                    # runs another inside `$(...)` or backticks is not exempt.
+                    parts = shell_parts(inp) if b.get("name") == "Bash" and cmd else [inp]
+                    named = []
+                    for part in parts:
+                        if (HARNESS.search(part) and "--show-values" not in part
+                                and "$(" not in part and "`" not in part):
+                            continue
+                        named += [w for rx, w in KEY_PLACES if rx.search(part)]
+                        if b.get("name") == "Bash" and bare_sealed(part):
+                            named.append(f"the sealed held-out keys ({ledger.SEALED}/)")
+                        if set_cases and names_the_set(part, set_cases, e.get("cwd")):
+                            named.append("the set's cases.jsonl, which still holds held-out keys")
+                    if named:
                         hits.append({"strength": "strong", "check": "inputs", "qid": None,
                                      "what": sorted(set(named)), "agent": agent_of(f, conductor), "file": str(f),
                                      "line": n, "tool": b.get("name"), "tool_use_id": b.get("id")})

@@ -721,6 +721,20 @@ class KeyAuditTest(Base):
         self.assertEqual(ended["status"], "stopped")
         self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
 
+    def test_no_transcript_at_all_is_recorded_as_not_audited(self):
+        # Another agent CLI or a hosted conductor keeps no transcript here:
+        # R end is not refused, and the step and the audit file say the keys
+        # were not audited.
+        self.baseline(task="measure-quality")
+        wf = self.state()["workflow"]
+        rc, _ = self.R("end")
+        self.assertEqual(rc, 0)
+        self.assertIn("SKIPPED, not audited", self.err)
+        [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
+                   and r["seq"] == "1"]
+        self.assertEqual((ended["status"], ended["reason"]), ("done", "key_audit_skipped"))
+        self.assertTrue(json.loads((self.out / "audit" / f"{wf}.json").read_text())["skipped"])
+
     def test_a_set_with_no_cases_has_nothing_to_audit(self):
         # A latency-only set: no cases.jsonl, so no key to read. R end ends
         # the step as asked, not stopped as key_audit_failed.

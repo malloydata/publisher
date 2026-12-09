@@ -210,8 +210,10 @@ the model is not a hit, and neither is any text you receive: only where a
 tool call reads counts. The read stays in your transcript, so a new run in
 the same session is void too: start again from a fresh session that has
 never read a held-out key. Your own `R` and `eval.py` commands are not
-counted. When the audit cannot find your transcript, it decides nothing and
-says how to fix it (`R begin --mark`). `../reference/recording.md`, "The
+counted, but another command on the same shell line is. When the audit
+cannot find your transcript, it decides nothing and says how to fix it (`R
+begin --mark`). With no transcript at all, it records the run as not
+audited (`key_audit_skipped`) and says so. `../reference/recording.md`, "The
 key audit", says what it catches and what it cannot.
 
 ## When a quality number counts

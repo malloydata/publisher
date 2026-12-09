@@ -201,7 +201,10 @@ with no candidate, such as a measurement, still records the key read.
   agent's transcript instead. Fix: run `R begin --mark` in the agent
   conducting the run, with its output shown (no `2>/dev/null`), then run the
   command again. With no transcript at all (no Claude Code session and no
-  `--transcript`), `R` says so and audits nothing.
+  `--transcript`, as under another agent CLI or a hosted conductor), `R`
+  refuses nothing: it prints that the run was not audited, ends the step
+  with reason `key_audit_skipped` when no other reason was given, and
+  writes `{"skipped": true, "why": ...}` to the audit file.
 - **A sub-agent's calls are its own.** A sub-agent's tool calls are not
   audited, the repair agent's included, and what it replies is not scanned.
   The repair agent's reply must not carry a held-out key; that is its rule,
@@ -228,6 +231,10 @@ with no candidate, such as a measurement, still records the key read.
   that reads a key and prints only something derived from it. On a laptop
   the conductor and the scripts run as one user, so the seal is a separate
   folder plus this check, not a file permission.
+- **A shell line is split.** A shell command is checked one command at a
+  time, split on `;`, `&&`, `||` and `|`. Only the `R`, `record.py` and
+  `eval.py` commands among them are exempt, so `R status && cat
+  held-out/cases.jsonl` is a read, and so is `cd held-out`.
 - **What it gets wrong.** A shell command that names a key's file or column
   while searching code (`grep judge_reason *.py`) counts as a read.
 - **On a hosted agent computer**, the chat keeps a copy of the transcript
