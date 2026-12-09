@@ -23,7 +23,7 @@
  * to dimensions only (annotation_placement.ts).
  */
 
-import type { DocumentLocation } from "@malloydata/malloy";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import {
    INDEX_KEY_PATHS,
@@ -42,7 +42,7 @@ import {
    freshnessKeyProblem,
 } from "./materialization/domain/freshness";
 import { REFRESH_MODES } from "./materialization/domain/incremental";
-import { parseBounded } from "./motly";
+import { parseBounded, parseRouteTag } from "./motly";
 
 const INDEX_INVALID_CODE = "index-invalid";
 const INDEX_UNPARSEABLE_CODE = "index-unparseable";
@@ -360,4 +360,57 @@ function keyFindings(
       );
    }
    return findings;
+}
+
+/**
+ * What a dimension's `#(index)` declares, as the API reports it
+ * (`index.policy` on the compile response, `indexPolicy` on `…/entities`):
+ * each key present only when the note writes it. Undefined when no line is
+ * `#(index)`.
+ */
+export interface IndexPolicy {
+   refresh?: "full" | "incremental";
+   freshness?: { window?: string; fallback?: "live" | "stale_ok" };
+}
+
+/** Where a field line read from the API's text is placed: its location is not carried. */
+const FIELD_NOTE: DocumentLocation = {
+   url: "internal://index",
+   range: {
+      start: { line: 0, character: 0 },
+      end: { line: 0, character: 0 },
+   },
+};
+
+/**
+ * The policy a field's annotation lines declare on `#(index)`, parsed by
+ * `parseRouteTag` on the `index` route, the parse `readRouteTag` makes for
+ * the load's checks. A note that fails those checks ({@link
+ * indexNoteFindings}) fails the load, so a loaded field's note reads cleanly
+ * and its findings need no second report here.
+ */
+export function indexPolicyOf(
+   lines: readonly string[],
+): IndexPolicy | undefined {
+   const notes = lines.map((line) => line.trim()).filter(isIndexNote);
+   if (notes.length === 0) return undefined;
+   const annotations = new Annotations({
+      notes: notes.map((text) => ({ text, at: FIELD_NOTE })),
+   } as unknown as ConstructorParameters<typeof Annotations>[0]);
+   const { tag } = parseRouteTag(annotations, "index");
+   // The load's checks refuse any other value (`index-invalid`).
+   const refresh = tag.text("refresh") as IndexPolicy["refresh"];
+   const window = tag.text("freshness", "window");
+   const fallback = tag.text("freshness", "fallback") as NonNullable<
+      IndexPolicy["freshness"]
+   >["fallback"];
+   return {
+      ...(refresh !== undefined && { refresh }),
+      ...((window !== undefined || fallback !== undefined) && {
+         freshness: {
+            ...(window !== undefined && { window }),
+            ...(fallback !== undefined && { fallback }),
+         },
+      }),
+   };
 }
