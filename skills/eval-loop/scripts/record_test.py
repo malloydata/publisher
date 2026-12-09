@@ -2810,6 +2810,30 @@ class ReviewTest(Base):
         self.assertEqual((held["qid"], held["state"], "golden" in held), ("b", "retired", False))
 
 
+class WriteCsvTest(unittest.TestCase):
+    def test_a_write_killed_part_way_leaves_the_old_file_whole(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        f = d / "opt_x__b.csv"
+        record.write_csv(f, ["a"], [{"a": 1}, {"a": 2}])
+        before = f.read_bytes()
+        real, n = record.csv.DictWriter.writerow, []
+
+        def boom(self_, row):
+            n.append(row)
+            if len(n) > 1:
+                raise KeyboardInterrupt
+            return real(self_, row)
+        record.csv.DictWriter.writerow = boom
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                record.write_csv(f, ["a"], [{"a": 3}, {"a": 4}])
+        finally:
+            record.csv.DictWriter.writerow = real
+        self.assertEqual(f.read_bytes(), before)
+        self.assertEqual([p.name for p in d.iterdir()], [f.name])
+
+
 class WriteAgainTest(unittest.TestCase):
     """A batch written again after it shipped goes out under a new name, so its rows reach storage."""
 

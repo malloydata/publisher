@@ -1025,11 +1025,18 @@ def write_csv(path: pathlib.Path, fields: list[str], rows: list[dict], strict: b
                 raise SystemExit(f"Invalid row {i + 1} of {path.name}: {why}. Expected exactly the columns "
                                  f"{', '.join(fields)}. Fix: write every column, null where unknown, "
                                  f"and no other.")
-    with path.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
-        w.writeheader()
-        for r in rows:
-            w.writerow({k: ("true" if v is True else "false" if v is False else v) for k, v in r.items()})
+    # Written beside it, then renamed over it: a run killed mid-write leaves
+    # the old file whole, never a half batch that reads as complete.
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+            w.writeheader()
+            for r in rows:
+                w.writerow({k: ("true" if v is True else "false" if v is False else v) for k, v in r.items()})
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def load_line(path: pathlib.Path, table: str, rows: int) -> str:
