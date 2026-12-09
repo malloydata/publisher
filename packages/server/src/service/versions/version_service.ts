@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { Mutex } from "async-mutex";
-import * as path from "path";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
@@ -22,8 +21,7 @@ import {
 import { compareSemver, isSemver, versionSpellingKey } from "./semver";
 import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
-import { pathToFileURL } from "url";
-import { readPackageURL } from "../../utils";
+import { readPackageManifest } from "../package_manifest";
 import { refuseUnderSimulation, simulationActive } from "../simulation";
 
 /** The registry calls the version rules use. */
@@ -1018,15 +1016,8 @@ export class VersionService<P = unknown> {
             version.packageName,
             version.dirName,
          );
-         const text = await readPackageURL(
-            versionRoot,
-            pathToFileURL(path.join(versionRoot, "publisher.json")),
-         );
-         const parsed: unknown = JSON.parse(text);
-         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            return null;
-         }
-         return parsed as Record<string, unknown>;
+         const read = await readPackageManifest(versionRoot);
+         return "manifest" in read ? read.manifest : null;
       } catch {
          return null;
       }

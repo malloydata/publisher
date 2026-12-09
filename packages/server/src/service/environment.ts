@@ -87,7 +87,6 @@ import {
    confinedPackagePath,
    errMessage,
    ImportOutsidePackageError,
-   readPackageURL,
 } from "../utils";
 import { isDeepStrictEqual } from "util";
 import { pathToFileURL } from "url";
@@ -130,6 +129,7 @@ import {
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
+import { declaredPackageScope, readPackageManifest } from "./package_manifest";
 import type { ExtractEnvironment } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { resolvePatchedSettings } from "./package_patch";
@@ -3605,7 +3605,7 @@ export class Environment {
          const stored =
             manifest || version.hostOwned
                ? undefined
-               : this.versionOwnership(versionPath).then((scope) =>
+               : declaredPackageScope(versionPath).then((scope) =>
                     this.storeExtractEntries(packageName, {
                        versionId: version.versionId,
                        ...(scope === "version"
@@ -5959,16 +5959,9 @@ export class Environment {
       if (simulationActive()) return [];
       let location: unknown;
       try {
-         location = (
-            JSON.parse(
-               await readPackageURL(
-                  packagePath,
-                  pathToFileURL(
-                     safeJoinUnderRoot(packagePath, "publisher.json"),
-                  ),
-               ),
-            ) as { manifestLocation?: unknown }
-         ).manifestLocation;
+         const read = await readPackageManifest(packagePath);
+         if (!("manifest" in read)) return [];
+         location = read.manifest.manifestLocation;
       } catch {
          return [];
       }
@@ -6008,27 +6001,6 @@ export class Environment {
       }
    }
 
-   /** The materialization `scope` a version's publisher.json declares, if any. */
-   private async versionOwnership(
-      versionPath: string,
-   ): Promise<string | undefined> {
-      try {
-         const scope = (
-            JSON.parse(
-               await readPackageURL(
-                  versionPath,
-                  pathToFileURL(
-                     safeJoinUnderRoot(versionPath, "publisher.json"),
-                  ),
-               ),
-            ) as { scope?: unknown }
-         ).scope;
-         return typeof scope === "string" ? scope : undefined;
-      } catch {
-         return undefined;
-      }
-   }
-
    private async writePackageManifest(
       packageName: string,
       metadata: PackageManifestUpdate,
@@ -6053,10 +6025,13 @@ export class Environment {
          let existingManifest: Record<string, unknown> = {};
          let existingRead = false;
          try {
-            existingManifest = JSON.parse(
-               await readPackageURL(packagePath, pathToFileURL(manifestPath)),
-            );
-            existingRead = true;
+            const read = await readPackageManifest(packagePath);
+            if ("manifest" in read) {
+               existingManifest = read.manifest;
+               existingRead = true;
+            } else {
+               logger.warn(`Could not read manifest for ${packageName}`);
+            }
          } catch (_err) {
             logger.warn(`Could not read manifest for ${packageName}`);
          }
