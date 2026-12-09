@@ -327,6 +327,22 @@ class DeriveAttemptFromATranscript(unittest.TestCase):
         self.assertTrue(att["host_log"])
         self.assertEqual(att["answer_text"], "42 orders.")
 
+    def test_a_follow_up_s_earlier_turns_are_checked_and_costed(self):
+        d = self.tmp / "q"
+        d.mkdir(parents=True, exist_ok=True)
+        init = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}
+        earlier = [{"type": "prior_question", "index": 1, "question": "q1"}, init,
+                   {"type": "assistant", "message": {"content": [
+                       {"type": "tool_use", "id": "r1", "name": "Read",
+                        "input": {"file_path": str(self.a.set_dir.resolve() / "cases.jsonl")}}]}},
+                   {"type": "result", "session_id": "S", "total_cost_usd": 0.25}]
+        (d / "prior.jsonl").write_text("".join(json.dumps(e) + "\n" for e in earlier))
+        events = [init, *self.transcript(), {"type": "result", "total_cost_usd": 0.5}]
+        with mock.patch.object(rb, "answer_tools", lambda a: ()):
+            att = self.derive(events)
+        self.assertEqual(att["cost_usd"], 0.75)
+        self.assertTrue(any(b.startswith("earlier turn 1: ") for b in att["breaches"]), att["breaches"])
+
     def test_a_rebuilt_transcript_declares_what_its_source_lacked(self):
         att = self.derive(self.transcript(
             prov={"type": "provenance", "answer_captured": False,

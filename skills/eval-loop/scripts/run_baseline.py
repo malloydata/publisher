@@ -2414,7 +2414,8 @@ def replay_prior(case: dict[str, Any], a: argparse.Namespace, work: str, mcp: st
     MAX_PRIOR) are put to the same answerer first, the first with the full
     prompt and each later one as a resumed turn. Their transcripts go to
     `prior.jsonl` and are never judged or scored: the attempt is the last
-    turn alone. Returns (the session to resume, the prompt for the judged
+    turn alone. derive_attempt still checks them for contamination and
+    counts their cost, toward --max-cost-usd too. Returns (the session to resume, the prompt for the judged
     question), or (None, prompt) when the case has no earlier questions."""
     prior = ((case.get("context") or {}).get("priorQuestions") or [])[-MAX_PRIOR:]
     if not prior:
@@ -2516,6 +2517,34 @@ def capture_answerer(case: dict[str, Any], a: argparse.Namespace,
     return events, elapsed
 
 
+def prior_turns(d: pathlib.Path) -> list[list[dict[str, Any]]]:
+    """A follow-up's earlier turns from `prior.jsonl` (replay_prior), one
+    list of events a turn; empty when the case had none."""
+    path = d / "prior.jsonl"
+    turns: list[list[dict[str, Any]]] = []
+    for e in (read_jsonl(path) if path.is_file() else []):
+        if e.get("type") == "prior_question" or not turns:
+            turns.append([])
+        if e.get("type") != "prior_question":
+            turns[-1].append(e)
+    return turns
+
+
+def prior_breaches_and_cost(turns: list[list[dict[str, Any]]], a: argparse.Namespace
+                            ) -> tuple[list[str], float]:
+    """What a follow-up's earlier turns breached and cost. They are never
+    judged, but they ran in the session the judged turn resumed: what they
+    read carries into its answer, and they were paid for."""
+    out, cost = [], 0.0
+    for n, ev in enumerate(turns, 1):
+        out += [f"earlier turn {n}: {b}"
+                for b in isolation_breaches(ev, answer_tools(a))
+                + path_breaches(ev, a.set_dir, getattr(a, "package", None))]
+        res = next((e for e in reversed(ev) if e.get("type") == "result"), {})
+        cost += res.get("total_cost_usd") or 0.0
+    return out, cost
+
+
 def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                    a: argparse.Namespace, art: pathlib.Path,
                    elapsed: float | None) -> dict[str, Any]:
@@ -2540,6 +2569,9 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     prov = next((e for e in events
                  if e.get("type") == PROVENANCE), {})
     host_log = bool(prov.get("host_log", True))
+    # A follow-up's earlier turns, from beside the transcript (as --rebuild
+    # reads it): checked and costed with the judged turn.
+    prior_breached, prior_cost = prior_breaches_and_cost(prior_turns(d), a)
 
     calls, answer, queries = [], [], []
     query_givens: list[dict[str, Any] | None] = []
@@ -2773,7 +2805,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         "skills_invoked": sorted(set(used_skills)),
         "mcp_tool_uses": n_get + n_exec,
         **usage_fields(usage),
-        "cost_usd": res.get("total_cost_usd"),
+        "cost_usd": (None if res.get("total_cost_usd") is None and not prior_cost
+                     else (res.get("total_cost_usd") or 0.0) + prior_cost),
         "num_turns": res.get("num_turns"),
         "wall_seconds": elapsed,
         "error": res.get("subtype") if res.get("is_error") else None,
@@ -2790,7 +2823,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                      isolation_breaches(events, answer_tools(a))
                      + path_breaches(events, a.set_dir, getattr(a, "package", None))
                      + [f"invoked a skill outside the manifest: {sk}"
-                        for sk in sorted(set(foreign_skills))]),
+                        for sk in sorted(set(foreign_skills))]
+                     + prior_breached),
         "transcriptPath": str((d / "answerer.jsonl").relative_to(art.parent)),
         # Facts about the SOURCE, not about the agent. Kept apart from
         # `answer_text` and `breaches` because an empty answer and an
