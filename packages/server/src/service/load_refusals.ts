@@ -8,6 +8,7 @@
  * `detail`, and a load left with nothing it may serve fails with a
  * `package`-scope finding (docs/schema-drift.md, sections 2, 4 and 6).
  */
+import { boundedRows } from "./bounded_sql";
 import type { LoadPackageOutcome } from "../package_load/package_load_pool";
 import type { WireRefusedPart } from "../package_load/protocol";
 import { INDEX_MODEL_NAME } from "../constants";
@@ -370,16 +371,16 @@ export async function confirmUnreadableTables(
             continue;
          }
          try {
-            const connection = (await lookupConnection(part.connection)) as {
+            const connection = (await lookupConnection(
+               part.connection,
+            )) as Parameters<typeof boundedRows>[0] & {
                dialectName?: string;
-               runSQL(
-                  sql: string,
-               ): Promise<{ rows: Record<string, unknown>[] }>;
             };
             if (connection.dialectName !== "postgres") continue;
             const literal = `'${part.table.replace(/'/g, "''")}'`;
             // Malloy's Postgres connection reads each row from a `row` column.
-            const { rows } = await connection.runSQL(
+            const rows = await boundedRows(
+               connection,
                `SELECT json_build_object('present', to_regclass(${literal}) IS NOT NULL) AS row`,
             );
             if (rows[0]?.present === true) part.code = "load-table-unreadable";

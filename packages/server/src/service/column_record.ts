@@ -14,6 +14,7 @@
  * (an `INT` widened to `BIGINT`) is the same Malloy type, so it is no
  * change. A dropped column is not here: text that reads it stops compiling.
  */
+import { boundedRows } from "./bounded_sql";
 import { buildDerivationBaseMap, malloyPaths } from "./query_text";
 import { topLevelStatements } from "./refusal_text";
 
@@ -243,10 +244,9 @@ function escapeRegExp(text: string): string {
 }
 
 /** A connection as the collation read asks it: its dialect, and a raw read. */
-interface CollationConnection {
+type CollationConnection = Parameters<typeof boundedRows>[0] & {
    dialectName?: string;
-   runSQL(sql: string): Promise<{ rows: unknown[] }>;
-}
+};
 
 /**
  * The physical columns, by {@link columnKey}, the gates of `source` compare.
@@ -447,7 +447,8 @@ export async function readCollations(
                   `'${column.replace(/'/g, "''")}', collation for (q."${column.replace(/"/g, '""')}")`,
             )
             .join(", ");
-         const { rows } = await connection.runSQL(
+         const rows = await boundedRows(
+            connection,
             `SELECT json_build_object(${pairs}) AS row ` +
                `FROM (SELECT 1) one LEFT JOIN (${select}) q ON false`,
          );
@@ -472,7 +473,8 @@ export async function readCollations(
             .map((name) => `('${name.replace(/'/g, "''")}')`)
             .join(", ");
          // Malloy's Postgres connection reads each row from a `row` column.
-         const { rows } = await connection.runSQL(
+         const rows = await boundedRows(
+            connection,
             `SELECT json_build_object('table', v.name, 'column', a.attname, 'collation', c.collname) AS row ` +
                `FROM (VALUES ${values}) v(name) ` +
                `JOIN pg_attribute a ON a.attrelid = to_regclass(v.name) AND a.attnum > 0 AND NOT a.attisdropped ` +

@@ -23,6 +23,25 @@ const MATERIALIZE = /#\(\s*materialize\b/;
 const PERSISTED_VIEW =
    /#@\s*persist\b[^\n]*\n(?:\s*#[^\n]*\n)*\s*view:\s*([A-Za-z_][A-Za-z0-9_]*)/g;
 
+/** What declared a stored table, as a message names it. */
+const KIND: Record<NonNullable<RefusedSource["origin"]>, string> = {
+   materialize: "that the #(materialize) source",
+   persist: "that the #@ persist source",
+   view: "that the #@ persist view",
+   query: "that the #@ persist query",
+   rollup: "that the rollup of",
+};
+
+/** A persisted view's generated build source name, as the plan keys it. */
+function viewBuildName(source: string, view: string): string {
+   return [source, view, "view"].join("__");
+}
+
+/** A persisted query's generated build source name, as the plan keys it. */
+function queryBuildName(query: string): string {
+   return [query, "query"].join("__");
+}
+
 /**
  * The refusal entries for one model file's refused parts: each refused
  * source declared `#(materialize)` or `#@ persist`, each `#@ persist` view
@@ -50,8 +69,9 @@ export function refusedStoredDeclarations(
    const entries: Record<string, RefusedSource> = {};
    const add = (
       name: string,
-      origin: RefusedSource["origin"],
+      origin: NonNullable<RefusedSource["origin"]>,
       code: string,
+      /** The declaration as the model names it: a source, `source.view`, or a query. */
       declared: string,
    ) => {
       const sourceID = `${name}@${url}`;
@@ -62,7 +82,7 @@ export function refusedStoredDeclarations(
          tier: "database",
          reason: code as RefusedSource["reason"],
          origin,
-         message: `${declared} is not built here: the source was refused when this version loaded (${code}), and a query on it is refused until a load serves it again. Its declaration is unchanged.`,
+         message: `The stored table ${KIND[origin]} "${declared}" declares is not built here: the source was refused when this version loaded (${code}), and a query on it is refused until a load serves it again. Its declaration is unchanged.`,
       };
    };
    for (const { name, code } of refused) {
@@ -72,25 +92,16 @@ export function refusedStoredDeclarations(
       const body = text.slice(st.head, st.end);
       if (st.keyword === "source") {
          if (MATERIALIZE.test(notes)) {
-            add(
-               name,
-               "materialize",
-               code,
-               `#(materialize) on source "${name}"`,
-            );
+            add(name, "materialize", code, name);
          } else if (PERSIST.test(notes)) {
-            add(name, "persist", code, `#@ persist on source "${name}"`);
+            add(name, "persist", code, name);
          }
          for (const match of body.matchAll(PERSISTED_VIEW)) {
-            add(
-               `${name}__${match[1]}__view`,
-               "view",
-               code,
-               `#@ persist on view "${name}.${match[1]}"`,
-            );
+            const view = match[1];
+            add(viewBuildName(name, view), "view", code, `${name}.${view}`);
          }
       } else if (st.keyword === "query" && PERSIST.test(notes)) {
-         add(`${name}__query`, "query", code, `#@ persist on query "${name}"`);
+         add(queryBuildName(name), "query", code, name);
       }
    }
    return entries;
