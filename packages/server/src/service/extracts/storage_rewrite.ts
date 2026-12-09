@@ -32,8 +32,8 @@
  *   an extract does not read is dropped (`freshness.fallback=`: an extract
  *   is never answered live). Each translation and drop is a
  *   `storage-rewritten-key` warning. `query_metadata` (or its camelCase
- *   spelling, translated) is carried beside the note, never in it, onto the
- *   extract's origin reads: `#(extract)` takes no such key. `#@ -persist` on
+ *   spelling, translated) carries over, each property a plain name with a
+ *   string value; any other is dropped, with that warning. `#@ -persist` on
  *   a source built on it is not applied, named in the declaration's
  *   `storage-rewritten` warning: it reads the copy.
  * - A finding the extract's own rules raise on the note names the
@@ -62,7 +62,7 @@ import {
    type Uncarried,
 } from "../governance/ir/source_root";
 import { readRoute, storageOf } from "../materialization/plan/declaration";
-import type { QueryMetadata } from "../query_metadata";
+import { PLAIN_PROPERTY } from "../query_metadata";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -198,8 +198,6 @@ export interface StorageRewritten {
    annotationLine: number;
    /** The 0-based line of the note that writes each of its top-level keys, as parsed ({@link keyLineOf}). */
    keyLines: Record<string, number>;
-   /** Its `query_metadata` properties, which its extract's origin reads carry. */
-   queryMetadata?: QueryMetadata;
    generatedFrom: GeneratedFrom;
    /** What its warning says of what it declared beside the note, each a part. */
    notApplied: string[];
@@ -668,12 +666,13 @@ const DROPPED = {
    fallback: "an extract is never answered live, so remove it",
    metadata:
       'an extract\'s query metadata holds only name="value" properties, so write it as one',
+   metadataName:
+      "an extract's query metadata property is a plain name (a letter or underscore, then letters, digits and underscores), so rename it",
 };
 
 /**
- * The `#(extract)` note a declaration is rewritten to, what it does not
- * apply, each key it translated or dropped, and the query metadata it
- * carries beside the note; or why it cannot be rewritten.
+ * The `#(extract)` note a declaration is rewritten to, and each key it
+ * translated or dropped; or why it cannot be rewritten.
  *
  * Only what an allow-list names is carried: the value of `refresh=`,
  * `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` and
@@ -689,9 +688,7 @@ function extractNote(
 ):
    | {
         note: string;
-        notApplied: string[];
         keyChanges: KeyChange[];
-        queryMetadata?: QueryMetadata;
      }
    | { problem: string; line?: number } {
    if (keys.some((k) => k.key === "inline")) {
@@ -753,8 +750,13 @@ function extractNote(
                child.array() === undefined && !child.hasProperties()
                   ? child.text()
                   : undefined;
-            if (text !== undefined) carry(w, `query_metadata.${k}`, child);
-            else drop(w, [key, k], child, DROPPED.metadata);
+            if (text === undefined) {
+               drop(w, [key, k], child, DROPPED.metadata);
+            } else if (!PLAIN_PROPERTY.test(k)) {
+               drop(w, [key, k], child, DROPPED.metadataName);
+            } else {
+               carry(w, `query_metadata.${k}`, child);
+            }
          }
       } else {
          drop(w, [key], node, DROPPED.unread);
@@ -812,24 +814,14 @@ function extractNote(
       }
       parts.push(`${key}=${v}`);
    }
-   const queryMetadata: QueryMetadata = {};
-   for (const [path, { node }] of carried) {
+   for (const path of carried.keys()) {
       if (path.startsWith("query_metadata.")) {
-         queryMetadata[path.slice("query_metadata.".length)] = node.text()!;
+         parts.push(`${path}=${value(path)}`);
       }
-   }
-   const names = Object.keys(queryMetadata);
-   const notApplied: string[] = [];
-   if (names.length > 0) {
-      notApplied.push(
-         `its query_metadata (${names.join(", ")}) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata, or in a ## query_metadata line of its file where a server's extracts read one, when you write that note`,
-      );
    }
    return {
       note: parts.join(" "),
-      notApplied,
       keyChanges: keyChanges.sort((a, b) => a.line - b.line),
-      ...(names.length > 0 ? { queryMetadata } : {}),
    };
 }
 
@@ -1082,9 +1074,6 @@ export function rewriteStorage(
             authored,
             annotationLine,
             keyLines,
-            ...(note.queryMetadata
-               ? { queryMetadata: note.queryMetadata }
-               : {}),
             generatedFrom: {
                modelPath: file.modelPath,
                annotation: decl.annotation,
@@ -1094,7 +1083,7 @@ export function rewriteStorage(
                     ? { sourceName: def.parent!, viewName: def.name }
                     : { sourceName: def.name }),
             },
-            notApplied: note.notApplied,
+            notApplied: [],
             ...(undecided !== undefined ? { undecided } : {}),
          };
          result.rewritten.push(rewritten);

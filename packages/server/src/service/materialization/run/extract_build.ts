@@ -427,7 +427,7 @@ async function describedAtBuild(
  * against its source is (model.ts, `resolveQueryMetadata`): the origin
  * connection's default, then the declared bag (the package's, under its
  * file's `## query_metadata`, under its source's `#@ query_metadata`,
- * under a generated extract's own `query_metadata`, each winning property
+ * under its `#(extract)`'s own `query_metadata`, each winning property
  * by property), then the connection's enforced layer, then the run's
  * context naming the extract.
  * Fails open, as a stored build's does: a dropped property is logged,

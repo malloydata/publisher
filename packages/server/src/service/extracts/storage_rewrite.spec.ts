@@ -22,6 +22,8 @@ import {
 import type { SourceRoot } from "../governance/ir/source_root";
 import { MATERIALIZE_KEYS, PERSIST_KEYS } from "../annotation_reader";
 import { FRESHNESS_KEYS } from "../materialization/domain/freshness";
+import { planModelMaterialize } from "../materialization/plan/materialize_plan";
+import { testFileURL, testSourceID } from "../../test_helpers/test_file_url";
 
 const dirs: string[] = [];
 
@@ -238,12 +240,10 @@ source: fresh is orders extend { dimension: two is id * 2 }
          freshnessWindow: "1h",
          queryMetadata: { team: "x" },
       });
-      // Beside the note, never in it: #(extract) takes no query_metadata.
       expect(s.texts?.get("m.malloy")?.split("\n")[0]).toBe(
-         `#(extract) into="credible.m__orders__${hex("m.malloy")}" freshness.window="1h" refresh="incremental" watermark="updated_at"`,
+         `#(extract) into="credible.m__orders__${hex("m.malloy")}" freshness.window="1h" refresh="incremental" watermark="updated_at" query_metadata.team="x"`,
       );
       expect(s.storageRewritten?.[0].notApplied).toEqual([
-         "its query_metadata (team) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata, or in a ## query_metadata line of its file where a server's extracts read one, when you write that note",
          "#@ -persist on fresh is not applied: fresh reads the copy",
       ]);
       expect(s.storageWarnings).toEqual([
@@ -722,7 +722,9 @@ describe("the keys a storage= declaration carries onto its extract", () => {
       ]) {
          const r = await rewrite(note);
          expect(r.findings).toEqual([]);
-         expect(r.note).toBe(into());
+         expect(r.note).toBe(
+            `${into()} query_metadata.team="growth" query_metadata.tier="gold"`,
+         );
          expect(r.declarations[0].queryMetadata).toEqual({
             team: "growth",
             tier: "gold",
@@ -777,7 +779,7 @@ describe("the keys a storage= declaration carries onto its extract", () => {
          );
          expect(r.findings).toEqual([]);
          expect(r.note).toBe(
-            `${into()} freshness.window="1h" freshness.max="1d"`,
+            `${into()} freshness.window="1h" freshness.max="1d" query_metadata.team="a"`,
          );
          expect(r.declarations[0]).toMatchObject({
             freshnessMax: "1d",
@@ -898,11 +900,23 @@ ${rows}
                warned: ['freshness.window.extra="1"'],
             },
          ],
-         ['query_metadata.team="a"', { queryMetadata: { team: "a" } }],
+         [
+            'query_metadata.team="a"',
+            { note: 'query_metadata.team="a"', queryMetadata: { team: "a" } },
+         ],
          [
             'queryMetadata.team="a"',
-            { queryMetadata: { team: "a" }, warned: ["queryMetadata"] },
+            {
+               note: 'query_metadata.team="a"',
+               queryMetadata: { team: "a" },
+               warned: ["queryMetadata"],
+            },
          ],
+         [
+            "query_metadata.n=5",
+            { note: "query_metadata.n=5", queryMetadata: { n: "5" } },
+         ],
+         ['query_metadata.`a-b`="x"', { warned: ['query_metadata.a-b="x"'] }],
          ['query_metadata="x"', { warned: ['query_metadata="x"'] }],
          [
             'query_metadata.deep.leaf="b"',
@@ -936,7 +950,10 @@ ${rows}
          ],
          [
             'persist { query_metadata.team="a" } query_metadata.extra="b"',
-            { queryMetadata: { team: "a", extra: "b" } },
+            {
+               note: 'query_metadata.team="a" query_metadata.extra="b"',
+               queryMetadata: { team: "a", extra: "b" },
+            },
          ],
          ['persist { bogus="1" }', { warned: ['persist.bogus="1"'] }],
       ];
@@ -992,7 +1009,6 @@ ${rows}
    it("keeps failing the same keys on a hand-written #(extract), named as #(extract)", async () => {
       for (const [keys, key] of [
          ['merge_key="id,seq" refresh="incremental" watermark="seq"', ""],
-         ['query_metadata.team="x"', "query_metadata"],
          ['queryMetadata.team="x"', "queryMetadata"],
          ['freshness.fallback="live"', "freshness.fallback"],
       ]) {
@@ -1002,6 +1018,83 @@ ${rows}
          expect(r.findings).toHaveLength(1);
          expect(r.findings[0][2]).toStartWith("#(extract) on orders: ");
          if (key) expect(r.findings[0][2]).toContain(`${key}= is not read`);
+      }
+   });
+
+   it("reads query_metadata on a hand-written #(extract) as a rewritten storage= declaration carries it", async () => {
+      const authored = await rewrite(
+         '#@ persist storage="lake" query_metadata.team="x" query_metadata { tier="gold" }',
+      );
+      expect(authored.findings).toEqual([]);
+      expect(authored.note).toBe(
+         `${into()} query_metadata.team="x" query_metadata.tier="gold"`,
+      );
+      // The note the rewrite writes, written by hand, plans the same extract.
+      const hand = await rewrite(authored.note!);
+      expect(hand.findings).toEqual([]);
+      expect(hand.warnings).toEqual([]);
+      for (const r of [authored, hand]) {
+         expect(r.declarations[0].queryMetadata).toEqual({
+            team: "x",
+            tier: "gold",
+         });
+      }
+      const block = await rewrite(
+         '#(extract) into="credible.orders" query_metadata { team="x" tier="gold" }',
+      );
+      expect(block.declarations[0].queryMetadata).toEqual({
+         team: "x",
+         tier: "gold",
+      });
+   });
+
+   it("fails a query_metadata #(extract) cannot read as extract-invalid, with the problem #(materialize) reports for it", async () => {
+      const materializeReason = (keys: string) => {
+         const text = `#(materialize) storage="lake" ${keys}`;
+         return planModelMaterialize({
+            orders: {
+               sourceID: testSourceID("orders", "pkg", "m.malloy"),
+               annotations: {
+                  notes: [
+                     {
+                        text: `${text}\n`,
+                        at: {
+                           url: testFileURL("pkg", "m.malloy"),
+                           range: {
+                              start: { line: 0, character: 0 },
+                              end: { line: 0, character: text.length },
+                           },
+                        },
+                     },
+                  ],
+               },
+               fields: [{ name: "id", type: "number" }],
+            } as never,
+         }).refused[0]?.reason;
+      };
+      for (const [keys, problem] of [
+         [
+            'query_metadata="x"',
+            '`query_metadata` takes properties, as `query_metadata.<name>="…"`',
+         ],
+         [
+            'query_metadata.deep.leaf="b"',
+            "`query_metadata.deep` must be a plain name with a string value",
+         ],
+         [
+            'query_metadata.`a-b`="x"',
+            "`query_metadata.a-b` must be a plain name with a string value",
+         ],
+      ]) {
+         const r = await rewrite(`#(extract) into="credible.orders" ${keys}`);
+         expect([keys, r.findings.map((f) => [f[0], f[2]])]).toEqual([
+            keys,
+            [["extract-invalid", `#(extract) on orders: ${problem}`]],
+         ]);
+         expect([keys, materializeReason(keys)]).toEqual([
+            keys,
+            `#(materialize) ${problem}`,
+         ]);
       }
    });
 });

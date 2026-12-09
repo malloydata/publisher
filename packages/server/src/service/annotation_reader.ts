@@ -521,8 +521,9 @@ export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * `#(extract)`'s keys: the target it builds into (`into=`), its `freshness`
- * group (`window`, `max`), and the incremental build's keys (`refresh=`,
- * `watermark=`, `merge_key=`, `lookback=`). A closed set: any other key is a
+ * group (`window`, `max`), the incremental build's keys (`refresh=`,
+ * `watermark=`, `merge_key=`, `lookback=`), and the `query_metadata` its
+ * origin reads carry. A closed set: any other key is a
  * finding that fails the load (service/extracts/extract_scan.ts). How an
  * output column compares is declared on the column (`#(column) compare=`).
  */
@@ -533,6 +534,7 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
    "watermark",
    "merge_key",
    "lookback",
+   "query_metadata",
 ]);
 
 /**
@@ -747,7 +749,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source", "query", "view"],
       grammar:
-         "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.",
+         "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key`, `lookback` and `query_metadata` as on `#(materialize)`.",
       keys: EXTRACT_KEYS,
    },
    // How an extract's output column compares. On a source or the model it
