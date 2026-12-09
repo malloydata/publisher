@@ -848,10 +848,21 @@ class Replay(unittest.TestCase):
         again = qr.workload(wl, "m.malloy")
         self.assertEqual(sorted(q["qid"] for q in again), sorted(r["qid"] for r in rows))
 
+    def test_a_workload_built_from_logs_is_read_with_its_fractional_counts(self):
+        import workload_from_logs as wfl
+        wl = self.root / "from-logs.jsonl"
+        lines = wfl.per_day([{"query": "run: a -> b", "modelPath": "m.malloy", "count": 3}], 7.0)
+        wl.write_text("".join(json.dumps(w) + "\n" for w in lines))
+        got = qr.workload(wl, None)
+        self.assertEqual([q["count"] for q in got], [0.4286])
+
     def test_a_workload_line_that_is_not_a_query_is_named_with_the_fix(self):
         wl = self.root / "bad.jsonl"
         for text, said in (('{"q": "x"}\n', "`query` string"), ("not json\n", "one JSON object per line"),
-                           ('{"query": "run: a -> b", "count": 0}\n', "count")):
+                           ('{"query": "run: a -> b", "count": 0}\n', "positive number"),
+                           ('{"query": "run: a -> b", "count": -0.5}\n', "positive number"),
+                           ('{"query": "run: a -> b", "count": true}\n', "positive number"),
+                           ('{"query": "run: a -> b", "count": "3"}\n', "positive number")):
             wl.write_text(text)
             with self.assertRaises(SystemExit) as e:
                 qr.workload(wl, None)

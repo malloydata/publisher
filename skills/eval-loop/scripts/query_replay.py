@@ -141,7 +141,8 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
     """The queries of a workload file: what people actually ran, from a host's logs.
 
     One JSON object per line: `query` (Malloy), and optionally `modelPath`,
-    `givens`, `count` (how many times it ran, default 1), `qid` and `report`
+    `givens`, `count` (how often it ran, default 1; a positive number, since a
+    workload built from logs gives runs a day, which can be a fraction), `qid` and `report`
     (the path of the report the query is a tile of, when the log says; a
     query run with a report's path as its model is read as a tile without
     it, simulate.py's domains check). The same
@@ -166,9 +167,12 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
         key = json.dumps([r["query"], r.get("givens"), model], sort_keys=True)
         qid = r.get("qid") or "wl-" + hashlib.sha256(key.encode()).hexdigest()[:10]
         count = r.get("count", 1)
-        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
-            raise SystemExit(f"Invalid count on {path}:{n}: expected a whole number of 1 or "
-                             f"more, got {count!r}. Fix: leave it out for a query that ran once")
+        # A count is runs a day when workload_from_logs.py or build_set.py
+        # wrote the file, so a fraction (0.4286, three runs over a week) is valid.
+        if (not isinstance(count, (int, float)) or isinstance(count, bool) or count != count
+                or count <= 0 or count == float("inf")):
+            raise SystemExit(f"Invalid count on {path}:{n}: expected a positive number, got "
+                             f"{count!r}. Fix: leave it out for a query that ran once")
         surface = r.get("surface")
         if surface is not None and (not isinstance(surface, str) or not surface.strip()):
             raise SystemExit(f"Invalid surface on {path}:{n}: expected a short text such as "
