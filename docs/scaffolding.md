@@ -45,16 +45,17 @@ npm create @malloy-publisher/malloy-package@latest sales -- --client none
 ```
 
 It writes the package, `package.json`, `publisher.config.json` and `.gitignore`, and no agent files.
+Its `start` and `reset` scripts pass `--no-mcp-config-file-enabled`, so the server does not write a
+`.mcp.json` of its own when it starts outside a git repository.
 Agent files already in the folder, from an earlier run or your own, are left as they were, and the
 run names them: an agent session started there still reads them, and an old `.mcp.json` may name
 other ports.
 Without it, an agent session working in that folder loads two sets of agent files, the repository's
 and the scaffolder's. A run without `--client none` warns when a folder above it (up to the git root)
-has any of those four, but still writes the files. Your home folder is never counted: your own
-`~/.claude/skills/`, `CLAUDE.md` or `.mcp.json` there is not a repository's setup.
-
-Outside a git repository, the server writes a `.mcp.json` of its own when it starts. Run
-`npm start -- --no-mcp-config-file-enabled` to stop that.
+has a `.claude/skills/`, an `AGENTS.md` or a `CLAUDE.md`, which a session started below also loads,
+but still writes the files. A `.mcp.json` above is not counted: a session reads one only from the
+folder it starts in. Your home folder is never counted, even through a symlink: your own
+`~/.claude/skills/` or `CLAUDE.md` there is not a repository's setup.
 
 ## Sample data, or your own
 
