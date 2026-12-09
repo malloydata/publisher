@@ -2,14 +2,6 @@
   "internal": {
     "annotationFindings": [
       {
-        "code": "deprecated-rollup-namespace",
-        "message": "Measure \"regional\" of source \"orders\" places its rollup with namespace=\"rollups\": namespace= is deprecated: write name=\"rollups.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name).",
-        "model": "pa.malloy",
-        "outcome": "deprecated",
-        "route": "rollup",
-        "subject": "orders.regional"
-      },
-      {
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
@@ -133,6 +125,7 @@
           }
         ],
         "namespace": "rollups",
+        "prefix": "by_region",
         "rollupMeasures": [
           {
             "fanOutDimensions": [],

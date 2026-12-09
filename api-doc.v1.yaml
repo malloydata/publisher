@@ -8213,7 +8213,7 @@ components:
         - rollup
       description: "What declared a stored source: `persist`, a source the modeler persists with `#@ persist`; `materialize`,
         a source carrying `#(materialize)`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
-        server synthesized from `#(rollup)` annotations (or the deprecated `#@ preaggregate`). An extract's entry reports
+        server synthesized from `#(rollup)` annotations. An extract's entry reports
         its target's kind: `query` for a named query, `view` for a view, and `persist` for a query-shaped source, so
         `persist` also marks a query-shaped-source extract (`ExtractPlan` says which entry is an extract). v0 reports this
         as a serve verdict's or a refusal's `origin`; v1 calls it `kind`, keeping `origin` for provenance."
@@ -8420,7 +8420,7 @@ components:
     RollupPlan:
       type: object
       description: >-
-        Provenance for a rollup source synthesized from `#(rollup)` annotations (or the deprecated `#@ preaggregate`). A
+        Provenance for a rollup source synthesized from `#(rollup)` annotations. A
         query never names a rollup, never changes shape because one exists, and gets the same answer whether one is used or not, so this is the only
         place the set of rollups and the coverage of each is visible at all.
 
@@ -9117,7 +9117,7 @@ components:
         - EXTRACT_READER_STORED
       description: "Why the eligibility check refused a persisted source at compile time. A run's build-time refusals add their
         own codes on `SourceFailure.reason`. `EXTRACT_FINDING` is
-        an extract refused by a load finding, which the entry's `extractFinding` carries. `EXTRACT_READER_STORED` is a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`, `#@ preaggregate`) that builds on, derives from or joins a definition reading an extract's target, whose table an extract's refresh would not rebuild: only that source is refused, never the version's load; the version also gets a `warn` problem with the same message, under the stored source's own mechanism's code (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built` or `persist-not-built`), and a query on the source runs over the extract's copy, never the origin."
+        an extract refused by a load finding, which the entry's `extractFinding` carries. `EXTRACT_READER_STORED` is a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`) that builds on, derives from or joins a definition reading an extract's target, whose table an extract's refresh would not rebuild: only that source is refused, never the version's load; the version also gets a `warn` problem with the same message, under the stored source's own mechanism's code (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built` or `persist-not-built`), and a query on the source runs over the extract's copy, never the origin."
 
     RefusedSource:
       type: object

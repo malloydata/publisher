@@ -289,8 +289,8 @@ def annotation_refusal(a: dict[str, Any]) -> str | None:
         return (f"`#@ persist` on {on}: it belongs on a view or a named query. "
                 f"Fix: `#(materialize)` on the source.")
     if a["tag"] == "#@ preaggregate":
-        return (f"`#@ preaggregate` on {on}: it is the old name, read as `#(rollup)` with a "
-                f"warning. Fix: `#(rollup) grain=[...]`.")
+        return (f"`#@ preaggregate` on {on}: it is retired, and fails the load. "
+                f"Fix: `#(rollup) grain=[...]`.")
     return None
 
 

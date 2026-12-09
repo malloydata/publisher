@@ -99,8 +99,8 @@ class TableAnnotations(unittest.TestCase):
         self.assertEqual(got["refused"], [
             "`#@ persist` on source `old`: it belongs on a view or a named query. "
             "Fix: `#(materialize)` on the source.",
-            "`#@ preaggregate` on measure `n`: it is the old name, read as `#(rollup)` with a "
-            "warning. Fix: `#(rollup) grain=[...]`."])
+            "`#@ preaggregate` on measure `n`: it is retired, and fails the load. "
+            "Fix: `#(rollup) grain=[...]`."])
         self.assertEqual(got["legacy"], [])
 
     def test_an_old_form_the_model_already_had_is_reported_not_refused(self):

@@ -538,8 +538,8 @@ class DryRun(unittest.TestCase):
                         "message": "it aggregates through join `products`"}}},
                 "serveVerdicts": [{"sourceName": "r", "verdict": "awaiting_build", "message": "m"}],
                 "warnings": [{"severity": "error", "message": "bad drill"},
-                             {"severity": "warning", "code": "deprecated-preaggregate-annotation",
-                              "message": "m.malloy:3: #@ preaggregate is read as #(rollup)"},
+                             {"severity": "warning", "code": "storage-rewritten",
+                              "message": "m.malloy:3: storage= is rewritten"},
                              {"severity": "warning", "code": "unrelated", "message": "x"}]}
         with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=self.reply(body)):
             tables, errors, old = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
@@ -548,7 +548,7 @@ class DryRun(unittest.TestCase):
         self.assertEqual(tables[1]["verdict"], "refused")
         self.assertIn("(join_not_in_grain): it aggregates through join", tables[1]["verdict_message"])
         self.assertEqual(errors, ["bad drill"])
-        self.assertEqual(old, ["m.malloy:3: #@ preaggregate is read as #(rollup)"])
+        self.assertEqual(old, ["m.malloy:3: storage= is rewritten"])
 
     def test_a_package_that_will_not_load_is_one_refused_option_with_the_servers_words(self):
         err = urllib.error.HTTPError("u", 400, "Bad", {},
@@ -709,8 +709,8 @@ class Main(unittest.TestCase):
         model, cand = self.root / "model", self.root / "cand"
         model.mkdir()
         cand.mkdir()
-        (model / "m.malloy").write_text("#@ preaggregate\nsource: old is t\nsource: orders is t\n")
-        (cand / "m.malloy").write_text("#@ preaggregate\nsource: old is t\n"
+        (model / "m.malloy").write_text("#@ persist\nsource: old is t\nsource: orders is t\n")
+        (cand / "m.malloy").write_text("#@ persist\nsource: old is t\n"
                                        "#@ persist\nsource: orders is t\n")
         (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
                                             .replace('environment = "e"\n',

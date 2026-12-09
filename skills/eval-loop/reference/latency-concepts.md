@@ -105,7 +105,7 @@ extract instead only when every check above holds and it is faster, or
 equally fast with a lower `scan_ratio`.
 
 **In every mode, never write** `storage=`, `#@ persist` on a source, or
-`#@ preaggregate`. `storage=` is retired: Publisher rewrites it into an
+`#@ preaggregate` (retired: it fails the load). `storage=` is retired: Publisher rewrites it into an
 extract at load, and a host refuses a version that adds it. Improve mode and
 `simulate --candidate` refuse an edit that adds any of the three.
 

@@ -2,64 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The package twins a plan-diff plans with the candidate to prove two of its
- * classes rather than assume them:
- *
- *  - E11's twin writes each `#@ preaggregate` line as the `#(rollup)` line it
- *    means, so the candidate's plan of the package must equal its plan of
- *    the twin, apart from the deprecation warning;
- *  - E12's twin drops the incremental keys of the sources whose incremental
- *    declaration now fails the load, so every other source is still compared
- *    with the base's plan;
- *  - E11's base twin drops every `#@ preaggregate` line, so a base whose load
- *    failed only on the rules v1 applied to that spelling plans the rest of
- *    the package, and each source but a rollup is compared with the
- *    candidate's.
+ * The package twin a plan-diff plans with the candidate to prove E12 rather
+ * than assume it: it drops the incremental keys of the sources whose
+ * incremental declaration now fails the load, so every other source is
+ * still compared with the base's plan.
  *
  * Pure text rewriting over a copied package directory.
  */
 
 import * as fs from "fs";
 import * as path from "path";
-
-/** A `#@` line naming `preaggregate` as one of its keys. */
-const PREAGGREGATE_LINE = /^(\s*)#@(.*\s|)preaggregate\b(.*)$/;
-
-/**
- * `text` with each `#@ preaggregate` line written as its `#(rollup)` line
- * (`grain="a, b"` as `grain=["a", "b"]`, every other key as written), or
- * undefined when a line cannot be written so: a clearing `#@ -preaggregate`
- * or the nested form, which `#(rollup)` has no line for.
- */
-export function rollupTwinText(text: string): string | undefined {
-   let unwritable = false;
-   const out = text.split("\n").map((line) => {
-      if (/^\s*#@[^\n]*-\s*preaggregate\b/.test(line)) unwritable = true;
-      const m = PREAGGREGATE_LINE.exec(line);
-      if (!m) return line;
-      if (line.includes("{")) unwritable = true;
-      const keys = `${m[2]} ${m[3]}`
-         .replace(/grain\s*=\s*"([^"]*)"/, (_: string, g: string) => {
-            const dims = g
-               .split(",")
-               .map((d) => d.trim())
-               .filter((d) => d.length > 0);
-            return `grain=[${dims.map((d) => JSON.stringify(d)).join(", ")}]`;
-         })
-         .replace(/\s+/g, " ")
-         .trim();
-      return `${m[1]}#(rollup) ${keys}`;
-   });
-   return unwritable ? undefined : out.join("\n");
-}
-
-/** `text` with every `#@` line naming `preaggregate` (or clearing it) removed. */
-export function preaggregateStrippedText(text: string): string {
-   return text
-      .split("\n")
-      .filter((line) => !/^\s*#@[^\n]*(?:^|[\s{-])preaggregate\b/.test(line))
-      .join("\n");
-}
 
 /** The incremental keys a twin drops: what an incremental declaration writes. */
 const INCREMENTAL_KEY =

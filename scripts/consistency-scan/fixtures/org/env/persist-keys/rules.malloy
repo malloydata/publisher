@@ -31,7 +31,7 @@ source: g is a extend {
   view: vs is { select: * }
 }
 source: h is a extend {
-  #@ preaggregate grain="x" storage="lake"
+  #(rollup) grain=["x"] storage="lake"
   measure: m3 is count()
 }
 #@ persist storage="lake"
