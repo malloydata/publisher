@@ -595,6 +595,8 @@ class Speed(Base):
         replay = R.ran[2][1]
         self.assertEqual((replay[replay.index("--from") + 1], replay[replay.index("--baseline") + 1],
                           replay[replay.index("--experiment") + 1]), ("night", "night", "night-c1"))
+        # A result the row limit cut blocks only on the source the edit is for.
+        self.assertEqual(replay[replay.index("--touched") + 1], "orders")
         body = sh(self.repo, "log", "-1", "--format=%B", "eval/night")
         self.assertIn("total 400.0 -> 160.0 ms", body)
         self.assertIn("It builds 1 table(s) in 30 ms on each refresh", body)

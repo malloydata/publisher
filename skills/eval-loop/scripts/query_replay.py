@@ -46,7 +46,10 @@ what answered it from the path report (`served_by`: kind, table, `mode`,
 last digits. The rows themselves go in rows/<qid>.json (first 500). A
 result the server's default row limit cut off (a query with no `limit:` that
 got exactly that many rows) is marked `rows_capped`, and a comparison lists
-it as unverifiable: its hash covers only the first rows.
+it as unverifiable: its hash covers only the first rows. It blocks the
+comparison when its source is one `--touched` names, or a table answered it;
+otherwise it is listed and does not block. The harness's servers raise the
+limit to 100,000 (serve.py), so this is rare.
 
 `--baseline <replay>` compares this replay with an earlier one, query by query:
 any query whose rows changed, or that the baseline ran and this replay did not
@@ -1004,7 +1007,8 @@ def same_sha(a: dict[str, Any], b: dict[str, Any]) -> bool | None:
 def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             min_delta_ms: float = DEFAULT_MIN_DELTA_MS,
             moved: dict[str, list[int]] | None = None,
-            expected: set[str] | None = None) -> dict[str, Any]:
+            expected: set[str] | None = None,
+            touched: set[str] | None = None) -> dict[str, Any]:
     """Query-by-query comparison of two replays.
 
     Only a query with the same text and givens in both is compared. Rows first:
@@ -1024,6 +1028,13 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     a source different rows say the data moved, not that the answer changed:
     the query is listed under `data_moved`, does not block, and is still
     timed. It is undecided, not passed: replay both on the same data to settle.
+
+    A result the server's default row limit cut off, on either side, cannot
+    show its answer held. It blocks (`rows_capped`) when its source is one of
+    `touched`, the sources the edit changed, or when a table answered it on
+    either side. Any other is listed as `rows_capped_untouched`, unverified and
+    not blocking: an edit that did not touch its source did not change its
+    rows. With `touched` None, every cut result blocks.
     """
     A = {r["qid"]: r for r in old}
     B = {r["qid"]: r for r in new}
@@ -1049,13 +1060,18 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
         if a.get("error"):
             out["fixed"].append(qid)
             continue
-        out["compared"] += 1
         if a.get("rows_capped") or b.get("rows_capped"):
             # Only the first rows came back, on one side or both: the same
             # hash over them says nothing about the rest.
-            out["rows_unverifiable"].append(qid)
-            out.setdefault("rows_capped", []).append(qid)
+            by_table = any((x.get("served_by") or {}).get("kind") not in (None, "live") for x in (a, b))
+            if touched is None or (b.get("source") or a.get("source")) in touched or by_table:
+                out["compared"] += 1
+                out["rows_unverifiable"].append(qid)
+                out.setdefault("rows_capped", []).append(qid)
+            else:
+                out.setdefault("rows_capped_untouched", []).append(qid)
             continue
+        out["compared"] += 1
         same = same_sha(a, b)
         if not same and complete_rows(a) and complete_rows(b) \
                 and rows_close(a["rows"], b["rows"]):
@@ -1138,6 +1154,10 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
                      f"answers held cannot be checked: {', '.join(capped[:12])}. Fix: give each query a "
                      f"`limit:` above its row count, or start both servers with a higher "
                      f"--query-default-row-limit, and replay both")
+    if c.get("rows_capped_untouched"):
+        lines.append(f"  not verified, not blocking: the server's default row limit cut these results off, "
+                     f"and the edit touched none of their sources: "
+                     f"{', '.join(c['rows_capped_untouched'][:12])}")
     if hashed:
         lines.append(f"  BLOCKED: {before} hashed its rows at another precision and kept too few rows to "
                      f"hash again, so these answers cannot be checked: {', '.join(hashed[:12])}. "
@@ -1430,7 +1450,9 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
                               **compare(base_rows, rows, a.band, a.min_delta_ms,
                                         data_moved(base_summary.get("source_rows"),
                                                    summary["source_rows"]),
-                                        {q["qid"] for q in queries} if (picked or a.only) else None)}
+                                        {q["qid"] for q in queries} if (picked or a.only) else None,
+                                        {s.strip() for s in a.touched.split(",") if s.strip()}
+                                        if a.touched is not None else None)}
         before = base_summary.get("build")
         summary["compare"]["build_before"] = before
         try:
@@ -1547,6 +1569,11 @@ def main(argv: list[str] | None = None) -> int:
                          "For the queries people ran, taken from a host's logs")
     ap.add_argument("--baseline", default=None,
                     help="an earlier query replay to compare with, query by query")
+    ap.add_argument("--touched", default=None, metavar="SOURCES",
+                    help="the sources the edit changed, comma-separated. A result the server's "
+                         "default row limit cut off blocks the comparison only on one of these "
+                         "(or one a table answered); the rest are listed as unverified. "
+                         "Default: every cut result blocks")
     ap.add_argument("--label", default=None,
                     help="the run's name under <workdir>/runs. Default: <set>-perf-<nn>")
     ap.add_argument("--out", type=pathlib.Path, default=None)

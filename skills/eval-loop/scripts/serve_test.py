@@ -286,6 +286,24 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
 
 
 class ServerCmd(unittest.TestCase):
+    def test_a_model_query_is_not_cut_at_the_default_1000_rows(self):
+        # The flag is query.defaultRowLimit's derived name, and the value is
+        # query.maxRows's default, past which the server refuses the query.
+        src = pathlib.Path(__file__).resolve().parents[3] / "packages" / "server" / "src"
+        if not (src / "constants.ts").is_file():
+            self.skipTest("not in a clone of the Publisher repository")
+        import re
+        consts = (src / "constants.ts").read_text()
+        max_rows = int(re.search(r"DEFAULT_MAX_QUERY_ROWS = ([\d_]+)", consts)[1].replace("_", ""))
+        self.assertIn('key: "query.defaultRowLimit"', (src / "settings" / "registry" / "query.ts").read_text())
+        self.assertEqual(serve.HARNESS_ROW_LIMIT, max_rows)
+        cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040, seed=False)
+        self.assertEqual(cmd[cmd.index("--query-default-row-limit") + 1], str(max_rows))
+        # An older release is given the variable every release reads instead.
+        old = serve.server_cmd(serve.npx_launch("0.11.0"), pathlib.Path("/root"), 4811, 4040,
+                               seed=False, derived=False)
+        self.assertNotIn("--query-default-row-limit", old)
+
     def test_seeding_passes_init(self):
         cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040,
                                seed=True)

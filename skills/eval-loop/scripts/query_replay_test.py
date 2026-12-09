@@ -428,6 +428,25 @@ class Compare(unittest.TestCase):
         self.assertEqual((c["rows_unverifiable"], c["rows_capped"], c["blocked"]), (["big"], ["big"], True))
         self.assertIn("default row limit cut these results off", "\n".join(qr.fmt_compare(c, "x", "y")))
 
+    def test_a_cut_result_blocks_only_on_a_source_the_edit_touched(self):
+        old = [{**result("mine", 1000), "source": "orders"}, {**result("other", 1000), "source": "items"},
+               {**result("tabled", 1000), "source": "items"}, result("ok", 100)]
+        new = [{**result("mine", 500), "source": "orders", "rows_capped": 100000},
+               {**result("other", 500), "source": "items", "rows_capped": 100000},
+               # A table answered it: the served path changed, whatever the edit named.
+               {**result("tabled", 500), "source": "items", "rows_capped": 100000,
+                "served_by": {"kind": "rollup"}},
+               result("ok", 100)]
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
+        self.assertEqual((c["rows_capped"], c["rows_capped_untouched"], c["blocked"]),
+                         (["mine", "tabled"], ["other"], True))
+        c = qr.compare(old[1:2] + old[3:], new[1:2] + new[3:], band=0.2, min_delta_ms=10, touched={"orders"})
+        self.assertEqual((c.get("rows_capped"), c["rows_capped_untouched"], c["blocked"], c["compared"]),
+                         (None, ["other"], False, 1))
+        said = "\n".join(qr.fmt_compare(c, "x", "y"))
+        self.assertIn("not verified, not blocking", said)
+        self.assertNotIn("BLOCKED", said)
+
     def test_two_replays_of_one_version_say_how_large_the_noise_is(self):
         old = [result("a", 1000), result("b", 100), result("tiny", 2)]
         new = [result("a", 1270), result("b", 95), result("tiny", 6)]

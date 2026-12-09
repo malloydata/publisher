@@ -213,7 +213,7 @@ from mcp_payload import (doc_tokens, entity_hits,  # noqa: E402
                          target_shapes)
 from publisher_rest import (package_identity, package_skill_names,  # noqa: E402
                             package_version, served_model_path,
-                            served_package_dir, try_query)
+                            served_package_dir, try_query_cut)
 from score_retrieval import (  # noqa: E402
     cascade, coverage_report_summary, load_coverage_report, score_case,
     split_counts, split_line, summarise)
@@ -520,6 +520,13 @@ def judge_pins(judge_md: pathlib.Path) -> tuple[str, str | None]:
 # host is not the working tree. So resolve it through the Publisher's own
 # project location and snapshot it into the run directory, where `--rejudge` can
 # still find it after the served copy has moved on.
+
+
+def cut_said(n: int) -> str:
+    """What the judge is told about a re-executed result the server cut off."""
+    return (f"(first {n} rows; the result was cut by the server's default limit, so it may "
+            f"leave rows out. Judge from the rows shown and the answer, and lower your "
+            f"confidence for anything that needs the rest.)")
 
 
 def format_rows(rows: list[dict], limit: int = 60) -> str:
@@ -3502,6 +3509,7 @@ def prediction_for(case: dict[str, Any], att: dict[str, Any],
 
     rows: Any = None
     err: Any = None
+    cut: int | None = None
     if not q:
         rendered = "(the answerer ran no query, so there is nothing to re-execute)"
     elif not reexec:
@@ -3515,13 +3523,18 @@ def prediction_for(case: dict[str, Any], att: dict[str, Any],
         # that file. Then the case's, then the run default.
         mp = (att.get("final_model_path") or case.get("modelPath")
               or a.model_path)
-        rows, err = try_query(a.publisher, a.environment, a.package, mp, q,
-                              givens=givens)
-        rendered = (f"(re-execution failed: {err})" if err else format_rows(rows))
+        rows, err, cut = try_query_cut(a.publisher, a.environment, a.package, mp, q,
+                                       givens=givens)
+        # A result the server's default row limit cut off still ran: the
+        # judge reads its first rows, told they are not all of them.
+        rendered = (f"(re-execution failed: {err})" if err
+                    else cut_said(cut) + "\n" + format_rows(rows) if cut is not None
+                    else format_rows(rows))
     cache.parent.mkdir(parents=True, exist_ok=True)
     # The rows themselves too, capped, for `code_score`: the rendering is for
-    # the judge and may be cut, and the code scorer needs the values.
-    raw = rows if (not err and isinstance(rows, list)) else None
+    # the judge and may be cut, and the code scorer needs the values. Not the
+    # rows of a cut result: a score over rows nobody saw would be a guess.
+    raw = rows if (not err and cut is None and isinstance(rows, list)) else None
     cache.write_text(json.dumps(
         {"query": q, "givens": givens, "rendered": rendered,
          **({"rows": raw[:CODE_SCORE_MAX_ROWS]} if raw is not None else {})},

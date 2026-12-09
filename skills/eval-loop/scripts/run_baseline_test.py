@@ -2774,8 +2774,8 @@ class FinalQueryGivens(unittest.TestCase):
         self.assertEqual(events[0]["givens"], self.GIVENS)
 
     def test_the_rerun_sends_the_givens(self):
-        with mock.patch.object(rb, "try_query",
-                               return_value=([{"n": 5}], None)) as tq:
+        with mock.patch.object(rb, "try_query_cut",
+                               return_value=([{"n": 5}], None, None)) as tq:
             rb.prediction_for(
                 {"qid": "q"},
                 {"final_query": "run: s -> { aggregate: n }",
@@ -2785,8 +2785,8 @@ class FinalQueryGivens(unittest.TestCase):
         self.assertEqual(tq.call_args.kwargs.get("givens"), self.GIVENS)
 
     def test_an_old_record_without_givens_reruns_as_before(self):
-        with mock.patch.object(rb, "try_query",
-                               return_value=([{"n": 5}], None)) as tq:
+        with mock.patch.object(rb, "try_query_cut",
+                               return_value=([{"n": 5}], None, None)) as tq:
             rb.prediction_for(
                 {"qid": "q"}, {"final_query": "run: s -> { aggregate: n }"},
                 self.a, self.tmp, True)
@@ -2797,8 +2797,8 @@ class FinalQueryGivens(unittest.TestCase):
         d.mkdir()
         (d / "prediction.json").write_text(json.dumps(
             {"query": "run: s -> { aggregate: n }", "rendered": "| unfiltered |"}))
-        with mock.patch.object(rb, "try_query",
-                               return_value=([{"n": 5}], None)):
+        with mock.patch.object(rb, "try_query_cut",
+                               return_value=([{"n": 5}], None, None)):
             got = rb.prediction_for(
                 {"qid": "q"},
                 {"final_query": "run: s -> { aggregate: n }",
@@ -2807,8 +2807,8 @@ class FinalQueryGivens(unittest.TestCase):
         self.assertNotIn("unfiltered", got)
 
     def test_the_cache_records_the_givens_it_ran_with(self):
-        with mock.patch.object(rb, "try_query",
-                               return_value=([{"n": 5}], None)):
+        with mock.patch.object(rb, "try_query_cut",
+                               return_value=([{"n": 5}], None, None)):
             rb.prediction_for(
                 {"qid": "q"},
                 {"final_query": "run: s -> { aggregate: n }",
@@ -2816,6 +2816,34 @@ class FinalQueryGivens(unittest.TestCase):
                 self.a, self.tmp, True)
         c = json.loads((self.tmp / "q" / "prediction.json").read_text())
         self.assertEqual(c["givens"], self.GIVENS)
+
+
+class CutReExecution(unittest.TestCase):
+    """A re-executed answer the server's default row limit cut off still ran.
+    The judge reads its first rows and is told they are cut; it is not a
+    failed re-execution, and the code scorer gets no rows from it."""
+
+    def test_the_judge_reads_the_first_rows_and_is_told_they_were_cut(self):
+        import publisher_rest
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        a = argparse.Namespace(publisher="http://x", environment="e", package="p",
+                               model_path="model.malloy")
+        body = {"result": json.dumps([{"n": i} for i in range(3)]), "queryRowLimit": 3,
+                "queryRowLimitSource": "server_default"}
+
+        class Resp:
+            def read(self_): return json.dumps(body).encode()
+            def __enter__(self_): return self_
+            def __exit__(self_, *a): return False
+        with mock.patch.object(publisher_rest.urllib.request, "urlopen",
+                               lambda req, timeout=None: Resp()):
+            got = rb.prediction_for({"qid": "q"}, {"final_query": "run: s -> { select: n }"},
+                                    a, tmp, True)
+        self.assertNotIn("re-execution failed", got)
+        self.assertTrue(got.startswith("(first 3 rows; the result was cut by the server's default limit"))
+        self.assertIn("n\n-\n0\n1\n2", got)
+        self.assertIsNone(rb.predicted_rows({"qid": "q"}, {"final_query": "run: s -> { select: n }"}, tmp))
 
 
 class McpCallToolErrors(unittest.TestCase):

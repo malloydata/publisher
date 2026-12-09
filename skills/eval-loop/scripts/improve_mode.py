@@ -552,6 +552,20 @@ def build_said(build: dict[str, Any]) -> str:
                if missing else "."))
 
 
+def edit_sources(repo: pathlib.Path, issue: dict[str, Any]) -> set[str]:
+    """The sources the candidate commit touched: the one its issue is about,
+    and each source a table annotation it added or changed sits on. A replay
+    blocks on a result cut by the row limit only on these."""
+    names = [n for n in git(repo, "diff", "--name-only", "--no-renames", "--relative", "HEAD~1",
+                            "HEAD", "--", ".").stdout.splitlines() if n.endswith(".malloy")]
+    before = "\n".join(git(repo, "show", f"HEAD~1:./{n}").stdout for n in names)
+    after = "\n".join(git(repo, "show", f"HEAD:./{n}").stdout for n in names)
+    added = rules.check_annotations(before, after)["added"]
+    out = {a["name"] for a in added if a.get("on") == "source" and a.get("name")}
+    src = (issue.get("evidence") or {}).get("source")
+    return out | ({src} if src else set())
+
+
 def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                    base_commit: str | None = None) -> dict[str, Any]:
     """Improve, commit, build, replay twice, decide, keep or drop. A replay
@@ -564,6 +578,7 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     if not committed:
         return out
     iid, what = out["issue"], out["what"]
+    touched = edit_sources(repo, issue)
     name = f"{label}-c{k}"
     replays = [f"{name}-1", f"{name}-2"]
     runs = cfg.workdir() / "runs"
@@ -575,7 +590,8 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
             # Exit 1 is a replay that ran and found changed rows: a result.
             if failed is None and early is None and R.do(
                     f"query-replay {r}", "query-replay", *s, "--experiment", name,
-                    "--from", label, "--baseline", label, "--label", r, "--no-share") not in (0, 1):
+                    "--from", label, "--baseline", label, "--label", r, "--no-share",
+                    "--touched", ",".join(sorted(touched))) not in (0, 1):
                 failed = f"the replay {r} did not run"
             if failed is None and early is None and r == replays[0]:
                 # A table that never answers a targeted query cannot be the

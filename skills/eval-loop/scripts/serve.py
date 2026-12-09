@@ -399,16 +399,30 @@ def derived_names(version: str | None) -> bool:
     return not m or tuple(int(x) for x in m.groups()) >= DERIVED_NAMES_FROM
 
 
+# The row limit of a model query that sets none of its own
+# (`query.defaultRowLimit`, 1000 by default). A replay hashes a query's rows
+# and the judge reads them, so the harness's servers raise it to the row cap
+# `query.maxRows`, whose default this is: past that cap the server refuses the
+# query with a 413, so a higher default would cut nothing more. A result that
+# still reaches it says so (`queryRowLimitSource`), and is read as cut.
+HARNESS_ROW_LIMIT = 100_000
+# The variable every release reads, for a release older than the derived names.
+ROW_LIMIT_ENV = "PUBLISHER_DEFAULT_QUERY_ROW_LIMIT"
+
+
 def server_cmd(server: pathlib.Path | list[str], root: pathlib.Path, port: int,
                mcp_port: int, seed: bool, derived: bool = True) -> list[str]:
     """The argv for one Publisher, with `--init` only when seeding.
 
     `server` is a clone's dist/server.mjs, run with node, or an argv that
-    starts one (the npx form `npx_launch` builds).
+    starts one (the npx form `npx_launch` builds). An older release gets the
+    row limit from ROW_LIMIT_ENV instead of the flag.
     """
     launch = ["node", str(server)] if isinstance(server, pathlib.Path) else list(server)
     cmd = [*launch, "--root" if derived else "--server_root", str(root),
            "--port", str(port), "--mcp-port" if derived else "--mcp_port", str(mcp_port)]
+    if derived:
+        cmd += ["--query-default-row-limit", str(HARNESS_ROW_LIMIT)]
     return [*cmd, "--init"] if seed else cmd
 
 
@@ -729,6 +743,8 @@ def main(argv: list[str] | None = None) -> int:
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
     env = {**os.environ, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root)}
+    if not derived:
+        env[ROW_LIMIT_ENV] = str(HARNESS_ROW_LIMIT)
     if cfg is not None and a.role == "model" and cfg.get("model", "versioning") is not None:
         # Unset leaves the server's default (on, from 0.13).
         env["PUBLISHER_PACKAGE_VERSIONING"] = "on" if cfg.versioned() else "off"

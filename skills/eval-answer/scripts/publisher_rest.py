@@ -119,7 +119,12 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
 class RowCapped(ValueError):
     """The server's default row limit cut a result off: the query set no
     `limit:` and got exactly that many rows back, so rows were probably left
-    behind and the result cannot be checked against anything."""
+    behind and the result cannot be checked against anything. `rows` are the
+    rows that came back and `cap` the limit, for a reader told they are cut."""
+
+    def __init__(self, message: str, rows: list[Any] | None = None, cap: int | None = None):
+        super().__init__(message)
+        self.rows, self.cap = rows or [], cap
 
 
 def row_cap(payload: Any, rows: list[Any]) -> int | None:
@@ -166,7 +171,7 @@ def query(base: str, environment: str, package: str, model: str, malloy: str,
     rows = rows_from_result(payload)
     cap = row_cap(payload, rows)
     if cap is not None:
-        raise RowCapped(capped_said(cap))
+        raise RowCapped(capped_said(cap), rows, cap)
     return rows
 
 
@@ -178,15 +183,30 @@ def try_query(base: str, environment: str, package: str, model: str,
     """Run a Malloy query. Returns (rows, error); never raises.
 
     The error string is for a human and a judge to read, so it carries the
-    server's own words rather than a class name.
+    server's own words rather than a class name. A result the default row
+    limit cut off is an error here: a key or a check needs every row.
     """
+    rows, err, cap = try_query_cut(base, environment, package, model, malloy, timeout=timeout,
+                                   givens=givens, version=version)
+    return ([], capped_said(cap)) if cap is not None else (rows, err)
+
+
+def try_query_cut(base: str, environment: str, package: str, model: str,
+                  malloy: str, timeout: int = 120,
+                  givens: dict[str, Any] | None = None,
+                  version: str | None = None
+                  ) -> tuple[list[dict[str, Any]], str | None, int | None]:
+    """try_query for a reader that can use the first rows of a cut result:
+    (rows, error, the default row limit that cut it or None)."""
     try:
         return query(base, environment, package, model, malloy,
-                     timeout=timeout, givens=givens, version=version), None
+                     timeout=timeout, givens=givens, version=version), None, None
+    except RowCapped as exc:
+        return exc.rows, None, exc.cap
     except urllib.error.HTTPError as exc:
-        return [], f"HTTP {exc.code}: {exc.read().decode()[:300]}"
+        return [], f"HTTP {exc.code}: {exc.read().decode()[:300]}", None
     except Exception as exc:                        # noqa: BLE001
-        return [], f"{exc}"[:300] or exc.__class__.__name__
+        return [], f"{exc}"[:300] or exc.__class__.__name__, None
 
 
 def timed_query(base: str, environment: str, package: str, model: str,
