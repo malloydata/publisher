@@ -136,6 +136,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
       expect(listed(pkg)).toEqual([["story.malloy", "linear"]]);
       expect(warningsOf(pkg)).toContainEqual({
          model: "grid.malloy",
+         code: "report-unreadable",
          subject: "grid",
          message: DROPPED("grid.malloy"),
          severity: "error",
@@ -163,6 +164,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
          expect(listed(pkg).map(([p]) => p)).not.toContain(modelPath);
          expect(warningsOf(pkg)).toContainEqual({
             model: modelPath,
+            code: "report-unreadable",
             subject: modelPath.replace(/\.malloy$/, ""),
             message: DROPPED(modelPath),
             severity: "error",
@@ -202,6 +204,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
          ),
       ).toEqual([
          {
+            code: "report-lint-incomplete",
             message:
                "Report lint stopped early, so this list is incomplete: an " +
                "unknown subset of the tile, report, drill, given, curation " +
@@ -216,6 +219,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
       // A drop is pushed before any check that can throw, so it survives.
       expect(warnings).toContainEqual({
          model: "grid.malloy",
+         code: "report-unreadable",
          subject: "grid",
          message: DROPPED("grid.malloy"),
          severity: "error",

@@ -145,7 +145,7 @@ export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
       covers: true,
       reports: "`index-unparseable`, or `index-invalid` for a value list",
    },
-   index_values: { covers: true, reports: "`index-invalid`" },
+   index_values: { covers: true, reports: "`index-values-retired`" },
    filter: {
       covers: true,
       reports:

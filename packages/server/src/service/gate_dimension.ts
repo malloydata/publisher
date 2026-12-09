@@ -173,7 +173,8 @@ export function containsNegatedMembership(node: unknown): boolean {
  *  the same metric channel as `RowLevelGateRejectionCause`. */
 export type SourceLineGateWarningCause =
    | "source_line_gate_no_given_reference"
-   | "source_line_gate_negated_membership";
+   | "source_line_gate_negated_membership"
+   | "source_line_gate_unchecked";
 
 /**
  * Load-time checks for a source-line gate (either route), run against its
@@ -248,7 +249,7 @@ export function validateSourceLineGateGivenUsage(
       );
    } else if (negated === "too_deep") {
       onWarning?.(
-         "source_line_gate_negated_membership",
+         "source_line_gate_unchecked",
          // No negation was found: the scan stopped. Say so, never that the
          // gate negates one.
          `The ${gate} on source "${sourceName}" is too deep to check: the ` +

@@ -250,8 +250,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          headers: { "content-type": "application/json" },
          body: JSON.stringify({ name: pkg, manifestLocation: file }),
       });
-      const body = (await res.json()) as { manifestBindingStatus?: string };
-      expect([res.status, body.manifestBindingStatus]).toEqual([200, "bound"]);
+      expect(res.status).toBe(200);
+      const state = (await (await fetch(`${api(pkg)}/status`)).json()) as {
+         manifestBindingStatus?: string;
+      };
+      expect(state.manifestBindingStatus).toBe("bound");
    }
 
    beforeAll(async () => {

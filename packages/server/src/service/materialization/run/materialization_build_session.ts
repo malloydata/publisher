@@ -59,7 +59,6 @@ import {
    wideIntegerColumns,
    isCastConversionError,
    keepsWarehouseType,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
    type DeclaredColumn,
 } from "../stored_column_types";
 import { recordStoredColumnTypeMismatch } from "./run_telemetry";
@@ -1443,7 +1442,7 @@ export async function createTableWithDeclaredTypes(
       logger.warn(
          "A declared-type cast could not convert a stored value; the build fails",
          {
-            finding: STORED_COLUMN_TYPE_MISMATCH_CODE,
+            finding: "declared_type_cast_failed",
             physicalTableName: quotedTablePath,
             // Not the message: it quotes the value the cast refused.
             code: errorCode,

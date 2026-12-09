@@ -74,6 +74,25 @@ export type IncrementalStrategy = "merge" | "range_replace";
 export type SourceFailure = components["schemas"]["SourceFailure"];
 
 /**
+ * Every `SourceFailure.code` a run sets, snake_case (docs/materialization.md,
+ * "Build failure codes"). An extract's failure is `extract_finding`, the
+ * finding's own code in `extractFinding`.
+ */
+export const SOURCE_FAILURE_CODES = [
+   "contract_capture_failed",
+   "schema_incompatible",
+   "definition_changed",
+   "instruction_unresolved",
+   "upstream_connection_unproven",
+   "table_owned_elsewhere",
+   "table_ownership_unverified",
+   "incremental_merge_key_null",
+   "extract_finding",
+] as const;
+
+export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];
+
+/**
  * One persist source a run did not attempt because the eligibility gate refused
  * it. The same shape the build plan reports under `refusedSources`; auto-run
  * records its refusals in the run's `metadata.refusedSources`, keyed by sourceID
@@ -302,15 +321,24 @@ export type ObservedColumns =
         transient?: true;
      };
 
-/** Why the bind could not read a database table's columns. */
-export type UnreadReason =
-   | "connection_failed"
-   | "timed_out"
-   | "catalog_query_failed"
-   | "not_found"
-   | "ambiguous"
-   | "unparseable"
-   | "not_read";
+/**
+ * Why a table's columns could not be read, at plan time (an upstream table's
+ * reading) or at bind (a bound table): `components["schemas"]["UnreadReason"]`.
+ */
+export type UnreadReason = components["schemas"]["UnreadReason"];
+
+/**
+ * Whether `reason` is a failure to read the catalog, which a later read may
+ * not repeat, rather than what the catalog holds (`not_found`, `ambiguous`,
+ * `unparseable`), which is stable.
+ */
+export function isFailedRead(reason: UnreadReason): boolean {
+   return (
+      reason !== "not_found" &&
+      reason !== "ambiguous" &&
+      reason !== "unparseable"
+   );
+}
 
 /** Full (unfiltered) manifest map keyed by sourceEntityId. */
 export type FreshnessManifest = Record<string, FreshnessAwareManifestEntry>;
