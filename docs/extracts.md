@@ -163,7 +163,6 @@ The table and schema listings show the same schemas. Publisher hides none of its
 stored or extracts, from raw SQL or a table listing; who may call those routes is the gateway's to
 decide
 ([security posture](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
-`EXTRACT_SQL_REFUSED` is no longer returned.
 
 A `storage=` source does not build as one: the load rewrites it into an extract
 ([Rewritten `storage=` declarations](#rewritten-storage-declarations)).

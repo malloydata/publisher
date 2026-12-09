@@ -568,39 +568,6 @@
       ]
     }
   },
-  "NotImplementedError": {
-    "class": "NotImplementedError",
-    "http": {
-      "status": 501,
-      "json": {
-        "code": 501,
-        "message": "versionId is not supported"
-      },
-      "logged": false,
-      "logs": []
-    },
-    "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: versionId is not supported",
-      "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
-      ],
-      "logs": []
-    },
-    "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: versionId is not supported",
-      "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
-      ],
-      "logs": [
-        [
-          "error",
-          "[MCP Server Error] Error accessing package/model for query"
-        ]
-      ]
-    }
-  },
   "BadRequestError": {
     "class": "BadRequestError",
     "http": {

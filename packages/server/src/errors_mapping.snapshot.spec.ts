@@ -66,7 +66,6 @@ import {
    MaterializationNotFoundError,
    ModelCompilationError,
    ModelNotFoundError,
-   NotImplementedError,
    NotQueryableError,
    OffSurfaceError,
    PackageAdmissionRefusedError,
@@ -197,10 +196,6 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "VersionRegistryUnboundError",
       () => new VersionRegistryUnboundError("acme"),
-   ],
-   [
-      "NotImplementedError",
-      () => new NotImplementedError("versionId is not supported"),
    ],
    ["BadRequestError", () => new BadRequestError("bad request")],
    [

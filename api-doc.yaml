@@ -4870,12 +4870,6 @@ components:
             `group_by: d is ts.day`, say): the copy holds it in the build's
             zone. The message, and the body's `extract.field`, name the
             field. Not retried.
-          * EXTRACT_SQL_REFUSED: no longer returned. SQL on a managed
-            connection a package extracts into reads its `main`, its
-            `readableSchemas` and the destinations' `destinationSchema`,
-            read-only, at package scope as at environment scope. The
-            value stays for clients generated against it, until a later
-            breaking release removes it.
           * EXTRACT_TARGET_REFUSED: a package-scoped read of a declared
             extract target's table in `main` (its columns, collations or
             stats; `extract-target-introspection`), also through MCP
@@ -11802,9 +11796,6 @@ components:
         message:
           type: string
           description: Human-readable error message describing what went wrong
-        details:
-          type: string
-          description: Additional error details or context
         refusalReason:
           type: string
           description: >-
@@ -12005,12 +11996,7 @@ components:
             query, means the query sets `timezone:` and reads
             a stored zone-dependent truncation of an extract that cannot be
             carried to read time; the message names the field.
-            EXTRACT_SQL_REFUSED is no longer returned: SQL on a managed
-            connection a package extracts into reads its `main`, its
-            `readableSchemas` and the destinations' `destinationSchema`,
-            read-only; the value
-            stays for generated clients until a later breaking release
-            removes it. EXTRACT_TARGET_REFUSED, on a 400 (in
+            EXTRACT_TARGET_REFUSED, on a 400 (in
             development), means a package-scoped read of a declared target's
             table in `main` (columns, collations, stats), which is not the
             extract. EXTRACT_DESCRIBE_ORIGIN_REFUSED, on a 400 from the
@@ -12174,7 +12160,7 @@ components:
             STORED_DATA_MISSING, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED,
+            EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,

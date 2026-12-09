@@ -509,7 +509,6 @@ describe("the extracts contract", () => {
             "EXTRACT_EXPIRED",
             "EXTRACT_REFINEMENT_REFUSED",
             "EXTRACT_TIMEZONE_REFUSED",
-            "EXTRACT_SQL_REFUSED",
          ];
          if (name === "v0") {
             expect(schemas.Error.properties?.extract?.$ref).toBe(
@@ -568,9 +567,6 @@ describe("the extracts contract", () => {
             expect(responses.BadRequest.description).toContain(
                "EXTRACT_REFINEMENT_REFUSED",
             );
-            expect(flat(responses.BadRequest.description)).toContain(
-               "EXTRACT_SQL_REFUSED: no longer returned.",
-            );
             const conflicts = Object.values(responses)
                .map((r) => r.description)
                .filter((d) => d.includes("EXTRACT_AWAITING_BUILD"));
@@ -582,24 +578,14 @@ describe("the extracts contract", () => {
       });
    }
 
-   it("EXTRACT_SQL_REFUSED stays a documented reason that is no longer returned", () => {
-      const sentence = (text: string) => text.replace(/\s+/g, " ");
-      const v0Responses = parse(
-         readFileSync(resolve(REPO_ROOT, "api-doc.yaml"), "utf8"),
-      ).components.responses as Record<string, { description: string }>;
-      expect(sentence(v0Responses.BadRequest.description)).toContain(
-         "EXTRACT_SQL_REFUSED: no longer returned.",
-      );
-      expect(
-         sentence(v0.Error.properties?.reason?.description ?? ""),
-      ).toContain("EXTRACT_SQL_REFUSED is no longer returned");
-      expect(sentence(v1.ErrorReason.description ?? "")).toContain(
-         "EXTRACT_SQL_REFUSED is no longer returned",
-      );
-      expect(v1.ErrorReason.enum).toContain("EXTRACT_SQL_REFUSED");
-      expect(sentence(docs)).toContain(
-         "`EXTRACT_SQL_REFUSED` is no longer returned.",
-      );
+   it("no spec or doc names the deleted EXTRACT_SQL_REFUSED", () => {
+      for (const file of ["api-doc.yaml", "api-doc.v1.yaml"]) {
+         expect(readFileSync(resolve(REPO_ROOT, file), "utf8")).not.toContain(
+            "EXTRACT_SQL_REFUSED",
+         );
+      }
+      expect(v1.ErrorReason.enum).not.toContain("EXTRACT_SQL_REFUSED");
+      expect(docs).not.toContain("EXTRACT_SQL_REFUSED");
    });
 
    it("package-scoped raw-SQL routes read what the connection reads; introspection of a target refuses with a 400", () => {

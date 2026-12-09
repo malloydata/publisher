@@ -29,8 +29,8 @@ export { isConnectionFailure, isCredentialRejection };
 //
 // Generalizing is decided per branch, not by status class: every 4xx returns
 // its message (it names what the caller must change) except the 424 for
-// rejected credentials, whose driver text can name a user or account; 501, 503
-// and 504 return server-composed messages, though the worker-pool 503s
+// rejected credentials, whose driver text can name a user or account; 503 and
+// 504 return server-composed messages, though the worker-pool 503s
 // interpolate the underlying failure. A NEW 5xx branch must generalize if its
 // message comes from a driver, a worker, or the filesystem.
 //
@@ -38,8 +38,8 @@ export { isConnectionFailure, isCredentialRejection };
 // the operator can fix it, so its body names the path, composed from the
 // errno's fields and never copied from the message.
 //
-// No error body carries a correlation id yet; adding one belongs server-wide
-// (in the Error schema's `details`), not to this branch alone.
+// No error body carries a correlation id yet; adding one belongs server-wide,
+// not to this branch alone.
 const GENERIC_INTERNAL_MESSAGE = "Internal server error.";
 const GENERIC_UPSTREAM_MESSAGE = "Upstream connection error.";
 const GENERIC_UNREACHABLE_MESSAGE =
@@ -172,10 +172,6 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
-   // No longer returned: SQL on a managed connection a package extracts
-   // into reads its main, readableSchemas and the destinations'
-   // destinationSchema. Kept for clients generated against it.
-   | "EXTRACT_SQL_REFUSED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
    // database's own table of that name is not the extract. Not retried.
@@ -698,16 +694,6 @@ export class BuildPlanRefreshingError extends Error {
    constructor(message: string) {
       super(message);
       this.name = "BuildPlanRefreshingError";
-   }
-}
-
-export class NotImplementedError extends Error {
-   get kind(): "not_implemented" {
-      return "not_implemented";
-   }
-
-   constructor(message: string) {
-      super(message);
    }
 }
 
@@ -2896,7 +2882,6 @@ interface ErrorByKind {
    skill_sets_unavailable: SkillSetsUnavailableError;
    build_plan_refreshing: BuildPlanRefreshingError;
    version_registry_unbound: VersionRegistryUnboundError;
-   not_implemented: NotImplementedError;
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
@@ -3010,7 +2995,6 @@ const ERROR_CLASSES: {
    skill_sets_unavailable: SkillSetsUnavailableError,
    build_plan_refreshing: BuildPlanRefreshingError,
    version_registry_unbound: VersionRegistryUnboundError,
-   not_implemented: NotImplementedError,
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
@@ -3888,7 +3872,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    // A feature the server does not have (e.g. `versionId`) is not an
    // internal failure; the OpenAPI spec documents 501 on those routes.
-   not_implemented: { status: 501, mcp: { advice: "internal" } },
    body_parser: {
       status: (error) => bodyParserClientStatus(error)!,
       mcp: { advice: "internal" },
