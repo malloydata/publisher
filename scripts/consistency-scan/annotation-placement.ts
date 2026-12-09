@@ -88,7 +88,7 @@ function extractUnparseable(text: string): string | undefined {
 
 /** What this scan checks; any other check the load makes is not run here. */
 const COVERED = [
-  "the server's per-note scan (annotationNearMisses): placement, parse, near misses, bare route tags, #(index), #(column) and old key forms",
+  "the server's per-note scan (annotationNearMisses): placement, parse, near misses, bare route tags, #(index), #(column), old key forms, and a notebook's #(rollup) keys",
   "annotation-gate-near-miss",
   "extract-unparseable",
 ];
@@ -132,8 +132,12 @@ for (const file of malloyFiles(path.resolve(root))) {
     // Every check the load runs on one authored note (annotation_near_miss.ts):
     // near misses, bare route tags, #(index) and #(column), placement, parse
     // and old key forms. Only a malformed finding fails the load. The others
-    // are warnings that leave the package loading, so they are left out.
-    for (const f of nearMiss.annotationNearMisses([note])) {
+    // are warnings that leave the package loading, so they are left out. A
+    // notebook builds no table, so its `#(rollup)` keys are checked here, as
+    // the load checks them (model_annotation_findings.ts).
+    for (const f of nearMiss.annotationNearMisses([note], {
+      rollupKeys: file.endsWith(".malloynb"),
+    })) {
       if (f.outcome !== "malformed") continue;
       add(
         f.code,

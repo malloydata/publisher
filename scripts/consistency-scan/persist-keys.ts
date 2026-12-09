@@ -131,6 +131,16 @@ function scanFile(file: string, out: Finding[]): void {
         );
       }
     } else if (materialize.length > 0) {
+      const tag = routeTag(materialize, "materialize");
+      // A `-storage` leaves the key written and deleted, even under a later
+      // `storage=`: the load reads it as a storage= that is no string.
+      if (tag?.properties?.storage !== undefined && !tag.has("storage")) {
+        push(
+          noteSetting(materialize, "materialize", ["storage"]),
+          "materialize-invalid",
+          "remove every storage= and -storage line: storage= is retired",
+        );
+      }
       sourceStorage("materialize", materialize, "materialize-invalid");
     }
 

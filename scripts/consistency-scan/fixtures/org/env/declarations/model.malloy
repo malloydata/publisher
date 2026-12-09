@@ -23,3 +23,6 @@ source: s7 is raw extend {
   #(rollup) grain=["y"] storage=""
   measure: m is count()
 }
+#(materialize) storage="lake"
+#(materialize) -storage
+source: s8 is raw extend { dimension: z is 1 }
