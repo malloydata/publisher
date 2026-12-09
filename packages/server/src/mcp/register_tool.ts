@@ -4,7 +4,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Tracer } from "@opentelemetry/api";
 import type { z } from "zod/v3";
-import { logger } from "../logger";
+import { logger, redactSensitive } from "../logger";
 import { settings } from "../settings";
 import { accessIdentityOf } from "../service/access_record";
 import { clipped, emitEvent } from "../service/logs/events";
@@ -73,27 +73,49 @@ function withValuesRedacted(value: unknown): unknown {
 /**
  * The arguments as the logs store keeps them: given and filter values
  * replaced by `?` wherever they sit, names kept, as the access record keeps
- * no given value.
+ * no given value; and a credential the log line would mask masked too
+ * (logger.ts `redactSensitive`).
  */
 export function storedArguments(params: unknown): string {
-   return JSON.stringify(withValuesRedacted(params) ?? null);
+   return JSON.stringify(withValuesRedacted(redactSensitive(params)) ?? null);
 }
 
-/** The characters of a result's text content. */
-function resultChars(result: ToolResult | undefined): number | undefined {
+/**
+ * The characters of a result's text: each text block's, and each embedded
+ * resource's text, which is where `execute_query` and the other JSON tools
+ * put their answer.
+ */
+export function resultChars(
+   result: ToolResult | undefined,
+): number | undefined {
    if (!result) return undefined;
    let chars = 0;
    for (const block of result.content ?? []) {
-      const text = (block as { text?: unknown }).text;
+      const text =
+         block.type === "text"
+            ? block.text
+            : block.type === "resource"
+              ? (block.resource as { text?: unknown }).text
+              : undefined;
       if (typeof text === "string") chars += text.length;
    }
    return chars;
 }
 
-/** The tool-use id the client put in the request's `_meta` (Claude Code sends `claudecode/toolUseId`). */
+/**
+ * The `_meta` keys a client's own id for the tool call is read from, first
+ * found wins. MCP names none, so `toolUseId` is the generic key, and
+ * `claudecode/toolUseId` is the one Claude Code sends.
+ */
+const TOOL_USE_ID_META_KEYS = ["toolUseId", "claudecode/toolUseId"] as const;
+
+/** The client's own id for this tool call, from the request's `_meta`. */
 function clientToolUseId(extra: RequestExtra | undefined): string | undefined {
-   const id = extra?._meta?.["claudecode/toolUseId"];
-   return typeof id === "string" ? id : undefined;
+   for (const key of TOOL_USE_ID_META_KEYS) {
+      const id = extra?._meta?.[key];
+      if (typeof id === "string") return id;
+   }
+   return undefined;
 }
 
 /**

@@ -31,6 +31,7 @@ import { initializeMcpServer } from "./server";
 import {
    instrumentTool,
    registerGuardedTool,
+   resultChars,
    storedArguments,
 } from "./register_tool";
 import type { ToolResult } from "./tool_response";
@@ -351,5 +352,34 @@ describe("storedArguments", () => {
          '{"query":"run: a -> b","givens":null}',
       );
       expect(storedArguments(undefined)).toBe("null");
+   });
+
+   it("masks a credential the log line would mask", () => {
+      const stored = storedArguments({
+         connection: { name: "pg", password: SECRET },
+      });
+      expect(stored).not.toContain(SECRET);
+      expect(JSON.parse(stored).connection.name).toBe("pg");
+   });
+});
+
+describe("resultChars", () => {
+   it("counts text blocks and an embedded resource's text", () => {
+      expect(
+         resultChars({
+            content: [
+               {
+                  type: "resource",
+                  resource: {
+                     uri: "malloy://x",
+                     mimeType: "application/json",
+                     text: "12345",
+                  },
+               },
+               { type: "text", text: "abc" },
+            ],
+         } as ToolResult),
+      ).toBe(8);
+      expect(resultChars(undefined)).toBeUndefined();
    });
 });
