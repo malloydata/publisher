@@ -19,6 +19,8 @@ import pathlib
 import re
 from typing import Any
 
+from ledger import SEALED  # the folder a set keeps its held-out keys in
+
 # The most rows a judge prompt carries. A golden past this is cut, and the
 # prompt says so, rather than letting one case fill the context.
 ROWS_CAP = 500
@@ -73,6 +75,11 @@ def load_rows(golden: dict[str, Any] | None, set_dir: pathlib.Path | None,
         raise GoldenRowsError(
             f"{qid}: golden.path {rel!r} is outside the set folder {root}; "
             f"keep the file under the set and give its path relative to it")
+    # A held-out key's rows file is sealed with it (ledger.seal_set), under
+    # the same relative path in the sealed folder.
+    sealed = (root / SEALED / rel).resolve()
+    if not target.is_file() and sealed.is_file() and sealed.is_relative_to(root / SEALED):
+        target = sealed
     if not target.is_file():
         raise GoldenRowsError(
             f"{qid}: golden.path {rel!r} does not exist under {root}")
