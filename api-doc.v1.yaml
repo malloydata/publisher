@@ -6857,11 +6857,15 @@ components:
         detail:
           type: string
           description: >-
-            For an operator, what `message` leaves out, in full. On
-            `extract-origin-unreachable` and `extract-origin-incompatible`
-            from an origin that could not describe the extract's query: the
-            connection, the query as sent (or that it did not compile) and the
-            warehouse's error, never cut short. Absent otherwise.
+            Operator-facing, not for end users: what `message` leaves out, in
+            full. On `extract-origin-unreachable` and
+            `extract-origin-incompatible` from an origin that could not
+            describe the extract's query: the connection, the query as sent
+            (or that it did not compile) and the warehouse's error, never cut
+            short. It may hold the SQL sent to the warehouse, its literals and
+            physical table and schema names; credentials and storage URLs are
+            redacted. Publisher does not decide who reads `/status`: the
+            gateway in front of it does. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
