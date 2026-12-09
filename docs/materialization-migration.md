@@ -214,14 +214,14 @@ source: east_orders is orders extend {
 
 When `orders` declares a measure, view or join, `east_orders` inherits fields its stored table does
 not carry. The served copy writes `orders`' `extend` block again over the table, so the source is
-still served from it, through its own file and every file that imports it, when `east_orders`
-names `orders` by its own name, declared in the same file or in a file it imports whole. It cannot
-when the base comes in under another name or by a selective import (`import { o is orders } from
-…`), or the base's block reads a name its own file imports (a join to an imported source). Then the
-served copy leaves the source as written: the table is built, the serve verdict reads `live` with
-reason `served_copy`, the package warns `served-copy-not-served` ("This source inherits fields …
-that its stored table does not carry"), and every query is answered live. Import the base's file
-whole, or use either of these:
+still served from it, through its own file and every file that imports it, whether `east_orders`
+names `orders` by its own name, under another name or through a selective import (`import { o is
+orders } from …`), and when the base's block reads a name its own file imports (a join to an
+imported source): the served copy imports that name itself. When the served copy cannot carry what
+a base declares, it leaves the source as written: the table is built, the serve verdict reads
+`live` with reason `served_copy`, the package warns `served-copy-not-served` ("This source
+inherits fields … that its stored table does not carry"), and every query is answered live. Then
+use either of these:
 
 ```malloy
 // Keep the query shape: its output carries no measures,
@@ -620,14 +620,13 @@ source again (#1763). One case below can still differ from live when the data br
 
 | What you wrote | What happens | Plan |
 | --- | --- | --- |
-| `#(materialize)` over a base that declares a measure, view or join, imported under another name or selectively, or whose block reads a name its file imports | Built, never read: `served-copy-not-served`, answered live. See [above](#a-base-with-measures-views-or-joins). | The served copy's call 2 |
 | A database `#(materialize)` on BigQuery with no dataset-qualified `name=` | Not built: `materialize-not-built` (reason `needs_qualified_name`) | Not built either: `persist-not-built`, or `rollup-not-built` for a rollup, refused at plan with the same reason |
 | An extension table whose parent is in another file | Served, but built from the warehouse rather than over the parent's table, so its build scans the warehouse | P10 (same-file only) |
 | `inline=` on a path through a join_one | Not built: `materialize-not-built` | Row 9 |
 | A pair-table query that reads two blocks, or aggregates a middle level beside the leaf; an incremental refresh of a path or a multi-block table | Answered live; the table rebuilds in full (`materialize-pair-full-refresh`) | Row 9 |
 | `inline=` on a join_cross | Not built: `materialize-not-built` | — |
 | A dimension, or a `where:` term, that reads a given and is not written on the materialized source itself (a base in this file or another, a materialized parent) | The source is refused and serves live | Row 5 |
-| A query with its own `timezone:` over a stored truncation or rolling window | Answered live | Row 7 |
+| A query with its own `timezone:` over a stored truncation or rolling window | Answered live, unless its `timezone:` is the zone the table was built in: a truncation is then served from the table | Row 7 |
 | A hidden stored column beside your own `rename:` of a stored column, or a pair table's renames | Answered live (in the second case, the whole model's served copy) | Row 30 |
 | A query on a gated entry point, over a rollup whose base inherits its row filter, or through a gate that reads a field outside the grain or through a join | Answered live (`ROW_LEVEL_GATE`); a rollup no gated query could read is not built (`rollup-not-built`, reason `access_filter`) | Rows 1 and 43 |
 | A `count()` through a join_many, against a joined source's rollup | Answered live (`COUNT_SEMANTICS`) until Publisher's Malloy carries the fix | Row 25 |
