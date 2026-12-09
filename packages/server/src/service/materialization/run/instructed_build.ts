@@ -673,6 +673,12 @@ export class InstructedBuild {
                connection,
             ),
       );
+      await checkCarriedRollupKeys(
+         run,
+         persistSource,
+         connectionName,
+         connection,
+      );
    }
 
    /**
@@ -1776,6 +1782,74 @@ async function storedJoinOf(
       );
       return undefined;
    }
+}
+
+/**
+ * A rollup this run carries rather than builds, whose table's contract lacks
+ * a key check its plan now holds (a join_one on its grain a later version
+ * added, its address unchanged): each check it lacks, run alone over the
+ * carried table's rows as a build's would be, and recorded in the carried
+ * entry's contract. Without a verdict the join branch reads the key as
+ * unknown and declines; nothing is rebuilt.
+ */
+async function checkCarriedRollupKeys(
+   run: InstructedRun,
+   persistSource: PersistSource,
+   connectionName: string,
+   connection: MalloyConnection,
+): Promise<void> {
+   const { compiled } = run;
+   const { sourceID } = persistSource;
+   const table = compiled.tables[sourceID];
+   if (!table?.rollup) return;
+   let address: string;
+   try {
+      address = plannedAddressOf(
+         compiled,
+         sourceID,
+         persistSource,
+         table.target,
+      );
+   } catch {
+      return;
+   }
+   if (run.builtAddresses.has(address)) return;
+   const entry = run.entries[address];
+   const contract = parseContract(entry?.contract);
+   if (!entry?.physicalTableName || !contract) return;
+   const relative = relativeSourceIDOf(run);
+   const own = rollupKeyCheckOf(compiled, sourceID);
+   const expected = [
+      ...(own ? [contractKeyName("rollup", "", own.keyColumn)] : []),
+      ...rollupGrainJoinKeyChecksOf(compiled, sourceID)
+         .filter((c) => c.connectionName === connectionName)
+         .map((c) => contractKeyName("grain_join", c.join, c.keyColumn)),
+      ...rollupParentKeyChecksOf(compiled, sourceID).flatMap((c) => {
+         const subject = relative?.(c.sourceID);
+         return subject
+            ? [contractKeyName("parent", subject, c.keyColumn)]
+            : [];
+      }),
+   ];
+   const held = contract.keys ?? {};
+   if (expected.every((key) => key in held)) return;
+   const found = await checkRollupKeys(
+      compiled,
+      persistSource,
+      entry,
+      connection,
+      connectionName,
+      relative,
+   );
+   const missing = Object.fromEntries(
+      Object.entries(found).filter(([key]) => !(key in held)),
+   );
+   if (Object.keys(missing).length === 0) return;
+   logger.info("A carried #(rollup) table's key checks were run, not rebuilt", {
+      rollup: persistSource.name,
+      keys: Object.keys(missing),
+   });
+   run.entries[address] = entryWithKeys(entry, contract, missing);
 }
 
 /**
