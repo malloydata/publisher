@@ -788,7 +788,7 @@ export async function compileParentKeyChecks(
       return sql;
    };
    for (const plan of plans) {
-      // A `#@ preaggregate` (v1) plan is never read through a join.
+      // A plan that is no rollup variant is never read through a join.
       if (plan.variant !== true) continue;
       const checks: ParentKeyCheck[] = [];
       const seen = new Set<string>();

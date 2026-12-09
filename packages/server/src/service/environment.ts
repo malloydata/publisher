@@ -7875,22 +7875,47 @@ function servingVerdicts(pkg: Package | undefined): {
  * the backstop for every other record, such as a configured location that
  * did not mount.
  */
-function callerVisibleEvent(
+export function callerVisibleEvent(
    event: PackageLifecycleEvent,
 ): PackageLifecycleEvent {
    switch (event.type) {
       case "recordLoadError":
       case "recordMountError":
-         return { ...event, message: withoutAbsolutePaths(event.message) };
+         return {
+            ...event,
+            message: withoutAbsolutePaths(event.message),
+            ...callerVisibleFindings(event.extractFindings),
+         };
       case "reloadFailed":
          return {
             ...event,
             stale: {
                ...event.stale,
                message: withoutAbsolutePaths(event.stale.message),
+               ...callerVisibleFindings(event.stale.extractFindings),
             },
          };
       default:
          return event;
    }
+}
+
+/**
+ * `findings` naming no server path, in their messages or their `detail`:
+ * the detail keeps a table's and a host's names, for an operator, but not
+ * where this server keeps its files.
+ */
+function callerVisibleFindings(
+   findings: readonly ExtractDeclarationFinding[] | undefined,
+): { extractFindings?: readonly ExtractDeclarationFinding[] } {
+   if (!findings) return {};
+   return {
+      extractFindings: findings.map((f) => ({
+         ...f,
+         message: withoutAbsolutePaths(f.message),
+         ...(f.detail !== undefined
+            ? { detail: withoutAbsolutePaths(f.detail) }
+            : {}),
+      })),
+   };
 }

@@ -53,11 +53,47 @@ const READS = /^(SELECT|WITH|VALUES|FROM|TABLE|DESCRIBE|SHOW|SUMMARIZE)\b/i;
 const WRAPPABLE = /^(SELECT|WITH|VALUES|TABLE)\b/i;
 
 /**
- * `sql` with its leading space, comments and open parentheses off, and
- * whether it holds a `;` outside a quoted string or comment with more
- * after it: a second statement.
+ * Words that write, wherever they stand outside a quoted string, a quoted
+ * identifier or a comment: a data-modifying CTE
+ * (`WITH x AS (DELETE … RETURNING …) SELECT …`) and `SELECT … INTO` open
+ * like a read. Matched as whole statement keywords: not inside a name
+ * (`ducklake_delete_file`), and not as a function call (MySQL's
+ * `INSERT(s, 1, 2, 'x')`, Snowflake's `TRUNCATE(n, 2)`), which a `(`
+ * after the word marks.
  */
-function statementHead(sql: string): { head: string; many: boolean } {
+const WRITES =
+   /\b(INSERT|UPDATE|DELETE|MERGE|INTO|TRUNCATE|DROP|CREATE|ALTER)\b(?!\s*\()/i;
+
+/**
+ * How a dialect reads what is not a word: whether a backslash escapes the
+ * character after it inside a literal (MySQL, BigQuery, Snowflake), whether
+ * `#` starts a comment (MySQL), and whether `$$ … $$` or `$tag$ … $tag$`
+ * quotes a string (Postgres, Snowflake). The dialect and its settings decide,
+ * so a statement is read every way its text allows ({@link readings}).
+ */
+interface Lexing {
+   escapes: boolean;
+   hashComments: boolean;
+   dollarQuotes: boolean;
+}
+
+/** A dollar quote's opening tag: `$$` or `$name$`. */
+const DOLLAR_TAG = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
+
+/**
+ * `sql` with its leading space, comments and open parentheses off; its
+ * words outside a quoted string, a quoted identifier or a comment; and
+ * whether it holds a `;` outside them with more after it: a second
+ * statement. Read as `lexing` says.
+ */
+function statementHead(
+   sql: string,
+   lexing: Lexing,
+): {
+   head: string;
+   bare: string;
+   many: boolean;
+} {
    let i = 0;
    for (;;) {
       while (i < sql.length && /[\s(]/.test(sql[i])) i++;
@@ -70,25 +106,72 @@ function statementHead(sql: string): { head: string; many: boolean } {
       } else break;
    }
    let many = false;
+   let bare = "";
+   const toLineEnd = (j: number) => {
+      const end = sql.indexOf("\n", j);
+      return end < 0 ? sql.length : end;
+   };
    for (let j = i, quote = ""; j < sql.length && !many; j++) {
       const c = sql[j];
-      if (quote) {
-         if (c === quote) quote = "";
+      if (quote.length > 1) {
+         // Inside a dollar quote, which only its own tag closes.
+         if (sql.startsWith(quote, j)) {
+            j += quote.length - 1;
+            quote = "";
+         }
+      } else if (quote) {
+         if (lexing.escapes && c === "\\") j++;
+         else if (c === quote) quote = "";
       } else if (c === "'" || c === '"' || c === "`") {
          quote = c;
-      } else if (sql.startsWith("--", j)) {
-         const end = sql.indexOf("\n", j);
-         j = end < 0 ? sql.length : end;
+         bare += " ";
+      } else if (
+         lexing.dollarQuotes &&
+         c === "$" &&
+         ((DOLLAR_TAG.lastIndex = j), DOLLAR_TAG.test(sql))
+      ) {
+         quote = sql.slice(j, DOLLAR_TAG.lastIndex);
+         j = DOLLAR_TAG.lastIndex - 1;
+         bare += " ";
+      } else if (
+         sql.startsWith("--", j) ||
+         (lexing.hashComments && c === "#")
+      ) {
+         j = toLineEnd(j);
+         bare += " ";
       } else if (sql.startsWith("/*", j)) {
          const end = sql.indexOf("*/", j + 2);
          j = end < 0 ? sql.length : end + 1;
+         bare += " ";
       } else if (c === ";") {
          many = /\S/.test(
             sql.slice(j + 1).replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, ""),
          );
+      } else {
+         bare += c;
       }
    }
-   return { head: sql.slice(i), many };
+   return { head: sql.slice(i), bare, many };
+}
+
+/**
+ * `sql` read every way its text allows: each of {@link Lexing}'s choices
+ * that a character in it could turn (a backslash, a `#`, a `$`), so a
+ * statement one dialect reads as a write is never read as a read here.
+ */
+function readings(sql: string): ReturnType<typeof statementHead>[] {
+   const choices = (present: boolean) => (present ? [false, true] : [false]);
+   const out: ReturnType<typeof statementHead>[] = [];
+   for (const escapes of choices(sql.includes("\\"))) {
+      for (const hashComments of choices(sql.includes("#"))) {
+         for (const dollarQuotes of choices(sql.includes("$"))) {
+            out.push(
+               statementHead(sql, { escapes, hashComments, dollarQuotes }),
+            );
+         }
+      }
+   }
+   return out;
 }
 
 /**
@@ -101,8 +184,9 @@ function statementHead(sql: string): { head: string; many: boolean } {
  * and Presto's drivers apply it by wrapping the statement in
  * `SELECT * FROM (…) LIMIT n`, which breaks a `COMMENT`, a `CREATE` or any
  * other statement. So anything but a read, or more than one statement, is
- * refused ({@link NotABoundedReadError}), and on Trino and Presto so is a
- * `DESCRIBE` or a `SHOW`.
+ * refused ({@link NotABoundedReadError}), as is a read that holds a word that
+ * writes ({@link WRITES}), and on Trino and Presto so is a `DESCRIBE` or a
+ * `SHOW`.
  */
 export async function runSQLBounded<R>(
    connection: {
@@ -111,11 +195,24 @@ export async function runSQLBounded<R>(
    sql: string,
    { maxRows = INTERNAL_READ_ROW_LIMIT, ...options }: BoundedOptions = {},
 ): Promise<R> {
-   const { head, many } = statementHead(sql);
-   if (many) throw new NotABoundedReadError("this is more than one statement");
+   // How a backslash, a `#` or a `$` reads depends on the dialect and its
+   // settings, so the statement is refused if any reading writes.
+   const read = readings(sql);
+   const { head } = read[0];
+   if (read.some((r) => r.many)) {
+      throw new NotABoundedReadError("this is more than one statement");
+   }
    const verb = head.match(/^\S*/)![0].toUpperCase();
    if (!READS.test(head)) {
       throw new NotABoundedReadError(`a ${verb} statement is not a read`);
+   }
+   const writes = read
+      .map((r) => r.bare.match(WRITES)?.[1].toUpperCase())
+      .find((w) => w !== undefined);
+   if (writes !== undefined) {
+      throw new NotABoundedReadError(
+         `a ${verb} statement that holds ${writes} may write`,
+      );
    }
    const dialect = (connection as { dialectName?: unknown }).dialectName;
    if ((dialect === "trino" || dialect === "presto") && !WRAPPABLE.test(head)) {

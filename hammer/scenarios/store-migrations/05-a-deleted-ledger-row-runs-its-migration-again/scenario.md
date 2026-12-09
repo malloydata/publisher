@@ -62,7 +62,9 @@ count: all
 
 Expect:
 
-| version | name                    | checksum     |
-| ------- | ----------------------- | ------------ |
-| 20      | materialization_leases  | this release |
-| 21      | versions_column_record  | this release |
+| version | name                         | checksum     |
+| ------- | ---------------------------- | ------------ |
+| 19      | versions_restore_status      | this release |
+| 20      | materialization_leases       | this release |
+| 21      | incremental_ledger_mark_rule | this release |
+| 22      | versions_column_record       | this release |
