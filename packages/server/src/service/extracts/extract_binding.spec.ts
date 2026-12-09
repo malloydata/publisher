@@ -2107,9 +2107,12 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
             ),
          );
          expect(error).toBeInstanceOf(ExtractCatalogUnreadableError);
-         expect(
-            internalErrorToHttpError(error as Error, { log: false }).status,
-         ).toBe(503);
+         const http = internalErrorToHttpError(error as Error, { log: false });
+         expect([http.status, http.json.reason, http.headers]).toEqual([
+            503,
+            "EXTRACT_CATALOG_UNREADABLE",
+            { "Retry-After": "5" },
+         ]);
          const [freshStatus] = await fresh.bound.statuses();
          expect(freshStatus).toMatchObject({
             state: "catalog_unreadable",

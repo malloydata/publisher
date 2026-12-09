@@ -11948,6 +11948,14 @@ components:
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
 
+            EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
+            the query reads an extract whose storage destination's catalog
+            could not be read on this server just now, and no generation of
+            it was served here before (its `/status` state is
+            `catalog_unreadable`). The query is fine and the extract is not
+            known to be unbuilt; retry shortly. The refusal is the
+            destination's, not this pod's.
+
             CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
             the connection's DuckDB instance was invalidated by a fatal error
             and could not be closed safely, so this server does not reopen
@@ -12244,7 +12252,8 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+            CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
+            CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,

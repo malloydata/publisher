@@ -126,6 +126,9 @@ export type ErrorReason =
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
    // reason); retry shortly.
    | "CONNECTION_REPLACING"
+   // 503: a query read an extract whose destination's catalog could not be
+   // read here, with no generation served here before; retry shortly.
+   | "EXTRACT_CATALOG_UNREADABLE"
    // 503: this server cannot reopen the connection until it restarts; other
    // connections, and other replicas, are unaffected.
    | "CONNECTION_UNRECOVERABLE"
@@ -3804,6 +3807,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    extract_catalog_unreadable: {
       status: 503,
+      reason: "EXTRACT_CATALOG_UNREADABLE",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
       mcp: {
          advice: "fixed",

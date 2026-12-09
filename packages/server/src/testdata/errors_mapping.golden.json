@@ -2971,7 +2971,8 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly"
+        "message": "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+        "reason": "EXTRACT_CATALOG_UNREADABLE"
       },
       "headers": {
         "Retry-After": "5"
@@ -2984,6 +2985,7 @@
       "suggestions": [
         "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now."
       ],
+      "reason": "EXTRACT_CATALOG_UNREADABLE",
       "logs": []
     },
     "mcpSetup": {
@@ -2991,6 +2993,7 @@
       "suggestions": [
         "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now."
       ],
+      "reason": "EXTRACT_CATALOG_UNREADABLE",
       "logs": [
         [
           "warn",
