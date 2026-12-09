@@ -513,6 +513,15 @@ class Speed(Base):
                                                "view or a named query. Fix: `#(materialize)` on the source.")
         self.assertEqual(sh(self.repo, "status", "--porcelain"), "")
 
+    def test_the_build_line_says_when_a_build_time_was_not_reported(self):
+        self.assertEqual(im.build_said({"tables": 2, "build_ms": None, "unreported": {"build_ms": 2}}),
+                         "It builds 2 table(s) on each refresh; their build time was not reported.")
+        self.assertEqual(im.build_said({"tables": 3, "build_ms": 120.0, "unreported": {"build_ms": 1}}),
+                         "It builds 3 table(s) in 120 ms on each refresh (1 of them did not report a "
+                         "build time, so the total leaves them out).")
+        self.assertEqual(im.build_said({"tables": 1, "build_ms": 80, "unreported": {"build_ms": 0}}),
+                         "It builds 1 table(s) in 80 ms on each refresh.")
+
     def test_a_speed_edit_whose_table_answers_the_target_in_both_replays_is_kept(self):
         r, _ = self.go(self.compare(), kinds=["rollup", "rollup"])
         self.assertEqual(r["accepted"], 1)

@@ -456,6 +456,20 @@ def speed_verdict(summaries: list[dict[str, Any]], band: float,
     return not failed, failed
 
 
+def build_said(build: dict[str, Any]) -> str:
+    """The commit message's build line. A time no table reported is said to be
+    missing, never printed as None, and a sum over some tables says how many
+    it leaves out."""
+    n = build.get("tables")
+    ms = build.get("build_ms")
+    missing = (build.get("unreported") or {}).get("build_ms") or 0
+    if ms is None:
+        return f"It builds {n} table(s) on each refresh; their build time was not reported."
+    return (f"It builds {n} table(s) in {ms:g} ms on each refresh"
+            + (f" ({missing} of them did not report a build time, so the total leaves them out)."
+               if missing else "."))
+
+
 def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[str, Any]:
     """Improve, commit, build, replay twice, decide, keep or drop."""
     import attempts
@@ -521,8 +535,7 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) ->
         f"A speed edit, accepted on two query replays against {label}: no stored answer's "
         f"rows changed, no query slower, total {effect.get('totalBeforeMs')} -> "
         f"{effect.get('totalAfterMs')} ms.",
-        f"It builds {build.get('tables')} table(s) in {build.get('build_ms')} ms on each refresh."
-        if build else "It builds no table.",
+        build_said(build) if build else "It builds no table.",
         f"Replays: {', '.join(replays)}."])
     why = failed or "; ".join(f"{k}: {v}" for k, v in rules.items())
     return keep_or_drop(R, repo, out, accepted, message, why, failed is None, before)
