@@ -290,6 +290,25 @@ describe("POST …/versions/{version}/checks", () => {
    });
 });
 
+describe("a publish's stored baseline", () => {
+   it("is what the publish read, the record its response carries, never a record its tree carries", async () => {
+      const { env, root } = await newEnvironment();
+      const stale = {
+         types: { "duckdb:data/t.csv": { region: "number" } },
+      };
+      const { loaded } = await publish(
+         env,
+         source(root, STRINGS, {
+            [CARRIED_COLUMN_RECORD]: JSON.stringify(stale),
+         }),
+      );
+      const response = await loaded.getColumnRecord();
+      const row = await env.getVersionService()!.getVersion(PKG, "1.0.0");
+      expect(JSON.parse(row.columnRecord!)).toEqual(response);
+      expect(response).not.toEqual(stale);
+   });
+});
+
 describe("the baseline travels with the version", () => {
    it("a server that first loads the version after the drift still refuses what changed", async () => {
       // The accepted publish, on one server: its response carries the record.

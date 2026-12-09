@@ -7100,11 +7100,14 @@ components:
             The baseline drift is judged against: the Malloy type of each column
             the version's text reads (`types`, by `connection:table`, then
             column) and, on Postgres, the collation of each column its gates
-            compare (`collations`). A publish's response carries the record it
-            took; a host that places the version on other servers writes it
-            into the version's tree as `publisher.columns.json`, and every
-            server loading the version compares against that file rather than
-            what it reads itself. Present once a record is known.
+            compare (`collations`). Only a publish's response (`POST
+            …/packages`) carries it: the record that publish read, which it
+            stores as the version's baseline (a `publisher.columns.json` in
+            the published tree is ignored). A host that places the version on
+            other servers writes it into the version's tree as
+            `publisher.columns.json`, and every server loading the version
+            later compares against that file rather than what it reads
+            itself. Absent on every other package response.
           properties:
             types:
               type: object

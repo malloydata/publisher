@@ -3482,11 +3482,21 @@ export class Environment {
                   );
                   throw error;
                }),
-            columnRecordOf: async (loaded) =>
-               JSON.stringify(
-                  (await readCarriedColumnRecord(loaded.getPackagePath())) ??
-                     (await loaded.getColumnRecord()),
-               ),
+            // A publish stores what it read, which its response carries: a
+            // record carried in the tree it publishes (left there from an
+            // earlier version, say) is never its baseline.
+            columnRecordOf: async (loaded) => {
+               if (await readCarriedColumnRecord(loaded.getPackagePath())) {
+                  logger.warn(
+                     "A published tree carries a column record; the publish stores what it read instead",
+                     {
+                        packageName: loaded.getPackageName(),
+                        versionId: loaded.getVersionId(),
+                     },
+                  );
+               }
+               return JSON.stringify(await loaded.getColumnRecord());
+            },
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),
             releaseVersion: (packageName, versionId, loaded) =>
@@ -3662,7 +3672,9 @@ export class Environment {
                versionId: version.versionId,
                extracts: {
                   ...this.extractEnvironment(),
-                  ...(!strict && settings.get("refuseOnDrift")
+                  // Only an already published version tolerates a managed
+                  // destination it has lost; a publish fails without one.
+                  ...(!strict && !publishing && settings.get("refuseOnDrift")
                      ? { tolerant: true }
                      : {}),
                   ...(manifest
