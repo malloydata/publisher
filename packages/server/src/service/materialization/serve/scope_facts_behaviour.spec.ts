@@ -448,7 +448,11 @@ describe("scope facts behaviour", () => {
          modelDef: s.m.modelDef,
          snapshot: shape.snapshot,
       });
-      expect(out.failed).toEqual(["bad"]);
+      // The source and its error's code, never the message.
+      expect(out.failed).toHaveLength(1);
+      expect(out.failed[0].source).toBe("bad");
+      expect(typeof out.failed[0].code).toBe("string");
+      expect(out.failed[0].code).not.toContain("unreadable IR");
       const facts = scopeFactsOf(runtime, shape.snapshot)!;
       expect(recordedReads(facts, "bad", new Set(), new Set())).toBe(
          "unrecorded",

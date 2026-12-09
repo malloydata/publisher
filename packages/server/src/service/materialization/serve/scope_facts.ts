@@ -40,6 +40,7 @@
 import type { ModelDef } from "@malloydata/malloy";
 import { parseAuthorizeAnnotation } from "../../authorize";
 import { rowFilterOnComposite } from "../../composite_row_filter";
+import { errorCodeOf } from "../../../error_code";
 import { createEventLoopYielder } from "../../event_loop_yield";
 import { resolveStructRefSource } from "../../governance/ir/prepared_query";
 import type { Binding, Snapshot } from "../domain/binding";
@@ -295,8 +296,15 @@ export interface RecordedScopeFacts {
     * them, so nothing is recorded and read admission walks them live.
     */
    readonly undecided: readonly string[];
-   /** Sources whose recording threw: unrecorded, so read admission walks them live. */
-   readonly failed: readonly string[];
+   /**
+    * Sources whose recording threw, each with its error's code (never its
+    * message): unrecorded, so read admission walks them live. This layer
+    * logs nothing; the caller logs these.
+    */
+   readonly failed: readonly {
+      readonly source: string;
+      readonly code: string;
+   }[];
 }
 
 /**
@@ -322,7 +330,7 @@ export async function recordScopeFacts(
    const flags = new Map<string, SourceFlags>();
    const reads = new Map<string, SourceReads>();
    const undecided: string[] = [];
-   const failed: string[] = [];
+   const failed: { source: string; code: string }[] = [];
    const empty = new Set<string>();
    // Every pair of sets a lookup is made over: each binding's set, alone
    // and under the lane's re-rooted sources, and the lane's own.
@@ -396,10 +404,10 @@ export async function recordScopeFacts(
             walks.undecided++;
             undecided.push(name);
          }
-      } catch {
+      } catch (err) {
          flags.delete(name);
          reads.delete(name);
-         failed.push(name);
+         failed.push({ source: name, code: errorCodeOf(err) });
       }
    }
    recorded.set(runtime, {

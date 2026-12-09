@@ -434,7 +434,10 @@ export class Model {
            },
         ) => Promise<{
            readonly undecided?: readonly string[];
-           readonly failed?: readonly string[];
+           readonly failed?: readonly {
+              readonly source: string;
+              readonly code: string;
+           }[];
         } | void>)
       | undefined;
 
@@ -3336,7 +3339,11 @@ export class Model {
          if (out?.failed?.length) {
             logger.warn(
                "Some sources' scope facts were not recorded: their IR could not be read",
-               { modelPath: this.modelPath, sources: out.failed },
+               {
+                  modelPath: this.modelPath,
+                  sources: out.failed.map((f) => f.source),
+                  codes: out.failed.map((f) => f.code),
+               },
             );
          }
          if (out?.undecided?.length) {
