@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { internalErrorToHttpError } from "../errors";
+import { deserializeError, serializeError } from "../package_load/error_wire";
 import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
@@ -374,6 +376,23 @@ describe("service/package_manifest", () => {
             freshness: { window: "24h" },
             queryMetadata: null,
          });
+      });
+
+      it("answers a freshness mistake 400, as the same mistake on an annotation does, across the load worker's wire", () => {
+         for (const freshness of [{ window: "a day" }, { fallback: "fail" }]) {
+            let thrown: unknown;
+            try {
+               parsePackageMaterialization({ freshness });
+            } catch (err) {
+               thrown = err;
+            }
+            for (const error of [
+               thrown as Error,
+               deserializeError(serializeError(thrown)),
+            ]) {
+               expect(internalErrorToHttpError(error).status).toBe(400);
+            }
+         }
       });
 
       it("refuses a fallback outside live and stale_ok, fail included, which fails the load", () => {

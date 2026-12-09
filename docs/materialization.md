@@ -1416,7 +1416,9 @@ everywhere else a window or a fallback is written: a model file's own `## freshn
 `## materialization.freshness` group fails with `materialize-invalid`; a source served through its
 base's table that writes its own `#@ freshness` group fails with `persist-invalid`; a `storage=`
 declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
-rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load;
+rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
+and a publish answers 400, as for the same mistake on an annotation (every other unusable
+`publisher.json` key answers 424);
 and a build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback`, or a
 `freshnessWindowSeconds` that is not a whole number greater than zero, is refused with 422
 `MANIFEST_INVALID`. An invalid value is never dropped or read as another one.

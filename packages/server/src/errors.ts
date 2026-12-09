@@ -1487,16 +1487,21 @@ export class VersionFilesMissingError extends Error {
 
 /**
  * The package's publisher.json cannot be used as written, so the package is not
- * served. 424, like a model that does not compile. The worker flags it
- * `isManifestError` so the pool restores the class instead of reporting the
- * author's typo as a 503 outage.
+ * served. 424, like a model that does not compile; 400 for a materialization
+ * mistake (`materialization.freshness`), as the same mistake on an annotation
+ * answers. The worker flags it `isManifestError`, with its status, so the
+ * pool restores the class instead of reporting the author's typo as a 503
+ * outage.
  */
 export class PackageManifestError extends Error {
    get kind(): "package_manifest" {
       return "package_manifest";
    }
 
-   constructor(message: string) {
+   constructor(
+      message: string,
+      readonly status: 400 | 424 = 424,
+   ) {
       super(message);
       this.name = "PackageManifestError";
    }
@@ -3474,7 +3479,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    version_files_missing: { status: 424, mcp: { advice: "internal" } },
    package_manifest: {
-      status: 424,
+      status: (error) => error.status,
       mcp: {
          // An unusable publisher.json: neither "retry" (internal) nor
          // "check your .malloy files" (Malloy) applies.
