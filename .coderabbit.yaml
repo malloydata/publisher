@@ -69,6 +69,17 @@ reviews:
         for agents that use Publisher, not rules for code in this repository: do not review
         a change against it. A new source file starts with the `Copyright (c) Credible Data
         Inc.` and `SPDX-License-Identifier: MIT` header its neighbours carry.
+
+        Publisher serves Malloy models; it does not implement Malloy. The language, the
+        compiler, SQL generation for each dialect and every database connection (BigQuery,
+        Snowflake, Postgres, DuckDB, MySQL, Trino, Databricks, SQL Server) are upstream in
+        malloydata/malloy, published as the `@malloydata/*` packages (`@malloydata/malloy` and
+        the `@malloydata/db-*` connections) that Publisher pins together at one version. A
+        finding about how a query compiles, what SQL a dialect writes, or how a driver
+        connects, retries or types its results usually belongs upstream: say so, rather than
+        suggesting Publisher work around it or re-implement it. `patches/` holds patches to
+        an upstream package's built output, listed in `patchedDependencies` in the root
+        package.json with the exact version they apply to.
     - path: "packages/server/src/**/*.ts"
       instructions: >-
         Read a server setting with `settings.get("<key>")`. Flag any read of `process.env`,
@@ -78,6 +89,31 @@ reviews:
         read with `referencedVariable()`. Publisher does not authenticate anyone: its access
         controls hold only behind the gateway (docs/security-posture.md), so do not suggest
         adding authentication inside Publisher.
+
+        The server's main thread answers every request, `/status` included, so work that
+        grows with a model's size does not belong on it: compiling Malloy, building a
+        `QueryModel`, walking a `ModelDef` or scanning annotations runs in the package load
+        worker (`src/package_load/package_load_worker.ts`), and its result is sent back.
+        Flag such work added on the main thread per request, per load or per `/status` poll,
+        a `/status` handler that does more than read state (or starts a load), and a
+        re-bind of a manifest the server already holds that compiles Malloy again. The
+        main-thread regression check (`tests/perf/main-thread/README.md`) fails a pull
+        request on main-thread CPU per operation, `/status` latency, event-loop blocks and
+        those compile counts.
+    - path: "packages/server/src/service/{dialects/**,connection*.ts}"
+      instructions: >-
+        These map a Publisher connection's configuration (from `publisher.config.json` and
+        the connection API) onto the upstream `@malloydata/db-*` connection classes, and add
+        what Publisher owns on top: DuckDB attaches, DuckLake, MotherDuck and storage
+        destinations. The driver, the SQL dialect and query execution are upstream in
+        malloydata/malloy (`packages/malloy-db-*`, `packages/malloy/src/dialect`). A secret
+        in a connection's configuration is never logged or returned by the API.
+    - path: "patches/**"
+      instructions: >-
+        A patch to an upstream package's built output. It must name the exact version
+        pinned in package.json and be listed in `patchedDependencies`; a version bump of
+        that package needs the patch regenerated or dropped. Say whether the fix belongs
+        upstream in malloydata/malloy, so the patch can go.
     - path: "packages/server/src/settings/registry/**"
       instructions: >-
         A setting's key gives every name: the variable is `PUBLISHER_` plus the key in upper
@@ -144,6 +180,8 @@ chat:
   auto_reply: false
 
 knowledge_base:
+  web_search:
+    enabled: true
   # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
   # documentation; the `**` path instruction above says so); these add to them.
   code_guidelines:
@@ -151,10 +189,24 @@ knowledge_base:
     filePatterns:
       - "CONTRIBUTING.md"
       - "RELEASING.md"
-  # The Malloy compiler and language that Publisher builds on, for a change that depends
-  # on how Malloy behaves. The CodeRabbit App is installed there too.
+      # The CI and release guide, for changes to the workflows it describes.
+      - files: ".github/workflows/CONTEXT.md"
+        applyTo: ".github/workflows/**"
+      # Malloy's own architecture guide (dialects, database adapters, the two-phase
+      # compiler), for the server code that drives them. Read from malloydata/malloy,
+      # where the CodeRabbit App is also installed.
+      - files: "malloydata/malloy:CONTEXT.md"
+        applyTo: "packages/server/src/service/**,packages/server/src/package_load/**"
+  # The upstream repository, so a change can be checked against the code it calls.
   linked_repositories:
     - repository: "malloydata/malloy"
       instructions: >-
-        The Malloy language, compiler and its database connections, published as the
-        @malloydata/* packages that Publisher depends on.
+        Upstream of Publisher. Holds the Malloy language and compiler
+        (packages/malloy, SQL generation per dialect in packages/malloy/src/dialect), the
+        database connections (packages/malloy-db-bigquery, -snowflake, -postgres, -duckdb,
+        -mysql, -trino, -databricks, -sqlserver, -publisher), the renderer
+        (packages/malloy-render) and the tag, filter and malloy-sql libraries. Publisher
+        depends on these as the @malloydata/* npm packages, pinned together at one version
+        in packages/server/package.json. When a Publisher change calls into them, check the
+        upstream signature and behavior at that version; when a problem is in them, it is
+        fixed upstream and picked up by a version bump, not worked around in Publisher.
