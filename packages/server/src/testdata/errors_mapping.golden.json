@@ -540,9 +540,9 @@
   "VersionRegistryUnboundError": {
     "class": "VersionRegistryUnboundError",
     "http": {
-      "status": 503,
+      "status": 500,
       "json": {
-        "code": 503,
+        "code": 500,
         "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written."
       },
       "logged": false,
@@ -1840,10 +1840,14 @@
   "ConnectionPoolExhaustedError": {
     "class": "ConnectionPoolExhaustedError",
     "http": {
-      "status": 502,
+      "status": 503,
       "json": {
-        "code": 502,
-        "message": "The connection pool is full."
+        "code": 503,
+        "message": "The connection pool is full.",
+        "reason": "ADMISSION_REFUSED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -1854,6 +1858,7 @@
         "Retry shortly; this clears as other queries on the connection finish.",
         "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": []
     },
     "mcpSetup": {
@@ -4402,7 +4407,11 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "memory limit reached"
+        "message": "memory limit reached",
+        "reason": "ADMISSION_REFUSED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -4413,6 +4422,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": []
     },
     "mcpSetup": {
@@ -4421,6 +4431,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": [
         [
           "warn",
@@ -4435,7 +4446,11 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "package load refused"
+        "message": "package load refused",
+        "reason": "ADMISSION_REFUSED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -4446,6 +4461,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": []
     },
     "mcpSetup": {
@@ -4454,6 +4470,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": [
         [
           "warn",
@@ -4468,7 +4485,11 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection."
+        "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+        "reason": "ADMISSION_REFUSED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -4479,6 +4500,7 @@
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
         "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": []
     },
     "mcpSetup": {
@@ -4487,6 +4509,7 @@
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
         "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": [
         [
           "warn",
@@ -4575,7 +4598,11 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "dry-run capacity reached"
+        "message": "dry-run capacity reached",
+        "reason": "ADMISSION_REFUSED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -4586,6 +4613,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": []
     },
     "mcpSetup": {
@@ -4594,6 +4622,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": [
         [
           "warn",

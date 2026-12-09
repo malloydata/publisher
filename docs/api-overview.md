@@ -140,6 +140,10 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)
   could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
   retry after that.
+- **503 with `reason: ADMISSION_REFUSED` and `Retry-After: 5`:** this server has no room for the request now:
+  its memory limit, its query concurrency or dry-run slots, a connection's session pool (every session it may
+  open to the database stayed busy for the whole wait), or a database too busy for a package load's schema
+  read. The request is fine; retry it later, here or on another server. Every 503 carries a `reason`.
 - **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance. The
   message names DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value. Do not resend it unchanged, here or on another replica: each run takes a
   connection down. Report it to the operator with the request.

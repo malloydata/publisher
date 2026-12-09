@@ -1188,7 +1188,7 @@ describe("PackageController.addPackage from a location", () => {
       );
    }
 
-   it("refuses a location publish with 503 when the environment's version registry is not bound, never installing in place", async () => {
+   it("refuses a location publish with 500 when the environment's version registry is not bound, never installing in place", async () => {
       const installPackage = sinon.stub().resolves(installedPackage);
       const error = await controllerWith(null as never, installPackage)
          .addPackage("env", { name: "pkg", location: "gs://bucket/pkg.zip" })
@@ -1197,7 +1197,7 @@ describe("PackageController.addPackage from a location", () => {
       expect((error as Error).message).toContain("Environment env");
       expect(
          internalErrorToHttpError(error as Error, { log: false }).status,
-      ).toBe(503);
+      ).toBe(500);
       expect(installPackage.called).toBe(false);
    });
 
@@ -1619,7 +1619,7 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen).toHaveLength(1);
    });
 
-   it("answers 503 naming the environment when its version registry is not bound, loading nothing", async () => {
+   it("answers 500 naming the environment when its version registry is not bound, loading nothing", async () => {
       const { controller, seen } = controllerWith(
          async (options) => options.describe(loadedPackage, undefined),
          { versioned: false },
@@ -1631,7 +1631,7 @@ describe("PackageController.dryRunPackage", () => {
       expect((error as Error).message).toContain("Environment env");
       expect(
          internalErrorToHttpError(error as Error, { log: false }).status,
-      ).toBe(503);
+      ).toBe(500);
       expect(seen).toHaveLength(0);
    });
 

@@ -135,6 +135,11 @@ export type ErrorReason =
    // 503: this server's own database (publisher.db) cannot be reopened;
    // liveness fails, so a supervised server restarts and a retry then succeeds.
    | "STORE_UNRECOVERABLE"
+   // 503 (with Retry-After): this server, or the database a package load or
+   // a query reads, has no room for the request now (its memory limit, its
+   // concurrency or dry-run slots, a connection's session pool, or a busy
+   // database); the request itself is fine, so retry it later or elsewhere.
+   | "ADMISSION_REFUSED"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -636,8 +641,9 @@ function httpError(
 
 /**
  * A publish to an environment whose version registry is not bound yet (its
- * database row was not written): answered 503, since a publish from a
- * location is always a version and this environment cannot record one now.
+ * database row was not written): answered 500, since a publish from a
+ * location is always a version and this environment cannot record one, and
+ * another server would not have that row either.
  */
 export class VersionRegistryUnboundError extends Error {
    get kind(): "version_registry_unbound" {
@@ -1187,9 +1193,10 @@ export class UnconfiguredConnectionError extends Error {
 
 /**
  * Every database session a connection may open from this process was busy for
- * the whole wait, so the query never reached the database. A 502 like any other
- * connection-side failure, with a server-authored message, so the caller learns
- * the cause instead of the generic upstream text.
+ * the whole wait, so the query never reached the database: this server's
+ * capacity, not the database's failure, so a 503 `ADMISSION_REFUSED` to retry
+ * later or elsewhere, with a server-authored message, so the caller learns the
+ * cause instead of the generic upstream text.
  */
 export class ConnectionPoolExhaustedError extends ConnectionError {
    override get kind(): "connection_pool_exhausted" {
@@ -3198,8 +3205,13 @@ export const BACK_PRESSURE_SUGGESTIONS: readonly string[] = [
    "If this persists, raise the limit or scale up the pod.",
 ];
 
+/** Seconds an `ADMISSION_REFUSED` 503 asks a caller to wait, sent as Retry-After. */
+const ADMISSION_RETRY_AFTER = { "Retry-After": "5" } as const;
+
 const BACK_PRESSURE = {
    status: 503,
+   reason: "ADMISSION_REFUSED",
+   headers: () => ADMISSION_RETRY_AFTER,
    mcp: { advice: "fixed", suggestions: BACK_PRESSURE_SUGGESTIONS },
    mcpSetup: "resource",
 } as const satisfies ErrorMapping<ServiceUnavailableError>;
@@ -3498,7 +3510,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    version_registry_unbound: {
-      status: 503,
+      status: 500,
       mcp: {
          advice: "fixed",
          suggestions: [
@@ -3641,6 +3653,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    connection: CONNECTION,
    connection_pool_exhausted: {
       ...CONNECTION,
+      status: 503,
+      reason: "ADMISSION_REFUSED",
+      headers: () => ADMISSION_RETRY_AFTER,
       mcp: {
          advice: "fixed",
          suggestions: [
@@ -3798,6 +3813,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // connection and the database's own words.
    database_busy: {
       status: 503,
+      reason: "ADMISSION_REFUSED",
+      headers: () => ADMISSION_RETRY_AFTER,
       mcp: {
          advice: "fixed",
          suggestions: [
