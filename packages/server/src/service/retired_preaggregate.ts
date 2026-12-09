@@ -62,6 +62,9 @@ const PLACEMENT_KEYS: ReadonlySet<string> = new Set(["name"]);
  */
 const SPACED_ROUTE = /^##?\|?\s*[([{<]\s*([A-Za-z_]\w*)\s*[)\]}>]/;
 
+/** A payload wholly in braces: `{preaggregate grain="a"}`. */
+const BRACED = /^\s*\{([\s\S]*)\}\s*$/;
+
 /** A block note's closer, which its payload keeps. */
 const BLOCK_CLOSER = /\|##?\s*$/;
 
@@ -182,13 +185,19 @@ function readRetired(text: string): Retired | undefined {
 
 /** Every key `payload` writes, or undefined when it does not parse. */
 function statementsOf(payload: string): Written[] | undefined {
-   try {
-      const out: Written[] = [];
-      flatten(parse(payload), [], out);
-      return out;
-   } catch {
-      return undefined;
-   }
+   const read = (text: string): Written[] | undefined => {
+      try {
+         const out: Written[] = [];
+         flatten(parse(text), [], out);
+         return out;
+      } catch {
+         return undefined;
+      }
+   };
+   // `#@ {preaggregate grain="a"}`: keys in braces, which the parser
+   // refuses at the top level, read as the keys inside them.
+   const braced = BRACED.exec(payload);
+   return read(payload) ?? (braced ? read(braced[1] ?? "") : undefined);
 }
 
 function flatten(
@@ -230,7 +239,19 @@ function rewriteOf(retired: Retired): { why: string; rewrite: string } {
       };
    }
    const level = retired.form === "route" ? retired.level : "#";
-   const { parts, storage, dropped, byHand, placed } = translate(written);
+   const { parts, storage, dropped, byHand, placed, grains } =
+      translate(written);
+   if (grains.length > 1) {
+      return {
+         why:
+            why +
+            ", and it writes two grains, " +
+            grains.join(" and ") +
+            ", where one line is one rollup",
+         rewrite:
+            "write one `#(rollup)` line for each grain you meant, each with its own grain=[…]",
+      };
+   }
    const notes = [
       ...placed,
       ...(retired.form === "route" ? ["`#(rollup)` takes the same keys"] : []),
@@ -275,12 +296,15 @@ function translate(written: readonly Written[]): {
    byHand: string[];
    /** What became of a retired `namespace=`, for the message. */
    placed: string[];
+   /** Each distinct grain written, as written into the rewrite. */
+   grains: string[];
 } {
    const parts = new Map<string, { text: string; nested: boolean }>();
    const dropped = new Set<string>();
    const byHand = new Set<string>();
    let storage = false;
    let grainNames: string[] = [];
+   const grainsWritten = new Set<string>();
    let namespace: string | undefined;
    const put = (key: string, text: string, nested: boolean) => {
       const was = parts.get(key);
@@ -299,7 +323,12 @@ function translate(written: readonly Written[]): {
          storage = true;
       } else if (key === "grain" && path.length === 1) {
          const grain = grainOf(w.value);
-         if (grain !== undefined) grainNames = grain;
+         if (grain !== undefined) {
+            grainNames = grain;
+            grainsWritten.add(
+               "[" + grain.map(annotationValue).join(", ") + "]",
+            );
+         }
          if (grain === undefined) byHand.add(shown);
          else
             put(
@@ -353,6 +382,7 @@ function translate(written: readonly Written[]): {
       dropped: [...dropped],
       byHand: [...byHand],
       placed,
+      grains: [...grainsWritten],
    };
 }
 

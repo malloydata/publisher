@@ -16,7 +16,7 @@ import {
    hasReservedTableSuffix,
    isPlainNamePath,
    isReadablePrefix,
-   rollupLeafOfGrain,
+   namespaceRewrite,
 } from "../domain/table_name";
 
 /**
@@ -96,24 +96,4 @@ export function readRollupContainer(keys: {
       return { ...(container ? { container } : {}), prefix };
    }
    return {};
-}
-
-/**
- * The `name=` to write for a retired `namespace=` on a rollup at `grain`,
- * and what switching does: no `name=` leaf spells the readable name
- * `namespace=` gave the table, so it is renamed.
- */
-export function namespaceRewrite(
-   namespace: string,
-   grain: readonly string[],
-): string {
-   const container = namespace.trim();
-   if (!isPlainNamePath(container)) {
-      return 'write name="<schema>.<table>" in its place, its schema or dataset the one to create the table in';
-   }
-   return (
-      `write name="${container}.${rollupLeafOfGrain(grain)}" in its place. ` +
-      "A name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed: " +
-      "it is rebuilt once under the new name, and the old one is dropped once the new one serves"
-   );
 }

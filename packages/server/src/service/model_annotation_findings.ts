@@ -31,13 +31,18 @@ const MAX_CACHED_MODELS = 512;
 /** How often the notes cache answered, for the specs. */
 export const annotationFindingsCacheStats = { hits: 0, misses: 0 };
 
-/** The annotation findings of the model `modelDef` compiles. Never mutate the result. */
+/**
+ * The annotation findings of the model `modelDef` compiles. Never mutate the
+ * result. A notebook's checks the keys of its `#(rollup)` notes too, which
+ * no planner reads there.
+ */
 export function modelAnnotationFindings(
    modelDef: ModelDef,
+   { notebook = false }: { notebook?: boolean } = {},
 ): readonly AnnotationFinding[] {
    let findings = byModelDef.get(modelDef);
    if (findings === undefined) {
-      findings = findingsOfNotes(authoredNotes(modelDef));
+      findings = findingsOfNotes(authoredNotes(modelDef), notebook);
       byModelDef.set(modelDef, findings);
    }
    return findings;
@@ -45,8 +50,11 @@ export function modelAnnotationFindings(
 
 function findingsOfNotes(
    notes: ReturnType<typeof authoredNotes>,
+   notebook: boolean,
 ): readonly AnnotationFinding[] {
-   const key = createHash("sha256").update(JSON.stringify(notes)).digest("hex");
+   const key = createHash("sha256")
+      .update(JSON.stringify([notebook, notes]))
+      .digest("hex");
    const cached = byNotes.get(key);
    if (cached !== undefined) {
       annotationFindingsCacheStats.hits++;
@@ -55,7 +63,7 @@ function findingsOfNotes(
       return cached;
    }
    annotationFindingsCacheStats.misses++;
-   const findings = annotationNearMisses(notes);
+   const findings = annotationNearMisses(notes, { rollupKeys: notebook });
    byNotes.set(key, findings);
    if (byNotes.size > MAX_CACHED_MODELS) {
       byNotes.delete(byNotes.keys().next().value as string);

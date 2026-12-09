@@ -99,6 +99,7 @@ import {
    oldKeyForms,
 } from "./old_key_forms";
 import { indexNoteFindings } from "./index_note";
+import { rollupNoteFindings } from "./rollup_note";
 import {
    isRetiredPreaggregate,
    retiredPreaggregateFinding,
@@ -416,6 +417,13 @@ function shown(text: string): string {
  */
 export function annotationNearMisses(
    scanned: Iterable<ScannedNote>,
+   options: {
+      /**
+       * Check each `#(rollup)` note's keys here (rollup_note.ts): a notebook
+       * plans no rollup, so its planner never reads them.
+       */
+      rollupKeys?: boolean;
+   } = {},
 ): AnnotationFinding[] {
    const notes = [...scanned];
    const findings: AnnotationFinding[] = [];
@@ -582,6 +590,16 @@ export function annotationNearMisses(
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
+      ...(options.rollupKeys
+         ? declared
+              .filter((note) => routeOfNote(note.text.trimStart()) === "rollup")
+              .flatMap((note) =>
+                 rollupNoteFindings(note.text, note.at).map((f) => ({
+                    ...f,
+                    ...(note.subject ? { subject: note.subject } : {}),
+                 })),
+              )
+         : []),
       ...ownedTagFindings(read),
       ...statementRouteFindings(read),
       ...oldKeyFormFindings(read),

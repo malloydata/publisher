@@ -108,15 +108,10 @@ describe("the retired rollup spellings", () => {
             "#@ -PreAggregate",
             "remove it, and the `#@ preaggregate` lines above it that it cleared",
          ],
-         // Does not parse: fails closed, with the same-keys rewrite.
-         [
-            '#@ {preaggregate grain="a"}',
-            "write `#(rollup)` with the same keys",
-         ],
-         [
-            '#@ {Preaggregate grain="a"}',
-            "write `#(rollup)` with the same keys",
-         ],
+         // Keys in braces, which the parser refuses at the top level: read
+         // as the keys inside them.
+         ['#@ {preaggregate grain="a"}', 'write `#(rollup) grain=["a"]`'],
+         ['#@ {Preaggregate grain="a"}', 'write `#(rollup) grain=["a"]`'],
       ]) {
          expect([text, isRetiredPreaggregate(text)]).toEqual([text, true]);
          expect(line(text)).toContain(rewrite);
@@ -152,6 +147,25 @@ describe("the retired rollup spellings", () => {
          expect([text, isRetiredPreaggregate(text)]).toEqual([text, true]);
          expect(line(text)).toContain('write `#(rollup) grain=["status"]`');
       }
+   });
+
+   it("fails a note that writes two grains, naming both, rather than guess", () => {
+      for (const text of [
+         '#@ preaggregate{grain="a"} grain="b" namespace="ns"',
+         '#@ grain="b" preaggregate { grain="a" }',
+      ]) {
+         const got = line(text);
+         expect(got).toContain("it writes two grains, ");
+         expect(got).toContain('["a"]');
+         expect(got).toContain('["b"]');
+         expect(got).toContain(
+            "write one `#(rollup)` line for each grain you meant",
+         );
+      }
+      // The same grain written twice is one grain.
+      expect(line('#@ preaggregate{grain="a"} grain="a"')).toContain(
+         'write `#(rollup) grain=["a"]`',
+      );
    });
 
    it("never alters a quoted value", () => {
@@ -197,8 +211,8 @@ describe("the retired rollup spellings", () => {
 
    it("reads keys nested in the directive, the nested form winning", () => {
       expect(
-         line('#@ grain="x" preaggregate { grain="a" name="s.t" }'),
-      ).toContain('write `#(rollup) grain=["a"] name="s.t"`');
+         line('#@ name="x.y" preaggregate { grain="a" name="s.t" }'),
+      ).toContain('write `#(rollup) name="s.t" grain=["a"]`');
    });
 
    it("names each key #(rollup) has no equivalent for, and leaves it out", () => {

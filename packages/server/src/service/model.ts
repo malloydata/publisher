@@ -1411,7 +1411,11 @@ export class Model {
       if (this.nearMissFindings === undefined) {
          const findings =
             this.workerAnnotationFindings ??
-            (this.modelDef ? modelAnnotationFindings(this.modelDef) : []);
+            (this.modelDef
+               ? modelAnnotationFindings(this.modelDef, {
+                    notebook: this.isNotebook(),
+                 })
+               : []);
          this.nearMissFindings = findings.map((finding) =>
             atFileLine(finding, this.runnableNotebookCells),
          );
