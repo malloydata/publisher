@@ -184,6 +184,12 @@ When it skips:
   passes.
 - `Release` and `DCO` are untouched: they run on every change.
 
+The action runs `test-gate.mjs` and `docs-only.mjs` as the base has them (the merge's first parent,
+or the queue's `base_sha`), never as the change under review has them, so a pull request cannot edit
+the gate to skip its own tests: an edit takes effect once it merges, and a base without the gate runs
+everything. The action file and the workflows come from the change, like every workflow edit, so
+they rest on review.
+
 Every gated job uses `!cancelled() && needs.test_gate.outputs.skip != 'true'`, so a failed gate leaves
 `skip` empty and everything runs, as does anything the script cannot resolve (no pull request number,
 an unfetchable head, a check missing or not green): it fails closed. A push to `main` always runs

@@ -16,6 +16,9 @@
 //   base it was tested on is contained in the head, so that run tested the
 //   head's tree.)
 //
+// The action runs this file as the base has it, not as the change under review
+// has it, so an edit to it takes effect only once it has merged.
+//
 // Anything it cannot resolve (no pull request number, a head it cannot fetch,
 // a check that is missing or not green, an API error) does not skip: the gate
 // fails closed.

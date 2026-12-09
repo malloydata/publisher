@@ -9,6 +9,12 @@
 # reuses that run. Any event but `pull_request` and `merge_group` runs
 # everything, and so does anything the script cannot resolve.
 #
+# The scripts run as the base has them (the merge's first parent on a pull
+# request, the queue's base_sha), not as the change under review has them, so a
+# pull request cannot edit the gate to skip its own tests. This file and the
+# workflows that call it come from the change, like every workflow edit, and
+# need a reviewer's approval as those do.
+#
 # Runs after actions/checkout (a local action is read from the checkout) with
 # the full history (`fetch-depth: 0`). The job needs `contents: read`,
 # `checks: read` and `pull-requests: read`.
@@ -55,7 +61,21 @@ runs:
         case "$EVENT" in
           # The checkout is the PR merged into its base as it is now, so the
           # base is that merge's first parent (as release-check.yml reads it).
-          pull_request) PR_BASE="$(git rev-parse HEAD^1)" node scripts/ci/test-gate.mjs ;;
-          merge_group) node scripts/ci/test-gate.mjs ;;
-          *) printf 'skip=false\nreason=%s: everything runs\n' "$EVENT" >> "$GITHUB_OUTPUT" ;;
+          pull_request) base="$(git rev-parse HEAD^1)" ;;
+          merge_group) base="$QUEUE_BASE_SHA" ;;
+          *)
+            printf 'skip=false\nreason=%s: everything runs\n' "$EVENT" >> "$GITHUB_OUTPUT"
+            exit 0
+            ;;
         esac
+        # Run the gate as the base has it, never as the change under review has
+        # it: a pull request that edits the gate cannot use the edit to skip its
+        # own tests. A base without the gate runs everything.
+        gate="$RUNNER_TEMP/test-gate"
+        mkdir -p "$gate"
+        if ! git show "$base:scripts/ci/test-gate.mjs" > "$gate/test-gate.mjs" 2>/dev/null ||
+           ! git show "$base:scripts/ci/docs-only.mjs" > "$gate/docs-only.mjs" 2>/dev/null; then
+          printf 'skip=false\nreason=%s\n' "the base has no test gate yet; everything runs" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        PR_BASE="$base" node "$gate/test-gate.mjs"
