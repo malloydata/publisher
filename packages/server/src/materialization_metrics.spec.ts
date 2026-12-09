@@ -1026,6 +1026,8 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   "column-record-ignored":
+      "a version's tree carrying publisher.columns.json, never an annotation",
 };
 
 /**
