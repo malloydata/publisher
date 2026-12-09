@@ -3,6 +3,13 @@
 # CodeRabbit review settings for malloydata/publisher.
 # Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
 # Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
+#
+# Who gets a review: CodeRabbit reviews a pull request that carries the
+# `coderabbit-review` label, and nothing else. The `CodeRabbit review label` workflow
+# (.github/workflows/coderabbit-review-label.yml) adds it to a pull request whose author
+# has write, maintain or admin access to this repository. Anyone else's pull request is
+# reviewed only when someone who can add labels (triage access or higher) adds it, which
+# is also how a maintainer asks for a review.
 
 language: en-US
 
@@ -24,12 +31,12 @@ reviews:
     enabled: false
   fail_commit_status: false
 
-  # CodeRabbit reviews each non-draft PR into the default branch when it opens or is
-  # marked ready, and again on each push. On a draft, or to re-run it, comment
-  # `@coderabbitai review` (new commits since its last review) or
-  # `@coderabbitai full review` (the whole PR).
+  # A labelled, non-draft pull request into the default branch is reviewed, and again on
+  # each push. A draft is reviewed once it is marked ready.
   auto_review:
     enabled: true
+    labels:
+      - coderabbit-review
     drafts: false
     auto_incremental_review: true
     auto_pause_after_reviewed_commits: 0 # never pause; the default pauses after 5
@@ -61,6 +68,13 @@ reviews:
     - "!**/*.png"
 
   path_instructions:
+    - path: "**"
+      instructions: >-
+        Contributor rules are in CLAUDE.md, CONTRIBUTING.md and RELEASING.md. AGENTS.md (at
+        the root, in examples/ and in the create-malloy-package templates) is documentation
+        for agents that use Publisher, not rules for code in this repository: do not review
+        a change against it. A new source file starts with the `Copyright (c) Credible Data
+        Inc.` and `SPDX-License-Identifier: MIT` header its neighbours carry.
     - path: "packages/server/src/**/*.ts"
       instructions: >-
         Read a server setting with `settings.get("<key>")`. Flag any read of `process.env`,
@@ -80,27 +94,74 @@ reviews:
         needs `docs/configuration.md` and `publisher.config.json.example` regenerated
         (`bun run generate-settings-reference`), and a new flag that takes a value needs
         adding to `SERVER_VALUE_FLAGS` in `packages/create-malloy-package/src/scaffold.ts`.
+    - path: "packages/server/src/storage/migrations/**"
+      instructions: >-
+        publisher.db migrations are forward-only (docs/migrations.md). Flag any edit to a
+        migration that has shipped in a release: every store that applied it refuses to
+        start with PUBLISHER_STORE_MIGRATION_CHANGED. A new migration is `NNNN_name.ts` with
+        the last id in `MIGRATIONS` plus one, is appended to `MIGRATIONS` in `index.ts`, and
+        has its line in `checksums.ts` from `bun run generate-migration-checksums`.
+        `compatibleWithPrior: true` only when the previous release can still open, read and
+        write the store (a new table, a nullable column, an index); false for a rename, a
+        dropped or retyped column it reads, or a column it must write. `guards.ts` is frozen.
+        DuckDB's `ADD COLUMN` takes no constraint, and DROP/RENAME/ALTER COLUMN is refused on
+        an indexed or referenced table. A new migration usually needs a case in
+        `migrations.spec.ts`.
+    - path: "{api-doc.yaml,api-doc.v1.yaml,admin-api-doc.yaml,packages/app/public/api-doc.yaml}"
+      instructions: >-
+        These are Publisher's public HTTP API. Per RELEASING.md, removing or renaming an
+        endpoint, response field or query parameter, changing what one means, changing a
+        default, or changing the status code of a request that was succeeding is breaking:
+        the PR needs a `!` title and a changeset whose note is the migration step. Additions
+        and new optional fields are not breaking. `packages/app/public/api-doc.yaml` is a
+        copy of the root `api-doc.yaml`, so a change to one must be made to both.
+    - path: "skills/**"
+      instructions: >-
+        Skills ship to users through npm, MCP prompts and `.claude/skills/`.
+        `manifests/publisher-local.json` decides which ship, so a new skill must be
+        registered there, and a skill in a group must not `skill:`-reference a skill outside
+        that group (manifest.spec.ts). `credible-*` skills never belong in this repository.
+    - path: ".github/workflows/**"
+      instructions: >-
+        A workflow that runs on `pull_request_target` or `workflow_run` holds a write token,
+        so it must never check out or run a pull request's code. Grant the least
+        `permissions:` the job needs, and pin a third-party action to a full commit SHA.
     - path: ".changeset/**"
       instructions: >-
         A changeset's level is `patch`, even for a feature, unless the PR title has `!`;
         then it is `minor` and its note is the migration step. Flag a `minor` or `major`
         level on a PR whose title has no `!`.
 
-# Anyone can start a review or talk to CodeRabbit in a comment: publisher's maintainers
-# are repository collaborators rather than malloydata organization members, and
-# `allow_non_org_members: false` refused them. It replies only when tagged. Nothing in
-# this file can turn off a review someone asks for; removing the repository from the
-# CodeRabbit App does.
+  # Publisher lints with ESLint and Prettier (eslint.config.mjs), which CodeRabbit runs
+  # from the repository's own config. Biome would apply its own default rules on top,
+  # and LanguageTool's grammar checks on the docs are noise.
+  tools:
+    biome:
+      enabled: false
+    languagetool:
+      enabled: false
+
+# Only malloydata organization members can talk to CodeRabbit in a comment, so an
+# outsider cannot start a review. Publisher's maintainers are repository collaborators
+# rather than organization members, so they ask for a review with the
+# `coderabbit-review` label instead. It replies only when tagged.
 chat:
   art: false
-  allow_non_org_members: true
+  allow_non_org_members: false
   auto_reply: false
 
 knowledge_base:
+  # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
+  # documentation; the `**` path instruction above says so); these add to them.
   code_guidelines:
     enabled: true
     filePatterns:
-      - "**/AGENTS.md"
-      - "**/CLAUDE.md"
       - "CONTRIBUTING.md"
       - "RELEASING.md"
+  # The Malloy compiler and language that Publisher builds on, for a change that depends
+  # on how Malloy behaves. The CodeRabbit App is installed there too.
+  linked_repositories:
+    - repository: "malloydata/malloy"
+      instructions: >-
+        The Malloy language, compiler and its database connections, published as the
+        @malloydata/* packages that Publisher depends on.

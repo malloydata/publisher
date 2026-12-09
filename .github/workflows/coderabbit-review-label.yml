@@ -1,0 +1,49 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Marks a pull request for a CodeRabbit review when its author can write to this repository.
+# CodeRabbit reviews only a pull request that carries the `coderabbit-review` label
+# (.coderabbit.yaml), and none of its settings can tell a collaborator from an outsider: this
+# does. A pull request whose author has write, maintain or admin access gets the label when it
+# opens, reopens or is marked ready. Anyone else's is reviewed only when someone who can add
+# labels (triage access or higher) adds it by hand.
+#
+# It runs on `pull_request_target` so that a pull request from a fork can be labelled too, and it
+# calls the GitHub API and nothing else: no checkout, so the write token never meets a pull
+# request's code. A bot such as Dependabot is not a collaborator, so its pull requests are left
+# unlabelled.
+
+name: CodeRabbit review label
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  # Add the label.
+  pull-requests: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Label a pull request whose author can write to this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          # admin, write (maintain reports as write) or read; a non-collaborator answers 404.
+          permission=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
+          case "$permission" in
+            admin | write)
+              gh api --method POST "repos/$REPO/issues/$PR/labels" -f "labels[]=coderabbit-review" >/dev/null
+              echo "#$PR by $AUTHOR ($permission): labelled coderabbit-review."
+              ;;
+            *)
+              echo "#$PR by $AUTHOR ($permission): left unlabelled; a maintainer can add coderabbit-review."
+              ;;
+          esac
