@@ -427,8 +427,11 @@ describe("PackageController.getPackage embeddingIndex", () => {
       expect(withReload.embeddingIndex).toEqual(status);
 
       // And the reload really did reload: `getPackage(name, true)` is the
-      // in-place recompile, so this is not the plain path in disguise.
+      // recompile, so this is not the plain path in disguise.
       expect(reloaded.getPackage.calledWith("pkg", true)).toBe(true);
+      // Only the reload says which path it took.
+      expect(withReload.reloadMode).toBe("recompiled");
+      expect("reloadMode" in withoutReload).toBe(false);
    });
 
    it("omits the field entirely when there is no index to describe", async () => {

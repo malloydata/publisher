@@ -2046,6 +2046,7 @@ paths:
             A published version is immutable, so it has nothing to reload: on a
             versioned package `reload=true` returns the version as it is,
             neither recompiling nor re-fetching it.
+            The response's `reloadMode` says which path the reload took.
           required: false
           schema:
             type: boolean
@@ -7351,6 +7352,17 @@ components:
             discovery index, which is what `get_context` ranks against
             when an embedding provider is configured. `status: lexical` when
             the server has no provider, because there is no index to describe.
+        reloadMode:
+          type: string
+          enum: [recompiled, reinstalled, unchanged]
+          readOnly: true
+          description: >-
+            Which path a `?reload=true` took, present only on that response.
+            `recompiled`: the package's files on disk were compiled again.
+            `reinstalled`: the package was fetched again from its install
+            location, which overwrites on-disk edits. `unchanged`: the package
+            is a published version, which is immutable, so nothing was
+            recompiled or fetched and an edit on disk was not applied.
         servedRevision:
           deprecated: true
           type: string
