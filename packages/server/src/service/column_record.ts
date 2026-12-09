@@ -14,7 +14,7 @@
  * (an `INT` widened to `BIGINT`) is the same Malloy type, so it is no
  * change. A dropped column is not here: text that reads it stops compiling.
  */
-import { buildDerivationBaseMap } from "./query_text";
+import { buildDerivationBaseMap, malloyPaths } from "./query_text";
 import { topLevelStatements } from "./refusal_text";
 
 /**
@@ -29,6 +29,7 @@ export interface ColumnRecord {
 
 interface FieldLike {
    name?: unknown;
+   as?: unknown;
    type?: unknown;
    e?: unknown;
    join?: unknown;
@@ -157,8 +158,9 @@ export function columnChanges(
       const own = statementOf(name);
       const notes =
          text !== undefined && own ? text.slice(own.from, own.head) : "";
-      const gated = (column: string) =>
-         gateNotes(notes).some((note) => names(note, column));
+      const compared = gateComparedColumns(source, notes);
+      const gated = (table: string, column: string) =>
+         compared.has(columnKey(table, column));
       let change: ColumnChange | undefined;
       for (const [table, columns] of tablesOf(source)) {
          const recorded = record.types[table] ?? {};
@@ -169,7 +171,7 @@ export function columnChanges(
             if (!typeChanged && !collation) continue;
             const [connection, ...rest] = table.split(":");
             const at = { column, connection, table: rest.join(":") };
-            if ((typeChanged || collation) && gated(column)) {
+            if ((typeChanged || collation) && gated(table, column)) {
                change = {
                   sourceName: name,
                   code: "load-gate-compare-changed",
@@ -210,10 +212,80 @@ interface CollationConnection {
 }
 
 /**
- * The tables the gated sources of a model read: a source whose own
- * statement carries a gate note (`#(access_filter)`, `#(authorize)`), and
- * its joins. Only their columns' collations are recorded, since only a gate's
- * comparison refuses on a collation change.
+ * The physical columns, by {@link columnKey}, the gates in `notes` compare
+ * on `source`: each field a gate expression names, resolved through the
+ * compiled IR (a dimension's own expression, a join's struct) down to the
+ * table columns it reads.
+ */
+export function gateComparedColumns(
+   source: FieldLike,
+   notes: string,
+): Set<string> {
+   const keys = new Set<string>();
+   for (const note of gateNotes(notes)) {
+      const expression = note.replace(/^\s*#\((access_filter|authorize)\)/, "");
+      for (const path of malloyPaths(expression)) {
+         for (const key of columnsReached(source, path, new Set())) {
+            keys.add(key);
+         }
+      }
+   }
+   return keys;
+}
+
+/** The table columns, by {@link columnKey}, `path` reaches from `struct`. */
+function columnsReached(
+   struct: FieldLike,
+   path: readonly string[],
+   seen: Set<unknown>,
+): string[] {
+   const fields = Array.isArray(struct.fields)
+      ? (struct.fields as FieldLike[])
+      : [];
+   // A join is named by its alias (`as`); its `name` is what it reads.
+   const field = fields.find((f) => (f.as ?? f.name) === path[0]);
+   if (!field || seen.has(field)) return [];
+   if (path.length > 1) {
+      return field.join !== undefined
+         ? columnsReached(field, path.slice(1), seen)
+         : [];
+   }
+   if (field.e !== undefined) {
+      seen.add(field);
+      return fieldReferences(field.e).flatMap((ref) =>
+         columnsReached(struct, ref, seen),
+      );
+   }
+   return struct.type === "table" &&
+      typeof struct.connection === "string" &&
+      typeof struct.tablePath === "string"
+      ? [columnKey(`${struct.connection}:${struct.tablePath}`, path[0])]
+      : [];
+}
+
+/** Every field path a compiled expression references. */
+function fieldReferences(expression: unknown): string[][] {
+   const out: string[][] = [];
+   const walk = (node: unknown) => {
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      if (!node || typeof node !== "object") return;
+      const record = node as { node?: unknown; path?: unknown };
+      if (record.node === "field" && Array.isArray(record.path)) {
+         out.push(record.path as string[]);
+      }
+      for (const value of Object.values(node)) walk(value);
+   };
+   walk(expression);
+   return out;
+}
+
+/**
+ * The tables whose columns the gates of a model's sources compare: only
+ * their collations are recorded, since only a gate's comparison refuses on
+ * a collation change.
  */
 export function gatedTables(
    modelDef: unknown,
@@ -221,14 +293,18 @@ export function gatedTables(
 ): string[] {
    const statements = text !== undefined ? topLevelStatements(text) : undefined;
    if (!statements) return [];
-   const gated = new Set(
-      statements
-         .filter((st) => gateNotes(text!.slice(st.from, st.head)).length > 0)
-         .flatMap((st) => st.names),
-   );
-   return sourcesOf(modelDef)
-      .filter(([name]) => gated.has(name))
-      .flatMap(([, source]) => [...tablesOf(source).keys()]);
+   const tables = new Set<string>();
+   for (const [name, source] of sourcesOf(modelDef)) {
+      const own = statements.find((st) => st.names.includes(name));
+      if (!own) continue;
+      for (const key of gateComparedColumns(
+         source,
+         text!.slice(own.from, own.head),
+      )) {
+         tables.add(key.split("\u0000")[0]);
+      }
+   }
+   return [...tables];
 }
 
 /**

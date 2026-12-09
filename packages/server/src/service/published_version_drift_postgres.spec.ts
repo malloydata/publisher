@@ -267,6 +267,60 @@ describe.skipIf(!POSTGRES_URL)(
          expect(await count(pkg, "plain")).toBe(2);
       });
 
+      it.each([
+         [
+            "through a dimension",
+            [
+               "#(access_filter) rg in $REGIONS",
+               "source: gated is warehouse.table('drift_fixture.users') extend {",
+               "  dimension: rg is region",
+               "}",
+            ],
+         ],
+         [
+            "through a join",
+            [
+               "#(access_filter) u.region in $REGIONS",
+               "source: gated is warehouse.table('drift_fixture.orders') extend {",
+               "  join_one: u is warehouse.table('drift_fixture.users') on user_id = u.id",
+               "}",
+            ],
+         ],
+      ])(
+         "a collation changed on a column a gate compares %s: refuses the gated source",
+         async (_how, gate) => {
+            const model = [
+               "##! experimental.givens",
+               "#(secure)",
+               "given: REGIONS :: string[]",
+               ...gate,
+               "source: plain is warehouse.table('drift_fixture.users')",
+               "",
+            ].join("\n");
+            await published(model);
+            await admin.query(`DROP COLLATION IF EXISTS ${SCHEMA}.ci`);
+            await admin.query(
+               `CREATE COLLATION ${SCHEMA}.ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)`,
+            );
+            await admin.query(
+               `ALTER TABLE ${SCHEMA}.users ALTER COLUMN region TYPE text COLLATE ${SCHEMA}.ci`,
+            );
+            const pkg = await recheck();
+            expect(
+               pkg
+                  .getLoadFindings()
+                  .map((f) => [f.code, f.location?.sourceName]),
+            ).toEqual([["load-gate-compare-changed", "gated"]]);
+            await expect(
+               pkg.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+                  query: "run: gated -> { aggregate: c is count() }",
+                  givens: { REGIONS: ["a"] },
+               }),
+            ).rejects.toBeInstanceOf(RefusedPartError);
+            expect(await count(pkg, "plain")).toBe(2);
+         },
+      );
+
       it("credentials made invalid: the parts on that connection are refused as load-connection-unavailable", async () => {
          await published();
          await admin.query(
