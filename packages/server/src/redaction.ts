@@ -530,16 +530,16 @@ const STORAGE_HOST_SUFFIXES = [
    "huggingface.co",
 ];
 
-/** The query parameters only a presigned or SAS URL carries. */
-const PRESIGNED_PARAMS = new Set([
-   "x-amz-signature",
-   "x-amz-credential",
-   "x-goog-signature",
-   "x-goog-credential",
-   "sig",
-   "se",
-   "sv",
-]);
+/** The query parameters that carry a credential in a signed or token-bearing URL: AWS SigV4 and GCS V4 signatures, credentials and session tokens, Azure SAS signatures (`sig`) and expiries (`se`), and bearer tokens. */
+const SIGNED_URL_PARAM_NAMES =
+   "x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|sig|se|token|access_token";
+
+/**
+ * The query parameters that make an HTTP URL a storage location: every
+ * credential-bearing parameter of a signed or token URL, and a SAS URL's
+ * service version.
+ */
+const PRESIGNED_PARAMS = new Set([...SIGNED_URL_PARAM_NAMES.split("|"), "sv"]);
 
 /** Whether `host` is an object store's: one of the suffixes, or an `amazonaws.com` host with an `s3` label. */
 function isStorageHost(host: string): boolean {
@@ -587,10 +587,6 @@ function redactStorageUrls(s: string): string {
       return REDACTED_STORAGE_URL + trailing;
    });
 }
-
-/** The query parameters that carry a credential in a signed or token-bearing URL: AWS SigV4 and GCS V4 signatures, credentials and session tokens, Azure SAS signatures (`sig`) and expiries (`se`), and bearer tokens. */
-const SIGNED_URL_PARAM_NAMES =
-   "x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|sig|se|token|access_token";
 
 /**
  * A credential parameter after a separator as written: `?`, `&`, `;` (which
