@@ -8795,7 +8795,7 @@ components:
             False batches control changes behind an Apply button instead of
             re-running on every change. Defaults to true. Read from the
             notebook's file-level tags (`## autorun=@false`). The same flag, with
-            the same default, that `DashboardManifest.autorun` carries.
+            the same default, that `ReportManifest.autorun` carries.
         sources:
           type: array
           description: Sources defined in the notebook's model
@@ -8857,18 +8857,15 @@ components:
             full-screen apps like slide decks. Omitted for an ordinary
             content-driven app, which keeps content-height auto-sizing.
 
-    # ── DEPRECATED ────────────────────────────────────────────────────────
-    # The shapes the compile response's `manifest` still answers in.
-    # No report schema references them; each removal deletes its block here.
-
-    DashboardManifest:
+    CompiledReportManifest:
       type: object
-      deprecated: true
       description: |
-        DEPRECATED: use `ReportManifest`.
-        Everything a viewer needs to render one dashboard: the artifact tag's
+        The manifest a compiled report's text answers with
+        (`CompiledDocument.manifest`): a `ReportManifest`'s tiles and controls
+        without the identity of a saved file.
+        Everything a viewer needs to render one report: the artifact tag's
         declarations plus the control contract derived from the givens its query
-        references. Running needs no dashboard-specific endpoint — the query,
+        references. Running needs no report-specific endpoint — the query,
         each tile, and each control's suggest query all run through
         the ordinary model query endpoint with `givens`.
       properties:
@@ -9680,7 +9677,7 @@ components:
         The role it names: a surface's URL parameters and the starting values a
         document declares share this shape, so the two can merge and then be
         decoded once against the declarations and sent as `GivenValues`.
-        `ReportCells.startingGivens` and `DashboardManifest.startingGivens` are
+        `ReportCells.startingGivens` and `ReportManifest.startingGivens` are
         both typed as it and both populated, so this schema now describes live
         traffic rather than only the contract. A `filter<…>` value is unwrapped
         to its body and every other type is published as declared, keyed on the
@@ -12553,7 +12550,7 @@ components:
             `dashboard { … }` grid tag, else linear.
         manifest:
           allOf:
-            - $ref: "#/components/schemas/DashboardManifest"
+            - $ref: "#/components/schemas/CompiledReportManifest"
           description: >-
             Shaped like a served dashboard's manifest, with two differences:
             `path` is absent (the text runs on the model it was compiled on top
