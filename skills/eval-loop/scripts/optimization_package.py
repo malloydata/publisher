@@ -152,7 +152,7 @@ REBUILT_TYPES: dict[str, dict[str, str]] = {
     "timings": {
         "run_id": "VARCHAR", "qid": "VARCHAR", "tags": "VARCHAR", "source": "VARCHAR",
         "query": "VARCHAR", "median_ms": "DOUBLE", "min_ms": "DOUBLE", "max_ms": "DOUBLE",
-        "query_cost_bytes": "BIGINT", "n_rows": "BIGINT", "count": "INTEGER", "error": "VARCHAR",
+        "query_cost_bytes": "BIGINT", "n_rows": "BIGINT", "count": "DOUBLE", "error": "VARCHAR",
         "answered_by": "VARCHAR", "table_id": "VARCHAR", "skipped": "VARCHAR",
         "measures": "VARCHAR", "engine": "VARCHAR",},
     "options": {
@@ -168,7 +168,7 @@ REBUILT_TYPES: dict[str, dict[str, str]] = {
         "scan_ratio": "DOUBLE",},
     "option_queries": {
         "simulation": "VARCHAR", "option": "VARCHAR", "qid": "VARCHAR", "source": "VARCHAR",
-        "count": "INTEGER", "before_ms": "DOUBLE", "predicted_ms": "DOUBLE", "low_ms": "DOUBLE",
+        "count": "DOUBLE", "before_ms": "DOUBLE", "predicted_ms": "DOUBLE", "low_ms": "DOUBLE",
         "high_ms": "DOUBLE", "answered_by": "VARCHAR", "table_name": "VARCHAR",
         "method": "VARCHAR", "covered": "BOOLEAN", "why_not": "VARCHAR", "bytes": "DOUBLE",
         "ran_on": "VARCHAR", "fails": "BOOLEAN",},

@@ -306,3 +306,54 @@ class Append(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("duckdb"), "the duckdb command line is not installed")
+class PerDayCountsSurvive(unittest.TestCase):
+    """A workload built from logs counts runs a day, which can be a fraction
+    (three runs over a week is 0.4286). The count goes through a replay's
+    results and a simulation's forecasts into the history tables, and the
+    model reads it back with the typed read: a whole-number type would read
+    it as 0, and every per-day figure would be wrong."""
+
+    def test_a_fractional_runs_a_day_is_read_back_as_written(self):
+        import contextlib
+        import io
+        import build_history
+        import query_replay
+        import workload_from_logs as wl
+        from build_run_package import write_csv
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        rows = tmp / "rows.jsonl"
+        rows.write_text("".join(json.dumps({"package": "p", "modelPath": "m.malloy", "query": "run: a -> b",
+                                            "at": f"2026-11-0{d}T10:00:00Z"}) + "\n" for d in (1, 4, 8)))
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(wl.main(["--package", "p", "--rows", str(rows)]), 0)
+        (tmp / "workload.jsonl").write_text(out.getvalue())
+        [q] = query_replay.workload(tmp / "workload.jsonl", "m.malloy")
+        self.assertEqual(q["count"], 0.4286)
+        # A replay's results line carries the workload's count, as query_replay writes it.
+        run = tmp / "run"
+        run.mkdir()
+        (run / "results.jsonl").write_text(json.dumps(
+            {"qid": q["qid"], "query": q["query"], "modelPath": "m.malloy", "median_ms": 100.0,
+             "count": q["count"]}) + "\n")
+        timings = build_history.timing_rows(run, {"phase": "query-replay"})
+        # A simulation's forecast carries it too.
+        sim = tmp / "simulations" / "s1"
+        sim.mkdir(parents=True)
+        (sim / "options.json").write_text(json.dumps({"label": "s1", "options": [{"option": "baseline"}],
+            "predictions": [{"option": "baseline", "qid": q["qid"], "count": q["count"],
+                             "before_ms": 100.0, "predicted_ms": 100.0}]}))
+        _, preds = build_history.option_rows(tmp)
+        data = tmp / "data"
+        data.mkdir()
+        write_csv(data / "timings.csv", timings, list(op.REBUILT["timings"]))
+        write_csv(data / "option_queries.csv", preds, list(op.REBUILT["option_queries"]))
+        for table in ("timings", "option_queries"):
+            with self.subTest(table=table):
+                got = subprocess.run(["duckdb", "-json", "-c", f'select "count" from {op.read_csv_sql(table)}'],
+                                     cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.assertEqual(json.loads(got.stdout), [{"count": 0.4286}])
