@@ -373,7 +373,7 @@ export interface ModelServingHost {
    refusedPartError(
       name: string,
       access?: RefusalAccess,
-   ): RefusedPartError | AccessDeniedError | undefined;
+   ): RefusedPartError | AccessDeniedError | MalloyError | undefined;
    /** The names of the model's refused sources and named queries. */
    refusedPartNames(): string[];
    /** The file-level half of the query boundary (404 off the surface). */
@@ -792,7 +792,7 @@ export class ModelServing {
       queryName: string | undefined,
       query: string | undefined,
       access: RefusalAccess = {},
-   ): RefusedPartError | AccessDeniedError | undefined {
+   ): RefusedPartError | AccessDeniedError | MalloyError | undefined {
       const names = [
          ...(sourceName !== undefined ? [sourceName] : []),
          ...(queryName !== undefined && sourceName === undefined
@@ -814,7 +814,7 @@ export class ModelServing {
    private refusedPartInText(
       query: string | undefined,
       access: RefusalAccess = {},
-   ): RefusedPartError | AccessDeniedError | undefined {
+   ): RefusedPartError | AccessDeniedError | MalloyError | undefined {
       if (query === undefined) return undefined;
       const refusedNames = this.host.refusedPartNames();
       if (refusedNames.length === 0) return undefined;

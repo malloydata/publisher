@@ -966,6 +966,146 @@ describe("a refused source answers each caller as the healthy one would deny it"
    });
 });
 
+describe("a refused name resolves as the compiler resolves it for the file queried", () => {
+   async function ask(
+      pkg: Package,
+      modelPath: string,
+      source: string,
+      givens?: Record<string, unknown>,
+   ) {
+      const result = await pkg
+         .getModel(modelPath)!
+         .runQuery(unrecordedAudit(), {
+            query: `run: ${source} -> { aggregate: c is count() }`,
+            ...(givens ? { givens: givens as never } : {}),
+         })
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      if (result === undefined) return { status: 200 };
+      const http = internalErrorToHttpError(result as Error, { log: false });
+      return {
+         status: http.status,
+         reason: http.json.reason,
+         message: http.json.message,
+      };
+   }
+   const GIVENS = ["##! experimental.givens", "given: ROLE :: string"];
+
+   it("never reaches a refused definition in a file the queried one does not import", async () => {
+      const files = (table: string) => ({
+         "a.malloy": [`source: orders is ${T}`, ""].join("\n"),
+         "d.malloy": [
+            ...GIVENS,
+            "#(authorize) $ROLE = 'admin'",
+            `source: orders is duckdb.table('${table}')`,
+            "#(authorize) $ROLE = 'admin'",
+            `source: only_d is duckdb.table('${table}')`,
+            `source: d_ok is ${T}`,
+            "",
+         ].join("\n"),
+      });
+      const healthy = await load(files("data/t.csv"));
+      const drifted = await load(files("data/gone.csv"));
+      for (const source of ["orders", "only_d"]) {
+         const expected = await ask(healthy, "a.malloy", source);
+         expect(await ask(drifted, "a.malloy", source)).toEqual(expected);
+      }
+      expect((await ask(drifted, "a.malloy", "orders")).status).toBe(200);
+      expect((await ask(drifted, "a.malloy", "only_d")).status).toBe(400);
+   });
+
+   it("follows a lock through every hop of an import and extend chain", async () => {
+      const files = (table: string) => ({
+         "base.malloy": [
+            ...GIVENS,
+            "#(authorize) $ROLE = 'admin'",
+            `source: fbase is duckdb.table('${table}')`,
+            `source: base_ok is ${T}`,
+            "",
+         ].join("\n"),
+         "mid.malloy": [
+            'import "base.malloy"',
+            "source: fmid is fbase extend {}",
+            `source: mid_ok is ${T}`,
+            "",
+         ].join("\n"),
+         "top.malloy": [
+            'import "mid.malloy"',
+            "source: ftop is fmid extend {}",
+            `source: top_ok is ${T}`,
+            "",
+         ].join("\n"),
+      });
+      const healthy = await load(files("data/t.csv"));
+      const drifted = await load(files("data/gone.csv"));
+      for (const givens of [undefined, { ROLE: "x" }]) {
+         const expected = await ask(healthy, "top.malloy", "ftop", givens);
+         expect(expected.status).toBe(403);
+         expect(await ask(drifted, "top.malloy", "ftop", givens)).toEqual(
+            expected,
+         );
+      }
+   });
+
+   it("answers a wrong-typed or unknown given as the healthy source does, before the refusal", async () => {
+      const model = (table: string) =>
+         [
+            ...GIVENS,
+            "#(access_filter) region = $ROLE",
+            `source: filtered is duckdb.table('${table}') extend {}`,
+            `source: plain is duckdb.table('${table}')`,
+            `source: ok is ${T}`,
+            "",
+         ].join("\n");
+      const healthy = await load({ "m.malloy": model("data/t.csv") });
+      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      for (const [source, givens] of [
+         ["filtered", { ROLE: 5 }],
+         ["plain", { ROLE: 5 }],
+         ["plain", { NOPE: "x" }],
+         ["filtered", { NOPE: "x" }],
+      ] as const) {
+         const expected = await ask(healthy, "m.malloy", source, givens);
+         expect(expected.status).not.toBe(200);
+         expect(await ask(drifted, "m.malloy", source, givens)).toEqual(
+            expected,
+         );
+      }
+   });
+
+   it("denies a refused source whose base cannot be read (fail closed)", async () => {
+      const drifted = await load({
+         "m.malloy": [
+            "source: unreadable is f'x' extend {}",
+            `source: ok is ${T}`,
+            "",
+         ].join("\n"),
+      });
+      expect(summary(drifted.getLoadFindings())).toEqual([
+         "source load-compile-failed unreadable",
+      ]);
+      expect((await ask(drifted, "m.malloy", "unreadable")).status).toBe(403);
+   });
+
+   it("denies a refused source whose gate reads a given with a default, which the healthy load refuses", async () => {
+      const drifted = await load({
+         "m.malloy": [
+            "##! experimental.givens",
+            "given: ROLE :: string is 'x'",
+            "#(access_filter) region = $ROLE",
+            "source: filtered is duckdb.table('data/gone.csv') extend {}",
+            `source: ok is ${T}`,
+            "",
+         ].join("\n"),
+      });
+      expect(
+         (await ask(drifted, "m.malloy", "filtered", { ROLE: "x" })).status,
+      ).toBe(403);
+   });
+});
+
 describe("a rollup on a refused source", () => {
    it("stays in the served plan under the name the plan gives it when its base serves", async () => {
       const model = (table: string) =>

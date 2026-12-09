@@ -127,6 +127,7 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
+import { importsOf, type ImportSpec } from "./import_scope";
 import { refusedStoredDeclarations } from "./refused_declarations";
 import { loadFindingId, type LoadFinding } from "./load_findings";
 import {
@@ -2187,6 +2188,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.dryRun = dryRun;
       pkg.columnRecord = columnRecord;
       pkg.collationChanged = collationChanged ?? [];
+      if (refusals.size > 0) {
+         pkg.importScopes = await Package.importScopesOf(
+            packagePath,
+            models.keys(),
+         );
+      }
       pkg.installRefusals(refusals, outcome);
       pkg.refusedDeclarations = await Package.refusedDeclarationsOf(
          packagePath,
@@ -2669,35 +2676,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       outcome: Pick<LoadPackageOutcome, "models">,
    ): void {
       this.loadFindings = [...refusals.values()].flat();
-      // A refused part's gate, or the part itself, may be in another file
-      // it imports: asked of whichever file declares the name.
-      for (const model of this.models.values()) {
-         const others = (asker: Model) =>
-            [...this.models.values()].filter((other) => other !== asker);
-         model.setSiblings(
-            (name, seen, asker) => {
-               const declaring = others(asker).filter((o) =>
-                  o.declaresName(name),
-               );
-               if (declaring.length === 0) return undefined;
-               // Fail closed: two files declaring it merge their gates.
-               const merged = { lock: false, givens: new Set<string>() };
-               for (const other of declaring) {
-                  const gates = other.gatesOf(name, seen);
-                  if (gates === "unreadable") return gates;
-                  merged.lock ||= gates.lock;
-                  for (const g of gates.givens) merged.givens.add(g);
-               }
-               return merged;
-            },
-            (name, privileges, asker) => {
-               for (const other of others(asker)) {
-                  const answer = other.ownRefusedPartError(name, privileges);
-                  if (answer) return answer;
-               }
-               return undefined;
-            },
-            (asker) => others(asker).flatMap((o) => o.ownRefusedPartNames()),
+      // A refused name resolves as the compiler resolves it for the file a
+      // query reaches: its own names, then only what its imports bring in.
+      for (const [modelPath, model] of this.models) {
+         model.setImportScope(
+            () => this.importScopes.get(modelPath) ?? [],
+            (path) => this.models.get(path),
          );
       }
       // Its curation refused for drift: nothing may be served uncurated, so
@@ -2891,6 +2875,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       string,
       NonNullable<BuildPlan["refusedSources"]>[string]
    > = {};
+
+   /** Each model file's imports, by its path (see `import_scope.ts`). */
+   private importScopes = new Map<string, readonly ImportSpec[]>();
+
+   /** Read each model file's imports, for a refused name's resolution. */
+   private static async importScopesOf(
+      packagePath: string,
+      modelPaths: Iterable<string>,
+   ): Promise<Map<string, readonly ImportSpec[]>> {
+      const scopes = new Map<string, readonly ImportSpec[]>();
+      for (const modelPath of modelPaths) {
+         if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
+         try {
+            const text = await fs.readFile(
+               path.join(packagePath, modelPath),
+               "utf8",
+            );
+            scopes.set(modelPath, importsOf(modelPath, text));
+         } catch {
+            // Unread: the file resolves its own names only.
+         }
+      }
+      return scopes;
+   }
 
    private static async refusedDeclarationsOf(
       packagePath: string,
@@ -5097,7 +5105,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          this.packagePath,
          refusals,
       );
+      const importScopes =
+         refusals.size > 0
+            ? await Package.importScopesOf(this.packagePath, nextModels.keys())
+            : new Map<string, readonly ImportSpec[]>();
       this.models = nextModels;
+      this.importScopes = importScopes;
       this.installRefusals(refusals, outcome);
       this.refusedDeclarations = refusedDeclarations;
       // A kept model was hydrated under the policy being replaced.
