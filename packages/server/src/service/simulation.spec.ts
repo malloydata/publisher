@@ -277,7 +277,7 @@ describe("with simulation on, the materialization service refuses", () => {
          for (const res of [
             await request(app).post(`${pkg}/materializations`).send({}),
             await request(app).delete(`${pkg}/materializations/m1`),
-            await request(app).post(`${pkg}/materializations/m1?action=stop`),
+            await request(app).post(`${pkg}/materializations/m1?action=cancel`),
             await request(app).delete(
                `${pkg}/connections/pg/materializedTables/orders`,
             ),

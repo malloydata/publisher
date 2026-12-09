@@ -4475,7 +4475,7 @@ paths:
       description: |
         Performs an action on a materialization. The action is specified via
         the `action` query parameter:
-          * `stop` - Cancels a PENDING or building materialization. Returns 200.
+          * `cancel` - Cancels a PENDING or building materialization. Returns 200.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -4486,12 +4486,12 @@ paths:
           schema:
             type: string
             enum:
-              - stop
+              - cancel
           description: Action to perform on the materialization
         - $ref: "#/components/parameters/versionId"
       responses:
         "200":
-          description: Materialization cancelled (action=stop)
+          description: Materialization cancelled (action=cancel)
           content:
             application/json:
               schema:

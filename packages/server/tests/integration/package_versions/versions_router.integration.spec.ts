@@ -201,7 +201,7 @@ describe("versions routes", () => {
             await call("GET", `/materializations/m-1?versionId=${versionId}`),
             await call(
                "POST",
-               `/materializations/m-1?action=stop&versionId=${versionId}`,
+               `/materializations/m-1?action=cancel&versionId=${versionId}`,
             ),
             await call(
                "DELETE",

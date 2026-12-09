@@ -362,7 +362,7 @@ describe("Materialization Commands", () => {
     expect(mockClient.getMaterialization).not.toHaveBeenCalled();
   });
 
-  test("stopMaterialization calls action stop", async () => {
+  test("stopMaterialization calls action cancel", async () => {
     const mockClient = {
       materializationAction: mock(() =>
         Promise.resolve({ id: "m1", status: "CANCELLED" }),
@@ -380,7 +380,7 @@ describe("Materialization Commands", () => {
       "env",
       "pkg",
       "m1",
-      "stop",
+      "cancel",
     );
   });
 

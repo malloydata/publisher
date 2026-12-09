@@ -119,7 +119,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
 
       const current = (await res.json()) as Record<string, unknown>;
       if (!TERMINAL_STATUSES.includes(current.status as string)) {
-         await fetch(url(`/materializations/${id}?action=stop`), {
+         await fetch(url(`/materializations/${id}?action=cancel`), {
             method: "POST",
          });
          await pollUntilTerminal(id);
@@ -553,7 +553,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
          const { id } = (await createRes.json()) as { id: string };
 
          const stopRes = await fetch(
-            url(`/materializations/${id}?action=stop`),
+            url(`/materializations/${id}?action=cancel`),
             { method: "POST" },
          );
          expect(stopRes.status).toBe(200);

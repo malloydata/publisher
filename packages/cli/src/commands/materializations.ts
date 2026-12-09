@@ -363,7 +363,7 @@ export async function stopMaterialization(
     environmentName,
     packageName,
     materializationId,
-    "stop",
+    "cancel",
   );
   logSuccess(
     `Stopped materialization: ${materializationId} (status: ${result.status})`,
