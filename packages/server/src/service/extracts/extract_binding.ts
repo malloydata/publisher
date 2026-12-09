@@ -3601,17 +3601,24 @@ export class ExtractBinder {
     */
    async rerootedTexts(): Promise<ReadonlyMap<string, string>> {
       const scan = await this.current();
-      const out = new Map<string, string>();
-      for (const modelPath of new Set([
-         ...(scan.rewrites?.keys() ?? []),
-         ...(scan.originals?.keys() ?? []),
-      ])) {
-         const text = scan.texts?.get(modelPath);
-         if (text === undefined) continue;
-         out.set(modelPath, await this.rerootedOnce(scan, modelPath, text));
+      let texts = this.rerootedTextsOf.get(scan);
+      if (!texts) {
+         // Every re-rooted file of the scan at once: each declaration's
+         // re-root compiled once, not once per file.
+         texts = this.rerootedFiles(scan).then(
+            (files) => new Map(files.map((f) => [f.modelPath, f.source])),
+         );
+         this.rerootedTextsOf.set(scan, texts);
+         texts.catch(() => this.rerootedTextsOf.delete(scan));
       }
-      return out;
+      return texts;
    }
+
+   /** Each scan's {@link rerootedTexts}, read once per scan. */
+   private readonly rerootedTextsOf = new WeakMap<
+      ExtractScan,
+      Promise<ReadonlyMap<string, string>>
+   >();
 
    /** Read the bound manifest's extract entries through `read`. */
    setManifestEntries(read: () => readonly ExtractManifestEntry[]): void {
