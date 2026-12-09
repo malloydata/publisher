@@ -39,12 +39,15 @@ PATCH_KEPT = 20_000       # characters of the diff kept on the line
 def path(set_dir: pathlib.Path) -> pathlib.Path:
     """The set's own file, or the one its set.json names in `attemptsFile`:
     a version built by build-set shares its optimization package's file with
-    every other version."""
+    every other version. A relative name is read from the set's directory,
+    so the package reads the same on any machine; an absolute one is an
+    older version's."""
     try:
         named = json.loads((set_dir / "set.json").read_text()).get("attemptsFile")
     except (OSError, ValueError, AttributeError):
         named = None
-    return pathlib.Path(named) if named else set_dir / FILE
+    return (set_dir / named if not pathlib.Path(named).is_absolute() else pathlib.Path(named)) \
+        if named else set_dir / FILE
 
 
 def read(set_dir: pathlib.Path) -> list[dict[str, Any]]:
@@ -54,6 +57,12 @@ def read(set_dir: pathlib.Path) -> list[dict[str, Any]]:
     try:
         lines = path(set_dir).read_text().splitlines()
     except OSError:
+        if path(set_dir) != set_dir / FILE:
+            # Named and missing: the edits tried before are unknown, which
+            # is not the same as none.
+            import sys
+            print(f"warning: {set_dir / 'set.json'} names the attempts file {path(set_dir)}, which "
+                  f"does not exist here; no earlier attempt is known", file=sys.stderr)
         return out
     for line in lines:
         try:

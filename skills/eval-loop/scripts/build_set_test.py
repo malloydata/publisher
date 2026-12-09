@@ -142,6 +142,11 @@ class Main(unittest.TestCase):
         self.assertEqual((meta["version"], meta["truthPackage"]), ("v1", "s-truth"))
         import attempts
         self.assertEqual(attempts.read(v), [{"cluster": "c1"}])
+        # Stored relative to the version: the package moves as a whole.
+        self.assertEqual(meta["attemptsFile"], "../../attempts.jsonl")
+        moved = root / "elsewhere"
+        shutil.copytree(root / "w" / "packages" / "optimization-s", moved)
+        self.assertEqual(attempts.read(moved / "sets" / "v1"), [{"cluster": "c1"}])
         self.assertFalse((s / "cases.jsonl").exists())
         self.assertIn("set version v1: 1 cases (1 failures across 1 failure codes, 0 controls", out.getvalue())
         with self.assertRaises(SystemExit):

@@ -255,7 +255,8 @@ def write_version(cfg: Any, label: str, cases: list[dict[str, Any]]) -> pathlib.
     if not tried.exists() and attempts.path(cfg.set_dir).is_file():
         tried.write_bytes(attempts.path(cfg.set_dir).read_bytes())
     meta.update({"name": cfg.set_name, "version": label, "builtFrom": "production judging",
-                 "attemptsFile": str(tried),
+                 # Relative to the version, so the package reads it on any machine.
+                 "attemptsFile": str(pathlib.Path("..", "..", attempts.FILE)),
                  "description": "Built by eval.py build-set from judged production history: "
                                 "failures across failure codes, and controls judged right."})
     (out / "set.json").write_text(json.dumps(meta, indent=1) + "\n")
