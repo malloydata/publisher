@@ -301,7 +301,7 @@ describe("materialization_metrics", () => {
       ]);
    });
 
-   it("labels an annotation finding by outcome in the warning suffixes' words", async () => {
+   it("labels an annotation finding by its severity", async () => {
       recordAnnotationFindings([
          { code: "persist-unknown-key", severity: "error" },
          { code: "persist-not-built", severity: "warn" },
@@ -309,8 +309,8 @@ describe("materialization_metrics", () => {
       expect(
          await harness.collectAttributes("publisher_annotation_findings_total"),
       ).toEqual([
-         { code: "persist-unknown-key", outcome: "invalid" },
-         { code: "persist-not-built", outcome: "not_built" },
+         { code: "persist-unknown-key", severity: "error" },
+         { code: "persist-not-built", severity: "warn" },
       ]);
    });
 
@@ -761,8 +761,8 @@ describe("labels filled from runtime values", () => {
          await harness.collectAttributes("publisher_annotation_findings_total"),
       ).toEqual(
          expect.arrayContaining([
-            { code: "persist-unknown-key", outcome: "invalid" },
-            { code: "other", outcome: "not_built" },
+            { code: "persist-unknown-key", severity: "error" },
+            { code: "other", severity: "warn" },
          ]),
       );
    });

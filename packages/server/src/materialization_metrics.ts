@@ -434,7 +434,7 @@ const buildReadBytes = lazyHistogram(
 );
 const annotationFindingsCounter = lazyCounter(
    "publisher_annotation_findings_total",
-   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), outcome ('invalid' for an error-severity finding, which fails the load, 'not_built' for a warning: a valid annotation not built here, and also the warn-level 'annotation-near-miss' and 'incremental-no-merge-key' advisories, which build).",
+   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
@@ -775,11 +775,10 @@ export function recordBuildReadBytes(
 
 /**
  * Count the coded annotation findings of one package accepted for serving,
- * one increment per finding: `code` is the warning's code, `outcome` its
- * severity in the warning suffixes' words (`error` is `invalid`, `warn`
- * `not_built`). An `invalid` count can only come from a package published
- * before its refusal existed, since publish refuses an invalid finding before
- * the package is served.
+ * one increment per finding: `code` is the warning's code, `severity` its
+ * severity (`error` or `warn`). An `error` count can only come from a package
+ * published before its refusal existed, since publish refuses an invalid
+ * finding before the package is served.
  */
 export function recordAnnotationFindings(
    warnings: ReadonlyArray<{ code?: string; severity?: string }>,
@@ -788,7 +787,7 @@ export function recordAnnotationFindings(
       if (!code) continue;
       annotationFindingsCounter().add(1, {
          code: closedLabel(ANNOTATION_FINDING_CODES, code),
-         outcome: severity === "error" ? "invalid" : "not_built",
+         severity: severity === "error" ? "error" : "warn",
       });
    }
 }
