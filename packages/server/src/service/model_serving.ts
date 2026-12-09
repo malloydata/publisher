@@ -74,7 +74,6 @@ import {
    IndexSourceUnbuiltError,
    InvalidQueryRequestError,
    ModelCompilationError,
-   NotQueryableError,
    PayloadTooLargeError,
    type LoadRefusedError,
    type RefusedPartError,
@@ -209,22 +208,6 @@ const queryScannedBytesCounter = lazyCounter(
 );
 
 /** What {@link Model.runQuery} answers. */
-/** What a refused part's answer depends on: whether the caller is past the gates, and its givens. */
-export interface RefusalAccess {
-   bypassAuthorize?: boolean;
-   givens?: Record<string, unknown>;
-}
-
-function refusalAccess(ctx: {
-   request: { givens?: Record<string, unknown> };
-   privileges: { bypassAuthorize?: boolean };
-}): RefusalAccess {
-   return {
-      bypassAuthorize: ctx.privileges.bypassAuthorize,
-      givens: ctx.request.givens,
-   };
-}
-
 export interface ModelQueryResults {
    result: Malloy.Result;
    /**
@@ -365,15 +348,12 @@ export interface ModelServingHost {
    compilationError(): MalloyError | Error | undefined;
    /** The 409 every query on the model answers when its load refused the file. */
    refusedModelError(): RefusedPartError | LoadRefusedError | undefined;
-   /**
-    * The 409 for a source or named query of the model its load refused, by
-    * name; a gate's 403 instead when a gate may lock it and the caller is not
-    * past the gates.
-    */
-   refusedPartError(
-      name: string,
-      access?: RefusalAccess,
-   ): RefusedPartError | AccessDeniedError | MalloyError | undefined;
+   /** What a query on a version its load refused parts of answers (Model.standInAnswer). */
+   standInAnswer(
+      request: QueryRequest,
+      privileges: QueryPrivileges,
+      names: readonly string[],
+   ): Promise<Error | undefined>;
    /** The names of the model's refused sources and named queries. */
    refusedPartNames(): string[];
    /** The file-level half of the query boundary (404 off the surface). */
@@ -722,19 +702,18 @@ export class ModelServing {
    private async admit(ctx: QueryContext): Promise<Admitted> {
       const { sourceName, queryName, query, givens } = ctx.request;
       const { bypassAuthorize, includeHiddenFilesAndSources } = ctx.privileges;
+      // A version its load refused parts of answers as its stand-in answers
+      // (stand_in.ts): the healthy version's every answer, up to running a
+      // statement that reads what was refused (409).
+      const standIn = await this.host.standInAnswer(
+         ctx.request,
+         ctx.privileges,
+         this.namesReached(sourceName, queryName, query),
+      );
+      if (standIn) throw standIn;
       const boundary = includeHiddenFilesAndSources
          ? "cleared"
-         : this.boundaryOrRefusal(sourceName, queryName, query, {
-              bypassAuthorize,
-              givens,
-           });
-      // A refused source's gate cannot be read, so it is refused, not
-      // admitted: after the boundary, before any gate is asked of it.
-      const refused = this.refusedPartReached(sourceName, queryName, query, {
-         bypassAuthorize,
-         givens,
-      });
-      if (refused) throw refused;
+         : this.host.assertQueryBoundaryEarly(sourceName, queryName, query);
       // Text carrying an annotation is left to the forgery rejecter below.
       const callerRegion: CallerRegion | undefined =
          !sourceName && !queryName && query
@@ -754,77 +733,25 @@ export class ModelServing {
    }
 
    /**
-    * The query boundary's answer, except that a source or query the
-    * boundary no longer finds because the load refused it answers that
-    * refusal (409) rather than a 404: a refused export of a curated file
-    * stays visible to whoever curation lets see it.
+    * The names a request reaches, for a refused part's answer when no
+    * stand-in could be built: its source or named query, its `run:` targets,
+    * and a refused name its text reads.
     */
-   private boundaryOrRefusal(
+   private namesReached(
       sourceName: string | undefined,
       queryName: string | undefined,
       query: string | undefined,
-      access: RefusalAccess,
-   ): "cleared" | "deferred" {
-      try {
-         return this.host.assertQueryBoundaryEarly(
-            sourceName,
-            queryName,
-            query,
-         );
-      } catch (error) {
-         if (!(error instanceof NotQueryableError)) throw error;
-         const refused = this.refusedPartReached(
-            sourceName,
-            queryName,
-            query,
-            access,
-         );
-         throw refused ?? error;
-      }
-   }
-
-   /**
-    * The refusal for the first refused source or named query the request
-    * names: by `sourceName`, by `queryName`, or as a `run:` target.
-    */
-   private refusedPartReached(
-      sourceName: string | undefined,
-      queryName: string | undefined,
-      query: string | undefined,
-      access: RefusalAccess = {},
-   ): RefusedPartError | AccessDeniedError | MalloyError | undefined {
-      const names = [
+   ): string[] {
+      const refused = this.host.refusedPartNames();
+      const named = query !== undefined ? collectIdentifierNames(query) : null;
+      return [
          ...(sourceName !== undefined ? [sourceName] : []),
          ...(queryName !== undefined && sourceName === undefined
             ? [queryName]
             : []),
          ...extractRunTargetSourceNames(query),
+         ...(named ? refused.filter((name) => named.has(name)) : []),
       ];
-      for (const name of names) {
-         const refused = this.host.refusedPartError(name, access);
-         if (refused) return refused;
-      }
-      return undefined;
-   }
-
-   /**
-    * The refusal for caller text that did not compile because it names a
-    * refused source or query (one it joins or extends, say), or undefined.
-    */
-   private refusedPartInText(
-      query: string | undefined,
-      access: RefusalAccess = {},
-   ): RefusedPartError | AccessDeniedError | MalloyError | undefined {
-      if (query === undefined) return undefined;
-      const refusedNames = this.host.refusedPartNames();
-      if (refusedNames.length === 0) return undefined;
-      const named = collectIdentifierNames(query);
-      for (const name of refusedNames) {
-         if (named.has(name)) {
-            return this.host.refusedPartError(name, access);
-         }
-      }
-      return undefined;
    }
 
    /**
@@ -992,7 +919,7 @@ export class ModelServing {
       // Re-throw MalloyError as-is (maps to 400), unless the text failed
       // because it reads a part the load refused.
       if (error instanceof MalloyError) {
-         return this.refusedPartInText(query, refusalAccess(ctx)) ?? error;
+         return error;
       }
       // For other query parsing errors, wrap as BadRequestError
       const errorMessage =
@@ -1323,11 +1250,7 @@ export class ModelServing {
                mode: ctx.mode,
             }),
          );
-         // Text that fails because it reads a part the load refused answers
-         // that refusal, not the compiler's problems.
-         throw (
-            this.refusedPartInText(query, refusalAccess(ctx)) ?? settled.refusal
-         );
+         throw settled.refusal;
       }
    }
 

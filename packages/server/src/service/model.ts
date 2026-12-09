@@ -1,10 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { isOnRoute, payloadOfNote } from "./annotation_reader";
-import { givenBindingError, givenHasDefault } from "./given_check";
-import type { ImportSpec } from "./import_scope";
-import { referencedGivenNames } from "./authorize";
+import { isOnRoute } from "./annotation_reader";
+import { runOnStandIn, StandInRunStopped } from "./stand_in_connection";
+import { unrecordedAudit } from "./access_record";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { definitionNotesIn, lexAll } from "./malloy_lexer_core";
 import {
@@ -2903,145 +2902,147 @@ export class Model {
    }
 
    /**
-    * What a query on `name` through this file answers when a load refused
-    * it, or undefined when it was not refused (it compiles, or fails to as
-    * healthy): exactly what the healthy source would answer this caller,
-    * up to the refusal. The name is resolved as the compiler resolves it
-    * here: this file's own names, then only what its imports bring in. Then,
-    * in the healthy path's order: an `#(authorize)` it cannot decide (a
-    * source that did not compile) denies every caller, fail closed; a gate
-    * given the caller left unbound denies; a bad given answers its 400; and
-    * only a caller the healthy source would serve hears the refusal (409).
-    * Under a query boundary only a name the package surface reaches is told
-    * of: any other answers as the boundary answers it (404).
+    * What a query on this file answers when its package's load refused parts
+    * of it, decided by the version's stand-in (stand_in.ts): the query runs
+    * on the stand-in up to its statement, so every compile, import, given and
+    * gate answer is the healthy version's own. A query whose statement reads
+    * a stubbed table is refused (409, the finding of what it reached); one
+    * that reads none, or a package with nothing refused, proceeds
+    * (`undefined`). Without a stand-in (none could be built), a refused part
+    * the query names answers {@link refusedPartError}.
+    */
+   public async standInAnswer(
+      request: QueryRequest,
+      privileges: QueryPrivileges,
+      names: readonly string[],
+   ): Promise<Error | undefined> {
+      const host = this.standInHost;
+      if (!host || host.refusals().length === 0) return undefined;
+      const standIn = (await host.standIn())?.getModel(this.modelPath);
+      if (!standIn) {
+         for (const name of names) {
+            const refused = this.refusedPartError(name, {
+               bypassAuthorize: privileges.bypassAuthorize,
+            });
+            if (refused) return refused;
+         }
+         return undefined;
+      }
+      const { error, sql } = await runOnStandIn(() =>
+         standIn.runQuery(unrecordedAudit(), request, privileges),
+      );
+      if (sql !== undefined) {
+         const stubbed = [...host.stubs()].filter(([sentinel]) =>
+            sql.includes(sentinel),
+         );
+         if (stubbed.length === 0) return undefined;
+         return this.reachedRefusal(
+            names,
+            new Set(stubbed.map(([, table]) => table)),
+            host.refusals(),
+         );
+      }
+      return error instanceof Error && !(error instanceof StandInRunStopped)
+         ? error
+         : undefined;
+   }
+
+   /**
+    * The 409 for a query whose statement reads `tables` (stubbed): the
+    * finding of the refused part it names, else of one that reads them.
+    */
+   private reachedRefusal(
+      names: readonly string[],
+      tables: ReadonlySet<string>,
+      findings: readonly LoadFinding[],
+   ): RefusedPartError {
+      const named = findings.find((f) => {
+         const part = f.location?.sourceName ?? f.location?.queryName;
+         return part !== undefined && names.includes(part);
+      });
+      const reading = findings.find(
+         (f) =>
+            f.detail?.connection !== undefined &&
+            tables.has(`${f.detail.connection}:${f.detail.table}`),
+      );
+      const finding = named ?? reading ?? findings[0];
+      return new RefusedPartError(finding, {
+         environment: this.refusals?.environment ?? "",
+         package: this.packageName,
+      });
+   }
+
+   /** The package's refused parts and stand-in; set by the package. */
+   private standInHost:
+      | {
+           refusals: () => readonly LoadFinding[];
+           standIn: () => Promise<
+              | {
+                   getModel(path: string): Model | undefined;
+                }
+              | undefined
+           >;
+           stubs: () => ReadonlyMap<string, string>;
+           declarationGated: (name: string) => boolean;
+        }
+      | undefined;
+
+   /** Whether this file declares `name` and its load refused it. */
+   public declaresRefused(name: string): boolean {
+      return this.refusals?.declarations.has(name) === true;
+   }
+
+   /** {@link mayBeGated} for this file's own refused definition `name`. */
+   public refusedGated(name: string): boolean {
+      return this.mayBeGated(name, new Set());
+   }
+
+   /** See {@link standInHost}. */
+   public setStandInHost(host: NonNullable<Model["standInHost"]>): void {
+      this.standInHost = host;
+   }
+
+   /**
+    * A refused part of this file, when no stand-in could be built for its
+    * version: a part a gate may apply to (on its own definition, or on a
+    * source it is built from here, or one this file cannot tell) answers the
+    * gate's 403, byte for byte what a denied caller of the healthy source
+    * hears, so its existence never leaks; any other answers its refusal
+    * (409). Under a query boundary only a name the package surface reaches
+    * is told of: any other answers as the boundary answers it (404).
     */
    public refusedPartError(
       name: string,
-      access: {
-         bypassAuthorize?: boolean;
-         givens?: Record<string, unknown>;
-      } = {},
-   ): RefusedPartError | AccessDeniedError | MalloyError | undefined {
-      const where = this.resolveRefused(name, new Set());
-      if (!where) return undefined;
-      if (where.model === this) {
-         if (!this.boundaryInert() && !this.refusedNameOnSurface(name)) {
-            return undefined;
-         }
-      } else if (!this.boundaryInert()) {
+      access: { bypassAuthorize?: boolean } = {},
+   ): RefusedPartError | AccessDeniedError | undefined {
+      const refusals = this.refusals;
+      const finding = refusals?.parts.get(name);
+      if (!finding) return undefined;
+      if (!this.boundaryInert() && !this.refusedNameOnSurface(name)) {
          return undefined;
       }
-      const owner = where.model;
-      const finding = owner.refusals!.parts.get(where.name)!;
-      const refused = new RefusedPartError(finding, {
-         environment: owner.refusals!.environment,
+      if (!access.bypassAuthorize && this.mayBeGated(name, new Set())) {
+         return AccessDeniedError.forSource(name, "lock");
+      }
+      return new RefusedPartError(finding, {
+         environment: refusals!.environment,
          package: this.packageName,
       });
-      const binding = givenBindingError(access.givens, this.modelDef);
-      if (access.bypassAuthorize) return binding ?? refused;
-      const gates = owner.gatesOf(where.name, new Set());
-      const subject = owner.deniedSubject(where.name);
-      if (gates === "unreadable" || gates.lock) {
-         return AccessDeniedError.forSource(subject, "lock");
-      }
-      if ([...gates.givens].some((g) => !(g in (access.givens ?? {})))) {
-         return AccessDeniedError.forSource(subject, "row_filter");
-      }
-      return binding ?? refused;
    }
 
-   /**
-    * The refused definition `name` reaches from this file, as the compiler
-    * resolves names here: undefined when this file compiled it (or a source
-    * it imports), or cannot see it.
-    */
-   private resolveRefused(
-      name: string,
-      seen: Set<string>,
-   ): { model: Model; name: string } | undefined {
-      const resolved = this.resolveName(name, seen);
-      return resolved === "live" ? undefined : resolved;
-   }
-
-   /**
-    * Where `name` resolves from this file: `live` when this file's compiled
-    * model holds it, this file's refused definition of it, or what an import
-    * of this file brings in under that name (transitively, renames
-    * included); undefined when this file cannot see it.
-    */
-   public resolveName(
-      name: string,
-      seen: Set<string>,
-   ): { model: Model; name: string } | "live" | undefined {
-      const key = `${this.modelPath}:${name}`;
-      if (seen.has(key)) return undefined;
-      seen.add(key);
-      const contents = (
-         this.modelDef as { contents?: Record<string, unknown> } | undefined
-      )?.contents;
-      if (contents && Object.hasOwn(contents, name)) return "live";
-      // Refused here: its definition, or an import of it this file dropped.
-      if (this.refusals?.parts.has(name)) return { model: this, name };
-      return this.resolveImported(name, seen);
-   }
-
-   /** Where `name` resolves through this file's imports alone. */
-   private resolveImported(
-      name: string,
-      seen: Set<string>,
-   ): { model: Model; name: string } | "live" | undefined {
-      for (const spec of this.imports?.() ?? []) {
-         if (!spec.modelPath) continue;
-         const imported = spec.names ? spec.names.get(name) : name;
-         if (imported === undefined) continue;
-         const target = this.modelOf?.(spec.modelPath);
-         const found = target?.resolveName(imported, seen);
-         if (found) return found;
-      }
-      return undefined;
-   }
-
-   /** This file's imports and the package's files; set by the package. */
-   private imports: (() => readonly ImportSpec[]) | undefined;
-   private modelOf: ((modelPath: string) => Model | undefined) | undefined;
-
-   /** See {@link resolveName}. */
-   public setImportScope(
-      imports: () => readonly ImportSpec[],
-      modelOf: (modelPath: string) => Model | undefined,
-   ): void {
-      this.imports = imports;
-      this.modelOf = modelOf;
-   }
-
-   /**
-    * The gates on refused `name` along its extend/derive chain (never a
-    * join), each base resolved as the compiler resolves it here: whether an
-    * `#(authorize)` locks it, and the givens its `#(access_filter)`s read.
-    * `unreadable` (deny, fail closed) when a definition or base cannot be
-    * read, or a gate reads a given declared with a default, which the
-    * healthy load refuses.
-    */
-   private gatesOf(
-      name: string,
-      seen: Set<string>,
-   ): { lock: boolean; givens: Set<string> } | "unreadable" {
-      const none = { lock: false, givens: new Set<string>() };
-      const key = `${this.modelPath}:${name}`;
-      if (seen.has(key)) return none;
-      seen.add(key);
+   /** Whether a gate may apply to refused `name` (fail closed: unknown is gated). */
+   private mayBeGated(name: string, seen: Set<string>): boolean {
+      if (seen.has(name)) return false;
+      seen.add(name);
       const declaration = this.refusals?.declarations.get(name);
       if (declaration === undefined) {
          const live = this.governor.gatesOfSource(name);
-         if (live) return live;
-         // Refused here as an import: the gates of the definition imported.
-         const imported = this.resolveImported(name, new Set());
-         return imported === undefined || imported === "live"
-            ? "unreadable"
-            : imported.model.gatesOf(imported.name, seen);
+         if (live) return live.lock || live.givens.size > 0;
+         // Refused here as an import: as the file that declares it says.
+         return this.standInHost?.declarationGated(name) ?? true;
       }
       const tokens = lexAll(declaration);
-      if (!tokens) return "unreadable";
+      if (!tokens) return true;
       const head = tokens[0]?.start ?? declaration.length;
       const notes = definitionNotesIn(
          declaration,
@@ -3051,107 +3052,31 @@ export class Model {
          declaration.length,
          name,
       );
-      if (notes === undefined) return "unreadable";
-      const gates = { lock: false, givens: new Set<string>() };
-      for (const note of notes) {
-         if (isOnRoute(note, AUTHORIZE_ROUTE)) gates.lock = true;
-         if (isOnRoute(note, ACCESS_FILTER_ROUTE)) {
-            for (const given of referencedGivenNames(payloadOfNote(note))) {
-               if (givenHasDefault(this.modelDef, given)) return "unreadable";
-               gates.givens.add(given);
-            }
-         }
+      if (notes === undefined) return true;
+      if (
+         notes.some(
+            (n) =>
+               isOnRoute(n, AUTHORIZE_ROUTE) ||
+               isOnRoute(n, ACCESS_FILTER_ROUTE),
+         )
+      ) {
+         return true;
       }
-      for (const base of buildDerivationBaseMap(declaration).get(name) ?? []) {
-         if (base === UNREADABLE_BASE) return "unreadable";
-         // A connection's table or SQL (`duckdb.table(…)`) is no source.
-         if (
-            tokens.some(
-               (t, i) =>
-                  t.text === base &&
-                  tokens[i + 1]?.text === "." &&
-                  this.resolveName(base, new Set()) === undefined,
-            )
-         ) {
-            continue;
-         }
-         const where = this.resolveName(base, new Set());
-         const inherited =
-            where === undefined
-               ? "unreadable"
-               : where === "live"
-                 ? (this.governor.gatesOfSource(base) ?? "unreadable")
-                 : where.model.gatesOf(where.name, seen);
-         if (inherited === "unreadable") return inherited;
-         gates.lock ||= inherited.lock;
-         for (const given of inherited.givens) gates.givens.add(given);
-      }
-      return gates;
+      return [...(buildDerivationBaseMap(declaration).get(name) ?? [])].some(
+         (base) =>
+            base === UNREADABLE_BASE ||
+            (!tokens.some(
+               (t, i) => t.text === base && tokens[i + 1]?.text === ".",
+            ) &&
+               this.mayBeGated(base, seen)),
+      );
    }
 
-   /**
-    * The source a healthy 403 on `name` names: the source itself, or for a
-    * named query the source it runs on (its query's base), as the gate on
-    * that source refuses it.
-    */
-   private deniedSubject(name: string): string {
-      const declaration = this.refusals?.declarations.get(name);
-      if (declaration === undefined) return name;
-      const tokens = lexAll(declaration);
-      if (tokens?.[0]?.text !== "query") return name;
-      const [base] = buildDerivationBaseMap(declaration).get(name) ?? [];
-      return base === undefined || base === UNREADABLE_BASE
-         ? name
-         : this.deniedSubject(base);
-   }
-
-   /**
-    * The names of this file's refused sources and named queries, and, with
-    * no query boundary, the refused definitions its imports bring in.
-    */
+   /** The names of this file's refused sources and named queries. */
    public refusedPartNames(): string[] {
-      const own = [...(this.refusals?.parts.keys() ?? [])].filter(
+      return [...(this.refusals?.parts.keys() ?? [])].filter(
          (name) => this.boundaryInert() || this.refusedNameOnSurface(name),
       );
-      if (!this.boundaryInert()) return own;
-      const imported: string[] = [];
-      for (const spec of this.imports?.() ?? []) {
-         const target = spec.modelPath
-            ? this.modelOf?.(spec.modelPath)
-            : undefined;
-         if (!target) continue;
-         for (const name of target.refusedPartNamesVisible(new Set())) {
-            if (!spec.names) imported.push(name);
-            else {
-               for (const [local, original] of spec.names) {
-                  if (original === name) imported.push(local);
-               }
-            }
-         }
-      }
-      return [...new Set([...own, ...imported])];
-   }
-
-   /** The refused names this file brings into an importer's scope (its own and its imports'). */
-   private refusedPartNamesVisible(seen: Set<string>): string[] {
-      if (seen.has(this.modelPath)) return [];
-      seen.add(this.modelPath);
-      const names = [...(this.refusals?.parts.keys() ?? [])];
-      for (const spec of this.imports?.() ?? []) {
-         const target = spec.modelPath
-            ? this.modelOf?.(spec.modelPath)
-            : undefined;
-         if (!target) continue;
-         for (const name of target.refusedPartNamesVisible(seen)) {
-            if (!spec.names) names.push(name);
-            else {
-               for (const [local, original] of spec.names) {
-                  if (original === name) names.push(local);
-               }
-            }
-         }
-      }
-      return names;
    }
 
    /**
@@ -4071,8 +3996,8 @@ export class Model {
          governor: this.governor,
          compilationError: () => this.compilationError,
          refusedModelError: () => this.refusedModelError(),
-         refusedPartError: (name, privileges) =>
-            this.refusedPartError(name, privileges),
+         standInAnswer: (request, privileges, names) =>
+            this.standInAnswer(request, privileges, names),
          refusedPartNames: () => this.refusedPartNames(),
          assertFileQueryable: () => this.assertFileQueryable(),
          modelMaterializer: () => this.modelMaterializer,

@@ -23,6 +23,7 @@ import {
 import { unrecordedAudit } from "./access_record";
 import { QueryPrivileges } from "./model_query_request";
 import type { LoadFinding } from "./load_findings";
+import type { ColumnRecord } from "./column_record";
 import { MODEL_RECOMPILE_FAILED, Package } from "./package";
 import { PackageLoadPool } from "../package_load/package_load_pool";
 import { REFUSAL_BOUND } from "../package_load/source_refusal";
@@ -38,6 +39,7 @@ async function load(
       tolerant?: boolean;
       manifest?: Record<string, unknown>;
       cause?: "origin" | "model_text";
+      columnRecord?: ColumnRecord;
    } = {},
 ): Promise<Package> {
    const { dir, cleanup } = writeTempPackage(
@@ -57,8 +59,47 @@ async function load(
       ...(options.tolerant === false
          ? {}
          : { tolerant: options.cause ?? ("origin" as const) }),
+      ...(options.columnRecord ? { columnRecord: options.columnRecord } : {}),
    });
    cleanups.unshift(() => pkg.releaseConnections());
+   return pkg;
+}
+
+/**
+ * `files` loaded as a published version whose table `data/gone.csv` was lost
+ * after `healthy` (the same files over `data/t.csv`) was accepted: its
+ * baseline is the healthy load's record, `data/gone.csv` recorded as
+ * `data/t.csv` was.
+ */
+async function loadDrifted(
+   files: Record<string, string>,
+   healthy: Package,
+): Promise<Package> {
+   const record = await healthy.getReadColumnRecord();
+   const types = { ...record.types };
+   for (const [table, columns] of Object.entries(record.types)) {
+      if (table.includes("data/t.csv")) {
+         types[table.replace("data/t.csv", "data/gone.csv")] = columns;
+      }
+   }
+   const pkg = await load(files, { columnRecord: { types } });
+   if (process.env.DBG_STANDIN) {
+      console.log(
+         "DBG keys",
+         Object.keys(types),
+         JSON.stringify(pkg.getRefusalFindings().map((f) => f.detail)),
+      );
+      const standIn = await pkg.getStandIn();
+      console.log(
+         "DBG standin",
+         !!standIn,
+         standIn
+            ? JSON.stringify(
+                 standIn.getRefusalFindings().map((f) => [f.code, f.message]),
+              )
+            : "",
+      );
+   }
    return pkg;
 }
 
@@ -545,7 +586,9 @@ describe("refusing never widens access", () => {
             .catch((e: unknown) => e);
          expect(
             internalErrorToHttpError(denied403 as Error, { log: false }).status,
-         ).toBe(_kind === "#(authorize)" ? 403 : 409);
+            // No stand-in (no recorded baseline): a gated refused source
+            // answers the gate's 403, fail closed.
+         ).toBe(403);
          const answer = await refusal(
             pkg
                .getModel("a.malloy")!
@@ -764,7 +807,10 @@ describe("a refused source a gate locks", () => {
 
    it("answers an unauthorized caller the gate's 403, exactly as for the healthy source; never its refusal", async () => {
       const healthy = await load({ "m.malloy": model("data/t.csv") });
-      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      const drifted = await loadDrifted(
+         { "m.malloy": model("data/gone.csv") },
+         healthy,
+      );
       expect(summary(drifted.getLoadFindings())).toEqual([
          "source load-table-missing locked",
          "source load-compile-failed child",
@@ -828,7 +874,10 @@ describe("a refused source's lock, wherever the compiler reads it", () => {
             "",
          ].join("\n");
       const healthy = await load({ "m.malloy": model("data/t.csv") });
-      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      const drifted = await loadDrifted(
+         { "m.malloy": model("data/gone.csv") },
+         healthy,
+      );
       expect(summary(drifted.getLoadFindings())).toEqual([
          "source load-table-missing locked",
       ]);
@@ -854,7 +903,7 @@ describe("a refused source's lock, wherever the compiler reads it", () => {
          ].join("\n"),
       });
       const healthy = await load(files("data/t.csv"));
-      const drifted = await load(files("data/gone.csv"));
+      const drifted = await loadDrifted(files("data/gone.csv"), healthy);
       expect(summary(drifted.getLoadFindings()).sort()).toEqual([
          "source load-import-refused child",
          "source load-table-missing base",
@@ -932,16 +981,22 @@ describe("a refused source answers each caller as the healthy one would deny it"
       "denies a caller the healthy source denies, exactly as it does: %s",
       async (_case, request, givens) => {
          const healthy = await load({ "m.malloy": model("data/t.csv") });
-         const drifted = await load({ "m.malloy": model("data/gone.csv") });
+         const drifted = await loadDrifted(
+            { "m.malloy": model("data/gone.csv") },
+            healthy,
+         );
          const expected = await answer(healthy, request, givens);
          expect(expected.status).toBe(403);
          expect(await answer(drifted, request, givens)).toEqual(expected);
       },
    );
 
-   it("tells a caller the healthy source serves that it is refused; a lock it cannot decide denies (fail closed)", async () => {
+   it("tells a caller the healthy source serves, a lock's admitted caller included, that it is refused", async () => {
       const healthy = await load({ "m.malloy": model("data/t.csv") });
-      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      const drifted = await loadDrifted(
+         { "m.malloy": model("data/gone.csv") },
+         healthy,
+      );
       for (const [source, givens] of [
          ["filtered", { ROLE: "x" }],
          ["filtered", { ROLE: "nobody" }],
@@ -954,7 +1009,8 @@ describe("a refused source answers each caller as the healthy one would deny it"
             "SOURCE_UNAVAILABLE",
          ]);
       }
-      // An #(authorize) on a source that did not compile cannot be decided.
+      // The stand-in decides the lock as the healthy version does: an
+      // admitted caller hears that it is refused.
       expect(
          (await answer(healthy, { source: "locked" }, { ROLE: "admin" }))
             .status,
@@ -962,7 +1018,7 @@ describe("a refused source answers each caller as the healthy one would deny it"
       expect(
          (await answer(drifted, { source: "locked" }, { ROLE: "admin" }))
             .status,
-      ).toBe(403);
+      ).toBe(409);
    });
 });
 
@@ -1007,7 +1063,7 @@ describe("a refused name resolves as the compiler resolves it for the file queri
          ].join("\n"),
       });
       const healthy = await load(files("data/t.csv"));
-      const drifted = await load(files("data/gone.csv"));
+      const drifted = await loadDrifted(files("data/gone.csv"), healthy);
       for (const source of ["orders", "only_d"]) {
          const expected = await ask(healthy, "a.malloy", source);
          expect(await ask(drifted, "a.malloy", source)).toEqual(expected);
@@ -1039,7 +1095,7 @@ describe("a refused name resolves as the compiler resolves it for the file queri
          ].join("\n"),
       });
       const healthy = await load(files("data/t.csv"));
-      const drifted = await load(files("data/gone.csv"));
+      const drifted = await loadDrifted(files("data/gone.csv"), healthy);
       for (const givens of [undefined, { ROLE: "x" }]) {
          const expected = await ask(healthy, "top.malloy", "ftop", givens);
          expect(expected.status).toBe(403);
@@ -1060,7 +1116,10 @@ describe("a refused name resolves as the compiler resolves it for the file queri
             "",
          ].join("\n");
       const healthy = await load({ "m.malloy": model("data/t.csv") });
-      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      const drifted = await loadDrifted(
+         { "m.malloy": model("data/gone.csv") },
+         healthy,
+      );
       for (const [source, givens] of [
          ["filtered", { ROLE: 5 }],
          ["plain", { ROLE: 5 }],
@@ -1089,20 +1148,120 @@ describe("a refused name resolves as the compiler resolves it for the file queri
       expect((await ask(drifted, "m.malloy", "unreadable")).status).toBe(403);
    });
 
-   it("denies a refused source whose gate reads a given with a default, which the healthy load refuses", async () => {
-      const drifted = await load({
-         "m.malloy": [
+   it("answers a gate reading a defaulted given as the healthy version does", async () => {
+      const model = (table: string) =>
+         [
             "##! experimental.givens",
             "given: ROLE :: string is 'x'",
             "#(access_filter) region = $ROLE",
-            "source: filtered is duckdb.table('data/gone.csv') extend {}",
+            `source: filtered is duckdb.table('${table}') extend {}`,
             `source: ok is ${T}`,
+            "",
+         ].join("\n");
+      const healthy = await load({ "m.malloy": model("data/t.csv") });
+      const drifted = await loadDrifted(
+         { "m.malloy": model("data/gone.csv") },
+         healthy,
+      );
+      for (const givens of [undefined, { ROLE: "x" }]) {
+         expect(await ask(drifted, "m.malloy", "filtered", givens)).toEqual(
+            await ask(healthy, "m.malloy", "filtered", givens),
+         );
+      }
+   });
+
+   it("never re-exports: a name a file reaches only through an import's import is the healthy 400", async () => {
+      const files = (table: string) => ({
+         "base.malloy": [
+            `source: fbase is duckdb.table('${table}')`,
+            `source: base_ok is ${T}`,
+            "",
+         ].join("\n"),
+         "mid.malloy": [
+            'import "base.malloy"',
+            "source: fmid is fbase extend {}",
+            "",
+         ].join("\n"),
+         "top.malloy": [
+            'import "mid.malloy"',
+            `source: top_ok is ${T}`,
             "",
          ].join("\n"),
       });
-      expect(
-         (await ask(drifted, "m.malloy", "filtered", { ROLE: "x" })).status,
-      ).toBe(403);
+      const healthy = await load(files("data/t.csv"));
+      const drifted = await loadDrifted(files("data/gone.csv"), healthy);
+      const expected = await ask(healthy, "top.malloy", "fbase");
+      expect(expected.status).toBe(400);
+      expect(await ask(drifted, "top.malloy", "fbase")).toEqual(expected);
+   });
+
+   it("answers a malformed timestamp given, a misspelled given and an undefined view as the healthy version does", async () => {
+      const model = (table: string) =>
+         [
+            "##! experimental.givens",
+            "given: ROLE :: string",
+            "given: AT :: timestamp",
+            `source: plain is duckdb.table('${table}') extend {}`,
+            `source: ok is ${T}`,
+            "",
+         ].join("\n");
+      const healthy = await load({ "m.malloy": model("data/t.csv") });
+      const drifted = await loadDrifted(
+         { "m.malloy": model("data/gone.csv") },
+         healthy,
+      );
+      for (const givens of [
+         { AT: "not a time" },
+         { AT: "2024-01-01T00:00:00Z" },
+         { ROLL: "x" },
+      ]) {
+         const expected = await ask(healthy, "m.malloy", "plain", givens);
+         expect(expected.status).toBe(400);
+         expect(await ask(drifted, "m.malloy", "plain", givens)).toEqual(
+            expected,
+         );
+      }
+      const view = async (pkg: Package) => {
+         const error = await pkg
+            .getModel("m.malloy")!
+            .runQuery(unrecordedAudit(), { query: "run: plain -> nope" })
+            .catch((e: unknown) => e);
+         const http = internalErrorToHttpError(error as Error, { log: false });
+         return [http.status, http.json.message];
+      };
+      expect(await view(drifted)).toEqual(await view(healthy));
+   });
+
+   it("fails closed without a stand-in: a gated refused source answers the healthy denial's 403 body, byte for byte", async () => {
+      const model = (table: string) =>
+         [
+            ...GIVENS,
+            "#(authorize) $ROLE = 'admin'",
+            `source: locked is duckdb.table('${table}') extend {}`,
+            `source: ungated is duckdb.table('${table}') extend {}`,
+            `source: ok is ${T}`,
+            "",
+         ].join("\n");
+      const healthy = await load({ "m.malloy": model("data/t.csv") });
+      // No recorded baseline: no stand-in can be built.
+      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      const denied = async (pkg: Package) => {
+         const error = await pkg
+            .getModel("m.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: "run: locked -> { aggregate: c is count() }",
+            })
+            .catch((e: unknown) => e);
+         return internalErrorToHttpError(error as Error, { log: false });
+      };
+      const healthyDenial = await denied(healthy);
+      expect(healthyDenial.status).toBe(403);
+      expect(await denied(drifted)).toEqual(healthyDenial);
+      const ungated = await ask(drifted, "m.malloy", "ungated");
+      expect([ungated.status, ungated.reason]).toEqual([
+         409,
+         "SOURCE_UNAVAILABLE",
+      ]);
    });
 });
 

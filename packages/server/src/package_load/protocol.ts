@@ -196,6 +196,12 @@ export interface LoadPackageRequest {
     */
    rewrites?: { modelPath: string; source: string }[];
    /**
+    * A refused version's stand-in (service/stand_in.ts): each stub's
+    * sentinel table, by connection then stub name, so a named query over a
+    * stub compiles as it would over the table it stands in for.
+    */
+   standInVirtualMap?: [string, [string, string][]][];
+   /**
     * Set when the package has an extract binding: the files its extract scan
     * read, each with its text's digest (extracts/extract_scan.ts,
     * `boundExtractFiles`). The compile refuses any other text it reads that

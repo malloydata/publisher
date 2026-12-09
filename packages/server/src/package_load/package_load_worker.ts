@@ -748,14 +748,29 @@ function buildWorkerMalloyConfig(
    job: Pick<
       LoadPackageRequest,
       "packagePath" | "requestId" | "defaultConnectionName" | "environmentName"
-   >,
+   > &
+      Partial<Pick<LoadPackageRequest, "standInVirtualMap">>,
    refresh?: SchemaRefresh,
 ): MalloyConfig {
    const proxies = new Map<string, ProxyConnection>();
    const inflight = new Map<string, Promise<ProxyConnection>>();
 
    const config = new MalloyConfig(
-      { connections: {} },
+      {
+         connections: {},
+         // A stand-in's stubs (service/stand_in.ts), for every runtime the
+         // job builds over this config.
+         ...(job.standInVirtualMap
+            ? {
+                 virtualMap: Object.fromEntries(
+                    job.standInVirtualMap.map(([connection, stubs]) => [
+                       connection,
+                       Object.fromEntries(stubs),
+                    ]),
+                 ),
+              }
+            : {}),
+      },
       { config: contextOverlay({ rootDirectory: job.packagePath }) },
    );
    config.wrapConnections(
