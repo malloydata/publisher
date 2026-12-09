@@ -144,7 +144,8 @@ function nearestClassificationLevel(
    // Bounded: an `inherits` chain is finite, but a malformed IR must not hang.
    for (let hops = 0; node && hops < MAX_CARRIES_HOPS; hops++) {
       const texts = ownTexts(node);
-      if (texts.some((t) => isOnRoute(t, "classification"))) return texts;
+      if (texts.some((t) => governanceRouteOf(t) === "classification"))
+         return texts;
       node = node.inherits;
    }
    return undefined;
@@ -175,7 +176,7 @@ export function copiedColumnNotes(
    classified: FieldClassification | undefined,
 ): string[] {
    if (classified?.malformed !== undefined) return [...notes];
-   const isClass = (t: string) => isOnRoute(t, "classification");
+   const isClass = (t: string) => governanceRouteOf(t) === "classification";
    const level = nearestClassificationLevel(annotations);
    if (level && readClassification(level).malformed) return [...notes];
    const trimmed = (t: string) => t.replace(/\n$/, "");

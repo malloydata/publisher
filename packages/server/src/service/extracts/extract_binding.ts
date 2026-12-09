@@ -5441,13 +5441,16 @@ export class ExtractBinder {
                   `its file calls it at the head of a definition (one that starts ${d.sourceName} -> ${d.viewName}), where the copy has one line and each note needs a line of its own. Make that call from a file that imports ${d.modelPath} whole.`,
                );
             }
+            // malloy-text: copyStage builds the copy's stage from quoted names and Malloy-source notes
             return { ...d.reroot, text: ` query: ${name} is ${stage.text}` };
          }
          const at = fileText.length;
+         const appended = copyStage(table, outputs, marker, orderBy, Infinity);
          return {
             start: at,
             end: at,
-            text: `${fileText.endsWith("\n") || at === 0 ? "" : "\n"}query: ${name} is ${copyStage(table, outputs, marker, orderBy, Infinity).text}\n`,
+            // malloy-text: copyStage builds the copy's stage from quoted names and Malloy-source notes
+            text: `${fileText.endsWith("\n") || at === 0 ? "" : "\n"}query: ${name} is ${appended.text}\n`,
          };
       }
       const breaks = newlines(fileText.slice(d.reroot.start, d.reroot.end));
@@ -5522,9 +5525,7 @@ export class ExtractBinder {
                fields.map((f) => [
                   f.name,
                   copiedColumnNotes(
-                     new Annotations(f.annotations)
-                        .texts()
-                        .filter(carriedNote),
+                     new Annotations(f.annotations).texts().filter(carriedNote),
                      f.annotations,
                      lineage.get(f.name),
                   ).map(noteSource),
