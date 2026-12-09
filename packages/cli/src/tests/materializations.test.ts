@@ -448,6 +448,45 @@ describe("Materialization Commands", () => {
     );
   });
 
+  test("a run with failures exits 1 when the summary read fails", async () => {
+    // The failures are the run's own manifest's, so a summary that could not
+    // be read counts them instead of passing the run.
+    const client = hiddenClient(
+      [],
+      0,
+      {},
+      manifestOf([], { "e-returns": { sourceName: "returns" } }),
+    ) as unknown as { getPackageStatus: unknown };
+    client.getPackageStatus = mock(() => Promise.reject(new Error("503")));
+    const { code, text } = await runWarnings(
+      client as unknown as PublisherClient,
+    );
+    expect(code).toBe(1);
+    expect(text).toContain("Could not read the materialization summary");
+    expect(text).toContain(
+      "Materialization m1 built, but 1 item failed to build.",
+    );
+  });
+
+  test("a run with failures exits 1 on a server with no summary", async () => {
+    const client = hiddenClient(
+      [],
+      0,
+      {},
+      manifestOf([], { "e-returns": {}, "e-orders": {} }),
+    ) as unknown as { getPackageStatus: unknown };
+    client.getPackageStatus = mock(() =>
+      Promise.resolve({ name: "pkg", serveVerdicts: [] }),
+    );
+    const { code, text } = await runWarnings(
+      client as unknown as PublisherClient,
+    );
+    expect(code).toBe(1);
+    expect(text).toContain(
+      "Materialization m1 built, but 2 items failed to build.",
+    );
+  });
+
   test("a failure the summary still shows from an earlier run is not this run's", async () => {
     const { code } = await runWarnings(
       hiddenClient(

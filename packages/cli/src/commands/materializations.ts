@@ -244,13 +244,16 @@ interface RunManifest {
  * model's, reported in the summary, not a build failure. Each failure is
  * named by the summary items it matches (by `sourceEntityId`, or by name
  * when the server gives the item none); one that matches no item is off
- * the package's published surface and only counted. Every failure here is
- * this run's, the upstream sources a `--source` run pulled in included.
+ * the package's published surface and only counted. With no summary (the
+ * read failed, or the server predates it) nothing can be named, so every
+ * failure is counted. Every failure here is this run's, the upstream sources
+ * a `--source` run pulled in included.
  */
 export function failedInRun(
-  summary: Summary,
+  summary: Summary | undefined,
   run: { manifest?: RunManifest | null },
 ): { named: SummaryItem[]; hidden: number } {
+  const items = summary?.items ?? [];
   const manifest = run.manifest;
   const failures: [string, RunFailure][] = manifest?.failures
     ? Object.entries(manifest.failures)
@@ -261,7 +264,7 @@ export function failedInRun(
   let hidden = 0;
   for (const [id, failure] of failures) {
     if (failure?.refused) continue;
-    const matches = summary.items.filter((item) =>
+    const matches = items.filter((item) =>
       item.sourceEntityId !== undefined
         ? item.sourceEntityId === id
         : failure?.sourceName !== undefined &&
@@ -343,8 +346,9 @@ export async function getMaterialization(
  *
  * Resolves to the process exit code the caller should set: 0,
  * BUILT_NOT_SERVED_EXIT_CODE, or 1 when the run settled but items in it
- * failed to build, those off the published surface included (counted from
- * the summary, never named). A failed or timed-out build throws instead,
+ * failed to build, those off the published surface included (read off the
+ * run's manifest, so a summary that could not be read still exits 1). A
+ * failed or timed-out build throws instead,
  * and so does a refused one: a package or version bound to a host manifest
  * answers 409 and nothing is built, so the CLI exits 1, `--wait` or not.
  */
@@ -419,17 +423,21 @@ export async function materialize(
       return BUILT_NOT_SERVED_EXIT_CODE;
     }
     // The run settled, but sources in it failed to build, named or off the
-    // published surface (counted, never named): a failed build, exit 1.
-    if (summary) {
+    // published surface (counted, never named): a failed build, exit 1. The
+    // run's own manifest says so, so this does not wait on the summary: with
+    // none, the failures are counted rather than named.
+    {
       const failed = failedInRun(summary, current);
       const plural = (n: number) => (n === 1 ? "item" : "items");
       const parts = [
         ...failed.named.map((item) => item.name),
         ...(failed.hidden > 0
           ? [
-              `${failed.hidden} ${plural(
-                failed.hidden,
-              )} off the package's published surface`,
+              summary
+                ? `${failed.hidden} ${plural(
+                    failed.hidden,
+                  )} off the package's published surface`
+                : `${failed.hidden} ${plural(failed.hidden)}`,
             ]
           : []),
       ];
