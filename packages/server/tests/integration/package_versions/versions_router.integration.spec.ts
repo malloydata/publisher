@@ -363,6 +363,12 @@ describe("versions routes", () => {
          versionId: "2.0.0",
          latestVersion: "2.0.0",
       });
+      const serving = await (
+         await fetch(
+            `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/${PKG}/status`,
+         )
+      ).json();
+      expect(serving).toMatchObject({ status: { serving: true } });
       const v1 = await call("GET", "?versionId=1.0.0");
       expect(v1.json).toMatchObject({
          versionId: "1.0.0",
