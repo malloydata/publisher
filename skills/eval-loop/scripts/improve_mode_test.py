@@ -285,7 +285,73 @@ class Mode(unittest.TestCase):
         self.assertEqual((acc[acc.index("--baseline") + 1], acc[acc.index("--targets") + 1]),
                          ("night", "fix"))
         self.assertEqual([n.split()[0] for n, _ in R.ran],
-                         ["improve", "experiment", "run", "run", "stop", "accept"])
+                         ["improve", "experiment", "run", "run", "accept", "stop"])
+
+    def real_accept(self):
+        """Steps whose runs are written to disk and whose acceptance check is
+        accept.py itself. The edit fixes `fix` every time it is asked."""
+        import accept
+        import contextlib
+        import io
+        on = self.steps()
+        runs = self.root / "w" / "runs"
+        pins = {"status": "complete", "judgeModel": "sonnet", "phase": "baseline"}
+
+        def write(d, verdicts, model):
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "run.json").write_text(json.dumps({**pins, "modelSha": model,
+                                                    "packageVersion": {"contentHash": model}}))
+            with (d / "events.jsonl").open("a") as f:   # the baseline's issues stay
+                f.write("".join(json.dumps(e) + "\n" for q, v in verdicts.items()
+                                for e in ({"kind": "attempt", "qid": q, "question_sha": "s"},
+                                          {"kind": "score", "qid": q, "verdict": v})))
+        write(self.run, {"fix": "no_match", "near": "match", "held": "match"}, "m1")
+
+        def run(*args):
+            edited = "--experiment" in args
+            qids = args[args.index("--only") + 1].split(",")
+            got = {q: ("match" if edited or q != "fix" else "no_match") for q in qids}
+            write(runs / args[args.index("--label") + 1], got, "m2" if edited else "m1")
+            return 0
+
+        def check(*args):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return accept.main(list(args[1:]))   # args[0] is eval.py's command
+        return {**on, "run": run, "accept": check}
+
+    def test_the_reruns_accept_asks_for_are_run_and_the_edit_can_be_kept(self):
+        R = FakeRoutine(self.cfg, "night", self.real_accept())
+        r = im.improve_quality(R)
+        e = r["edits"][0]
+        self.assertEqual((e["outcome"], r["accepted"]), ("accepted", 1))
+        steps = [n.split()[0] for n, _ in R.ran]
+        self.assertEqual(steps.count("accept"), 2)
+        self.assertEqual(steps[-1], "stop")
+        # One target needs 5 tries a side: 4 more on the baseline, 3 on the edit.
+        self.assertEqual(len(e["baselineRuns"]), 5)
+        self.assertEqual(len(e["runs"]), 5)
+        last = [a for n, a in R.ran if n.startswith("accept")][-1]
+        self.assertIn("--aa", last)
+        on_branch = sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()
+        self.assertEqual(json.loads(on_branch[-1])["outcome"], "accepted")
+
+    def test_reruns_are_bounded_and_the_last_check_is_final_and_recorded(self):
+        R = FakeRoutine(self.cfg, "night", self.real_accept())
+        old = im.RERUN_ROUNDS
+        im.RERUN_ROUNDS = 0
+        try:
+            r = im.improve_quality(R)
+        finally:
+            im.RERUN_ROUNDS = old
+        e = r["edits"][0]
+        acc = [a for n, a in R.ran if n.startswith("accept")]
+        self.assertEqual(len(acc), 1)
+        self.assertIn("--final", acc[0])
+        self.assertEqual((e["outcome"], e["acceptance"]["decision"]), ("rejected", "inconclusive"))
+        # The inconclusive check is in attempts.jsonl, committed on the branch,
+        # so the next night does not propose the same edit blind.
+        on_branch = sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()
+        self.assertEqual(json.loads(on_branch[-1])["outcome"], "inconclusive")
 
     def test_a_rejected_edit_is_taken_off_and_its_attempt_is_kept(self):
         r, _ = self.go(accepted=False)

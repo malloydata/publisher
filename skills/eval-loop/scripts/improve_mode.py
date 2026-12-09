@@ -244,8 +244,20 @@ def keep_or_drop(R: Any, repo: pathlib.Path, out: dict[str, Any], accepted: bool
     return {**out, "outcome": "rejected" if measured else "skipped", "why": why or "not accepted"}
 
 
+# Rounds of the reruns the acceptance check asks for, before it must decide
+# (--final). Each round runs each side at most RERUN_TRIES_MAX times.
+RERUN_ROUNDS = 2
+RERUN_TRIES_MAX = 6
+
+
 def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[str, Any]:
-    """Improve, commit, measure, accept, keep or drop. Returns what happened."""
+    """Improve, commit, measure, accept, keep or drop. Returns what happened.
+
+    The edit is re-asked twice as an experiment. When the acceptance check
+    needs more tries (exit 4), the reruns it names are run, on the baseline
+    model and on the experiment, for up to RERUN_ROUNDS rounds; the last check
+    is --final, so it keeps, rejects, or says inconclusive, and each of those
+    is recorded in attempts.jsonl. Never a decision left at "more runs"."""
     import accept
     import attempts
     cfg, s, label = R.cfg, R.s, R.label
@@ -255,33 +267,63 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[
     iid, targets, what = out["issue"], out["targets"], out["what"]
     name = f"{label}-c{k}"
     only = ",".join(candidate_cases(cfg.set_dir, targets))
-    runs = [f"{name}-1", f"{name}-2"]
-    failed = None
+    cand = [f"{name}-1", f"{name}-2"]
+    base = [label]
+    failed, r = None, {}
+    before = len(attempts.read(cfg.set_dir))
+
+    def run(lab: str, qids: str, *extra: str) -> bool:
+        return R.do(f"run {lab}", "run", *s, *extra, "--only", qids, "--label", lab, "--no-share",
+                    "--recover", "--max-turns", R.a.max_turns, "--parallel", R.a.parallel) == 0
+
     if R.do(f"experiment {name}", "experiment", "start", name, *s) != 0:
         failed = "the edit could not be served as an experiment"
     else:
-        for r in runs:
-            if failed is None and R.do(f"run {r}", "run", *s, "--experiment", name, "--only", only,
-                                       "--label", r, "--no-share", "--recover",
-                                       "--max-turns", R.a.max_turns,
-                                       "--parallel", R.a.parallel) != 0:
-                failed = f"the run {r} did not finish"
+        for lab in cand:
+            if failed is None and not run(lab, only, "--experiment", name):
+                failed = f"the run {lab} did not finish"
+        for rnd in range(RERUN_ROUNDS + 1):
+            if failed is not None:
+                break
+            final = rnd == RERUN_ROUNDS
+            result = cfg.workdir() / "acceptances" / f"{name}-{rnd}.json"
+            # More than one baseline turns accept's own second-run search off,
+            # so the one it found the first time is named.
+            code = R.do(f"accept {iid}", "accept", *s,
+                        *(w for b in base for w in ("--baseline", b)),
+                        *(("--aa", "none") if len(base) > 1 else ()),
+                        *(w for c in cand for w in ("--run", c)), "--targets", ",".join(targets),
+                        "--issue", iid, "--patch", str(cluster / "edit.patch"), "--what", what,
+                        "--result", str(result), *(("--final",) if final else ()))
+            if code not in (0, 1, 4, 5):
+                failed = f"the acceptance check could not run (exit {code})"
+                break
+            r = json.loads(result.read_text()) if result.is_file() else newest_acceptance(cfg.workdir())
+            if code != 4:
+                break
+            if r.get("aa") and r["aa"] not in base:
+                base.append(r["aa"])
+            tries = r.get("rerunTries") or {}
+            for side, want, extra in (("b", tries.get("baseline") or {}, ()),
+                                      ("r", tries.get("candidate") or {}, ("--experiment", name))):
+                for i in range(1, min(max(want.values(), default=0), RERUN_TRIES_MAX) + 1):
+                    lab = f"{name}-{side}{rnd + 1}-{i}"
+                    if not run(lab, ",".join(q for q, n in want.items() if n >= i), *extra):
+                        failed = f"the rerun {lab} did not finish"
+                        break
+                    (base if side == "b" else cand).append(lab)
+                if failed is not None:
+                    break
         R.do(f"stop {name}", "experiment", "stop", name, *s)
-    before = len(attempts.read(cfg.set_dir))
-    if failed is None:
-        code = R.do(f"accept {iid}", "accept", *s, "--baseline", label,
-                    "--run", runs[0], "--run", runs[1], "--targets", ",".join(targets),
-                    "--issue", iid, "--patch", str(cluster / "edit.patch"), "--what", what)
-        # 4 (more runs needed) and 5 (inconclusive) are not kept either; this
-        # mode reruns nothing, so it drops the edit and says why.
-        if code not in (0, 1, 4, 5):
-            failed = f"the acceptance check could not run (exit {code})"
-    out["runs"] = runs
-    r = newest_acceptance(cfg.workdir()) if failed is None else {}
-    if r:
+    out["runs"] = cand
+    if len(base) > 1:
+        out["baselineRuns"] = base
+    if r and failed is None:
         out["acceptance"] = {k: r.get(k) for k in ("targetsFixed", "failedAnotherWay", "regressions", "noise",
-                                                    "unstable", "doubtedGoldens")}
+                                                    "unstable", "doubtedGoldens", "decision")}
         out["acceptance"]["rules"] = {k: v.get("ok") for k, v in (r.get("rules") or {}).items()}
+    else:
+        r = {}
     why = failed or "; ".join(f"{k}: {v['detail']}" for k, v in (r.get("rules") or {}).items()
                               if not v["ok"])
     return keep_or_drop(R, repo, out, failed is None and bool(r.get("accepted")),

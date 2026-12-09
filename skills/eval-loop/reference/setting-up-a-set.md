@@ -276,7 +276,7 @@ for every task) and two workflows that list it:
 
 | Optimizer | `*-nightly-run` | `*-nightly-improve` |
 |---|---|---|
-| `quality-optimizer` | `routine --kind quality`: the pass rate | `--mode improve`: one edit for the largest cluster, left on a branch if accepted |
+| `quality-optimizer` | `routine --kind quality`: the pass rate | `--mode improve`: one edit for the largest cluster, re-asked and rerun as the acceptance check asks, left on a branch if accepted |
 | `latency-cost-optimizer` | `routine --kind speed`: the queries' time and the build cost | `--mode improve`: one materialization for the costliest source, left on a branch if both replays show it faster |
 
 Copy `skill_sets/quality-optimizer/`, `skill_sets/latency-cost-optimizer/`,

@@ -28,8 +28,10 @@ agent). There are two kinds, and each reports one number:
 `--mode improve` goes on after the number: for the largest diagnosed cluster the
 model's repository owns (`--max-edits` of them), one agent makes one edit, the
 edit is re-asked twice as an experiment beside the main package, and the
-acceptance rules decide. An accepted edit is left as a commit on the branch
-eval/<label> in the model's repository; a rejected one is taken off and
+acceptance rules decide. When they need more tries, the reruns they name are
+run on both models, for at most two rounds, and the last check is --final.
+An accepted edit is left as a commit on the branch eval/<label> in the
+model's repository; a rejected or inconclusive one is taken off and
 recorded. Nothing is pushed or published (improve_mode.py).
 
 For speed, `--mode improve` tries a `#(rollup)` or a `#(materialize)` on the
