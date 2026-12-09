@@ -9,6 +9,7 @@ import {
 import { noteOpenersIn } from "./extracts/extract_scan";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
+   DocumentLocation,
    GivenValue,
    LogMessage,
    Model as MalloyModel,
@@ -1460,6 +1461,27 @@ async function assertViewCallAsServed(ctx: CompileContext): Promise<void> {
    await assertExtractReads(ctx, query);
 }
 
+/**
+ * Whether the compiled text's final `run:` is one the caller wrote. At
+ * "append" the compiled file is the saved model followed by the caller's
+ * text, so the final query is the caller's only when it starts inside their
+ * region. With no region ("file", "package"), the whole text is theirs.
+ */
+function finalQueryIsCallers(
+   queryList: readonly { location?: DocumentLocation }[] | undefined,
+   region: CallerRegion | undefined,
+): boolean {
+   const last = queryList?.[queryList.length - 1];
+   if (!last) return false;
+   if (region?.kind !== "span") return true;
+   const at = last.location;
+   return (
+      at !== undefined &&
+      at.url === region.url &&
+      at.range.start.line >= region.fromLine
+   );
+}
+
 async function compileVirtualFile(
    ctx: CompileContext,
    /** A notebook's model: the virtual file extends it rather than loading alone. */
@@ -1536,22 +1558,30 @@ async function compileVirtualFile(
       // which only a query re-roots, judged as the query route runs it.
       await assertExtractReads(ctx, queryMaterializer ?? undefined);
       if (scope !== "append") await assertViewCallAsServed(ctx);
-      // `loadFinalQuery()` is lazy, so a model with no `run:` still yields a
-      // materializer, and its getSQL fails as a Malloy "compiler-bug"
-      // ("Model has no queries"). Text that only declares, such as the
-      // `query: q is src -> { … }` the tool description advises for a view
-      // body, compiles clean and has no SQL to show.
-      const hasRunnable = (model._modelDef.queryList?.length ?? 0) > 0;
-      if (includeSql && queryMaterializer && hasRunnable) {
-         // A given value the compiled text's own filter types cannot read is
-         // a 400, as on the query route; checked against the submitted text's
-         // givens, since this is the only place /compile binds values.
+      // A given value the compiled text's own filter types cannot read is
+      // a 400, as on the query route, whether or not the text runs anything;
+      // checked against the submitted text's givens, since this is the only
+      // place /compile binds values.
+      if (includeSql && givens) {
          assertFilterGivensParse(
             Array.from(model.givens.values()).map((g) =>
                malloyGivenToApi(g as MalloyGiven),
             ),
             givens,
          );
+      }
+      // `loadFinalQuery()` is lazy, so a model with no `run:` still yields a
+      // materializer, and its getSQL fails as a Malloy "compiler-bug"
+      // ("Model has no queries"). Text that only declares, such as the
+      // `query: q is src -> { … }` the tool description advises for a view
+      // body, compiles clean and has no SQL to show. At "append" the final
+      // query must also be the caller's: a saved model's own `run:` is not
+      // SQL they asked for.
+      const hasRunnable = finalQueryIsCallers(
+         model._modelDef.queryList,
+         ctx.callerRegion,
+      );
+      if (includeSql && queryMaterializer && hasRunnable) {
          try {
             sql = await queryMaterializer.getSQL({ givens });
          } catch (error) {

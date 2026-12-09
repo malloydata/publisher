@@ -79,6 +79,27 @@ describe("compileSource checks filter given values", () => {
       );
    });
 
+   it("refuses an unreadable value for a fragment that declares and runs nothing", async () => {
+      // No `run:`, so there is no SQL to build, but the value is still
+      // checked: a bad given answers 400 whatever the text runs.
+      const error = await env
+         .compileSource(
+            "pkg",
+            "model.malloy",
+            "query: q is orders -> filtered",
+            true,
+            { FLAG: "asdf" },
+         )
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      expect(error).toBeInstanceOf(BadRequestError);
+      expect((error as Error).message).toStartWith(
+         "Invalid value for given FLAG (filter<boolean>): ",
+      );
+   });
+
    it("checks the submitted text's givens on a model path not on disk", async () => {
       const error = await env
          .compileSource(

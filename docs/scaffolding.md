@@ -38,16 +38,20 @@ the last flag wins. The `reset` script carries the same flag.
 ## Inside a repository that already sets up agents
 
 If the folder you scaffold into sits inside a repository with its own `.claude/skills/`,
-`AGENTS.md` or `.mcp.json`, pass `--client none`:
+`AGENTS.md`, `CLAUDE.md` or `.mcp.json`, pass `--client none`:
 
 ```bash
 npm create @malloy-publisher/malloy-package@latest sales -- --client none
 ```
 
 It writes the package, `package.json`, `publisher.config.json` and `.gitignore`, and no agent files.
+Agent files already in the folder, from an earlier run or your own, are left as they were, and the
+run names them: an agent session started there still reads them, and an old `.mcp.json` may name
+other ports.
 Without it, an agent session working in that folder loads two sets of agent files, the repository's
 and the scaffolder's. A run without `--client none` warns when a folder above it (up to the git root)
-has `.claude/skills/` or an `AGENTS.md`, but still writes the files.
+has any of those four, but still writes the files. Your home folder is never counted: your own
+`~/.claude/skills/`, `CLAUDE.md` or `.mcp.json` there is not a repository's setup.
 
 Outside a git repository, the server writes a `.mcp.json` of its own when it starts. Run
 `npm start -- --no-mcp-config-file-enabled` to stop that.

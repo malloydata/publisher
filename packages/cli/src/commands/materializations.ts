@@ -213,16 +213,52 @@ export function summaryText(packageName: string, summary: Summary): string[] {
   ];
 }
 
-/** Print the summary and return its items. */
+/** Print the summary and return it. */
 async function printSummary(
   client: PublisherClient,
   environmentName: string,
   packageName: string,
-): Promise<SummaryItem[] | undefined> {
+): Promise<Summary | undefined> {
   const summary = await readSummary(client, environmentName, packageName);
   if (summary === undefined) return undefined;
   for (const line of summaryText(packageName, summary)) logOutput(line);
-  return summary.items;
+  return summary;
+}
+
+/**
+ * The items a settled run failed to build: the named ones in state `failed`
+ * (narrowed as {@link builtButNotServed} narrows), and how many off the
+ * published surface are `failed`, from `counts` less the named ones. The
+ * hidden count is the run's only when the run named no sources: a run of
+ * named sources builds only those, so a hidden item's failure may be an
+ * earlier run's, and is reported in `hiddenEarlier` instead.
+ */
+export function failedInRun(
+  summary: Summary,
+  run: { manifest?: { entries?: Record<string, { error?: unknown }> } | null },
+  sourceNames?: readonly string[],
+): { named: SummaryItem[]; hidden: number; hiddenEarlier: number } {
+  const entries = run.manifest?.entries;
+  const named =
+    sourceNames && sourceNames.length > 0 ? new Set(sourceNames) : undefined;
+  const failedNamed = summary.items.filter((item) => item.state === "failed");
+  const hiddenFailed = Math.max(
+    0,
+    (summary.counts.failed ?? 0) - failedNamed.length,
+  );
+  return {
+    named: failedNamed.filter(
+      (item) =>
+        (entries === undefined ||
+          item.sourceEntityId === undefined ||
+          item.sourceEntityId in entries) &&
+        (named === undefined ||
+          named.has(item.name) ||
+          (item.source !== undefined && named.has(item.source))),
+    ),
+    hidden: named === undefined ? hiddenFailed : 0,
+    hiddenEarlier: named === undefined ? 0 : hiddenFailed,
+  };
 }
 
 // Each run records metadata.trigger (scheduler | on_demand; servers before
@@ -292,8 +328,10 @@ export async function getMaterialization(
  * until the run settles and print the package's materialization summary;
  * without it, return immediately with a status hint.
  *
- * Resolves to the process exit code the caller should set: 0, or
- * BUILT_NOT_SERVED_EXIT_CODE. A failed or timed-out build throws instead,
+ * Resolves to the process exit code the caller should set: 0,
+ * BUILT_NOT_SERVED_EXIT_CODE, or 1 when the run settled but items in it
+ * failed to build, those off the published surface included (counted from
+ * the summary, never named). A failed or timed-out build throws instead,
  * and so does a refused one: a package or version bound to a host manifest
  * answers 409 and nothing is built, so the CLI exits 1, `--wait` or not.
  */
@@ -350,7 +388,7 @@ export async function materialize(
   logOutput(JSON.stringify(current, null, 2));
 
   // A settled run, built or not: what each item's state now is, and why.
-  const items = settledStatuses.includes(current.status)
+  const summary = settledStatuses.includes(current.status)
     ? await printSummary(client, environmentName, packageName)
     : undefined;
 
@@ -367,10 +405,41 @@ export async function materialize(
       );
       return BUILT_NOT_SERVED_EXIT_CODE;
     }
+    // The run settled, but items in it failed to build, named or off the
+    // published surface (counted, never named): a failed build, exit 1.
+    if (summary) {
+      const failed = failedInRun(summary, current, options.sourceNames);
+      const plural = (n: number) => (n === 1 ? "item" : "items");
+      if (failed.hiddenEarlier > 0) {
+        logWarning(
+          `${failed.hiddenEarlier} ${plural(
+            failed.hiddenEarlier,
+          )} off the package's published surface failed to build, in this run or an earlier one`,
+        );
+      }
+      const parts = [
+        ...failed.named.map((item) => item.name),
+        ...(failed.hidden > 0
+          ? [
+              `${failed.hidden} ${plural(
+                failed.hidden,
+              )} off the package's published surface`,
+            ]
+          : []),
+      ];
+      if (parts.length > 0) {
+        logWarning(
+          `Materialization ${id} built, but ${parts.join(
+            " and ",
+          )} failed to build. Queries on what failed are answered live until a build succeeds.`,
+        );
+        return 1;
+      }
+    }
     // Built and loaded, but an item it built answers live for a reason that
     // is not by design: the same exit.
     const builtLive = builtButNotServed(
-      items ?? [],
+      summary?.items ?? [],
       current,
       options.sourceNames,
     );

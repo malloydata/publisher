@@ -6,7 +6,7 @@
 // loading, empty and error to itself, and draws again in place when the state changes. Every chart in one does
 // something when clicked: it filters the app, opens an entity's page, or zooms the period.
 
-import { h, prose, asText, query, reason, answered, modelDocs, servedTables, builtTables, host } from './core.js'
+import { h, prose, asText, query, reason, answeredFor, modelDocs, servedTables, builtTables, host } from './core.js'
 import * as S from './state.js'
 import * as P from './period.js'
 import * as F from './format.js'
@@ -201,7 +201,7 @@ function howMade(spec, qs, results, said = '') {
   })
   // Where the answer came from: the table Publisher says answered each query (its path report), described from the
   // package's build plan: a rollup with its grain and measures, a stored copy, or the raw data just now.
-  const seen = qs.map((q) => answered.get(q)).filter(Boolean)
+  const seen = qs.map((q) => answeredFor(q)).filter(Boolean)
   const where = h('p', { class: 'back__where' })
   const fresh = S.dated() ? `The data runs to ${P.longDate(S.known.span.last)}.` : ''
   const kinds = seen.map((a) => a.path?.servedBy?.kind || (a.servedFrom ? 'materialized' : 'live'))
@@ -241,7 +241,7 @@ function howMade(spec, qs, results, said = '') {
     deep.append(...qs.map((q, i) => {
       const rows = flatRows(results[i] || [])
       const cols = rows.length ? Object.keys(rows[0]) : []
-      const a = answered.get(q)
+      const a = answeredFor(q)
       const sb = a?.path?.servedBy
       const skipped = (a?.path?.considered || []).filter((c) => c.outcome !== 'used').map((c) => `${c.kind} skipped: ${c.reason}${c.detail ? ` (${c.detail})` : ''}`)
       return h('div', { class: 'back__query' },

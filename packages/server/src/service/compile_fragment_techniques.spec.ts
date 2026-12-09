@@ -152,6 +152,40 @@ describe("compile_model: checking part of a source", () => {
          expect(result.problems ?? []).toEqual([]);
          expect(result.sql).toContain("points");
       });
+
+      it("shows no SQL for the saved model's own run: when the fragment declares only", async () => {
+         // The saved model ends with a `run:`. The caller's fragment declares
+         // a named query and runs nothing, so there is no SQL of theirs to
+         // show: returning the saved `run:`'s SQL answers a question they
+         // never asked.
+         await env.installPackage("withrun", async (stagingPath) =>
+            writePackageFiles(
+               stagingPath,
+               {
+                  "model.malloy": `${MODEL}\nrun: sales -> { aggregate: saved_marker is count() }\n`,
+               },
+               { manifest: { name: "withrun", description: "fragments" } },
+            ),
+         );
+         const declared = await env.compileSource(
+            "withrun",
+            "model.malloy",
+            "query: check is sales -> { group_by: points, aggregate: record_count }",
+            true,
+         );
+         expect(declared.problems ?? []).toEqual([]);
+         expect(declared.sql).toBeUndefined();
+
+         // A `run:` of the caller's own still returns its SQL, not the saved one.
+         const ran = await env.compileSource(
+            "withrun",
+            "model.malloy",
+            "run: sales -> { group_by: points, aggregate: record_count }",
+            true,
+         );
+         expect(ran.sql).toContain("points");
+         expect(ran.sql).not.toContain("saved_marker");
+      });
    });
 
    describe("the throwaway extend form", () => {

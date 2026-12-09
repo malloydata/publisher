@@ -41,7 +41,9 @@ export const reason = (err) => err?.response?.message ?? err?.message ?? String(
 // ---- What Publisher says about each answer ----
 // A query's response carries where it was answered from (a table built ahead of time, or the raw data just now), how
 // long it took, and the path report. The runtime hands it back through Publisher.query's `meta`.
-export const answered = new Map() // query text -> { servedFrom, ms, path }
+// Kept by the same key as the answer cache (the givens and the query text), so one caller's answer never describes
+// another's. Read it through answeredFor().
+const answered = new Map() // answerKey -> { servedFrom, ms, path }
 
 /** The model's own words: each source's and field's #(doc), fetched once, when a reader first turns a card over; null
  *  when the model could not be read, so a block never says the model is silent when it was not asked. */
@@ -146,16 +148,19 @@ function givensNow() {
   const g = typeof config?.givens === 'function' ? config.givens() : config?.givens
   return g && Object.keys(g).length ? g : null
 }
+const answerKey = (q, givens = givensNow()) => (givens ? `${JSON.stringify(givens)}\n${q}` : q)
+/** What Publisher said about the answer to `q` under the givens now: { servedFrom, ms, path }, or undefined. */
+export const answeredFor = (q) => answered.get(answerKey(q))
 export function query(q) {
   const givens = givensNow()
-  const key = givens ? `${JSON.stringify(givens)}\n${q}` : q
+  const key = answerKey(q, givens)
   if (!cache.has(key)) {
     const p = new Promise((resolve, reject) => {
       const meta = {}
       queue.push(() =>
         Publisher.query(config.model, q, givens ? { meta, givens } : { meta }).then((rows) => {
           // A runtime older than `meta` leaves it empty: then nothing is known about where the answer came from.
-          if (Object.keys(meta).length) answered.set(q, { servedFrom: meta.servedFrom ?? null, ms: meta.executionTimeMs ?? null, path: meta.path ?? null })
+          if (Object.keys(meta).length) answered.set(key, { servedFrom: meta.servedFrom ?? null, ms: meta.executionTimeMs ?? null, path: meta.path ?? null })
           resolve(rows)
         }, reject),
       )

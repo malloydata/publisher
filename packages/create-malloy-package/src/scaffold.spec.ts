@@ -862,6 +862,32 @@ describe("findParentAgentWorkspace", () => {
       fs.mkdirSync(path.join(tmp, ".git"));
       expect(findParentAgentWorkspace(work, home())).toBe(undefined);
    });
+
+   test("names a CLAUDE.md or .mcp.json above, each a setup a session loads", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "a", "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.writeFileSync(path.join(outer, ".mcp.json"), "{}\n");
+      expect(findParentAgentWorkspace(work, home())).toEqual({
+         dir: outer,
+         found: [".mcp.json"],
+      });
+
+      fs.writeFileSync(path.join(outer, "a", "CLAUDE.md"), "# nearer\n");
+      expect(findParentAgentWorkspace(work, home())).toEqual({
+         dir: path.join(outer, "a"),
+         found: ["CLAUDE.md"],
+      });
+   });
+
+   test("does not count a CLAUDE.md or .mcp.json in the home folder", () => {
+      const work = path.join(home(), "projects", "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.writeFileSync(path.join(home(), "CLAUDE.md"), "# mine\n");
+      fs.writeFileSync(path.join(home(), ".mcp.json"), "{}\n");
+      fs.mkdirSync(path.join(tmp, ".git"));
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
 });
 
 describe("scaffold: reserved-word names", () => {

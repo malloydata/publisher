@@ -362,9 +362,10 @@ npx @malloy-publisher/create-malloy-package@latest sales --data mydata.csv
   Cursor) and `CLAUDE.md` are the client-specific parts. `none` writes no agent files
   at all: only the package, `package.json`, `publisher.config.json` and `.gitignore`.
   Use it inside a repository that already sets agents up, where a second set would be
-  loaded beside the first. Without it, a run under a folder that has `.claude/skills/`
-  or an `AGENTS.md` (up to the git root, not counting your home directory) still
-  writes the agent files and warns. The flag is `--client` rather
+  loaded beside the first. Without it, a run under a folder that has `.claude/skills/`,
+  an `AGENTS.md`, a `CLAUDE.md` or a `.mcp.json` (up to the git root, not counting your
+  home directory) still writes the agent files and warns. With it, agent files already
+  in this folder, from an earlier run or your own, are left as they were and named. The flag is `--client` rather
   than `--host` because the generated start command passes Publisher's own `--host`
   for the bind address, and two meanings of one flag name in a single workspace is a
   trap.
