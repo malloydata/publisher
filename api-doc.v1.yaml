@@ -8434,6 +8434,11 @@ components:
         sourceName:
           type: string
           description: The source the problem is about, when it is about one.
+        connection:
+          type: string
+          description: "The connection the problem is about, when it names one: on `extract-destination-unconfigured`, the
+            connection an `#(extract)` declaration's `into=` names, which the environment does not configure (or is still
+            creating), or for which no storage destination builds extracts."
         subject:
           type: string
           description: "What a finding that is not about one source is about: the query or view a render finding sits on, a

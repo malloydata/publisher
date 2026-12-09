@@ -206,6 +206,7 @@ export function packageLoadProblems(
    environment: Pick<
       Environment,
       | "getFailedPackages"
+      | "getFailedExtractFindings"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
       | "getKeptUnreadUpstreams"
@@ -218,15 +219,18 @@ export function packageLoadProblems(
       attempts: failure.attempts,
       lastError: failure.lastError,
    });
+   const extractFindings = environment.getFailedExtractFindings();
    for (const [packageName, message] of environment.getFailedPackages()) {
       const load = transient.find(
          (t) => t.work === "load" && t.packageName === packageName,
       );
+      const findings = extractFindings.get(packageName);
       loadErrors.push({
          environment: environmentName,
          package: packageName,
          message,
          ...codesField(message),
+         ...(findings ? { extractFindings: [...findings] } : {}),
          ...(load ? transientFields(load.failure) : {}),
       });
    }

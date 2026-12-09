@@ -56,7 +56,21 @@ describe("a package whose extract declarations cannot be bound", () => {
       expect(refused).toBeInstanceOf(ExtractDeclarationError);
       expect(
          internalErrorToHttpError(refused as Error, { log: false }),
-      ).toEqual({ status: 400, json: { code: 400, message: MESSAGE } });
+      ).toEqual({
+         status: 400,
+         json: {
+            code: 400,
+            message: MESSAGE,
+            extractFindings: [
+               {
+                  code: "extract-in-notebook",
+                  modelPath: "n.malloynb",
+                  message:
+                     "#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file",
+               },
+            ],
+         },
+      });
       expect(
          classifyToolError("reloadPackage", "e/pkg", refused).message,
       ).toContain(MESSAGE);
@@ -75,6 +89,47 @@ describe("a package whose extract declarations cannot be bound", () => {
       expect(entry.message).toContain(MESSAGE);
       expect(entry.message).not.toContain("worker pool");
       expect(entry.transient).toBeUndefined();
+   });
+
+   it("F-53: an into= naming a connection the environment does not have is extract-destination-unconfigured, naming it in the message, the body and /status", async () => {
+      const files = {
+         "m.malloy": `#(extract) into="lake.orders"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`,
+      };
+      const finding = {
+         code: "extract-destination-unconfigured",
+         modelPath: "m.malloy",
+         line: 2,
+         message:
+            "lake.orders: lake is not a connection this environment configures (it may still be being created): configure the managed database lake, or name one this environment has in into=",
+         connection: "lake",
+      };
+      const refused = await env
+         .installPackage("pkg", async (stagingPath) =>
+            writePackageFiles(stagingPath, files),
+         )
+         .then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+      expect(refused).toBeInstanceOf(ExtractDeclarationError);
+      expect(
+         internalErrorToHttpError(refused as Error, { log: false }),
+      ).toEqual({
+         status: 400,
+         json: {
+            code: 400,
+            message:
+               "The package's #(extract) declarations cannot be bound:\n" +
+               `m.malloy:2: [extract-destination-unconfigured] ${finding.message}`,
+            extractFindings: [finding],
+         },
+      });
+      writePackageFiles(path.join(envPath, "cfg"), files);
+      env.registerConfiguredPackage("cfg");
+      await env.loadRegisteredPackages();
+      const [entry] = packageLoadProblems("e", env);
+      expect(entry.package).toBe("cfg");
+      expect(entry.extractFindings).toEqual([finding]);
    });
 
    const DECLARING = `#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;

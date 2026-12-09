@@ -42,6 +42,8 @@ import {
    DestinationNotFoundError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
+   type ExtractDeclarationFinding,
+   ExtractDeclarationsRefusedError,
    InvalidModelPathError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
@@ -532,6 +534,15 @@ export function manifestBindKey(
       versionId: versionId ?? null,
       entries,
    });
+}
+
+/** A load failure's `#(extract)` declaration findings, as its record carries them. */
+function extractFindingsOf(error: unknown): {
+   extractFindings?: readonly ExtractDeclarationFinding[];
+} {
+   return error instanceof ExtractDeclarationsRefusedError
+      ? { extractFindings: error.findings }
+      : {};
 }
 
 export class Environment {
@@ -1799,6 +1810,7 @@ export class Environment {
             message: redactPgSecrets(
                error instanceof Error ? error.message : String(error),
             ),
+            ...extractFindingsOf(error),
          });
          return undefined;
       }
@@ -6654,6 +6666,7 @@ export class Environment {
                   message: redactPgSecrets(
                      error instanceof Error ? error.message : String(error),
                   ),
+                  ...extractFindingsOf(error),
                });
             }
          }
@@ -6732,6 +6745,17 @@ export class Environment {
     */
    public getFailedPackages(): ReadonlyMap<string, string> {
       return this.lifecycle.failures();
+   }
+
+   /**
+    * The `#(extract)` declaration findings of each package in
+    * {@link getFailedPackages} whose load failed on them.
+    */
+   public getFailedExtractFindings(): ReadonlyMap<
+      string,
+      readonly ExtractDeclarationFinding[]
+   > {
+      return this.lifecycle.failureExtractFindings();
    }
 
    /**

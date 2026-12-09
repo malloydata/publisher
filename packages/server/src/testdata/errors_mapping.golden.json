@@ -2927,6 +2927,50 @@
       ]
     }
   },
+  "ExtractDeclarationsRefusedError": {
+    "class": "ExtractDeclarationsRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+        "extractFindings": [
+          {
+            "code": "extract-destination-unconfigured",
+            "modelPath": "m.malloy",
+            "line": 2,
+            "message": "lake.orders: lake is not a connection this environment configures",
+            "connection": "lake"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Error during executeQuery for resource 'env/pkg/m.malloy': The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+      "suggestions": [
+        "Verify the structure and syntax within the Malloy file: env/pkg/m.malloy. Check for typos in source, query, or view names (e.g., 'source: my_source is ...', 'query: my_query is ...', 'view: my_view is { ... }'). See Model Structure: https://docs.malloydata.dev/documentation/language/statement",
+        "Ensure all referenced sources, queries, or views are correctly defined within the model or imported files using expected keywords (e.g., 'source:', 'query:', 'view:'). See Sources: https://docs.malloydata.dev/documentation/language/source",
+        "Check the database connection configuration used by the model, if applicable.",
+        "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "ConnectionSetupCrashedError": {
     "class": "ConnectionSetupCrashedError",
     "http": {

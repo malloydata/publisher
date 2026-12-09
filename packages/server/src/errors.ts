@@ -526,6 +526,8 @@ export interface HttpErrorAnswer {
       unbuiltReason?: IndexSourceUnbuiltReason;
       /** With an `EXTRACT_*` reason: the extract that refused the query. */
       extract?: ExtractUnavailableDetails;
+      /** A refused package's `#(extract)` declaration findings. */
+      extractFindings?: ExtractDeclarationFinding[];
       problems?: ReturnType<typeof toQueryTextProblem>[];
    };
 }
@@ -582,6 +584,10 @@ export function internalErrorToHttpError(
    if (unbuiltReason !== undefined) answer.json.unbuiltReason = unbuiltReason;
    const extract = row.extract?.(error);
    if (extract !== undefined) answer.json.extract = extract;
+   const extractFindings = row.extractFindings?.(error);
+   if (extractFindings !== undefined) {
+      answer.json.extractFindings = [...extractFindings];
+   }
    return headers ? { ...answer, headers } : answer;
 }
 
@@ -720,6 +726,38 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 export class ExtractDescribeOriginRefusedError extends BadRequestError {
    override get kind(): "extract_describe_origin_refused" {
       return "extract_describe_origin_refused";
+   }
+}
+
+/** One `#(extract)` declaration finding a package's load failed on. */
+export interface ExtractDeclarationFinding {
+   code: string;
+   modelPath: string;
+   /** 1-based line of the declaration, when it has one. */
+   line?: number;
+   message: string;
+   /**
+    * The connection the finding is about, when it names one: for
+    * `extract-destination-unconfigured`, the connection `into=` names.
+    */
+   connection?: string;
+}
+
+/**
+ * A package's `#(extract)` declarations cannot be bound: its load fails,
+ * the author's to fix. 400 with `extractFindings`, each finding the
+ * message lists, in its order.
+ */
+export class ExtractDeclarationsRefusedError extends BadRequestError {
+   override get kind(): "extract_declarations_refused" {
+      return "extract_declarations_refused";
+   }
+
+   constructor(
+      message: string,
+      readonly findings: readonly ExtractDeclarationFinding[],
+   ) {
+      super(message);
    }
 }
 
@@ -2702,6 +2740,7 @@ type BadRequestKind =
    | "extract_refinement_refused"
    | "extract_timezone_refused"
    | "extract_describe_origin_refused"
+   | "extract_declarations_refused"
    | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
@@ -2741,6 +2780,7 @@ interface ErrorByKind {
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError;
+   extract_declarations_refused: ExtractDeclarationsRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
@@ -2851,6 +2891,7 @@ const ERROR_CLASSES: {
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError,
+   extract_declarations_refused: ExtractDeclarationsRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
@@ -3006,6 +3047,8 @@ export interface ErrorMapping<E> {
    refusalReason?: (error: E) => string | undefined;
    /** The HTTP body's `extract`, beside an `EXTRACT_*` reason. */
    extract?: (error: E) => ExtractUnavailableDetails | undefined;
+   /** The HTTP body's `extractFindings`: a declaration refusal's findings. */
+   extractFindings?: (error: E) => readonly ExtractDeclarationFinding[];
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -3110,6 +3153,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
+   extract_declarations_refused: {
+      ...BAD_REQUEST,
+      extractFindings: (error) => error.findings,
+   },
    extract_describe_origin_refused: {
       status: 400,
       reason: "EXTRACT_DESCRIBE_ORIGIN_REFUSED",

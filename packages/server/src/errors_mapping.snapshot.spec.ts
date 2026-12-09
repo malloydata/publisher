@@ -58,6 +58,7 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ExtractDeclarationsRefusedError,
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
@@ -506,6 +507,23 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ExtractDescribeOriginRefusedError(
             "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
+         ),
+   ],
+   [
+      "ExtractDeclarationsRefusedError",
+      () =>
+         new ExtractDeclarationsRefusedError(
+            "The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+            [
+               {
+                  code: "extract-destination-unconfigured",
+                  modelPath: "m.malloy",
+                  line: 2,
+                  message:
+                     "lake.orders: lake is not a connection this environment configures",
+                  connection: "lake",
+               },
+            ],
          ),
    ],
    [

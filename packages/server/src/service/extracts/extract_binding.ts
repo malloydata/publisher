@@ -91,6 +91,7 @@ import {
 import type { components } from "../../api";
 import {
    BadRequestError,
+   ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
    ExtractUnavailableError,
    type ExtractTargetForm,
@@ -318,10 +319,17 @@ interface ExtractPackage {
 }
 
 /** A declaration that cannot be bound fails the load, with every finding. */
-export class ExtractDeclarationError extends BadRequestError {
+export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
    constructor(findings: Parameters<typeof formatExtractFindings>[0]) {
       super(
          `${EXTRACT_DECLARATIONS_HEADER}\n${formatExtractFindings(findings)}`,
+         findings.map((f) => ({
+            code: f.code,
+            modelPath: f.modelPath,
+            ...(f.line !== undefined ? { line: f.line + 1 } : {}),
+            message: f.message,
+            ...(f.connection !== undefined ? { connection: f.connection } : {}),
+         })),
       );
    }
 }
@@ -966,6 +974,14 @@ const INTO_INVALID =
 /** `extract-origin-unconfigured`'s message for `q`, which reads connection `c`. */
 function originUnconfigured(q: string, c: string): string {
    return `${q} reads ${c}, which is not a connection this environment configures: configure ${c}, or read the extract's origin through one that is`;
+}
+
+/**
+ * `extract-destination-unconfigured`'s message for `<connection>.<name>`
+ * `declared`, whose connection the environment does not have (yet).
+ */
+function destinationUnknown(declared: string, connection: string): string {
+   return `${declared}: ${connection} is not a connection this environment configures (it may still be being created): configure the managed database ${connection}, or name one this environment has in into=`;
 }
 
 /** `extract-destination-unconfigured`'s message for `<connection>.<name>` `declared`. */
@@ -3497,15 +3513,24 @@ export class ExtractBinder {
          const placement = placed.get(d.connection)!;
          if (!("problem" in placement)) continue;
          const declared = `${d.connection}.${d.target}`;
-         findings.push({
-            code: placement.problem,
-            modelPath: d.modelPath,
-            line: d.at.line,
-            message:
-               placement.problem === "extract-into-invalid"
-                  ? `#(extract) on ${d.queryName}: ${INTO_INVALID}`
-                  : destinationUnconfigured(declared, d.connection),
-         });
+         findings.push(
+            placement.problem === "extract-into-invalid"
+               ? {
+                    code: placement.problem,
+                    modelPath: d.modelPath,
+                    line: d.at.line,
+                    message: `#(extract) on ${d.queryName}: ${INTO_INVALID}`,
+                 }
+               : {
+                    code: "extract-destination-unconfigured",
+                    modelPath: d.modelPath,
+                    line: d.at.line,
+                    message: placement.unknown
+                       ? destinationUnknown(declared, d.connection)
+                       : destinationUnconfigured(declared, d.connection),
+                    connection: d.connection,
+                 },
+         );
       }
       // A connection no configuration names leaves its dataset identity
       // unknown, so no address can be computed: the load fails, as for a
@@ -4284,15 +4309,18 @@ export class ExtractBinder {
    /**
     * Where managed connection `name`'s extracts are built: its connection
     * and the storage destination over its catalog, or which finding refuses
-    * it: `extract-into-invalid` when `name` is not a managed database,
-    * `extract-destination-unconfigured` when no destination over its catalog
-    * builds outside what `name` itself reads.
+    * it: `extract-into-invalid` when `name` is a connection that is not a
+    * managed database, `extract-destination-unconfigured` when the
+    * environment has no connection `name` (`unknown`), or when no
+    * destination over its catalog builds outside what `name` itself reads.
     */
    private async placement(name: string): Promise<
       | { managed: Connection; destination: ExtractDestination }
       | {
            managed?: Connection;
            problem: "extract-into-invalid" | "extract-destination-unconfigured";
+           /** The environment has no connection of the name. */
+           unknown?: true;
         }
    > {
       // Only a name the environment does not have is miswritten: a lookup
@@ -4302,11 +4330,11 @@ export class ExtractBinder {
          if (isUnknownConnection(error)) return undefined;
          throw error;
       });
-      if (!managed || !isManagedConnection(managed)) {
-         return {
-            ...(managed ? { managed } : {}),
-            problem: "extract-into-invalid",
-         };
+      if (!managed) {
+         return { problem: "extract-destination-unconfigured", unknown: true };
+      }
+      if (!isManagedConnection(managed)) {
+         return { managed, problem: "extract-into-invalid" };
       }
       const candidate = destinationFor(
          name,
@@ -4452,14 +4480,15 @@ export class ExtractBinder {
          byName.set(name, { managed, destination: destinationKey, bound });
          return bound;
       };
-      const unreachable =
-         "problem" in placement
-            ? `${placement.problem}: ${
-                 placement.problem === "extract-into-invalid"
-                    ? INTO_INVALID
-                    : destinationUnconfigured(`${name}.…`, name)
-              }`
-            : undefined;
+      const unreachable = !("problem" in placement)
+         ? undefined
+         : placement.problem === "extract-into-invalid"
+           ? `extract-into-invalid: ${INTO_INVALID}`
+           : `extract-destination-unconfigured: ${
+                placement.unknown
+                   ? destinationUnknown(`${name}.…`, name)
+                   : destinationUnconfigured(`${name}.…`, name)
+             }`;
       const targets = new Map<string, BoundTarget>();
       for (const d of declared) {
          const identities: Record<string, string> = {};

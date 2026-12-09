@@ -286,6 +286,8 @@ export interface ExtractFinding {
    modelPath: string;
    message: string;
    line?: number;
+   /** The connection the finding is about, when it names one. */
+   connection?: string;
 }
 
 /**

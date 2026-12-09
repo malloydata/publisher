@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ExtractDeclarationFinding } from "../errors";
 import { logger } from "../logger";
 import { externalEnv } from "../settings/external";
 
@@ -62,6 +63,8 @@ type RegisteredPhaseKind = Exclude<PackagePhaseKind, "failed">;
 interface PackageProblems {
    /** A load reached from a listing failed (what `listPackages` records). */
    loadError?: Recorded<string>;
+   /** The `#(extract)` declaration findings that load failed on, if any. */
+   loadExtractFindings?: Recorded<readonly ExtractDeclarationFinding[]>;
    /** The configured location never mounted, or a runtime add failed. */
    mountError?: Recorded<string>;
    /** The latest reload failed to compile; the last good model serves. */
@@ -107,7 +110,11 @@ export type PackageLifecycleEvent =
    | { type: "unregister" }
    /** Forget every recorded problem; the registration is unchanged. */
    | { type: "clearProblems" }
-   | { type: "recordLoadError"; message: string }
+   | {
+        type: "recordLoadError";
+        message: string;
+        extractFindings?: readonly ExtractDeclarationFinding[];
+     }
    | { type: "recordMountError"; message: string };
 
 type EventType = PackageLifecycleEvent["type"];
@@ -241,6 +248,24 @@ export class PackageLifecycle {
    }
 
    /**
+    * The `#(extract)` declaration findings of each package whose reported
+    * failure (`failures()`) is a load that failed on them.
+    */
+   failureExtractFindings(): ReadonlyMap<
+      string,
+      readonly ExtractDeclarationFinding[]
+   > {
+      const out = new Map<string, readonly ExtractDeclarationFinding[]>();
+      for (const [name, entry] of this.entries) {
+         const { loadExtractFindings, mountError } = entry.problems;
+         if (loadExtractFindings && mountError === undefined) {
+            out.set(name, loadExtractFindings.value);
+         }
+      }
+      return out;
+   }
+
+   /**
     * Whether `failures()` holds `packageName`, without building it: a
     * listing asks this once per package.
     */
@@ -353,6 +378,14 @@ export class PackageLifecycle {
                next.problems.loadError,
                event.message,
             );
+            if (event.extractFindings) {
+               next.problems.loadExtractFindings = this.record(
+                  next.problems.loadExtractFindings,
+                  event.extractFindings,
+               );
+            } else {
+               delete next.problems.loadExtractFindings;
+            }
             break;
          case "recordMountError":
             next.problems.mountError = this.record(

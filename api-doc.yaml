@@ -5496,6 +5496,15 @@ components:
                   `rollup-invalid`), in order, each once, so a client never
                   parses the message for them. Absent when the message carries
                   none.
+              extractFindings:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ExtractDeclarationFinding"
+                description: >-
+                  When the package's load failed because its `#(extract)`
+                  declarations cannot be bound: each finding the message lists,
+                  in its order, so a client never parses the message for them.
+                  Absent otherwise.
               stale:
                 type: boolean
                 description: >-
@@ -11895,6 +11904,14 @@ components:
             (the package's build plan refuses to build it; `refusedSources`
             says why). An open set: read an absent or unrecognized value as
             `unbuilt`. Absent otherwise.
+        extractFindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractDeclarationFinding"
+          description: >-
+            On a 400 refusing a package whose `#(extract)` declarations cannot
+            be bound (a publish, its dry run, a reload): each finding the
+            message lists, in its order. Absent otherwise.
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
@@ -16252,6 +16269,36 @@ components:
           type: string
           description: The column, or a path into it.
 
+    ExtractDeclarationFinding:
+      type: object
+      description: >-
+        One `#(extract)` declaration finding a package's load failed on, as
+        its message lists it (`<modelPath>:<line>: [<code>] <message>`).
+      required: [code, modelPath, message]
+      properties:
+        code:
+          type: string
+          description: >-
+            The finding's code, such as `extract-into-invalid` or
+            `extract-destination-unconfigured` (docs/extracts.md lists them).
+            An open set.
+        modelPath:
+          type: string
+          description: The package file the declaration is in.
+        line:
+          type: integer
+          description: The declaration's 1-based line, when it has one.
+        message:
+          type: string
+          description: The finding's message, after its code.
+        connection:
+          type: string
+          description: >-
+            The connection the finding is about, when it names one. On
+            `extract-destination-unconfigured`, the connection the
+            declaration's `into=` names: one the environment does not
+            configure (or is still creating), or one no storage destination
+            builds extracts for.
     ExtractUnavailableDetails:
       type: object
       description: >-
