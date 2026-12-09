@@ -1047,7 +1047,8 @@ Before such a run settles, Publisher derives the package's build plan again, ref
 of the tables it reads as a reload does, so the next read of the plan names the new address. A
 derivation that fails (the upstream cannot be read now, say) keeps the plan in force, and the package
 carries a `materialization-plan-rederive-failed` warning naming the sources and why, until a
-derivation succeeds.
+derivation succeeds. The same sources are not derived again for 30 seconds after a failure, doubling
+with each failure in a row up to 30 minutes, since each try refetches every schema the package reads.
 
 A standalone run of named sources (`sourceNames`) also takes in every persisted upstream they read,
 through the plan's edges. It carries each upstream whose table it can serve and rebuilds the rest:

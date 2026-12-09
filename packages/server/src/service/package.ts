@@ -421,6 +421,15 @@ export const MODEL_RECOMPILE_FAILED = "model-recompile-failed";
 export const PLAN_REDERIVE_FAILED = "materialization-plan-rederive-failed";
 
 /**
+ * How long after a failed {@link Package.replanWhereDefinitionChanged} the
+ * same addresses wait before they are re-derived again, doubling with each
+ * failure in a row up to {@link DEFINITION_REPLAN_BACKOFF_CAP_MS}: each try
+ * refetches every schema the package reads.
+ */
+export const DEFINITION_REPLAN_BACKOFF_MS = 30_000;
+const DEFINITION_REPLAN_BACKOFF_CAP_MS = 30 * 60_000;
+
+/**
  * What {@link Package.withdrawChangedUpstreams} took out of serving: the
  * sources whose upstream changed, with the tables that changed, and the
  * sources whose upstream could not be read, with the tables it could not
@@ -795,16 +804,29 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private containerRecheck:
       | { at: number; pending: boolean; promise: Promise<boolean> }
       | undefined;
-   /** The {@link replanWhereDefinitionChanged} re-derivation in flight. */
-   private definitionReplan: Promise<boolean> | undefined;
+   /**
+    * The {@link replanWhereDefinitionChanged} re-derivation in flight, and
+    * the addresses the runs that joined it reported.
+    */
+   private definitionReplan:
+      | { promise: Promise<boolean>; joined: Set<string> }
+      | undefined;
    /**
     * The last {@link replanWhereDefinitionChanged} that failed: the plan it
-    * left in force, the sources the run found moved, and why. Warned of
-    * while that plan serves; a derivation that succeeds replaces the plan,
-    * which ends the warning.
+    * left in force, the sources the run found moved, and why; the addresses
+    * it tried (sorted, space-joined), how many times in a row, and when
+    * they may be tried again. Warned of while that plan serves; a
+    * derivation that succeeds replaces the plan, which ends the warning.
     */
    private definitionReplanFailure:
-      | { plan: BuildPlan | null; sources: string[]; error: string }
+      | {
+           plan: BuildPlan | null;
+           sources: string[];
+           error: string;
+           addresses: string;
+           failures: number;
+           retryAt: number;
+        }
       | undefined;
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
@@ -3107,24 +3129,71 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * gates; the package's files and served models are untouched, so a
     * published version stays as published, and only its plan, which is
     * derived from the warehouse, moves. Nothing when this plan names none of
-    * `dispatched` (a re-derivation since has moved them). One at a time: a
-    * run that reports while one is in flight joins it. A failed
-    * re-derivation (an upstream that cannot be read now, say) keeps the
-    * plan in force, and so does one `isStale` says is not this package's.
-    * Resolves true when it re-derived the plan.
+    * `dispatched` (a re-derivation since has moved them).
+    *
+    * One at a time: a run that reports while one is in flight joins it, and
+    * when that one succeeds but still names an address a joined run
+    * reported (what it reads changed after the re-derivation read it), one
+    * more re-derivation follows. A failed re-derivation (an upstream that
+    * cannot be read now, say) keeps the plan in force, and so does one
+    * `isStale` says is not this package's; the same addresses are not tried
+    * again until a backoff ({@link DEFINITION_REPLAN_BACKOFF_MS}, doubling
+    * per failure) has passed. Resolves true when it re-derived the plan.
     */
    public replanWhereDefinitionChanged(
       dispatched: readonly string[],
       options: { isStale?: () => boolean } = {},
    ): Promise<boolean> {
-      if (this.definitionReplan) return this.definitionReplan;
+      const inFlight = this.definitionReplan;
+      if (inFlight) {
+         for (const address of dispatched) inFlight.joined.add(address);
+         return inFlight.promise;
+      }
+      const moved = this.plannedAddresses(dispatched);
+      if (moved.length === 0) return Promise.resolve(false);
+      const failure = this.definitionReplanFailure;
+      if (
+         failure?.plan === this.mz.plan.servingPlan() &&
+         failure.addresses === moved.join(" ") &&
+         Date.now() < failure.retryAt
+      ) {
+         return Promise.resolve(false);
+      }
+      const joined = new Set<string>();
+      const promise = (async () => {
+         try {
+            const derived = await this.rederiveForMoved(moved, options);
+            const missed = derived ? this.plannedAddresses([...joined]) : [];
+            return missed.length > 0
+               ? await this.rederiveForMoved(missed, options)
+               : derived;
+         } finally {
+            this.definitionReplan = undefined;
+         }
+      })();
+      this.definitionReplan = { promise, joined };
+      return promise;
+   }
+
+   /** Those of `addresses` the plan in force names, sorted. */
+   private plannedAddresses(addresses: Iterable<string>): string[] {
       const planned = new Set(
          Object.values(this.mz.plan.servingPlan()?.sources ?? {}).map(
             (source) => source.sourceEntityId,
          ),
       );
-      const moved = dispatched.filter((address) => planned.has(address));
-      if (moved.length === 0) return Promise.resolve(false);
+      return [...new Set(addresses)].filter((a) => planned.has(a)).sort();
+   }
+
+   /**
+    * One {@link replanWhereDefinitionChanged} re-derivation, for `moved`,
+    * addresses the plan in force names: recording its failure, with when
+    * the same addresses may be tried again, or clearing the last one.
+    */
+   private async rederiveForMoved(
+      moved: string[],
+      options: { isStale?: () => boolean },
+   ): Promise<boolean> {
       const sources = [
          ...new Set(
             Object.values(this.mz.plan.servingPlan()?.sources ?? {})
@@ -3145,38 +3214,43 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          context,
       );
       this.mz.markBuildPlanStale();
-      const replan = this.refreshBuildPlan({
+      const derived = await this.refreshBuildPlan({
          keepOnFailure: true,
          refreshSchemas: true,
          ...(options.isStale ? { isStale: options.isStale } : {}),
-      })
-         .then((derived) => {
-            this.definitionReplanFailure = derived
-               ? undefined
-               : {
-                    plan: this.mz.plan.servingPlan(),
-                    sources,
-                    error: callerVisibleText(
-                       redactSecrets(
-                          this.mz.plan.lastDerivationError() ??
-                             "the package's files are not the model it serves",
-                       ),
-                       this.packagePath,
-                    ),
-                 };
-            if (!derived) {
-               logger.warn(
-                  "Could not re-derive the build plan after a run found sources compiling to other addresses; the plan in force keeps serving, and runs dispatched from it fail definition_changed until a reload",
-                  context,
-               );
-            }
-            return derived;
-         })
-         .finally(() => {
-            this.definitionReplan = undefined;
-         });
-      this.definitionReplan = replan;
-      return replan;
+      });
+      if (derived) {
+         this.definitionReplanFailure = undefined;
+         return true;
+      }
+      const addresses = moved.join(" ");
+      const before = this.definitionReplanFailure;
+      const failures =
+         before?.addresses === addresses ? before.failures + 1 : 1;
+      this.definitionReplanFailure = {
+         plan: this.mz.plan.servingPlan(),
+         sources,
+         error: callerVisibleText(
+            redactSecrets(
+               this.mz.plan.lastDerivationError() ??
+                  "the package's files are not the model it serves",
+            ),
+            this.packagePath,
+         ),
+         addresses,
+         failures,
+         retryAt:
+            Date.now() +
+            Math.min(
+               DEFINITION_REPLAN_BACKOFF_MS * 2 ** (failures - 1),
+               DEFINITION_REPLAN_BACKOFF_CAP_MS,
+            ),
+      };
+      logger.warn(
+         "Could not re-derive the build plan after a run found sources compiling to other addresses; the plan in force keeps serving, and runs dispatched from it fail definition_changed until a reload or a later re-derivation",
+         { ...context, failures },
+      );
+      return false;
    }
 
    /**

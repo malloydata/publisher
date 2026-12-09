@@ -7,8 +7,11 @@
  * since the plan was derived) re-derives the package's served build plan
  * before it settles. The next read of the plan names the address the source
  * compiles to now, and a run dispatched at it builds. Re-derivations are one
- * at a time per package, and a failed one keeps the plan in force. End to
- * end through a real Environment and MaterializationService on DuckDB.
+ * at a time per package, with one follow-up for a report that joined and was
+ * missed; a failed one keeps the plan in force, warns on the package, and is
+ * not tried again for the same addresses until a backoff. A published
+ * version's plan moves while its files do not. End to end through a real
+ * Environment and MaterializationService on DuckDB.
  */
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
@@ -17,11 +20,17 @@ import * as os from "os";
 import * as path from "path";
 import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../src/logger";
+import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName, VersionRef } from "../../src/service/identity";
 import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/model_query_request";
+import {
+   DEFINITION_REPLAN_BACKOFF_MS,
+   type Package,
+} from "../../src/service/package";
+import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
 import type {
    Materialization,
    ResourceRepository,
@@ -35,50 +44,83 @@ import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 
 const ENV = "e1";
+const ENV_ID = "env-1";
 const PKG = "pkg";
+const VERSION = "1.0.0";
 
+const C_MAT =
+   "source: c_mat is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }";
+const D_MAT =
+   "source: d_mat is warehouse.table('u') -> { group_by: cat; aggregate: total is amt.sum() }";
 const MODEL = `##! experimental { persistence }
 #(materialize)
-source: c_mat is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }
+${C_MAT}
 `;
+const TWO_SOURCES = `${MODEL}#(materialize)
+${D_MAT}
+`;
+
+const table = (name: string, type: string) =>
+   `CREATE TABLE ${name} AS SELECT cat, amt::${type} AS amt FROM (VALUES ('a', 1), ('b', 5)) AS x(cat, amt)`;
 
 type RunManifest = {
    entries?: Record<string, { physicalTableName?: string; error?: string }>;
    failures?: Record<string, { code?: string; retryable?: boolean }>;
 } | null;
 
-/** One package on a fresh environment and repository, its source planned. */
+/** One package on a fresh environment and repository, its sources planned. */
 interface Fixture {
    env: Environment;
    pkg: Package;
    warehouse: Connection;
-   sourceID: string;
-   /** The address the plan named at load. */
+   /** The address the plan named at load for `source` (c_mat by default). */
    loaded: string;
-   /** The address the plan the host reads names for c_mat now. */
-   plannedAddress(): Promise<string>;
+   loadedOf(source: string): string;
+   /** The address the plan the host reads names for `source` now. */
+   plannedAddress(source?: string): Promise<string>;
    /** A host's run of c_mat at `address` into `table`, settled. */
    run(address: string, table: string): Promise<Materialization>;
+   /** A standalone run of the package, settled and rebound. */
+   autoRun(): Promise<Materialization>;
+   /** The package's file as it is on disk. */
+   modelText(): string;
+   query(malloy: string): Promise<string | undefined>;
    close(): Promise<void>;
 }
 
-async function fixture(): Promise<Fixture> {
+async function fixture(
+   options: { model?: string; seed?: string[]; versioned?: boolean } = {},
+): Promise<Fixture> {
+   const {
+      model = MODEL,
+      seed = [table("t", "INTEGER")],
+      versioned = false,
+   } = options;
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "definition-changed-replan-")),
    );
    const envPath = path.join(root, "env");
    fs.mkdirSync(envPath);
+   const source = versioned
+      ? path.join(root, "source")
+      : path.join(envPath, PKG);
    writePackageFiles(
-      path.join(envPath, PKG),
-      { "m.malloy": MODEL },
-      { manifest: { name: PKG, description: "fixture" } },
+      source,
+      { "m.malloy": model },
+      {
+         manifest: {
+            name: PKG,
+            description: "fixture",
+            ...(versioned ? { version: VERSION } : {}),
+         },
+      },
    );
    const db = new DuckDBConnection(":memory:");
    await db.initialize();
    await initializeSchema(db);
    await db.run(
       "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES (?, ?, ?, now(), now())",
-      ["env-1", ENV, envPath],
+      [ENV_ID, ENV, envPath],
    );
    const repo: ResourceRepository = createDuckDBRepository(db);
    const env = await Environment.create(
@@ -94,18 +136,37 @@ async function fixture(): Promise<Fixture> {
       [],
    );
    const warehouse = await env.getMalloyConnection("warehouse");
-   await warehouse.runSQL(
-      "CREATE TABLE t AS SELECT cat, amt::INTEGER AS amt FROM (VALUES ('a', 1), ('b', 5)) AS x(cat, amt)",
+   for (const sql of seed) await warehouse.runSQL(sql);
+   if (versioned) {
+      // As EnvironmentStore.bindVersionRegistry wires a versioned environment.
+      env.bindVersions(repo, ENV_ID, {
+         downloaderFor: (_packageName, location) => async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+      });
+      env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
+      await env.getVersionService()!.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(source, stagingPath, { recursive: true });
+         },
+         { sourceLocation: source, promotion: "on-publish" },
+      );
+   } else {
+      await env.addPackage(PKG);
+   }
+   const pkg = await env.getPackage(
+      parsePackageName(PKG),
+      false,
+      versioned ? { versionId: VersionRef.parse(VERSION) } : {},
    );
-   await env.addPackage(PKG);
-   const pkg = await env.getPackage(parsePackageName(PKG), false);
    const service: MaterializationService = serviceOverEnvironment(
       () => repo,
       () => env,
    );
-   const [sourceID, planned] = Object.entries(pkg.getBuildPlan()!.sources).find(
-      ([, s]) => s.name === "c_mat",
-   )!;
+   const loadedPlan = pkg.getBuildPlan()!.sources;
+   const entryOf = (name: string) =>
+      Object.entries(loadedPlan).find(([, s]) => s.name === name)!;
    // A run reads the table from its catalog again, as a run on a copy
    // loaded before the change does once it has read the table anew.
    const connection = (name: string) => pkg.getMalloyConnection(name);
@@ -126,40 +187,71 @@ async function fixture(): Promise<Fixture> {
                m.status,
             )
          ) {
-            return m;
+            // A run rebinds after its final status; done once the service
+            // stops tracking it.
+            const running = (
+               service as unknown as {
+                  runningAbortControllers: Map<string, unknown>;
+               }
+            ).runningAbortControllers;
+            while (running.has(id)) {
+               await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            return (await repo.getMaterializationById(id)) ?? m;
          }
          if (Date.now() > deadline) throw new Error("run never settled");
          await new Promise((resolve) => setTimeout(resolve, 20));
       }
    };
+   const version = versioned ? { version: VERSION } : {};
    return {
       env,
       pkg,
       warehouse,
-      sourceID,
-      loaded: planned.sourceEntityId,
-      async plannedAddress() {
+      loaded: entryOf("c_mat")[1].sourceEntityId,
+      loadedOf: (name) => entryOf(name)[1].sourceEntityId,
+      async plannedAddress(name = "c_mat") {
          // What `GET …/build-plan` reads.
          await pkg.whenBuildPlanCurrent();
          expect(pkg.isBuildPlanUnavailable()).toBe(false);
-         const source = Object.values(pkg.getServedBuildPlan().sources).find(
-            (s) => s.name === "c_mat",
-         )!;
-         return source.sourceEntityId;
+         return Object.values(pkg.getServedBuildPlan().sources).find(
+            (s) => s.name === name,
+         )!.sourceEntityId;
       },
-      async run(address, table) {
+      async run(address, physicalTableName) {
          const created = await service.createMaterialization(ENV, PKG, {
+            ...version,
             buildInstructions: [
                {
                   sourceEntityId: address,
-                  sourceID,
-                  materializedTableId: `mt-${table}`,
-                  physicalTableName: table,
+                  sourceID: entryOf("c_mat")[0],
+                  materializedTableId: `mt-${physicalTableName}`,
+                  physicalTableName,
                   realization: "COPY",
                },
             ],
          } as never);
          return settle(created.id);
+      },
+      async autoRun() {
+         const created = await service.createMaterialization(
+            ENV,
+            PKG,
+            version as never,
+         );
+         return settle(created.id);
+      },
+      modelText: () =>
+         fs.readFileSync(path.join(pkg.getPackagePath(), "m.malloy"), "utf8"),
+      async query(malloy) {
+         const result = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: malloy } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
+         return result.servedFrom ?? undefined;
       },
       async close() {
          await env.closeAllConnections().catch(() => undefined);
@@ -176,6 +268,29 @@ function failureCodes(
    return Object.fromEntries(
       Object.entries(failures).map(([address, f]) => [address, f.code]),
    );
+}
+
+/** Count `pkg`'s plan re-derivations, running `around` each one's inside. */
+function countRefreshes(
+   pkg: Package,
+   around: (
+      refresh: () => Promise<boolean>,
+      call: number,
+   ) => Promise<boolean> = (refresh) => refresh(),
+): { count: () => number; restore: () => void } {
+   const original = pkg.refreshBuildPlan;
+   const bound = original.bind(pkg);
+   let calls = 0;
+   pkg.refreshBuildPlan = (options) => {
+      calls++;
+      return around(() => bound(options), calls);
+   };
+   return {
+      count: () => calls,
+      restore: () => {
+         pkg.refreshBuildPlan = original;
+      },
+   };
 }
 
 let restore: () => void;
@@ -228,19 +343,16 @@ describe("a run that finds a source's address moved re-derives the served plan",
 
 describe("re-derivations after a moved address, one at a time per package", () => {
    let f: Fixture;
-   let refreshes = 0;
+   let refreshes: ReturnType<typeof countRefreshes>;
 
    beforeAll(async () => {
       f = await fixture();
-      const refresh = f.pkg.refreshBuildPlan.bind(f.pkg);
-      f.pkg.refreshBuildPlan = (options) => {
-         refreshes++;
-         return refresh(options);
-      };
+      refreshes = countRefreshes(f.pkg);
       await f.warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
    }, 300_000);
 
    afterAll(async () => {
+      refreshes?.restore();
       await f?.close();
    });
 
@@ -250,18 +362,58 @@ describe("re-derivations after a moved address, one at a time per package", () =
          f.pkg.replanWhereDefinitionChanged([f.loaded]),
       ]);
       expect(both).toEqual([true, true]);
-      expect(refreshes).toBe(1);
+      expect(refreshes.count()).toBe(1);
       expect(await f.plannedAddress()).not.toBe(f.loaded);
    });
 
    it("re-derives nothing for a later report of an address the plan no longer names", async () => {
       expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(false);
-      expect(refreshes).toBe(1);
+      expect(refreshes.count()).toBe(1);
       // Nor can a host dispatch it any more: the plan refuses it up front.
       await expect(f.run(f.loaded, "c_mat_t3")).rejects.toThrow(
          "unknown sourceEntityId",
       );
-      expect(refreshes).toBe(1);
+      expect(refreshes.count()).toBe(1);
+   });
+});
+
+describe("a report that joins a re-derivation and is missed by it", () => {
+   let f: Fixture;
+   let refreshes: ReturnType<typeof countRefreshes>;
+   let results: boolean[];
+
+   beforeAll(async () => {
+      f = await fixture({
+         model: TWO_SOURCES,
+         seed: [table("t", "INTEGER"), table("u", "INTEGER")],
+      });
+      // u changes after the first re-derivation has read the warehouse.
+      refreshes = countRefreshes(f.pkg, async (refresh, call) => {
+         const derived = await refresh();
+         if (call === 1) {
+            await f.warehouse.runSQL(
+               "ALTER TABLE u ALTER COLUMN amt TYPE DOUBLE",
+            );
+         }
+         return derived;
+      });
+      await f.warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
+      results = await Promise.all([
+         f.pkg.replanWhereDefinitionChanged([f.loadedOf("c_mat")]),
+         f.pkg.replanWhereDefinitionChanged([f.loadedOf("d_mat")]),
+      ]);
+   }, 300_000);
+
+   afterAll(async () => {
+      refreshes?.restore();
+      await f?.close();
+   });
+
+   it("is re-derived once more after the one it joined", async () => {
+      expect(results).toEqual([true, true]);
+      expect(refreshes.count()).toBe(2);
+      expect(await f.plannedAddress("c_mat")).not.toBe(f.loadedOf("c_mat"));
+      expect(await f.plannedAddress("d_mat")).not.toBe(f.loadedOf("d_mat"));
    });
 });
 
@@ -270,7 +422,9 @@ describe("a failed re-derivation after a moved address", () => {
    let run: Materialization;
    let afterRun: string;
    let warn: ReturnType<typeof spyOn<typeof logger, "warn">>;
-   let refresh: Package["refreshBuildPlan"];
+   let refreshes: ReturnType<typeof countRefreshes>;
+   let now: ReturnType<typeof spyOn<DateConstructor, "now">>;
+   let clock = Date.now();
    const rederiveFailed = () =>
       (f.pkg.getPackageMetadata().warnings ?? []).filter(
          (w) => w.code === "materialization-plan-rederive-failed",
@@ -280,19 +434,23 @@ describe("a failed re-derivation after a moved address", () => {
       warn = spyOn(logger, "warn");
       f = await fixture();
       // The upstream cannot be read by the time the plan is derived again.
-      refresh = f.pkg.refreshBuildPlan.bind(f.pkg);
-      f.pkg.refreshBuildPlan = async (options) => {
-         await f.warehouse.runSQL("DROP TABLE t");
-         return refresh(options);
-      };
+      refreshes = countRefreshes(f.pkg, async (refresh) => {
+         await f.warehouse.runSQL("DROP TABLE IF EXISTS t");
+         return refresh();
+      });
       await f.warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
       warn.mockClear();
+      // The backoff reads this clock, which only the tests below move.
+      clock = Date.now();
+      now = spyOn(Date, "now").mockImplementation(() => clock);
       run = await f.run(f.loaded, "c_mat_t1");
       afterRun = await f.plannedAddress();
    }, 300_000);
 
    afterAll(async () => {
+      now?.mockRestore();
       warn?.mockRestore();
+      refreshes?.restore();
       await f?.close();
    });
 
@@ -324,13 +482,77 @@ describe("a failed re-derivation after a moved address", () => {
       expect(warning.message).toMatch(/\bt\b/);
    });
 
+   it("does not try the same addresses again until its backoff has passed, doubling it", async () => {
+      expect(refreshes.count()).toBe(1);
+      clock += DEFINITION_REPLAN_BACKOFF_MS - 1;
+      expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(false);
+      expect(refreshes.count()).toBe(1);
+      clock += 1;
+      expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(false);
+      expect(refreshes.count()).toBe(2);
+      // The second failure in a row waits twice as long.
+      clock += DEFINITION_REPLAN_BACKOFF_MS;
+      expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(false);
+      expect(refreshes.count()).toBe(2);
+      expect(rederiveFailed()).toHaveLength(1);
+   });
+
    it("clears the warning once a re-derivation succeeds", async () => {
-      await f.warehouse.runSQL(
-         "CREATE TABLE t AS SELECT cat, amt::DOUBLE AS amt FROM (VALUES ('a', 1), ('b', 5)) AS x(cat, amt)",
-      );
-      f.pkg.refreshBuildPlan = refresh;
+      refreshes.restore();
+      await f.warehouse.runSQL(table("t", "DOUBLE"));
+      clock += DEFINITION_REPLAN_BACKOFF_MS;
       expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(true);
       expect(rederiveFailed()).toEqual([]);
       expect(await f.plannedAddress()).not.toBe(f.loaded);
+   });
+});
+
+describe("a published version whose source's address moved", () => {
+   let f: Fixture;
+   let filesBefore: string;
+   let packageBefore: Package;
+   let moved: Materialization;
+   let afterMoved: string;
+   let built: Materialization;
+   let servedFrom: string | undefined;
+
+   beforeAll(async () => {
+      f = await fixture({ versioned: true });
+      filesBefore = f.modelText();
+      packageBefore = f.pkg;
+      await f.warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
+      moved = await f.run(f.loaded, "c_mat_t1");
+      afterMoved = await f.plannedAddress();
+      built = await f.autoRun();
+      servedFrom = await f.query(
+         "run: c_mat -> { group_by: cat; aggregate: s is total.sum() }",
+      );
+   }, 300_000);
+
+   afterAll(async () => {
+      await f?.close();
+   });
+
+   it("answers the run definition_changed and moves only the version's plan", async () => {
+      expect(failureCodes(moved)).toEqual({ [f.loaded]: "definition_changed" });
+      expect(afterMoved).not.toBe(f.loaded);
+      // The same loaded copy, its files as published.
+      expect(
+         await f.env.getPackage(parsePackageName(PKG), false, {
+            versionId: VersionRef.parse(VERSION),
+         }),
+      ).toBe(packageBefore);
+      expect(f.modelText()).toBe(filesBefore);
+   });
+
+   it("serves the table a run builds at the new address", () => {
+      expect(failureCodes(built)).toEqual({});
+      expect(
+         (built.manifest as RunManifest)?.entries?.[afterMoved]?.error,
+      ).toBeUndefined();
+      expect(
+         Object.keys((built.manifest as RunManifest)?.entries ?? {}),
+      ).toContain(afterMoved);
+      expect(servedFrom).toBe("database");
    });
 });
