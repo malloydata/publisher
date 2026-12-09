@@ -19,6 +19,7 @@ import { Environment } from "./environment";
 import { Model } from "./model";
 import { Package } from "./package";
 import { parsePackageName } from "./identity";
+import { reloadAsGated } from "../test_helpers/reload_as_gated";
 
 type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
@@ -101,6 +102,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
 
    it("lists a grid report that does not compile, carrying its compile error", async () => {
       const pkg = await install();
+      reloadAsGated(pkg);
       await fs.writeFile(
          path.join(rootDir, "env", "drops", "broken.malloy"),
          BROKEN,

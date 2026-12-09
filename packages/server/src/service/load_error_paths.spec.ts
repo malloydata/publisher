@@ -12,6 +12,7 @@ import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
 import type { Environment } from "./environment";
 import { unrecordedAudit } from "./access_record";
+import { reloadAsGated } from "../test_helpers/reload_as_gated";
 
 /**
  * A package whose model does not compile at boot is a /status `loadErrors`
@@ -248,6 +249,7 @@ describe("load error paths: recompiles, outside paths and every load", () => {
       const { server } = boot("watched", GOOD);
       const env = await environment();
       const pkg = await env.getPackage(parsePackageName("broken"), false);
+      reloadAsGated(pkg);
       fs.writeFileSync(
          path.join(server, "publisher_data", ENV, "broken", "model.malloy"),
          BROKEN,

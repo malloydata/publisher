@@ -19,6 +19,7 @@ import { Environment } from "./environment";
 import type { Model } from "./model";
 import { Package } from "./package";
 import { parsePackageName } from "./identity";
+import { reloadAsGated } from "../test_helpers/reload_as_gated";
 
 const PKG = "window";
 
@@ -97,6 +98,7 @@ describe("a reload's report swap", () => {
             await fs.writeFile(path.join(stagingPath, name), text);
       });
       const pkg = await env.getPackage(parsePackageName(PKG), false);
+      reloadAsGated(pkg);
       const before = pkg.getModel("flip.malloy");
       expect(pkg.getReportLayout("flip.malloy")).toBe("linear");
       expect(onSurface(before)).toBe(true);

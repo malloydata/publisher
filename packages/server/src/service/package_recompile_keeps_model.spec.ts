@@ -29,6 +29,7 @@ import { unrecordedAudit } from "./access_record";
 import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import { MODEL_RECOMPILE_FAILED, type Package } from "./package";
+import { reloadAsGated } from "../test_helpers/reload_as_gated";
 
 const MODEL = `##! experimental.persistence
 #(materialize) name="gone_summary"
@@ -69,6 +70,8 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
          }),
       );
       pkg = await env.getPackage(parsePackageName("pkg"), false);
+      // These specs edit the files to drive the recompile's install itself.
+      reloadAsGated(pkg);
    });
 
    afterEach(async () => {
