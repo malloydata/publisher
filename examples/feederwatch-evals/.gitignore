@@ -3,3 +3,4 @@
 # report package) stays out.
 */runs/
 run-package-*/
+# recorded-run/ is the one exception: a single run kept as a worked example (its README says why).
