@@ -31,7 +31,7 @@ function row(versionId: string): Version {
       sourceLocation: null,
       manifestPath: null,
       hostOwned: false,
-      archiveStatus: "unarchive",
+      archived: false,
       archivedAt: null,
       promotedAt: null,
       demotedAt: null,
@@ -53,9 +53,9 @@ function serverWith(frozen: boolean) {
       }),
       getVersion: async (_pkg: string, version: string) => row(version),
       latestOf: async () => "2.0.0",
-      setArchiveStatus: async (_pkg: string, version: string) => {
-         writes.push(`archive ${version}`);
-         return row(version);
+      setArchived: async (_pkg: string, version: string, archived: boolean) => {
+         writes.push(`archived=${archived} ${version}`);
+         return { ...row(version), archived };
       },
       setManifest: async (_pkg: string, version: string) => {
          writes.push(`manifest ${version}`);
@@ -90,16 +90,12 @@ const lifecycleWrites = [
    {
       name: "PATCH .../versions/{v} (archive)",
       send: (app: express.Express) =>
-         request(app)
-            .patch(`${BASE}/versions/1.0.0`)
-            .send({ archiveStatus: "archive" }),
+         request(app).patch(`${BASE}/versions/1.0.0`).send({ archived: true }),
    },
    {
       name: "PATCH .../versions/{v} (unarchive)",
       send: (app: express.Express) =>
-         request(app)
-            .patch(`${BASE}/versions/1.0.0`)
-            .send({ archiveStatus: "unarchive" }),
+         request(app).patch(`${BASE}/versions/1.0.0`).send({ archived: false }),
    },
    {
       name: "PUT .../versions/{v}/manifest",
@@ -134,8 +130,8 @@ describe("version lifecycle writes under a frozen config", () => {
          expect(res.status).toBe(200);
       }
       expect(writes).toEqual([
-         "archive 1.0.0",
-         "archive 1.0.0",
+         "archived=true 1.0.0",
+         "archived=false 1.0.0",
          "manifest 1.0.0",
          "latest 1.0.0",
       ]);
@@ -157,5 +153,38 @@ describe("version lifecycle writes under a frozen config", () => {
       const one = await request(app).get(`${BASE}/versions/1.0.0`);
       expect(one.status).toBe(200);
       expect(one.body.id).toBe("1.0.0");
+   });
+});
+
+describe("PATCH .../versions/{v} body", () => {
+   it("takes archived, true or false, and answers it", async () => {
+      const { app, writes } = serverWith(false);
+      for (const archived of [true, false]) {
+         const res = await request(app)
+            .patch(`${BASE}/versions/1.0.0`)
+            .send({ archived });
+         expect([res.status, res.body.archived]).toEqual([200, archived]);
+      }
+      expect(writes).toEqual(["archived=true 1.0.0", "archived=false 1.0.0"]);
+   });
+
+   it("answers 400 naming archived for any other body, the archiveStatus form included", async () => {
+      const { app, writes } = serverWith(false);
+      for (const body of [
+         { archiveStatus: "archive" },
+         { archiveStatus: "unarchive" },
+         { archived: "true" },
+         {},
+      ]) {
+         const res = await request(app)
+            .patch(`${BASE}/versions/1.0.0`)
+            .send(body);
+         expect([JSON.stringify(body), res.status]).toEqual([
+            JSON.stringify(body),
+            400,
+         ]);
+         expect(res.body.message).toContain("`archived`");
+      }
+      expect(writes).toEqual([]);
    });
 });

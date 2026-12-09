@@ -219,12 +219,12 @@ export function recordPackageDryRun(
 const operationDuration = {
    reload: lazyHistogram(
       "publisher_package_reload_duration_ms",
-      "One in-place package reload: recompiling a package from the files on disk. Label: outcome ('success'|'failure'; a failed reload leaves the previous model serving).",
+      "One in-place package reload: recompiling a package from the files on disk. Label: outcome ('success'|'failed'; a failed reload leaves the previous model serving).",
       { buckets: LOAD_DURATION_BUCKETS_MS },
    ),
    install: lazyHistogram(
       "publisher_package_install_duration_ms",
-      "One package install: download, load and swap, for the reinstall a reload does for a package an earlier release installed from a location. Label: outcome ('success'|'failure').",
+      "One package install: download, load and swap, for the reinstall a reload does for a package an earlier release installed from a location. Label: outcome ('success'|'failed').",
       { buckets: LOAD_DURATION_BUCKETS_MS },
    ),
 };
@@ -235,7 +235,7 @@ export async function measurePackageOperation<T>(
    run: () => Promise<T>,
 ): Promise<T> {
    const started = performance.now();
-   let outcome: "success" | "failure" = "failure";
+   let outcome: "success" | "failed" = "failed";
    try {
       const result = await run();
       outcome = "success";

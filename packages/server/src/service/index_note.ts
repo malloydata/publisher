@@ -7,7 +7,8 @@
  * are {@link INDEX_KEY_PATHS}. Each of these fails the load, the finding
  * naming the text it read and the fix:
  *
- *  - `#(index_values)`, or `#(index)` spelled any other way (`index-invalid`);
+ *  - `#(index_values)`, the retired spelling (`index-values-retired`);
+ *  - `#(index)` spelled any other way (`index-invalid`);
  *  - another note on the same line, `#(index) #(doc) "…"`, which the tag
  *    parser reads as a comment (`index-invalid`);
  *  - a bare word or a value list, `#(index) primary_key` (`index-invalid`);
@@ -46,6 +47,7 @@ import { REFRESH_MODES } from "./materialization/domain/incremental";
 import { parseBounded, parseRouteTag } from "./motly";
 
 const INDEX_INVALID_CODE = "index-invalid";
+const INDEX_VALUES_RETIRED_CODE = "index-values-retired";
 const INDEX_UNPARSEABLE_CODE = "index-unparseable";
 const INDEX_UNKNOWN_KEY_CODE = "index-unknown-key";
 const INDEX_RETIRED_KEY_CODE = "index-retired-key";
@@ -129,8 +131,12 @@ function trailingText(payload: string): number {
    return -1;
 }
 
-/** Why a note that reaches for the index is not `#(index)`, and its fix. */
-function spellingProblem(text: string): { why: string; fix: string } {
+/** Why a note that reaches for the index is not `#(index)`: its code, the reason and the fix. */
+function spellingProblem(text: string): {
+   code: string;
+   why: string;
+   fix: string;
+} {
    const route = publisherRouteOf(text);
    const word = INDEX_ROUTE_WORD.exec(text)?.[1] ?? "";
    if (word === "index_values") {
@@ -141,18 +147,21 @@ function spellingProblem(text: string): { why: string; fix: string } {
          (key) => !keys?.has(key),
       );
       return {
+         code: INDEX_VALUES_RETIRED_CODE,
          why: "`#(index_values)` is no longer read",
          fix: `write \`#(index)\`${dropped.length > 0 ? ` without ${dropped.map((key) => `${key}=`).join(", ")}, which it does not read` : ""}`,
       };
    }
    if (word !== "index") {
       return {
+         code: INDEX_INVALID_CODE,
          why: `\`${word}\` is not read as \`#(index)\``,
          fix: "write `#(index)`",
       };
    }
    if (/^#\(index\)\S/.test(text)) {
       return {
+         code: INDEX_INVALID_CODE,
          why: "nothing glued to `#(index)` is read",
          fix: "put a space after `#(index)`",
       };
@@ -162,17 +171,20 @@ function spellingProblem(text: string): { why: string; fix: string } {
       !/^#\(\s*index\s*\)/.test(text)
    ) {
       return {
+         code: INDEX_INVALID_CODE,
          why: "its keys are inside the parentheses, where they are not read",
          fix: "write `#(index)` with its keys after it",
       };
    }
    if (/^#\s+\(|^#\(\s/.test(text) || /^#\(index\s+\)/.test(text)) {
       return {
+         code: INDEX_INVALID_CODE,
          why: "a space inside or before the parentheses hides it from the index",
          fix: "write `#(index)`, with no spaces",
       };
    }
    return {
+      code: INDEX_INVALID_CODE,
       why: "the index reads only `#(index)`, with parentheses, as a line note",
       fix: "write `#(index)`",
    };
@@ -202,8 +214,8 @@ export function indexNoteFindings(
    });
 
    if (!isIndexNote(trimmed)) {
-      const { why, fix } = spellingProblem(trimmed);
-      return [malformed(INDEX_INVALID_CODE, why, fix)];
+      const { code, why, fix } = spellingProblem(trimmed);
+      return [malformed(code, why, fix)];
    }
 
    const findings: AnnotationFinding[] = [];

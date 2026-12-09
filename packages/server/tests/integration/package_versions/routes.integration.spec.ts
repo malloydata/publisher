@@ -516,13 +516,13 @@ describe("package-scoped routes of a versioned package", () => {
    });
 
    it("answers an archived version 410 on the skill and workflow routes", async () => {
-      const lifecycle = (archiveStatus: string) =>
+      const lifecycle = (archived: boolean) =>
          fetch(api(`${PKG}/versions/1.0.0`), {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ archiveStatus }),
+            body: JSON.stringify({ archived }),
          });
-      expect((await lifecycle("archive")).status).toBe(200);
+      expect((await lifecycle(true)).status).toBe(200);
       try {
          for (const route of SKILL_AND_WORKFLOW_ROUTES) {
             const res = await fetch(api(`${route}?versionId=1.0.0`));
@@ -530,7 +530,7 @@ describe("package-scoped routes of a versioned package", () => {
             expect((await json(res)).reason).toBe("VERSION_ARCHIVED");
          }
       } finally {
-         expect((await lifecycle("unarchive")).status).toBe(200);
+         expect((await lifecycle(false)).status).toBe(200);
       }
    });
 });

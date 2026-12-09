@@ -85,10 +85,16 @@ export const SKILL_SET_NOT_SERVED = "skill-set-not-served";
 export const SKILL_SHADOWED = "skill-shadowed";
 /** `PackageWarning.code` of a served skill with a file of its directory left out; `subject` is the skill set's name. */
 export const SKILL_FILE_SKIPPED = "skill-file-skipped";
-/** `PackageWarning.code` of any other finding of a skill set; `subject` is the set's name. */
+/**
+ * `PackageWarning.code` of a skill set's other findings, a closed list
+ * (docs/packages.md): a skill not served, a skill served with a gap, a
+ * folder that is a skill and not a set, a set with no skills or past its
+ * skill cap, a bundled name not in `overrides`, an `overrides` problem, and
+ * a Markdown file listed instead of inlined. `subject` is the set's name.
+ */
 export const SKILL_FINDING = "skill-finding";
 /** The walk failed, so no skill set or workflow is served until the package reloads. */
-export const SKILL_SETS_UNAVAILABLE = "skill-sets-unavailable";
+export const SKILL_SETS_NOT_SERVED = "skill-sets-not-served";
 
 const warning = (
    code: string,
@@ -1468,7 +1474,7 @@ export interface ServedWorkflows {
    watched: string[];
    /** A root `skills/` directory exists and no declared set reads it, so nothing does. */
    skillsDirNotRead: boolean;
-   /** Why the manifest's whole declaration is refused, which refuses every set and workflow name. Its package warnings say the same, one per declared name when a bound refused it, and one `skill-sets-unavailable` when the declaration could not be read. Absent when it was read. */
+   /** Why the manifest's whole declaration is refused, which refuses every set and workflow name. Its package warnings say the same, one per declared name when a bound refused it, and one `skill-sets-not-served` when the declaration could not be read. Absent when it was read. */
    declarationRefusal?: string;
    /** Why the walk could not finish, and the workflow and skill set names the manifest declares: a declared name answers the reason, an undeclared one is still absent. */
    unavailable?: {
@@ -2211,7 +2217,7 @@ function unavailableWorkflows(
       warnings: [
          ...refusals,
          {
-            code: SKILL_SETS_UNAVAILABLE,
+            code: SKILL_SETS_NOT_SERVED,
             message: `Skill sets and workflows could not be read: ${reason}. None is served until the package reloads. Fix: correct the cause named here, then reload the package.`,
             severity: "warn",
          },
@@ -2288,7 +2294,7 @@ function walkPackageWorkflows(
          ...(unnamed
             ? [
                  {
-                    code: SKILL_SETS_UNAVAILABLE,
+                    code: SKILL_SETS_NOT_SERVED,
                     message,
                     severity: "warn" as const,
                  },

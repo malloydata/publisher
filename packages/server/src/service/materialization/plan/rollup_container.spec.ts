@@ -21,7 +21,7 @@ describe("one container rule for every stored mechanism", () => {
       expect(
          readRollupContainer({ namespace: c, grain: ["category"] }),
       ).toEqual({
-         invalid: `has namespace="${c}", which is retired: write name="${c}.by_category" in its place. A name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves`,
+         retiredKey: `has namespace="${c}", which is retired: write name="${c}.by_category" in its place. A name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves`,
       });
       expect(readRollupContainer({ name: `${c}.orders` })).toEqual({
          container: c,
@@ -36,7 +36,7 @@ describe("one container rule for every stored mechanism", () => {
          expect(isPlainNamePath(c)).toBe(false);
          expect(nameContainer(`${c}.orders`)).toBeUndefined();
          expect(readRollupContainer({ namespace: c })).toHaveProperty(
-            "invalid",
+            "retiredKey",
          );
          expect(readRollupContainer({ name: `${c}.orders` })).toHaveProperty(
             "invalid",
@@ -68,7 +68,7 @@ describe("one container rule for every stored mechanism", () => {
 
    it("refuses `$` in a rollup container, as #(materialize) does", () => {
       expect(readRollupContainer({ namespace: "stage$1" })).toEqual({
-         invalid:
+         retiredKey:
             'has namespace="stage$1", which is retired: write name="<schema>.<table>" in its place, its schema or dataset the one to create the table in',
       });
       expect(readRollupContainer({ name: "stage$1.orders" })).toHaveProperty(

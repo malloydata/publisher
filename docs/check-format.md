@@ -70,11 +70,8 @@ target (`queryName`, or `sourceName` with or without `viewName`) is `subject`.
 ## Codes
 
 Codes share one kebab-case namespace with the package warning codes. Compiler and package warning
-codes pass through unchanged, except that a dbt binding maps Malloy's `user-type-*` codes onto
-`dbt-column-*`. `package-load-failed`, `check-config-missing`, `check-config-invalid`,
-`check-storage-failed` and `check-interrupted` are the check's own, and the dbt family is `dbt-*`
-(proposed in [dbt-roadmap.md](dbt-roadmap.md)). `--allow <code>` demotes a code to `warn`; v1
-accepts only `dbt-doc-changed`.
+codes pass through unchanged. The check's own code is `materialization-summary`, a `note` per
+materialized item saying whether it is built and how it is served.
 
 **Drift is an `error` in a check and a `warn` as a package warning at serve time,** so it never
 blocks serving on its own.
