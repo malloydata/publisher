@@ -41,6 +41,7 @@ import {
    classificationNotKept,
    gateDeclaringSourceResolves,
 } from "../../filter_binding_guard";
+import { realpath } from "fs/promises";
 import * as path from "path";
 import { extractRerooterOf } from "../../extracts/extract_rerooter";
 import { keyedOverlay, overlayKey, overlayKeyOfPath } from "../../overlay_key";
@@ -355,6 +356,25 @@ function rerootFailureKey(
       hash.update(url).update("\0").update(text).update("\0");
    }
    return `${packagePath}\0${modelPath}\0${hash.digest("hex")}`;
+}
+
+/**
+ * Each re-rooted file of a package, keyed by its overlay key under every
+ * spelling of the package's directory a compile may read it by (as
+ * configured, and its realpath, which the package's reader also accepts),
+ * so an import through either reads the re-rooted text.
+ */
+export function rerootedOverlay(
+   packageDirs: readonly string[],
+   texts: ReadonlyMap<string, string>,
+): Map<string, string> {
+   const out = new Map<string, string>();
+   for (const dir of new Set(packageDirs)) {
+      for (const [modelPath, text] of texts) {
+         out.set(overlayKeyOfPath(path.join(dir, modelPath)), text);
+      }
+   }
+   return out;
 }
 
 /** One model's served copy. */
@@ -2035,11 +2055,10 @@ export class ServedCopyServe {
       packageConfig: ModelConnectionInput,
    ): Promise<Map<string, string>> {
       const texts = await extractRerooterOf(packageConfig)?.rerootedTexts?.();
-      return new Map(
-         [...(texts ?? [])].map(([modelPath, text]) => [
-            overlayKeyOfPath(path.join(packagePath, modelPath)),
-            text,
-         ]),
+      if (!texts || texts.size === 0) return new Map();
+      return rerootedOverlay(
+         [packagePath, await realpath(packagePath).catch(() => packagePath)],
+         texts,
       );
    }
 
