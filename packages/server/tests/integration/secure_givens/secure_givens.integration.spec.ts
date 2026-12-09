@@ -209,7 +209,7 @@ describe("secureGivens on the package responses", () => {
          EXPECTED,
       );
    }, 120_000);
-   it("follows the models through a reload in place and a new version", async () => {
+   it("follows the models through each new version", async () => {
       const location = writePackage("editable", {
          "shared.malloy": SHARED,
          "orders.malloy": ORDERS,
@@ -218,13 +218,19 @@ describe("secureGivens on the package responses", () => {
       expect(created.status).toBe(200);
       expect(created.json.secureGivens as SecureGiven[]).toEqual(ROLES_ONLY);
 
-      // A reload: the summary follows the models it installs rather than the
-      // ones it replaced.
+      // A new version: the summary follows the models it serves rather
+      // than the ones it replaced.
+      const version = (v: string) =>
+         fs.writeFileSync(
+            path.join(location, "publisher.json"),
+            JSON.stringify({ name: "editable", version: v }),
+         );
       fs.writeFileSync(
          path.join(location, "shared.malloy"),
          SHARED_WITH_TENANT,
       );
-      await get("editable", "?reload=true");
+      version("1.0.1");
+      expect((await publish("editable", location)).status).toBe(200);
       const withTenant: SecureGiven[] = [
          ...ROLES_ONLY,
          {
@@ -237,40 +243,41 @@ describe("secureGivens on the package responses", () => {
          withTenant,
       );
 
-      // A new version from the location: ROLES is no longer secure.
+      // Another: ROLES is no longer secure.
       fs.writeFileSync(
          path.join(location, "shared.malloy"),
          SHARED_WITHOUT_SECURE,
       );
-      fs.writeFileSync(
-         path.join(location, "publisher.json"),
-         JSON.stringify({ name: "editable", version: "1.1.0" }),
-      );
+      version("1.1.0");
       const next = await publish("editable", location);
       expect(next.status).toBe(200);
       expect(next.json.secureGivens).toEqual([]);
       expect((await get("editable")).secureGivens).toEqual([]);
    }, 120_000);
 
-   it("keeps the summary of the models that serve through a save the reload refuses", async () => {
+   it("keeps the summary of the version that serves through a version the load refuses", async () => {
       const location = writePackage("partial", {
          "shared.malloy": SHARED,
          "orders.malloy": ORDERS,
       });
       expect((await publish("partial", location)).status).toBe(200);
       const orders = path.join(location, "orders.malloy");
+      const version = (v: string) =>
+         fs.writeFileSync(
+            path.join(location, "publisher.json"),
+            JSON.stringify({ name: "partial", version: v }),
+         );
 
       fs.writeFileSync(orders, `${ORDERS}\nsource: oops is base extend {`);
-      const refused = await fetch(
-         `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/partial?reload=true`,
-      );
-      expect(refused.status).not.toBe(200);
+      version("1.0.1");
+      expect((await publish("partial", location)).status).not.toBe(200);
       expect((await get("partial")).secureGivens as SecureGiven[]).toEqual(
          ROLES_ONLY,
       );
 
       fs.writeFileSync(orders, ORDERS);
-      await get("partial", "?reload=true");
+      version("1.0.2");
+      expect((await publish("partial", location)).status).toBe(200);
       expect((await get("partial")).secureGivens as SecureGiven[]).toEqual(
          ROLES_ONLY,
       );
