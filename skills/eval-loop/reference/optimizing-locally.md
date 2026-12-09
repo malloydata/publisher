@@ -8,10 +8,11 @@ is the "host's setup" the workflows refer to, for that case.
 build a table, so it measures live times and forecasts what a table would
 do. The measured check comes only after a person publishes the change: the
 host builds the tables, and a confirm replay there (`measure-latency
---confirm`) says whether the forecast held. `eval.py publish` and
-`experiment start` refuse when the model server reaches its data through a
-proxy to a host (`type: "publisher"`), since a publish would build through
-the host; `--allow-proxy-connections` overrides that. A quality loop is not
+--confirm`) says whether the forecast held. `eval.py publish`,
+`experiment start` and `experiment sync` refuse when the model server reaches
+its data through a proxy to a host (`type: "publisher"`), since a publish
+would build through the host. They refuse too when the server's connection
+list cannot be read. `--allow-proxy-connections` overrides both. A quality loop is not
 affected: it reloads the watched package.
 
 ## The commands, start to finish

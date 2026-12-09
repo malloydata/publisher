@@ -98,9 +98,22 @@ class ProxyConnections(unittest.TestCase):
         direct = {("GET", "api/v0/environments/e/connections"): (200, [{"name": "d", "type": "duckdb"}])}
         with mock.patch.object(publish, "send", side_effect=replies(direct)):
             publish.refuse_proxies("http://h", "e", allow=False)
-        # Unreadable: nothing is known, so nothing is refused.
-        with mock.patch.object(publish, "send", side_effect=replies({("GET", "api"): (500, "x")})):
-            publish.refuse_proxies("http://h", "e", allow=False)
+
+    def test_an_unreadable_connection_list_is_refused_unless_allowed(self):
+        unread = {("GET", "api"): (500, "x")}
+        with mock.patch.object(publish, "send", side_effect=replies(unread)):
+            with self.assertRaises(SystemExit) as e:
+                publish.refuse_proxies("http://h", "e", allow=False)
+            self.assertIn("could not be read", str(e.exception))
+            publish.refuse_proxies("http://h", "e", allow=True)
+
+    def test_experiment_sync_refuses_a_proxy_before_it_publishes(self):
+        with mock.patch.object(publish, "send", side_effect=replies(self.CONNS)), \
+                mock.patch.object(experiment, "sync") as sync:
+            with self.assertRaises(SystemExit) as e:
+                experiment.main(["sync", "x", "--set", str(self.set), "--dir", str(self.set / "pkg")])
+            self.assertIn("bq", str(e.exception))
+            sync.assert_not_called()
 
 
 class Experiment(unittest.TestCase):

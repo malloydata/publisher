@@ -94,9 +94,19 @@ ALLOW_PROXY = "--allow-proxy-connections"
 def refuse_proxies(base: str, env: str, allow: bool) -> None:
     """A local speed loop predicts and proposes; it never builds. Over
     connections that proxy to a host, a publish here would build every
-    persisted table through the host's warehouse. Refused unless asked for."""
+    persisted table through the host's warehouse. Refused unless asked for,
+    and refused too when the connection list cannot be read: an unread list
+    is no evidence that nothing proxies."""
+    if allow:
+        return
     proxies = proxy_connections(base, env)
-    if not proxies or allow:
+    if proxies is None:
+        raise SystemExit(
+            f"Refused: the connections of {env} on {base} could not be read, so whether a publish "
+            f"here builds through a host's warehouse is unknown.\n"
+            f"Fix: check the server answers GET api/v0/environments/{env}/connections, then run "
+            f"again. If you know it reaches no host, pass {ALLOW_PROXY}.")
+    if not proxies:
         return
     raise SystemExit(
         f"Refused: {env} on {base} reaches its data through a proxy to a host "

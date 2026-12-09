@@ -269,6 +269,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.action == "sync":
         if not a.dir:
             ap.error("sync needs --dir <the package directory being edited>")
+        # A sync publishes again, and builds, the same as a start.
+        publish.refuse_proxies(cfg.model_publisher(), cfg.need(None, "model", "environment"),
+                               a.allow_proxy)
         rec = sync(cfg, a.name, a.dir, not a.no_build)
         publish.warm(cfg, rec["environment"], rec["package"])
         # The line the improve step's agent reads to know its edit is served.
