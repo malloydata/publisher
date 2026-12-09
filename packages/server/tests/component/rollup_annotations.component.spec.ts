@@ -1,12 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The deprecated v1 `#@ preaggregate` rollup answers with the annotations a
+// A `#(rollup)` rollup answers with the annotations a
 // plain compile of the same source returns: its merged measures carry the
 // author's measure's notes (`#(classification)`, `#(doc)`, `# currency`), and
 // its grain columns (a computed dimension, a timeframe) theirs, built or not,
 // in a nest too. The truth is a sibling file declaring the same source without
-// the `#@ preaggregate` line, so nothing routes it.
+// the `#(rollup)` line, so nothing routes it.
 import { contractFor } from "../../src/test_helpers/contract_fixture";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -100,7 +100,7 @@ async function run(pkg: Package, modelPath: string, query: string) {
    };
 }
 
-describe("a v1 #@ preaggregate rollup's annotations", () => {
+describe("a #(rollup) rollup's annotations", () => {
    const queries = [
       "run: orders -> { group_by: cat_tag; aggregate: total }",
       "run: orders -> { group_by: m; aggregate: total }",
@@ -111,7 +111,7 @@ describe("a v1 #@ preaggregate rollup's annotations", () => {
       writePackageFiles(
          path.join(envPath, "pkg"),
          {
-            "model.malloy": model('#@ preaggregate grain=["cat_tag", "m"]'),
+            "model.malloy": model('#(rollup) grain=["cat_tag", "m"]'),
             "truth.malloy": model(""),
          },
          { manifest: { name: "pkg", description: "fixture" } },
@@ -134,13 +134,13 @@ describe("a v1 #@ preaggregate rollup's annotations", () => {
       expect(truth[2].notes["n.total"]).toContain("# currency");
 
       // Not built: the rollup leg has no table, so the author's own source
-      // answers live, with its own notes, the `#@ preaggregate` line it
+      // answers live, with its own notes, the `#(rollup)` line it
       // declares among them (the truth file declares none).
       const withoutOwnLine = (notes: Record<string, string[]>) =>
          Object.fromEntries(
             Object.entries(notes).map(([k, v]) => [
                k,
-               v.filter((n) => !n.startsWith("#@ preaggregate")),
+               v.filter((n) => !n.startsWith("#(rollup)")),
             ]),
          );
       const live = [];

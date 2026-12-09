@@ -368,7 +368,7 @@ source: mz_authz_annotated_join is joiner extend {
    it("refuses a pre-aggregation ROLLUP whose base is #(authorize)-gated", async () => {
       // The shape `synthesizePreaggregationModel` emits: the author's gated source
       // imported under an alias, rolled up as a `#@ persist`. This refusal is what
-      // keeps `#@ preaggregate` + a row-level gate safe — a rollup groups ACROSS
+      // keeps `#(rollup)` + a row-level gate safe — a rollup groups ACROSS
       // the gated column, so a frozen one could not be row-filtered afterwards at
       // all. The serve path does not rely on it (see `preaggregation_seams.spec.ts`
       // and the routing pre-check in `model.ts`), but nothing else refuses it.
@@ -428,7 +428,7 @@ source: orders__preagg__dim_category is orders -> {
       ).toThrow(/an #\(access_filter\) gate/);
    });
 
-   it("tells a rollup's author to remove #@ preaggregate, not #@ persist they never wrote", async () => {
+   it("tells a rollup's author to remove #(rollup), not #@ persist they never wrote", async () => {
       // A rollup's name is synthesized and appears nowhere in the author's model,
       // so the default message ("Source 'orders__preagg__category__<hash>' …
       // Drop '#@ persist' from this source") sends them looking for a line that
@@ -455,7 +455,7 @@ source: orders__preagg__category is orders -> {
       } catch (err) {
          message = (err as Error).message;
       }
-      expect(message).toContain("#@ preaggregate");
+      expect(message).toContain("#(rollup)");
       expect(message).not.toContain("Drop '#@ persist'");
       // The reason a rollup is a sharper case than an ordinary persist.
       expect(message).toMatch(/groups ACROSS the gated column/);
@@ -656,7 +656,7 @@ source: by_category is orders -> {
             },
          }),
       );
-      expect(asRollup.message).toContain("#@ preaggregate");
+      expect(asRollup.message).toContain("#(rollup)");
    });
 
    describe("a gate enforced at read (R3)", () => {

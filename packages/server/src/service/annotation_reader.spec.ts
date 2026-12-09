@@ -120,9 +120,9 @@ describe("the #@ route's keys", () => {
       );
    });
 
-   it("accepts the pre-aggregation directive's keys on the same route", () => {
+   it("takes none of the retired pre-aggregation directive's keys", () => {
       for (const key of ["preaggregate", "grain", "namespace"]) {
-         expect(PUBLISHER_ROUTES["@"]?.keys?.has(key)).toBe(true);
+         expect(PUBLISHER_ROUTES["@"]?.keys?.has(key)).toBe(false);
       }
    });
 
@@ -262,20 +262,22 @@ describe("the materialization v2 routes", () => {
    });
 
    it("registers #(rollup) with its keys: grain, storage, name (and the deprecated namespace), and freshness", () => {
-      // `#(preaggregate)` is its deprecated spelling, read the same.
-      for (const route of ["rollup", "preaggregate"]) {
-         expect(PUBLISHER_ROUTES[route]).toMatchObject({ payload: "tag" });
-         expect([...(PUBLISHER_ROUTES[route]?.keys ?? [])].sort()).toEqual([
-            "freshness",
-            "grain",
-            "name",
-            "namespace",
-            "storage",
-         ]);
-      }
+      expect(PUBLISHER_ROUTES.rollup).toMatchObject({ payload: "tag" });
+      expect([...(PUBLISHER_ROUTES.rollup?.keys ?? [])].sort()).toEqual([
+         "freshness",
+         "grain",
+         "name",
+         "namespace",
+         "storage",
+      ]);
+      // `#(preaggregate)` is its retired spelling: every note on it fails the
+      // load, with the rewrite to `#(rollup)`.
+      expect(PUBLISHER_ROUTES.preaggregate).toMatchObject({
+         aliasOf: "rollup",
+         retired: true,
+      });
       expect([...MATERIALIZE_V2_ROUTES].sort()).toEqual([
          "materialize",
-         "preaggregate",
          "rollup",
       ]);
    });
@@ -289,8 +291,6 @@ describe("the materialization v2 routes", () => {
             "name",
          ],
          ["rollup", '#(rollup) grian=["a"]', "grian=", "grain"],
-         // The deprecated spelling's code is `#(rollup)`'s.
-         ["preaggregate", '#(preaggregate) grian=["a"]', "grian=", "grain"],
       ] as const) {
          const { findings } = readRouteTag(annotationsOf([line]), route);
          expect(findings.map((f) => [f.code, f.outcome])).toEqual([

@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Where a rollup's table is placed. A leaf: the two rollup readers
- * (`#@ preaggregate` and `#(rollup)`) and the inheritance from a base's
- * `name=` all apply it.
+ * Where a rollup's table is placed. A leaf: the `#(rollup)` reader and the
+ * inheritance from a base's `name=` both apply it.
  *
  * A rollup's `name=` places and prefixes its table: everything before its
  * last dot is the schema or dataset the table is created in, and its leaf

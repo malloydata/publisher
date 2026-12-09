@@ -94,6 +94,10 @@ import {
    oldKeyForms,
 } from "./old_key_forms";
 import { indexNoteFindings } from "./index_note";
+import {
+   isRetiredPreaggregate,
+   retiredPreaggregateFinding,
+} from "./retired_preaggregate";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -116,12 +120,23 @@ export const ANNOTATION_GATE_NEAR_MISS_CODE = "annotation-gate-near-miss";
 /**
  * The bracketed app routes Publisher owns, as `#(name)`, v2's and the
  * reserved ones included. An alias is never suggested: `#(text)` is read as
- * itself, and must not be what a near miss of `#(test)` is pointed at.
+ * itself, and must not be what a near miss of `#(test)` is pointed at. A
+ * retired spelling is matched, and its near miss pointed at the route it was
+ * retired for ({@link currentRoute}).
  */
 const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
-   .filter(([route, spec]) => !isReservedRoute(route) && !spec.aliasOf)
+   .filter(
+      ([route, spec]) =>
+         !isReservedRoute(route) && (!spec.aliasOf || spec.retired),
+   )
    .map(([route]) => route)
    .sort();
+
+/** The route to write for `route`: the one a retired spelling was retired for. */
+function currentRoute(route: string): string {
+   const spec = PUBLISHER_ROUTES[route];
+   return (spec?.retired && spec.aliasOf) || route;
+}
 
 /** Whether Publisher reads `route`. */
 function routeIsRead(route: string): boolean {
@@ -171,8 +186,8 @@ const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
    ),
 );
 
-/** The `#@` directives that make a source persist or roll up. */
-const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
+/** The `#@` directives that make a source persist. */
+const PERSIST_DIRECTIVES: readonly string[] = ["persist"];
 
 /** One annotation as the scan reads it. */
 interface ScannedNote extends PlacedNote {
@@ -223,15 +238,13 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
          best = { route, distance };
       }
    }
-   // Never point at a deprecated spelling: `#(preaggregate)` is `#(rollup)`.
    if (best) {
-      const spelled = best.route === "preaggregate" ? "rollup" : best.route;
-      return { spelling: `#(${spelled})`, route: best.route };
+      const route = currentRoute(best.route);
+      return { spelling: `#(${route})`, route };
    }
-   // With v2 off, `#(rollup)` and `#(preaggregate)` reach for v1's line.
-   const directive =
-      PERSIST_DIRECTIVES.find((d) => foldRouteName(d) === folded) ??
-      (folded === "rollup" ? "preaggregate" : undefined);
+   const directive = PERSIST_DIRECTIVES.find(
+      (d) => foldRouteName(d) === folded,
+   );
    return directive ? { spelling: `#@ ${directive}`, route: "@" } : undefined;
 }
 
@@ -292,7 +305,8 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          BARE_ROUTE_WORDS.has(opening) &&
          !/^##?\|/.test(trimmed)
       ) {
-         return { spelling: `#(${opening})`, route: opening, bare: true };
+         const route = currentRoute(opening);
+         return { spelling: `#(${route})`, route, bare: true };
       }
       // `# (doc) …`: a bracketed route word after a space.
       const bracketed = /^\s*[([{<]\s*([^)\]}>\s]+)\s*[)\]}>]/.exec(payload);
@@ -424,6 +438,13 @@ export function annotationNearMisses(
          );
          continue;
       }
+      const retired = note.output
+         ? undefined
+         : retiredPreaggregateFinding(note.text, note.at);
+      if (retired) {
+         findings.push({ ...retired, ...where });
+         continue;
+      }
       if (!note.output && isIndexFamilyNote(note.text)) {
          findings.push(
             ...indexNoteFindings(note.text, note.at).map((f) => ({
@@ -516,15 +537,19 @@ export function annotationNearMisses(
       });
    }
    // An output field's notes are checked for `#(column)` above, and only
-   // that: placement and parse are for what a model declares.
-   const declared = notes.filter((note) => !note.output && !note.unread);
+   // that: placement and parse are for what a model declares. A note in a
+   // retired spelling has its one finding above.
+   const read = notes.filter(
+      (note) => !note.unread && !isRetiredPreaggregate(note.text),
+   );
+   const declared = read.filter((note) => !note.output);
    return [
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
-      ...statementRouteFindings(notes.filter((note) => !note.unread)),
-      ...oldKeyFormFindings(notes.filter((note) => !note.unread)),
+      ...statementRouteFindings(read),
+      ...oldKeyFormFindings(read),
    ];
 }
 

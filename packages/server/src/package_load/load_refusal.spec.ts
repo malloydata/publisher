@@ -37,13 +37,13 @@ const ORDERS_CSV =
 
 /** Each refused package, as its files. */
 const REFUSED: Record<string, Record<string, string>> = {
-   "an old key form on #@ preaggregate": {
+   "a retired rollup spelling": {
       "raw.malloy": RAW,
       "m.malloy": `##! experimental.persistence
 import "raw.malloy"
 
 source: rolled is orders extend {
-  #@ preaggregate grain="category"
+  #(preaggregate) grain=["category"]
   measure: total is amount.sum()
   #@ preaggregate grain="category, region"
   measure: order_count is count()

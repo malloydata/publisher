@@ -183,7 +183,7 @@ function assertNoInheritedGivenWhere(
  * accounting for that.
  *
  * `origin` names the annotation the author wrote: a rollup's name is
- * synthesized, so the refusal must point at `#@ preaggregate`, not
+ * synthesized, so the refusal must point at `#(rollup)`, not
  * `#@ persist`. Callers pass `"rollup"` when
  * the source's planned table is a `rollup`.
  *
@@ -256,7 +256,7 @@ export function assertDatabasePersistNotAuthorizeGated(
                `substitutes the given's default — so the rollup would hold one ` +
                `caller's aggregate and serve it to everyone. Unlike a persisted ` +
                `source, a rollup has no read-time re-application to put the term ` +
-               `back. Drop the '#@ preaggregate' from this measure, or roll up a ` +
+               `back. Drop the '#(rollup)' from this measure, or roll up a ` +
                `source that is not caller-scoped.`,
          });
       }
@@ -341,7 +341,7 @@ export function assertDatabasePersistNotAuthorizeGated(
    const remedy =
       origin === "rollup"
          ? `If the gate is on the rolled-up source itself, remove the ` +
-           `'#@ preaggregate' annotation or move the gate to a source that ` +
+           `'#(rollup)' annotation or move the gate to a source that ` +
            `is not pre-aggregated. If it is reached through a join or a ` +
            `derivation instead, that source is already unaggregated -- the ` +
            `fix is to stop pre-aggregating this entry point, not to move ` +
@@ -615,8 +615,7 @@ export function gateEnforcedAtRead(
 ): boolean {
    const table = plan?.tables?.[sourceID];
    // A rollup asks its own question: its base gates are grafted and proven on
-   // its variant (for rollups), for a `#(rollup)` rollup and a v1
-   // `#@ preaggregate` line read as one alike.
+   // its variant.
    if (table?.rollup !== undefined) {
       return rollupGateEnforcedAtRead(table.rollup);
    }
@@ -790,8 +789,8 @@ export function assertPlacementNamed(source: PersistSource): void {
 
 /**
  * The eligibility gate for a source's table: the database authorize gate
- * ({@link assertDatabasePersistNotAuthorizeGated}), naming `#@ preaggregate`
- * for a rollup, and the current-time and managed-catalog refusals.
+ * ({@link assertDatabasePersistNotAuthorizeGated}), naming `#(rollup)` for
+ * a rollup, and the current-time and managed-catalog refusals.
  *
  * @throws {MaterializationEligibilityError} when the source is refused.
  */

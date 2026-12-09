@@ -1,4 +1,4 @@
-// conformance: v1 rollup on annotated measures [materialize_database]: files generated while serving
+// conformance: rollup on annotated measures [materialize_database]: files generated while serving
 
 // ==== <pkg>/m.malloy
 ##! experimental { access_modifiers persistence virtual_source }

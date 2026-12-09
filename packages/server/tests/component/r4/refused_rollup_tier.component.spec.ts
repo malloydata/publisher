@@ -41,12 +41,6 @@ describe("a refused rollup's serve verdict", () => {
 
    for (const [label, annotation, tier] of [
       ["a database rollup", '#(rollup) grain=["region"]', "database"],
-      // `#@ preaggregate` refuses a hidden measure in its own validation.
-      [
-         "a database #@ preaggregate",
-         '#@ preaggregate grain="region"',
-         "database",
-      ],
    ] as const) {
       it(`${label}: the record and the verdict both say ${tier}, origin rollup`, async () => {
          const loader = await loadFixture({

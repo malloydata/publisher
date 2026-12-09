@@ -1,4 +1,4 @@
--- conformance: v1 rollup on annotated measures [database]: build plan
+-- conformance: rollup on annotated measures [materialize_database]: build plan
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 

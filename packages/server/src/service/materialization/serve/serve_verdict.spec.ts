@@ -292,9 +292,9 @@ describe("computeServeVerdicts", () => {
    });
 
    it("gives a rollup over a stored base its own verdict, beside its base's", () => {
-      // A `#@ preaggregate` line is planned as the `#(rollup)` it reads
-      // as, over the author's rows, so a stored base does not leave its
-      // rollups out: each is a planned source, bound and served on its own.
+      // A `#(rollup)` is planned over the author's rows, so a stored base
+      // does not leave its rollups out: each is a planned source, bound and
+      // served on its own.
       const base = plan("daily");
       const rollup = plan("daily__rollup__category__1a2b3c4d", {
          origin: "rollup",

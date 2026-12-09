@@ -7,7 +7,7 @@
  * table is created in, and its leaf takes the place of the readable prefix
  * (`<leaf>__p<hash>`, where it would read `<pkg>__<file>__<base>_by_<grain>`),
  * as a `name=` does under `scope: "version"`; the hash, and so uniqueness,
- * stays Publisher's. On `#(rollup)` and `#@ preaggregate` alike.
+ * stays Publisher's.
  * `namespace=`, the older spelling of the container, is read for one more
  * release with a `deprecated-rollup-namespace` warning, in the same
  * container under the readable prefix. A
@@ -84,69 +84,55 @@ const prefixed = (container: string, leaf: string) =>
    );
 
 describe("a rollup's name= places its table", () => {
-   for (const [spelling, line] of [
-      ["#(rollup)", '#(rollup) grain=["category"] name="analytics.anything"'],
-      [
-         "#@ preaggregate",
-         '#@ preaggregate grain="category" name="analytics.anything"',
-      ],
-   ] as const) {
-      it(`places a ${spelling} table in name='s container, its leaf the readable prefix`, async () => {
-         const { compiled, packagePath } = await compile(
-            `source: orders is ${ROWS} extend {
-  ${line}
+   it("places a #(rollup) table in name='s container, its leaf the readable prefix", async () => {
+      const { compiled, packagePath } = await compile(
+         `source: orders is ${ROWS} extend {
+  #(rollup) grain=["category"] name="analytics.anything"
   measure: total is amount.sum()
 }
 `,
-         );
-         const tables = tablesOf(compiled, packagePath);
-         expect(tables.map((t) => t.table)).toEqual([
-            expect.stringMatching(prefixed("analytics", "anything")),
-         ]);
-         expect(
-            findingsOf(compiled).filter(
-               ([c]) => c !== "deprecated-preaggregate-annotation",
-            ),
-         ).toEqual([]);
-      });
-   }
+      );
+      const tables = tablesOf(compiled, packagePath);
+      expect(tables.map((t) => t.table)).toEqual([
+         expect.stringMatching(prefixed("analytics", "anything")),
+      ]);
+      expect(findingsOf(compiled)).toEqual([]);
+   });
 
    it("reads namespace= as name='s container, with a deprecation warning, at the same address", async () => {
-      const as = async (placement: string, v1: boolean) =>
+      const as = async (placement: string) =>
          compile(
             `source: orders is ${ROWS} extend {
-  ${v1 ? `#@ preaggregate grain="category" ${placement}` : `#(rollup) grain=["category"] ${placement}`}
+  #(rollup) grain=["category"] ${placement}
   measure: total is amount.sum()
 }
 `,
          );
-      for (const v1 of [false, true]) {
-         const named = await as('name="analytics.t"', v1);
-         const spaced = await as('namespace="analytics"', v1);
-         // Each alone keeps the plain address (#1794, option A) and the
-         // container; the name= leaf renames it. Beside each other in one
-         // plan they are two tables (below).
-         const [n] = tablesOf(named.compiled, named.packagePath);
-         const [d] = tablesOf(spaced.compiled, spaced.packagePath);
-         expect(d?.address).toBe(n?.address);
-         expect(n?.table).toMatch(prefixed("analytics", "t"));
-         expect(d?.table).toMatch(readable("analytics", "orders_by_category"));
-         expect(
-            findingsOf(spaced.compiled).filter(
-               ([c]) => c === "deprecated-rollup-namespace",
-            ),
-         ).toEqual([["deprecated-rollup-namespace", "orders.total"]]);
-         const warning = (spaced.compiled.annotationFindings ?? []).find(
-            (f) => f.code === "deprecated-rollup-namespace",
-         );
-         expect(warning?.outcome).toBe("deprecated");
-         expect(warning?.message).toContain('name="analytics.<table>"');
-         expect(
-            findingsOf(named.compiled).filter(
-               ([c]) => c === "deprecated-rollup-namespace",
-            ),
-         ).toEqual([]);
-      }
+      const named = await as('name="analytics.t"');
+      const spaced = await as('namespace="analytics"');
+      // Each alone keeps the plain address (#1794, option A) and the
+      // container; the name= leaf renames it. Beside each other in one
+      // plan they are two tables (below).
+      const [n] = tablesOf(named.compiled, named.packagePath);
+      const [d] = tablesOf(spaced.compiled, spaced.packagePath);
+      expect(d?.address).toBe(n?.address);
+      expect(n?.table).toMatch(prefixed("analytics", "t"));
+      expect(d?.table).toMatch(readable("analytics", "orders_by_category"));
+      expect(
+         findingsOf(spaced.compiled).filter(
+            ([c]) => c === "deprecated-rollup-namespace",
+         ),
+      ).toEqual([["deprecated-rollup-namespace", "orders.total"]]);
+      const warning = (spaced.compiled.annotationFindings ?? []).find(
+         (f) => f.code === "deprecated-rollup-namespace",
+      );
+      expect(warning?.outcome).toBe("deprecated");
+      expect(warning?.message).toContain('name="analytics.<table>"');
+      expect(
+         findingsOf(named.compiled).filter(
+            ([c]) => c === "deprecated-rollup-namespace",
+         ),
+      ).toEqual([]);
    });
 
    for (const [label, placement] of [
@@ -215,12 +201,11 @@ describe("a rollup with no placement of its own takes its base's name= container
       ],
       ["#(materialize)", '#(materialize) name="analytics.orders_t"'],
    ] as const) {
-      it(`from a database ${label} base, on both spellings, into one table`, async () => {
+      it(`from a database ${label} base, into one table`, async () => {
          const { compiled, packagePath } = await compile(
             `${declaration}
 source: orders is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["category"]
-  #@ preaggregate grain="category"
   measure: total is amount.sum()
   #(rollup) grain=["region"] name="other.t"
   measure: n is count()

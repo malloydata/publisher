@@ -10,8 +10,8 @@ SPDX-License-Identifier: MIT
 
 # A rollup is created where its author says, and answers the query from there
 
-`#@ preaggregate` synthesizes a rollup as its own `#@ persist` source and rewrites the
-base into `compose(rollup, base)`. Two promises follow, and they hold independently.
+`#(rollup)` synthesizes a rollup as its own stored source, which a query at its grain
+reads in place of the base. Two promises follow, and they hold independently.
 
 **A rollup is created in the namespace it was given.** `namespace=` on the annotation
 names it; absent that, the rollup inherits the namespace of its base's own
@@ -61,10 +61,10 @@ source: orders is pa_orders -> {
   select: order_id, category, region, amount
 } extend {
   measure:
-    #@ preaggregate grain="region" namespace="rollups"
+    #(rollup) grain=["region"] namespace="rollups"
     regional is amount.sum()
   measure:
-    #@ preaggregate grain="category"
+    #(rollup) grain=["category"]
     total is amount.sum()
 }
 ```
@@ -169,7 +169,7 @@ Both promises were broken at once before this scenario existed. The synthesized 
 carried a bare `#@ persist`, so the build self-assigned an unqualified name: harmless on
 DuckDB and Postgres, which put it in the default schema, and fatal on BigQuery, which
 rejects an unqualified `CREATE` outright — pre-aggregation could not build there at all.
-Nothing in `#@ preaggregate` or `#@ persist` offered a way to supply a dataset, which is
+Nothing in the rollup annotation or `#@ persist` offered a way to supply a dataset, which is
 what `namespace=` now does.
 
 The placement half runs in the source warehouse, where a synthesized rollup is

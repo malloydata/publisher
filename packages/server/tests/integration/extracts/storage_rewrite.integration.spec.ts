@@ -71,8 +71,7 @@ source: step_three is step_two extend { measure: n is count() }
 `;
 
 /**
- * The three `#@ preaggregate` spellings whose preaggregate_synonym_parity
- * goldens moved when the storage tier was removed, as a package loads them:
+ * Three rollups over storage=, as a package loads them:
  * a rollup over a persisted base with storage= (the base becomes an extract,
  * the rollup is refused over its reader), and two whose own storage= is
  * dropped (beside namespace=, and two destinations at one grain).
@@ -80,21 +79,21 @@ source: step_three is step_two extend { measure: n is count() }
 const SPELLINGS = `#@ persist storage="lake"
 source: base is pg.table('public.orders') -> { select: id, code, amount } extend {
   measure:
-    #@ preaggregate grain="code" namespace="ns_a"
+    #(rollup) grain=["code"] namespace="ns_a"
     revenue is amount.sum()
 }
 
 source: named is pg.table('public.orders') extend {
   measure:
-    #@ preaggregate grain="code" namespace="ns_a" storage="lake"
+    #(rollup) grain=["code"] namespace="ns_a" storage="lake"
     revenue is amount.sum()
 }
 
 source: split is pg.table('public.orders') extend {
   measure:
-    #@ preaggregate grain="code" storage="lake"
+    #(rollup) grain=["code"] storage="lake"
     revenue is amount.sum()
-    #@ preaggregate grain="code" storage="other"
+    #(rollup) grain=["code"] storage="other"
     n is count()
 }
 `;

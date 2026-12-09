@@ -1,16 +1,16 @@
--- feature: v1 preaggregate: build plan
+-- conformance: rollup on annotated measures [database]: build plan
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 
--- ==== source orders__rollup__m_region__75e7c0f9
--- sourceID: orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy
+-- ==== source orders__rollup__region__409e9efb
+-- sourceID: orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7
--- compiler key: 63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7 (the sourceEntityId)
+-- sourceEntityId: f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18
+-- compiler key: f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18 (the sourceEntityId)
 -- build SQL:
 SELECT 
-   DATE_TRUNC('month', base."created_at") as "m",
    base."region" as "region",
+   COUNT(1) as "n__partial",
    COALESCE(SUM(base."amount"),0) as "total__partial"
 FROM (
   SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
@@ -21,8 +21,8 @@ FROM (
          CAST("order" AS BIGINT) AS "order"
   FROM read_csv('data/orders.csv', header=true, all_varchar=true)
 ) as base
-GROUP BY 1,2
-ORDER BY 1 desc NULLS LAST
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
@@ -31,10 +31,10 @@ ORDER BY 1 desc NULLS LAST
 import { orders__rollup_base is orders } from "m.malloy"
 
 #@ persist
-source: orders__rollup__m_region__75e7c0f9 is orders__rollup_base -> {
+source: orders__rollup__region__409e9efb is orders__rollup_base -> {
   group_by:
-    m
     region
   aggregate:
+    n__partial is count()
     total__partial is amount.sum()
 }

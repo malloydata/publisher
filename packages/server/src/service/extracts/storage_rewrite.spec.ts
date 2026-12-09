@@ -382,10 +382,8 @@ source: other is pg.table('public.other') extend {
       ]);
    });
 
-   // The three preaggregate_synonym_parity spellings whose goldens moved when
-   // the storage tier was removed. That spec plans each model's text as
-   // written, which no load hands the planner any more: at load the rewrite
-   // runs first, and these are what it makes of them.
+   // Three rollups over storage=: at load the rewrite runs first, and these
+   // are what it makes of them.
    const ORDERS_RAW = `source: orders_raw is pg.table('public.orders')\n`;
 
    it("drops storage= from a rollup that also names namespace=, keeping namespace= (namespace-with-storage)", async () => {
@@ -394,7 +392,7 @@ source: other is pg.table('public.other') extend {
             ORDERS_RAW +
             `source: orders is orders_raw extend {
   measure:
-    #@ preaggregate grain="category" namespace="ns_a" storage="lake"
+    #(rollup) grain=["category"] namespace="ns_a" storage="lake"
     total is amount.sum()
 }
 `,
@@ -411,7 +409,7 @@ source: other is pg.table('public.other') extend {
          },
       ]);
       expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
-         `    #@ preaggregate grain="category" namespace="ns_a"${" ".repeat(' storage="lake"'.length)}`,
+         `    #(rollup) grain=["category"] namespace="ns_a"${" ".repeat(' storage="lake"'.length)}`,
       );
    });
 
@@ -421,9 +419,9 @@ source: other is pg.table('public.other') extend {
             ORDERS_RAW +
             `source: orders is orders_raw extend {
   measure:
-    #@ preaggregate grain="category" storage="lake"
+    #(rollup) grain=["category"] storage="lake"
     total is amount.sum()
-    #@ preaggregate grain="category" storage="other"
+    #(rollup) grain=["category"] storage="other"
     n is count()
 }
 `,
@@ -449,8 +447,8 @@ source: other is pg.table('public.other') extend {
       ]);
       const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
       expect([lines[3].trimEnd(), lines[5].trimEnd()]).toEqual([
-         `    #@ preaggregate grain="category"`,
-         `    #@ preaggregate grain="category"`,
+         `    #(rollup) grain=["category"]`,
+         `    #(rollup) grain=["category"]`,
       ]);
    });
 
@@ -461,7 +459,7 @@ source: other is pg.table('public.other') extend {
             `#@ persist storage="lake"
 source: orders is orders_raw -> { select: * } extend {
   measure:
-    #@ preaggregate grain="category" namespace="ns_a"
+    #(rollup) grain=["category"] namespace="ns_a"
     total is amount.sum()
 }
 `,

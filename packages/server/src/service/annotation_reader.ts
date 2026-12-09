@@ -76,7 +76,7 @@ export function declaresRoute(
  * (`#@ -persist`, `#@-persist`); written `- name`, a space may follow its
  * `-`. A key written after another (`#@ name="t" persist`) does not open
  * the line. Every reader that asks "is this a `#@ persist` (or
- * `#@ preaggregate`, `#@ -persist`) line" asks it here (the annotation
+ * `#@ -persist`) line" asks it here (the annotation
  * ratchet, `layer_rules.spec.ts`).
  */
 export function sigilLineOpens(
@@ -96,7 +96,7 @@ export function sigilLineOpens(
 /**
  * Whether `text` is a line written with `#` and the sigil `sigil` that names
  * `word` as a word among its keys, anywhere after the sigil (`#@ name="t"
- * preaggregate`, `#@ {preaggregate}`), not only first ({@link
+ * persist`, `#@ {persist}`), not only first ({@link
  * sigilLineOpens}). Read from the text, so it holds for a line the tag
  * parser refuses.
  */
@@ -431,7 +431,7 @@ export interface RouteSpec {
    attachesTo: readonly Placement[];
    /**
     * Where each directive on the route attaches, when they differ: a note
-    * naming one attaches where it does (`#@ persist`, `#@ preaggregate`).
+    * naming one attaches where it does (`#@ persist`).
     */
    directives?: Readonly<Record<string, readonly Placement[]>>;
    /** What the payload holds, in a sentence: the reference page shows it. */
@@ -457,10 +457,7 @@ export interface RouteSpec {
    retired?: true;
 }
 
-/**
- * The `#@` persistence route's keys. `persist` and its directives, and the
- * pre-aggregation directive and its keys, which share the route.
- */
+/** The `#@` persistence route's keys: `persist` and its directives. */
 export const PERSIST_KEYS: ReadonlySet<string> = new Set([
    "persist",
    "name",
@@ -479,13 +476,6 @@ export const PERSIST_KEYS: ReadonlySet<string> = new Set([
  * not an unknown key beside it. Read by nothing.
  */
 export const OLD_FORM_KEYS: ReadonlySet<string> = new Set(["queryMetadata"]);
-
-/** The pre-aggregation directive's keys, on the same `#@` route. */
-const PREAGGREGATE_KEYS: ReadonlySet<string> = new Set([
-   "preaggregate",
-   "grain",
-   "namespace",
-]);
 
 /**
  * `#(materialize)`'s keys: the `#@ persist` keys it
@@ -577,8 +567,6 @@ const SCHEDULE_RETIRED =
 export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
    "materialize",
    "rollup",
-   // `#(rollup)`'s deprecated spelling, read the same.
-   "preaggregate",
 ]);
 
 /** A reserved route: owned, not read yet, so never checked. */
@@ -698,11 +686,10 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["source", "query", "view", "measure"],
       directives: {
          persist: ["source", "query", "view"],
-         preaggregate: ["measure"],
       },
       grammar:
-         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source for one release; write them on `#(materialize)`), or the `preaggregate` directive and its keys, as on `#(rollup)`.",
-      keys: new Set([...PERSIST_KEYS, ...PREAGGREGATE_KEYS]),
+         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source for one release; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `rollup-invalid`, with the `#(rollup)` line to write instead.",
+      keys: PERSIST_KEYS,
       retiredKeys: {
          sharing: SHARING_RETIRED,
          schedule: SCHEDULE_RETIRED,
@@ -734,12 +721,16 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.",
       keys: ROLLUP_ROUTE_KEYS,
    },
-   // `#(rollup)`'s deprecated spelling, read the same.
+   // `#(rollup)`'s retired spelling, registered so every note on it fails
+   // the load (service/retired_preaggregate.ts) with the rewrite to
+   // `#(rollup)`.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],
-      grammar: "As `#(rollup)`, whose deprecated spelling it is.",
+      grammar: "Retired: write `#(rollup)`.",
       keys: ROLLUP_ROUTE_KEYS,
+      aliasOf: "rollup",
+      retired: true,
    },
    // An extract anywhere else is refused by the extract scan itself
    // (`extract-invalid`).
@@ -777,20 +768,18 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
 
 /**
  * The word a route's codes are spelled with: `persist` for `#@`, the route
- * an alias spells for an alias, `rollup` for `#(rollup)`'s deprecated
- * spelling `#(preaggregate)`, and the route's own name otherwise, its `_`
+ * an alias spells for an alias, and the route's own name otherwise, its `_`
  * written `-`.
  */
 export function routeCodeWord(route: string): string {
    if (route === "@") return "persist";
-   if (route === "preaggregate") return "rollup";
    // A code is kebab-case: `access-filter-invalid`.
    return (PUBLISHER_ROUTES[route]?.aliasOf ?? route).replaceAll("_", "-");
 }
 
 /**
  * Where a note on `route` attaches: where each directive it names attaches
- * (`#@ persist`, `#@ preaggregate`), else where the route does.
+ * (`#@ persist`), else where the route does.
  */
 export function attachesToOf(
    route: string,
@@ -816,10 +805,7 @@ export function routeSpelling(route: string): string {
 
 /**
  * Every key a `#@ persist` line may carry, retired ones included so they get
- * their own message rather than a vaguer "unknown key". Narrower than the
- * `@` route's `keys`, which also hold the `#@ preaggregate` line's keys: a
- * persist source is checked against this set, a rollup against its own.
- * The set is closed, as every materialization route's is: anything else is
+ * their own message rather than a vaguer "unknown key". The set is closed, as every materialization route's is: anything else is
  * `persist-unknown-key`, which fails the publish and the load, so a new
  * directive needs a Publisher change.
  */
@@ -868,13 +854,6 @@ export const PERSIST_NOT_BUILT_CODE = "persist-not-built";
 export const MATERIALIZE_NOT_BUILT_CODE = "materialize-not-built";
 /** A valid rollup, or one measure of it, Publisher refuses alone. */
 export const ROLLUP_NOT_BUILT_CODE = "rollup-not-built";
-/**
- * A rollup declared with a deprecated spelling, v1's `#@ preaggregate` or
- * `#(rollup)`'s alias `#(preaggregate)`: still read, with this warning, whose
- * message names the spelling it found.
- */
-export const DEPRECATED_PREAGGREGATE_ANNOTATION_CODE =
-   "deprecated-preaggregate-annotation";
 /**
  * A rollup placed with `namespace=`, the deprecated spelling of its `name=`
  * container: still read, with this warning.
