@@ -265,14 +265,16 @@ describe("published versions across a restart", () => {
       return id;
    }
 
-   async function versions(name: string): Promise<[string, boolean, string][]> {
+   async function versions(
+      name: string,
+   ): Promise<[string, boolean, boolean][]> {
       const res = await fetch(`${pkgApi(name)}/versions`);
       expect(res.status).toBe(200);
       return (
          (await res.json()) as {
             id: string;
             latest: boolean;
-            archived: string;
+            archived: boolean;
          }[]
       ).map((v) => [v.id, v.latest, v.archived]);
    }

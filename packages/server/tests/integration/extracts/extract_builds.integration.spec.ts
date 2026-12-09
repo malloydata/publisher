@@ -1186,7 +1186,6 @@ describe.skipIf(!url)("extract builds", () => {
       expect(g2.entry).toBeUndefined();
       expect(g2.failure).toMatchObject({
          code: "extract_finding",
-         extractFinding: { code: "extract-precision-lost" },
          reason: finding("id 3").message,
          retryable: false,
          extractFinding: finding("id 3"),
