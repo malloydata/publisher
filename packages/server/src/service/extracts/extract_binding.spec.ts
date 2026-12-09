@@ -1958,7 +1958,10 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          answer: Awaited<ReturnType<typeof bodyOf>>,
          reason: string,
       ) => {
-         expect([answer.status, answer.json.reason]).toEqual([409, reason]);
+         expect([answer.status, String(answer.json.reason)]).toEqual([
+            409,
+            reason,
+         ]);
          const extract = answer.json.extract as Record<string, unknown>;
          for (const key of Object.keys(extract)) {
             expect(declared).toContain(key);
