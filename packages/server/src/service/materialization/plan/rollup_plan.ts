@@ -498,8 +498,8 @@ function readDeclaration(
       countDeleted: true,
       countOldForms: true,
    })
-      .map(({ path }) => path)
-      .filter((path) => !path.includes("."));
+      .filter((key) => key.group === undefined)
+      .map(({ path }) => path);
    if (unknown.length > 0) {
       return refuse(
          "rollup-unknown-key",

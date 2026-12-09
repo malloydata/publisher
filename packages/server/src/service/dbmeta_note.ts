@@ -52,7 +52,7 @@ export function dbmetaNoteFindings(
    });
    const findings: AnnotationFinding[] = [];
    for (const [key, value] of tag.entries()) {
-      const top = unread.find((u) => u.path === key);
+      const top = unread.find((u) => !u.group && u.path === key);
       if (top) {
          findings.push(unknown(key, top.near));
          continue;

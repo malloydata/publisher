@@ -264,7 +264,21 @@ export function filterNoteFindings(
          },
       ];
    }
-   if (!isFilterNote(trimmed)) return [];
+   // On the route, but in a spelling the query path does not read (a block
+   // `#|(filter) … |#`, `#[filter]`): nothing applies it.
+   if (!isFilterNote(trimmed)) {
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: FILTER_INVALID_CODE,
+            message: `\`${written}\` is not read: only a \`#(filter)\` line is, so this filter does not apply`,
+            rewrite:
+               "declare a `given:` instead (docs/givens.md), or write the filter as a `#(filter) dimension=… type=…` line",
+            ...where,
+         },
+      ];
+   }
    const problem = filterNoteProblem(trimmed);
    if (problem) {
       return [

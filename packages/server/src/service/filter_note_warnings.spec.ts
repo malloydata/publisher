@@ -207,6 +207,22 @@ source: orders is ${ROWS} extend { measure: n is count() }
       expect(found[0]!.message).toContain("given:");
    });
 
+   it("explains a refusing note written in a .malloynb cell", async () => {
+      write(
+         "book.malloynb",
+         `>>>malloy
+#(filter) name=tenant dimension=id type=equl required
+source: orders is ${ROWS} extend { measure: n is count() }
+`,
+      );
+      const found = await noteWarnings();
+      expect(
+         found
+            .filter((w) => w.severity === "error")
+            .map((w) => [w.model, w.subject, w.code]),
+      ).toEqual([["book.malloynb", "orders", "filter-invalid"]]);
+   });
+
    it("reads keys and flags in any case, with no finding", async () => {
       write(
          "models/orders.malloy",

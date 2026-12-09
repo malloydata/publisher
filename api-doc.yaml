@@ -7454,20 +7454,23 @@ components:
             `deprecated-filter-annotation`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
-            `filter-unparseable`, `filter-unknown-key` and
-            `filter-invalid`: a `#(filter)` annotation read as written
-            that is not tag properties (spelling advice: quote the value),
-            one that sets a key the route does not read, has a missing
-            or bad value, or is written
-            where nothing reads it (anywhere but above a `source:`
-            statement, the JSON form on a field included, which is a
-            notebook filter-bar setting); it is ignored and the source's
-            other filters still apply (`warn`, while the route's
-            enforcement is `warn`). A malformed `required` or `implicit`
-            annotation also makes the source answer no query until it is
-            fixed, and says so in a second `filter-invalid` (`error`, the
-            package still loads); one per annotation, `model` naming its
-            file and `subject` the source or field.
+            `filter-unparseable`: a `#(filter)` annotation that is read
+            and applied as written, but is not tag properties (spelling
+            advice: quote the value, as `dimension="a.b"`; `warn`).
+            `filter-unknown-key` and `filter-invalid`: a `#(filter)`
+            annotation that sets a parameter or flag the reader does not
+            know, has a missing or bad value, is written where nothing
+            reads it (anywhere but above a `source:` statement, the JSON
+            form on a field or a query's output included, which is a
+            notebook filter-bar setting), or is spelled another way than
+            a `#(filter)` line (a block `#|(filter) … |#`); it is ignored
+            and the source's other filters still apply (`warn`, while the
+            route's enforcement is `warn`). A malformed `required` or
+            `implicit` annotation also makes the source answer no query
+            that does not set `bypassFilters` until it is fixed, and says
+            so in a second `filter-invalid` (`error`, the package still
+            loads); one per annotation, `model` naming its file and
+            `subject` the source or field.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, still
             read (one per mark; `warn`); `index.malloy` curation replaces
             it only where answering 404 by name is acceptable.

@@ -521,10 +521,20 @@ export interface OwnedTag {
    enforcement: "warn" | "fail";
 }
 
+/** Where a query's result carries a tag: on the query, a view or a field. */
+const RESULT_PLACEMENTS: ReadonlySet<Placement> = new Set([
+   "query",
+   "view",
+   "dimension",
+   "measure",
+]);
+
 /** The `#` route's owned tags ({@link RouteSpec.ownedTags}). */
 const OWNED_TAGS: Readonly<Record<string, OwnedTag>> = {
+   // On a named query, the original single-query dashboard form, still read
+   // as a grid report.
    artifact: {
-      attachesTo: ["model"],
+      attachesTo: ["model", "query"],
       keys: new Set(["title", "tiles", "givens", "autorun", "layout"]),
       reportedElsewhere: { kind: "`report-kind-removed`" },
       hints: {
@@ -634,11 +644,13 @@ export function ownedTagsAt(placement: Placement): [string, OwnedTag][] {
 
 /**
  * The top-level keys Publisher owns on a query's result: the owned tags that
- * attach anywhere but a given, which the renderer reports as unknown render
- * tags because it does not read them.
+ * attach to a query, a view or a field, which the renderer reports as
+ * unknown render tags because it does not read them. A model-level tag
+ * (`## query_metadata`) never reaches a result as Publisher's, so the
+ * renderer's warning on one there stands.
  */
 export const OWNED_RESULT_TAGS: readonly string[] = Object.entries(OWNED_TAGS)
-   .filter(([, tag]) => tag.attachesTo.some((p) => p !== "given"))
+   .filter(([, tag]) => tag.attachesTo.some((p) => RESULT_PLACEMENTS.has(p)))
    .map(([name]) => name);
 
 /**
@@ -1228,7 +1240,7 @@ export function readRouteTag(
             });
             continue;
          }
-         const top = unread.find((u) => u.path === key);
+         const top = unread.find((u) => !u.group && u.path === key);
          if (top) findings.push(unknown(top));
       }
       // A value the publisher cannot read is invalid, on `#@ persist` as on
@@ -1247,8 +1259,7 @@ export function readRouteTag(
             message: `\`#@ persist\` ${problem}`,
          });
       }
-      for (const u of unread)
-         if (u.path.includes(".")) findings.push(unknown(u));
+      for (const u of unread) if (u.group) findings.push(unknown(u));
    }
    return { tag, log, findings };
 }
@@ -1259,6 +1270,8 @@ export interface UnreadKey {
    path: string;
    /** The accepted key within edit distance 2, spelled as `path` is. */
    near?: string;
+   /** The group the key is in (`freshness`), for a key in one. */
+   group?: string;
 }
 
 /**
@@ -1310,6 +1323,7 @@ export function unreadRouteKeys(
          const near = nearestKey(key, groupKeys);
          out.push({
             path: `${name}.${key}`,
+            group: name,
             ...(near ? { near: `${name}.${near}` } : {}),
          });
       }

@@ -268,7 +268,7 @@ Deprecated, an older spelling of `#(markdown)`: any note on it, wherever it is w
 - **Keys:** Open: any key is read as written.
 - **Does not parse:** Malloy's own compile warning.
 - **Tags Publisher owns** (on a given, every key: any other is `given-control-unknown-key`):
-  - `artifact`, on the model file (`##`): A report: `layout` `grid` or `linear`, `title`, `tiles` the list of tiles, `givens` starting values, `autorun`. Keys `autorun`, `givens`, `layout`, `tiles`, `title`; any other is the report lint's `does nothing in Publisher` warning.
+  - `artifact`, on the model file (`##`) or a named query: A report: `layout` `grid` or `linear`, `title`, `tiles` the list of tiles, `givens` starting values, `autorun`. Keys `autorun`, `givens`, `layout`, `tiles`, `title`; any other is the report lint's `does nothing in Publisher` warning.
   - `control`, on a given: A given's control: `select` or `multiselect`. It takes a value.
   - `dashboard`, on the model file (`##`): A grid report's width, beside the artifact tag: `## dashboard { columns=N }`. On a query or a view, `# dashboard` is Malloy's render tag. Keys `columns`; any other is `dashboard-unknown-key`, which warns.
   - `description`, on a given: A given's help text. It takes a value.

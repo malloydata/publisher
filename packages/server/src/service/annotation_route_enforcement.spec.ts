@@ -322,3 +322,56 @@ describe("#(filter), on the registry, warning", () => {
       ]);
    });
 });
+
+describe("notes on a query's output fields", () => {
+   const query = (note: string) =>
+      `${RAW}\nquery: q is raw -> {\n  ${note}\n  group_by: a\n}\n`;
+
+   it("warns filter-invalid on the JSON filter-bar form", async () => {
+      const out = await findings(query('#(filter) {"type": "Star"}'));
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["filter-invalid", "warn"],
+      ]);
+   });
+
+   it("fails a retired #(text) as text-retired, told to remove it", async () => {
+      const out = await findings(query("#(text) prose"));
+      expect(out).toEqual([
+         expect.objectContaining({ code: "text-retired", severity: "error" }),
+      ]);
+      expect(out[0]?.rewrite).toStartWith("remove it");
+   });
+
+   it.each(["#(agent-hidden)", "# agent-hidden"])(
+      "warns agent-hidden-invalid on %s",
+      async (mark) => {
+         const out = await findings(query(mark));
+         expect(out.map((f) => [f.code, f.severity])).toEqual([
+            ["agent-hidden-invalid", "warn"],
+         ]);
+      },
+   );
+});
+
+describe("a legacy agent-hidden spelling on a field", () => {
+   it("warns agent-hidden-invalid, as the canonical spelling does", async () => {
+      const out = await findings(
+         `${RAW} extend {\n  # agent-hidden\n  dimension: c is a\n}\n`,
+      );
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["agent-hidden-invalid", "warn"],
+      ]);
+   });
+});
+
+describe("a #(filter) the query path does not read", () => {
+   it("warns filter-invalid on a block-form note, which never applied", async () => {
+      const out = await findings(
+         `#|(filter) dimension=a type=equal required\n|#\n${RAW}\n`,
+      );
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["filter-invalid", "warn"],
+      ]);
+      expect(out[0]?.rewrite).toContain("given:");
+   });
+});

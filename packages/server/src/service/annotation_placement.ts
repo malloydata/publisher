@@ -234,6 +234,37 @@ export function readsAsAgentHidden(text: string): boolean {
 }
 
 /**
+ * The `agent-hidden-invalid` finding for a mark the retrieval reader hides on
+ * written where it reads none (a field, a query's output), in a spelling the
+ * placement check does not see: a legacy one (`# agent-hidden`), or any
+ * spelling on an output field. A `#(agent-hidden)` on a declared field is the
+ * placement check's. Warns: the route's enforcement is `"warn"`.
+ */
+export function agentHiddenPlacementFinding(
+   note: PlacedNote & { output?: true },
+   placement: Placement | undefined,
+): AnnotationFinding | undefined {
+   const spec = PUBLISHER_ROUTES[AGENT_HIDDEN_ROUTE];
+   if (!spec || placement === undefined) return undefined;
+   if (spec.attachesTo.includes(placement)) return undefined;
+   const canonical =
+      publisherRouteOf(note.text.trimStart()) === AGENT_HIDDEN_ROUTE;
+   if (canonical && !note.output) return undefined;
+   const shownLine = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
+   return {
+      route: AGENT_HIDDEN_ROUTE,
+      outcome: "malformed",
+      code: invalidCode(AGENT_HIDDEN_ROUTE),
+      message:
+         `\`${shownLine}\` is misplaced: it is on ` +
+         `${PLACEMENT_WORDS[placement]}, where nothing reads it, and it ` +
+         `attaches to ${listed(spec.attachesTo)}`,
+      rewrite: `move it onto ${listed(spec.attachesTo)}, or remove it`,
+      ...whereOf(note),
+   };
+}
+
+/**
  * The finding for a note on a route deprecated as a whole, with its
  * rewrite, or undefined for a note on no such route. Malformed, so it fails
  * the load unless the route's `deprecation` is `"warn"`.

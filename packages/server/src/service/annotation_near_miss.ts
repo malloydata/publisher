@@ -70,6 +70,7 @@ import {
    type Placement,
 } from "./annotation_reader";
 import {
+   agentHiddenPlacementFinding,
    deprecatedRouteFinding,
    enforced,
    invalidCode,
@@ -447,24 +448,29 @@ export function annotationNearMisses(
          );
          continue;
       }
-      if (
-         !note.output &&
-         publisherRouteOf(note.text.trimStart()) === "filter"
-      ) {
+      // An output field's note sits on a field, as a declared one does.
+      const placement =
+         note.placement ?? (note.output ? ("dimension" as const) : undefined);
+      if (publisherRouteOf(note.text.trimStart()) === "filter") {
          findings.push(
-            ...filterNoteFindings(note.text, note.placement, note.at).map(
-               (f) => ({ ...f, ...where }),
-            ),
+            ...filterNoteFindings(note.text, placement, note.at).map((f) => ({
+               ...f,
+               ...where,
+            })),
          );
          continue;
       }
-      if (!note.output) {
-         const deprecated = deprecatedRouteFinding(note);
-         if (deprecated) {
-            findings.push(deprecated);
-            continue;
-         }
-         if (readsAsAgentHidden(note.text)) continue;
+      const deprecated = deprecatedRouteFinding({ ...note, placement });
+      // On an output field only a retired route's finding is made: a
+      // deprecated one there is read by nothing either way.
+      if (deprecated && (!note.output || deprecated.outcome === "malformed")) {
+         findings.push(deprecated);
+         continue;
+      }
+      if (readsAsAgentHidden(note.text)) {
+         const misplaced = agentHiddenPlacementFinding(note, placement);
+         if (misplaced) findings.push({ ...misplaced, ...where });
+         continue;
       }
       if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
       const intended = intendedRoute(note.text);
