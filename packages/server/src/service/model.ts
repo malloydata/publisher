@@ -1786,6 +1786,33 @@ export class Model {
    }
 
    /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= {
+         indexed: indexedFieldsOf(this.sourceInfos ?? []),
+         declarationOf: (name) => {
+            const def = this.modelDef?.contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            // `<declared name>@<declaring file URL>`, whatever name an
+            // import gives the source here.
+            const at = def?.sourceID?.indexOf("@") ?? -1;
+            if (!def?.sourceID || at < 0) return undefined;
+            return {
+               name: def.sourceID.slice(0, at),
+               url: def.location?.url ?? def.sourceID.slice(at + 1),
+            };
+         },
+      };
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
+
+   /**
     * Stable identity of the definition `name` resolves to IN THIS MODEL's
     * namespace: declaring file plus position. This makes the package-wide
     * union safe: keyed on bare names, model A's exported `customers` would
@@ -1798,26 +1825,6 @@ export class Model {
     * Undefined when Malloy attached no location; callers then fall back to
     * this model's own export closure (fail closed).
     */
-   /**
-    * What this compile's sources declare in their annotations, for
-    * `withAnnotationFacts`: computed on first read and kept with the
-    * compile, so a model read does not walk its sources again.
-    */
-   public annotationFacts(): ModelAnnotationFacts {
-      this.annotationFactsMemo ??= {
-         indexed: indexedFieldsOf(this.sourceInfos ?? []),
-         declaredAt: (name) => {
-            const def = this.modelDef?.contents?.[name] as
-               | { location?: { url?: string } }
-               | undefined;
-            return def?.location?.url;
-         },
-      };
-      return this.annotationFactsMemo;
-   }
-
-   private annotationFactsMemo: ModelAnnotationFacts | undefined;
-
    public definitionIdentity(
       name: string | undefined,
       view?: string,

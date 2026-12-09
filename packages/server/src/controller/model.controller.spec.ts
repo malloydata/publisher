@@ -45,7 +45,7 @@ function buildController(
          showsFileText: () => true,
          annotationFacts: () => ({
             indexed: new Map(),
-            declaredAt: () => undefined,
+            declarationOf: () => undefined,
          }),
          ...model,
       }),

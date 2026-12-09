@@ -29,10 +29,11 @@ export interface ModelAnnotationFacts {
    /** Each source's `#(index)` dimensions, a joined one by its path. */
    indexed: ReadonlyMap<string, AnnotatedField[]>;
    /**
-    * Where `name` is declared: the location of its definition (a file URL),
-    * matched against the plan's package-relative `modelPath`s.
+    * The definition the local `name` resolves to: the name it is declared
+    * under (an import may rename it) and its declaring file's URL, matched
+    * against the plan entries' names and package-relative `modelPath`s.
     */
-   declaredAt(name: string): string | undefined;
+   declarationOf(name: string): { name: string; url: string } | undefined;
 }
 
 /** Each source's `#(index)` dimensions, by source name. */
@@ -59,9 +60,11 @@ export function withAnnotationFacts(
    return {
       ...model,
       sources: model.sources.map((source) => {
-         const name = source.name ?? "";
+         const local = source.name ?? "";
+         const declaration = facts.declarationOf(local);
+         const name = declaration?.name ?? local;
          const declared = declaringPath(
-            facts.declaredAt(name),
+            declaration?.url,
             [...entries, ...refused]
                .filter((e) => e.name === name)
                .map((e) => e.modelPath),
@@ -76,8 +79,8 @@ export function withAnnotationFacts(
             materializationOf(name, own(entries)) ??
             refusedMaterializationOf(name, own(refused));
          const annotatedFields = [
-            ...(facts.indexed.get(name) ?? []),
-            ...rollupFieldsOf(name, entries, facts.declaredAt(name)),
+            ...(facts.indexed.get(local) ?? []),
+            ...rollupFieldsOf(name, entries, declaration?.url),
          ];
          return {
             ...source,

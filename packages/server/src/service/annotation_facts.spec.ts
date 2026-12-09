@@ -91,10 +91,21 @@ import "base.malloy"
 source: mine is ${ROWS}
 `;
 
+// A file that imports two of them under other names, and extends one.
+const RENAMER = `
+import { s2 is stored, l2 is legacy } from "base.malloy"
+
+source: s3 is s2 extend { dimension: x is 1 }
+
+#(materialize)
+source: s4 is s2 extend { dimension: y is 2 }
+`;
+
 interface Loaded {
    plan: BuildPlan;
    base: Source[];
    importer: Source[];
+   renamer: Source[];
    facts: [ModelAnnotationFacts, ModelAnnotationFacts];
 }
 
@@ -102,6 +113,7 @@ async function loadFacts(): Promise<Loaded> {
    const loaded = await loadTempPackage({
       "base.malloy": BASE,
       "imp.malloy": IMPORTER,
+      "ren.malloy": RENAMER,
    });
    try {
       const plan = loaded.pkg.getServedBuildPlan();
@@ -118,12 +130,14 @@ async function loadFacts(): Promise<Loaded> {
       };
       const base = await read("base.malloy");
       const importer = await read("imp.malloy");
+      const renamer = await read("ren.malloy");
       // Computed once per compile: a second read returns the same facts.
       expect(base.again).toBe(base.facts);
       return {
          plan,
          base: base.sources,
          importer: importer.sources,
+         renamer: renamer.sources,
          facts: [base.facts, importer.facts],
       };
    } finally {
@@ -203,6 +217,25 @@ describe("annotation facts on a loaded package's compile response", () => {
       expect(named(loaded.importer, "mine").materialization).toBeUndefined();
    });
 
+   it("reports a source imported under another name as its declaration's entry does, and a source extending it by its own", () => {
+      const facts = (sources: Source[], name: string) => {
+         const source = named(sources, name);
+         return [source.materialization, source.annotatedFields];
+      };
+      expect(facts(loaded.renamer, "s2")).toEqual(facts(loaded.base, "stored"));
+      expect(facts(loaded.renamer, "l2")).toEqual(facts(loaded.base, "legacy"));
+      expect(named(loaded.renamer, "s2").materialization).toEqual({
+         origin: "materialize",
+         refresh: "full",
+      });
+      // An extension has no plan entry of its own unless it declares one.
+      expect(named(loaded.renamer, "s3").materialization).toBeUndefined();
+      expect(named(loaded.renamer, "s4").materialization).toEqual({
+         origin: "materialize",
+         refresh: "full",
+      });
+   });
+
    it("reports each rollup a measure is stored in, one per grain, and none on a measure no rollup stores", () => {
       const measures = (
          named(loaded.base, "stored").annotatedFields ?? []
@@ -218,7 +251,10 @@ describe("annotation facts on a loaded package's compile response", () => {
 
    it("agrees with the build plan for every source and rollup it stores, in every model that names it", () => {
       for (const sources of [loaded.base, loaded.importer]) {
-         for (const entry of Object.values(loaded.plan.sources ?? {})) {
+         // The entries base.malloy declares, which both models name.
+         for (const entry of Object.values(loaded.plan.sources ?? {}).filter(
+            (e) => e.modelPath === "base.malloy",
+         )) {
             if (entry.origin === "rollup") {
                const base = named(sources, entry.preaggregate!.baseSourceName);
                for (const measure of entry.preaggregate!.measures) {
@@ -254,10 +290,13 @@ describe("materialization read from a plan entry", () => {
    // Every source is declared in a/m.malloy, except `other`, imported from n.malloy.
    const facts: ModelAnnotationFacts = {
       indexed: new Map(),
-      declaredAt: (name) =>
-         name === "other"
-            ? testFileURL("pkg", "n.malloy")
-            : testFileURL("pkg", "a", "m.malloy"),
+      declarationOf: (name) => ({
+         name,
+         url:
+            name === "other"
+               ? testFileURL("pkg", "n.malloy")
+               : testFileURL("pkg", "a", "m.malloy"),
+      }),
    };
    const entry = (over: Partial<PlanEntry>): PlanEntry => ({
       name: "q_src",
