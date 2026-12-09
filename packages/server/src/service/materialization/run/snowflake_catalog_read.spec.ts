@@ -24,16 +24,16 @@ describe("a Snowflake table's catalog read", () => {
          // Plain equality, which Snowflake narrows the read on: never
          // lower(), which scans every column of the database.
          expect(sql).toContain(
-            "WHERE (table_name = 'ORDERS' AND table_schema = 'ANALYTICS')",
+            "WHERE (table_name IN ('ORDERS') AND table_schema IN ('ANALYTICS'))",
          );
          expect(sql).not.toContain("lower(");
       }
    });
 
-   it("F-61: keeps a quoted part's case, and matches the catalog's rows exactly", () => {
+   it("F-61: matches a quoted part as written or folded, and only those", () => {
       const batch = batchOf('GDC."Mixed".ORDERS');
       expect(batch.sql).toContain(
-         "WHERE (table_name = 'ORDERS' AND table_schema = 'Mixed')",
+         "WHERE (table_name IN ('ORDERS') AND table_schema IN ('Mixed', 'MIXED'))",
       );
       const row = (schema: string, table: string) => ({
          TABLE_CATALOG: "GDC",
@@ -44,13 +44,10 @@ describe("a Snowflake table's catalog read", () => {
          NUMERIC_PRECISION: 38,
          NUMERIC_SCALE: 0,
       });
-      const read = batch.columnsOf([
-         row("Mixed", "ORDERS"),
-         row("MIXED", "ORDERS"),
-      ]);
-      const columns = read.get("k");
-      expect(Array.isArray(columns) && columns.map((c) => c.name)).toEqual([
-         "ID",
-      ]);
+      expect(
+         batch
+            .columnsOf([row("Mixed", "ORDERS"), row("Other", "ORDERS")])
+            .get("k"),
+      ).toEqual([{ name: "ID", type: expect.any(String) }]);
    });
 });

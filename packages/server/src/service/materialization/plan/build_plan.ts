@@ -3452,7 +3452,10 @@ function upstreamUnread(
          "A source is refused: a table it reads could not be read from its warehouse's catalog",
          {
             sourceID,
-            tables: unread.map((t) => `${t.connectionName}:${t.table}`),
+            tables: unread.map((t) => ({
+               connectionName: t.connectionName,
+               table: t.table,
+            })),
          },
       );
       const tables = unread

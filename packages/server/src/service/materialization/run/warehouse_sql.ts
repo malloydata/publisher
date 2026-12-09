@@ -33,7 +33,12 @@ import {
    type DeltaBound,
    type DeltaRange,
 } from "../domain/watermark";
-import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
+import {
+   foldUnquoted,
+   quoteIdentifier,
+   quotePathParts,
+   quoteTablePath,
+} from "../../quoting";
 import {
    bigqueryColumnCollation,
    type Collation,
@@ -1432,18 +1437,24 @@ function informationSchemaBatch(
       table: t.parts[t.parts.length - 1],
       schema: t.parts.length > 1 ? t.parts[t.parts.length - 2] : undefined,
    }));
-   // Snowflake narrows an information_schema read only on a plain equality
-   // of its name columns: `lower(table_name)` scans every column of the
-   // database, which a large one times out on or refuses as too much data.
-   // Its parts are already folded as Snowflake folds a name, so the
-   // catalog's own spelling is matched exactly.
-   const exact = knownDialect === "snowflake";
+   // A dialect that folds an unquoted name (Snowflake) may narrow an
+   // information_schema read only on plain equality of its name columns:
+   // Snowflake's `lower(table_name)` scans every column of the database,
+   // which a large one times out on or refuses as too much data. A part is
+   // matched as written or as the dialect folds it, so a name the model
+   // wrote unquoted and one Publisher created quoted are both found.
+   const exact = foldUnquoted("aZ", dialect) !== "aZ";
+   const spellings = (value: string) => [
+      ...new Set([value, foldUnquoted(value, dialect)]),
+   ];
    const equals = (column: string, value: string) =>
       exact
-         ? `${column} = ${lit(value)}`
+         ? `${column} IN (${spellings(value).map(lit).join(", ")})`
          : `lower(${column}) = lower(${lit(value)})`;
-   const same = (a: string, b: string) =>
-      exact ? a === b : a.toLowerCase() === b.toLowerCase();
+   const same = (catalog: string, value: string) =>
+      exact
+         ? spellings(value).includes(catalog)
+         : catalog.toLowerCase() === value.toLowerCase();
    const condition = named
       .map(
          (t) =>
