@@ -1265,6 +1265,29 @@ def run_dir(a, label: str) -> pathlib.Path:
     return workdir(a) / "runs" / label
 
 
+def set_aside_unfinished(a, run: pathlib.Path) -> None:
+    """Move a run that ended incomplete or aborted out of runs/, so the next
+    R measure runs it again under the same label instead of re-reading it.
+    Its folder is kept, in <workdir>/set-aside/; the rerun writes the
+    label's measurement rows again, with the new status."""
+    if not (run / "run.json").is_file():
+        return
+    try:
+        status = json.loads((run / "run.json").read_text()).get("status")
+    except (OSError, ValueError):
+        status = "unreadable"
+    if status == "complete":
+        return
+    aside = workdir(a) / "set-aside"
+    aside.mkdir(parents=True, exist_ok=True)
+    k = 1
+    while (aside / f"{run.name}-{k}").exists():
+        k += 1
+    run.rename(aside / f"{run.name}-{k}")
+    print(f"# {run.name} was {status!r}: moved to {aside / f'{run.name}-{k}'} and run again.",
+          file=sys.stderr)
+
+
 def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
     if not (path / "run.json").is_file():
         raise Refused(f"{what} {path.name} is not here ({path}): it was on another machine, or "
@@ -2799,6 +2822,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
              *(["--slice", a.slice] if a.slice else []),
              *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra]
     rc = 0
+    set_aside_unfinished(a, run)
     if not (run / "run.json").is_file():
         task = st.task()
         seq = st.next_seq()
@@ -2825,8 +2849,8 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                            link_role="confirm" if p.get("confirm") else None)
     if s["status"] != "complete":
         st.save()
-        print(f"# {label} is {s['status']!r}, not complete: it does not count toward the check.",
-              file=sys.stderr)
+        print(f"# {label} is {s['status']!r}, not complete: it does not count toward the check. "
+              f"R measure runs it again, or R check --abandon drops the check.", file=sys.stderr)
         return rc or 1
     p[side].append(s)
     if a.quick:
@@ -2892,6 +2916,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
              "--no-coverage", "--parallel", "5", "--max-cost-usd", "15", "--only", ",".join(plan[side]), *extra]
     rc = 0
     task = st.task()
+    set_aside_unfinished(a, run)
     if not (run / "run.json").is_file():
         seq = st.next_seq()
         st.save()
@@ -2915,8 +2940,8 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                            selection="rerun", params={"requested": "rerun", "members": len(plan[side])})
     if s["status"] != "complete":
         st.save()
-        print(f"# {label} is {s['status']!r}, not complete: it does not count. Run R measure --rerun again.",
-              file=sys.stderr)
+        print(f"# {label} is {s['status']!r}, not complete: it does not count. R measure --rerun runs it "
+              f"again, or R check --abandon drops the check.", file=sys.stderr)
         return rc or 1
     c.setdefault("reruns", {"baseline": [], "candidate": []})[side].append(label)
     plan["done"][side] += 1

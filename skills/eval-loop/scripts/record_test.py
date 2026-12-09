@@ -2274,6 +2274,25 @@ class AbandonTest(Base):
         self.assertEqual(self.R("check", "--abandon")[0], 0)
         self.assertEqual(self.rows("opt_check__")[-1]["failed_test"], "abandoned")
 
+    def test_an_incomplete_run_is_run_again_by_the_next_measure(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+
+        def incomplete():
+            for d in (self.work / "runs").iterdir():
+                m = json.loads((d / "run.json").read_text())
+                (d / "run.json").write_text(json.dumps({**m, "status": "incomplete"}))
+        self.fake.after_run = incomplete
+        self.assertEqual(self.R("measure")[0], 1)
+        self.assertIn("R check --abandon", self.err)
+        self.fake.after_run = None
+        calls = len(self.fake.calls)
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(len(self.fake.calls), calls + 1)
+        self.assertEqual([r["status"] for r in self.state()["pending"]["a"]], ["complete"])
+        # The unfinished run's folder is kept, out of runs/.
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+
     def test_nothing_to_abandon(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("no check is open", self.refused("check", "--abandon"))

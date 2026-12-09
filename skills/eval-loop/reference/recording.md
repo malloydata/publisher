@@ -174,6 +174,10 @@ rows (a focus run, a confirm check), and the questions run a answered come back
 from its folder or its stored answer rows, so run b answers the same ones. One
 that cannot be finished is dropped with `R check --abandon`.
 
+A run that ends incomplete or aborted does not count. The next `R measure`
+moves its folder to `<workdir>/set-aside/` and runs it again under the same
+label, or `R check --abandon` drops the check.
+
 `python3 record.py --help` lists every verb and flag.
 
 **The key audit.** `R end` and `R decide` run `scripts/key_audit.py` over the
