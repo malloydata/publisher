@@ -14,6 +14,7 @@ import { internalErrorToHttpError } from "../../errors";
 import { classifyToolError } from "../../mcp/handler_utils";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
+import { parsePackageName } from "../identity";
 import { packageLoadProblems } from "../environment_store";
 import { ExtractDeclarationError } from "./extract_binding";
 
@@ -130,6 +131,32 @@ describe("a package whose extract declarations cannot be bound", () => {
       const [entry] = packageLoadProblems("e", env);
       expect(entry.package).toBe("cfg");
       expect(entry.extractFindings).toEqual([finding]);
+   });
+
+   it("F-53: a reload that fails on a declaration keeps serving, its stale /status entry listing the findings", async () => {
+      writePackageFiles(path.join(envPath, "live"), {
+         "m.malloy": `source: t is duckdb.sql("SELECT 1 AS a")\n`,
+      });
+      env.registerConfiguredPackage("live");
+      await env.loadRegisteredPackages();
+      expect(packageLoadProblems("e", env)).toEqual([]);
+      await fs.writeFile(
+         path.join(envPath, "live", "m.malloy"),
+         `#(extract) into="lake.orders"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`,
+      );
+      const refused = await env.getPackage(parsePackageName("live"), true).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ExtractDeclarationError);
+      const [entry] = packageLoadProblems("e", env);
+      expect(entry).toMatchObject({ package: "live", stale: true });
+      expect(entry.extractFindings).toEqual([
+         expect.objectContaining({
+            code: "extract-destination-unconfigured",
+            connection: "lake",
+         }),
+      ]);
    });
 
    const DECLARING = `#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;

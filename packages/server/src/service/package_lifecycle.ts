@@ -26,6 +26,8 @@ export interface PackageInfo {
 export interface StaleCompileError {
    message: string;
    failedAt: string;
+   /** The `#(extract)` declaration findings the reload failed on, if any. */
+   extractFindings?: readonly ExtractDeclarationFinding[];
 }
 
 /**
@@ -65,6 +67,8 @@ interface PackageProblems {
    loadError?: Recorded<string>;
    /** The `#(extract)` declaration findings that load failed on, if any. */
    loadExtractFindings?: Recorded<readonly ExtractDeclarationFinding[]>;
+   /** The `#(extract)` declaration findings a mount failed on, if any. */
+   mountExtractFindings?: Recorded<readonly ExtractDeclarationFinding[]>;
    /** The configured location never mounted, or a runtime add failed. */
    mountError?: Recorded<string>;
    /** The latest reload failed to compile; the last good model serves. */
@@ -115,7 +119,11 @@ export type PackageLifecycleEvent =
         message: string;
         extractFindings?: readonly ExtractDeclarationFinding[];
      }
-   | { type: "recordMountError"; message: string };
+   | {
+        type: "recordMountError";
+        message: string;
+        extractFindings?: readonly ExtractDeclarationFinding[];
+     };
 
 type EventType = PackageLifecycleEvent["type"];
 
@@ -257,10 +265,14 @@ export class PackageLifecycle {
    > {
       const out = new Map<string, readonly ExtractDeclarationFinding[]>();
       for (const [name, entry] of this.entries) {
-         const { loadExtractFindings, mountError } = entry.problems;
-         if (loadExtractFindings && mountError === undefined) {
-            out.set(name, loadExtractFindings.value);
-         }
+         const { loadExtractFindings, mountError, mountExtractFindings } =
+            entry.problems;
+         // The reported failure's: a mount error's when there is one.
+         const findings =
+            mountError !== undefined
+               ? mountExtractFindings
+               : loadExtractFindings;
+         if (findings) out.set(name, findings.value);
       }
       return out;
    }
@@ -392,6 +404,14 @@ export class PackageLifecycle {
                next.problems.mountError,
                event.message,
             );
+            if (event.extractFindings) {
+               next.problems.mountExtractFindings = this.record(
+                  next.problems.mountExtractFindings,
+                  event.extractFindings,
+               );
+            } else {
+               delete next.problems.mountExtractFindings;
+            }
             break;
       }
       if (next.problems.mountError === undefined) {
@@ -419,6 +439,7 @@ export class PackageLifecycle {
       if (entry?.problems.mountError === undefined) return;
       const problems = { ...entry.problems };
       delete problems.mountError;
+      delete problems.mountExtractFindings;
       this.store(packageName, { ...entry, problems });
    }
 

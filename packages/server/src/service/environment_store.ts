@@ -274,6 +274,9 @@ export function packageLoadProblems(
          message: stale.message,
          ...codesField(stale.message),
          failedAt: stale.failedAt,
+         ...(stale.extractFindings
+            ? { extractFindings: [...stale.extractFindings] }
+            : {}),
       });
    }
    for (const t of transient) {
@@ -1046,7 +1049,11 @@ export class EnvironmentStore
                      error,
                   )
                ) {
-                  environment.setPackageMountError(configured.name, message);
+                  environment.setPackageMountError(
+                     configured.name,
+                     message,
+                     error,
+                  );
                }
             }
          }

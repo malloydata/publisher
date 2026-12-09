@@ -537,7 +537,7 @@ export function manifestBindKey(
 }
 
 /** A load failure's `#(extract)` declaration findings, as its record carries them. */
-function extractFindingsOf(error: unknown): {
+export function extractFindingsOf(error: unknown): {
    extractFindings?: readonly ExtractDeclarationFinding[];
 } {
    return error instanceof ExtractDeclarationsRefusedError
@@ -4466,6 +4466,7 @@ export class Environment {
                            : []),
                      ].join(" "),
                      failedAt: new Date().toISOString(),
+                     ...extractFindingsOf(error),
                   },
                });
             } else {
@@ -6476,8 +6477,16 @@ export class Environment {
     * registered, so its lazy load later fails on a missing manifest, which
     * would hide a typo'd `location`.
     */
-   public setPackageMountError(packageName: string, message: string): void {
-      this.transition(packageName, { type: "recordMountError", message });
+   public setPackageMountError(
+      packageName: string,
+      message: string,
+      error?: unknown,
+   ): void {
+      this.transition(packageName, {
+         type: "recordMountError",
+         message,
+         ...extractFindingsOf(error),
+      });
    }
 
    /**
