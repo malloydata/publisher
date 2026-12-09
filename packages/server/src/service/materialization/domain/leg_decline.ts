@@ -16,6 +16,7 @@
 
 import type { components } from "../../../api";
 import type { ComparisonDecline } from "./admission";
+import type { Leg } from "./vocabulary";
 
 /** A candidate's own account of why it did not answer (see the router's `Variant.explain`). */
 export interface VariantSkipExplanation {
@@ -93,6 +94,12 @@ type SkipReason = components["schemas"]["SkipReason"];
  * An access or row-scope decline is `ROW_LEVEL_GATE`, and a filter or result
  * decline is `COMPARISON_SEMANTICS`; on the served copy every one keeps the
  * documented `NOT_SERVED` with candidate code `served_copy`.
+ *
+ * - `<leg>_access_unproven`: not a leg's own decline. The leg answered, then
+ *   `govern()` refused its answer while the live compile, checked in full,
+ *   was allowed, so the query was answered live (model_serving.ts). A
+ *   Publisher defect, counted and warned of; `ROW_LEVEL_GATE`, and the
+ *   served copy's `NOT_SERVED` with `served_copy`.
  */
 const DECLINES = {
    rollup_missing_field: { reason: "MISSING_FIELD" },
@@ -163,6 +170,11 @@ const DECLINES = {
    query_row_scope_comparison: { reason: "ROW_LEVEL_GATE" },
    query_filter_comparison: { reason: "COMPARISON_SEMANTICS" },
    query_result_order_comparison: { reason: "COMPARISON_SEMANTICS" },
+   // Governance refused the leg's answer and allowed live's.
+   rollup_access_unproven: { reason: "ROW_LEVEL_GATE" },
+   view_access_unproven: { reason: "ROW_LEVEL_GATE" },
+   query_access_unproven: { reason: "ROW_LEVEL_GATE" },
+   served_copy_access_unproven: { reason: "NOT_SERVED", code: "served_copy" },
 } as const satisfies Record<string, { reason: SkipReason; code?: string }>;
 
 type LegDeclineCode = keyof typeof DECLINES;
@@ -232,6 +244,15 @@ export class LegDecline extends Error {
              ? "query"
              : "served_copy";
    }
+}
+
+/**
+ * A routed answer `govern()` refused while it allowed live's, as the model
+ * reports it to its package: the leg, and the source the query read.
+ */
+export interface UnprovenAnswerReport {
+   readonly leg: Leg;
+   readonly sourceName: string;
 }
 
 /** Whether `error` is a decline of `leg`. */

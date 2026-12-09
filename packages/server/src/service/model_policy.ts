@@ -19,6 +19,7 @@
 import type { SiblingModelDefResolver } from "./filter_binding_guard";
 import type { MaterializedTableCatalog } from "./materialization/serve/query_path";
 import type { Snapshot } from "./materialization/domain/binding";
+import type { UnprovenAnswerReport } from "./materialization/domain/leg_decline";
 import type { ReportLayout } from "./report";
 
 /** The package's published surface, as an explained refusal describes it:
@@ -88,6 +89,12 @@ export interface ModelPolicy {
     * model outside a package reports to nobody.
     */
    reportIncompatible?(handles: readonly string[]): void;
+   /**
+    * Report that governance refused a stored answer on this model while it
+    * allowed live's, so the query was answered live: a defect the package
+    * warns of. A model outside a package reports to nobody.
+    */
+   reportUnprovenAnswer?(report: UnprovenAnswerReport): void;
 }
 
 /**
@@ -189,6 +196,10 @@ export class PackageModelPolicy {
            preaggregateEntityIds: () => ReadonlySet<string>;
            materializedTables?: () => MaterializedTableCatalog | undefined;
            reportIncompatible?: (handles: readonly string[]) => void;
+           reportUnprovenAnswer?: (
+              modelPath: string,
+              report: UnprovenAnswerReport,
+           ) => void;
         }
       | undefined;
 
@@ -210,6 +221,8 @@ export class PackageModelPolicy {
          materializedTables: () => live().serving?.materializedTables?.(),
          reportIncompatible: (handles: readonly string[]) =>
             live().serving?.reportIncompatible?.(handles),
+         reportUnprovenAnswer: (report: UnprovenAnswerReport) =>
+            live().serving?.reportUnprovenAnswer?.(modelPath, report),
       });
    }
 
@@ -264,6 +277,11 @@ export class PackageModelPolicy {
        * bind found them: the drift handler's failed-read trigger.
        */
       reportIncompatible?: (handles: readonly string[]) => void;
+      /** See {@link ModelPolicy.reportUnprovenAnswer}, by model path. */
+      reportUnprovenAnswer?: (
+         modelPath: string,
+         report: UnprovenAnswerReport,
+      ) => void;
    }): void {
       this.serving = resolvers;
    }

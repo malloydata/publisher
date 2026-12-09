@@ -35,6 +35,7 @@ import {
    recordManifestBindDegraded,
    recordQueryRoute,
    recordQueryRouteDuration,
+   recordAnswerUnproven,
    recordScheduledFire,
    recordSchedulerFireSkipped,
    recordSharedAddressInstructions,
@@ -463,6 +464,7 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_query_route_total: () =>
       recordQueryRoute("rollup", "used", "NONE"),
    publisher_query_route_duration_ms: () => recordQueryRouteDuration(1, "live"),
+   publisher_query_answer_unproven_total: () => recordAnswerUnproven("rollup"),
    publisher_materialization_key_check_total: () =>
       recordKeyCheck("parent", "not_unique"),
    publisher_materialization_incompatible_detected_total: () =>
@@ -1035,6 +1037,8 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
    "materialization-companion-failed": PLAN_OMISSION,
+   "materialization-answer-unproven":
+      "a query's stored answer governance refused, reported by the query, not an annotation",
 };
 
 /**

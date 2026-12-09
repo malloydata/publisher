@@ -578,7 +578,7 @@ for (const tier of [DATABASE, PERSIST]) {
             }
          });
 
-         it("with the gate's re-proof finding no gate, the served answer is denied, never answered", async () => {
+         it("with the gate's re-proof finding no gate, the served answer is never used: the query is governed and answered live", async () => {
             await patched(
                governor(),
                "probeEntryPointGates",
@@ -590,7 +590,11 @@ for (const tier of [DATABASE, PERSIST]) {
                         kase.malloy,
                         NORTH as Givens,
                      );
-                     expect("error" in served).toBe(true);
+                     // Governance refused the served answer, so the query is answered
+                     // live, under live's own governance (patched here alike).
+                     if ("error" in served) throw new Error(served.error);
+                     expect(served.answer.servedBy).toBe("live");
+                     expect(served.answer.via).toBeUndefined();
                   }
                },
             );

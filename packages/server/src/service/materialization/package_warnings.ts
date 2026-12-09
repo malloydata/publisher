@@ -783,6 +783,48 @@ export function asOfBuildWarnings(
    });
 }
 
+/** The code on the warning for a stored answer governance could not prove. */
+export const ANSWER_UNPROVEN_CODE = "materialization-answer-unproven";
+
+/** A stored answer governance refused while it allowed live's, on one model. */
+export interface UnprovenAnswer {
+   readonly modelPath: string;
+   /** The leg that answered: `rollup`, `served`, `view` or `query`. */
+   readonly leg: string;
+   /** The source the query read. */
+   readonly sourceName: string;
+}
+
+const UNPROVEN_LEG_TEXT: Record<string, string> = {
+   rollup: "a rollup",
+   served: "a materialized table",
+   view: "a persisted view",
+   query: "a persisted query",
+};
+
+/**
+ * One warning per model, leg and source on which governance refused a stored
+ * answer while it allowed the live one (`materialization-answer-unproven`):
+ * the query was answered live, so nothing was refused or wrong, but a table
+ * that should serve did not. Never expected: a Publisher defect.
+ */
+export function unprovenAnswerWarnings(
+   unproven: readonly UnprovenAnswer[],
+): ApiPackageWarning[] {
+   return unproven.map((u) => ({
+      model: u.modelPath,
+      subject: u.sourceName,
+      code: ANSWER_UNPROVEN_CODE,
+      reason: u.leg,
+      severity: "warn" as const,
+      message:
+         `A query on \`${u.sourceName}\` that ${UNPROVEN_LEG_TEXT[u.leg] ?? "a stored table"} answered was answered live instead: ` +
+         `the access checks could not prove the stored answer, though they allow the live one. ` +
+         `The rows are live's. This is a Publisher bug: please report it with the server log, ` +
+         `which names the check that refused.`,
+   }));
+}
+
 /**
  * Warnings for a model whose served copy leaves sources unserved: it did not
  * compile, or a source could not be re-rooted. Those sources answer live.

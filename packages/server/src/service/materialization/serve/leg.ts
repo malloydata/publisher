@@ -50,6 +50,8 @@ import {
 import type { BuildManifest } from "../domain/types";
 import type { TableRead } from "../domain/gate_policy";
 import { assertSameCompositeMember } from "./composite_member";
+import type { UnprovenAnswerReport } from "../domain/leg_decline";
+export type { UnprovenAnswerReport };
 import type { RollupVariantServe } from "./rollup_variants";
 import type { ServedCopyServe } from "./served_copy_serve";
 import type { PersistedViewServe, ViewTable } from "./view_variants";
@@ -341,6 +343,41 @@ function servedLeg(servedCopy: ServedCopyServe): Leg {
 /** The same answer after its stored run failed and the live retry ran. */
 export function liveFallbackAnswer(answer: RoutedAnswer): Answer {
    return Object.freeze({ ...answer, runFailed: true });
+}
+
+/** The decline code each leg's answer is skipped with by {@link unprovenAnswer}. */
+const ACCESS_UNPROVEN: Readonly<Record<LegKind, string>> = {
+   rollup: "rollup_access_unproven",
+   view: "view_access_unproven",
+   query: "query_access_unproven",
+   served: "served_copy_access_unproven",
+};
+
+/**
+ * The live answer to a query whose routed answer `govern()` refused while it
+ * allowed live's: the leg that answered is recorded skipped
+ * (`<leg>_access_unproven`, and for a rollup, that rollup's own decline), so
+ * the path report and the route metrics say a stored table could have
+ * answered and why it did not.
+ */
+export function unprovenAnswer(answer: RoutedAnswer): Answer {
+   const code = ACCESS_UNPROVEN[answer.leg];
+   const member = answer.answer.rollupMember;
+   return Object.freeze({
+      leg: "live" as const,
+      considered: answer.considered.map((c) =>
+         c.kind === answer.leg && c.outcome === "used"
+            ? {
+                 kind: c.kind,
+                 outcome: "skipped" as const,
+                 reason: "does_not_answer" as const,
+                 code,
+                 ...(member ? { members: { [member]: { code } } } : {}),
+              }
+            : c,
+      ),
+      databaseRead: new Set<string>(),
+   });
 }
 
 /** The answer with the manifest entries its answering run read. */

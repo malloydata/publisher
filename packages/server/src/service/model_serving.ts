@@ -47,6 +47,7 @@ import type { DataStyles } from "@malloydata/render";
 import { lazyCounter, lazyHistogram } from "../telemetry";
 import {
    type ExtractRefusalReason,
+   recordAnswerUnproven,
    recordExtractRefusal,
    recordPinExcluded,
 } from "../materialization_metrics";
@@ -101,6 +102,9 @@ import {
    isStoredSchemaError,
    isStoredDecimalArithmeticError,
    liveFallbackAnswer,
+   type RoutedAnswer,
+   unprovenAnswer,
+   type UnprovenAnswerReport,
    type Leg,
    runManifestOf,
    type ServedFrom,
@@ -350,6 +354,8 @@ export interface ModelServingHost {
    snapshot(): Snapshot;
    /** See ModelPolicy.reportIncompatible. */
    reportIncompatible(handles: readonly string[]): void;
+   /** See ModelPolicy.reportUnprovenAnswer. */
+   reportUnprovenAnswer?(report: UnprovenAnswerReport): void;
    /** The model's served copy now (captured once per query). */
    servedCopy(): ServedCopyServe;
    /** The legs for one pin (`makeLegs`), around `servedCopy`. */
@@ -587,7 +593,15 @@ export class ModelServing {
          } catch (error) {
             throw this.preparationError(ctx, error);
          }
-         const governed = await this.govern(ctx, admitted, prepared, answer);
+         // Governance may refuse a routed answer it cannot prove and allow
+         // live's: the query is then answered live (`answer` replaced).
+         const { answer: governedAnswer, ...governed } = await this.govern(
+            ctx,
+            admitted,
+            prepared,
+            answer,
+         );
+         answer = governedAnswer;
          // After the gates, so a denied caller learns nothing of the target.
          if (ctx.viewCall && "refused" in ctx.viewCall) {
             throw ctx.viewCall.refused;
@@ -1029,6 +1043,83 @@ export class ModelServing {
       admitted: Admitted,
       prepared: Prepared,
       answer: Answer,
+   ): Promise<Governed & { readonly answer: Answer }> {
+      try {
+         return {
+            ...(await this.governAnswer(ctx, admitted, prepared, answer)),
+            answer,
+         };
+      } catch (err) {
+         if (!(err instanceof AccessDeniedError) || answer.leg === "live") {
+            throw err;
+         }
+         // A stored answer governance cannot prove is answered live, under
+         // live's own full check, never refused for being stored: a real
+         // denial still denies, because live denies it too, with live's own
+         // refusal. "Fails closed" means answered live.
+         const live = unprovenAnswer(answer);
+         let governed: Governed;
+         try {
+            governed = await this.governAnswer(ctx, admitted, prepared, live);
+         } catch (liveErr) {
+            // Governance vetoed the stored answer the router chose, and the
+            // query was refused: the router's own count of that leg, since
+            // report() never runs. A simulated query's route counts nothing.
+            if (
+               liveErr instanceof AccessDeniedError &&
+               ctx.mode !== "simulated"
+            ) {
+               recordRouteDenied(answer.leg);
+            }
+            throw liveErr;
+         }
+         this.reportUnproven(ctx, answer, governed, err);
+         return { ...governed, answer: live };
+      }
+   }
+
+   /**
+    * A routed answer `govern()` refused while it allowed live's: a defect
+    * (the leg answered what governance cannot prove), never a routing
+    * outcome, so it is logged as an error, counted, and reported to the
+    * package, which warns of it.
+    */
+   private reportUnproven(
+      ctx: QueryContext,
+      answer: RoutedAnswer,
+      governed: Governed,
+      err: AccessDeniedError,
+   ): void {
+      const sourceName =
+         governed.compiledSource ?? ctx.request.sourceName ?? "unknown";
+      logger.error(
+         "Governance refused a stored answer it allows live; the query is answered live, under live's own checks",
+         {
+            package: this.host.packageName,
+            modelPath: this.host.modelPath,
+            source: sourceName,
+            leg: answer.leg,
+            ...(answer.answer.rollupMember
+               ? { rollup: answer.answer.rollupMember }
+               : {}),
+            // The refusal's class, never its text (it can quote the model);
+            // the governor logs a refusal's detail itself where it has one.
+            gate: err.gate,
+            ...(err.inheritedFilter
+               ? { inheritedFilter: err.inheritedFilter }
+               : {}),
+         },
+      );
+      if (ctx.mode !== "simulated") recordAnswerUnproven(answer.leg);
+      this.host.reportUnprovenAnswer?.({ leg: answer.leg, sourceName });
+   }
+
+   /** {@link govern} for one answer: its own request, on its own compile. */
+   private async governAnswer(
+      ctx: QueryContext,
+      admitted: Admitted,
+      prepared: Prepared,
+      answer: Answer,
    ): Promise<Governed> {
       const { sourceName, queryName, query, givens } = ctx.request;
       const { bypassAuthorize } = ctx.privileges;
@@ -1088,27 +1179,11 @@ export class ModelServing {
             reprovesGivenTerms: answer.leg === "rollup",
          },
       });
-      let governedQuery: Awaited<ReturnType<QueryGovernor["govern"]>>;
-      try {
-         governedQuery = await governor.govern(
-            governRequest,
-            // The LIVE compile keeps the caller's joins; a routed one does not.
-            { runnable, live: liveRunnable },
-         );
-      } catch (err) {
-         // Governance vetoed the stored answer the router chose: the
-         // router's own count of that leg, since report() never runs. A
-         // simulated query's route counts nothing, as below.
-         if (
-            err instanceof AccessDeniedError &&
-            answer.leg !== "live" &&
-            ctx.mode !== "simulated"
-         ) {
-            recordRouteDenied(answer.leg);
-         }
-         throw err;
-      }
-      const { runnable: governed, decision } = governedQuery;
+      const { runnable: governed, decision } = await governor.govern(
+         governRequest,
+         // The LIVE compile keeps the caller's joins; a routed one does not.
+         { runnable, live: liveRunnable },
+      );
       if (runCount !== undefined && runCount > 1) {
          queryExecutionHistogram().record(
             performance.now() - ctx.startTime,

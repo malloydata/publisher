@@ -7712,6 +7712,14 @@ components:
             compiler's own reason, never any other error text. A
             Publisher bug (`subject` the source a query names, a
             rollup's base; `model` its model; `warn`).
+            `materialization-answer-unproven`: a query a stored table
+            answered (a rollup, the served copy, a persisted view or
+            query), whose answer governance refused while it allowed the
+            live answer, checked in full, so the query was answered live.
+            A Publisher bug: the server log names the check that refused
+            (`subject` the source the query read; `model` the model it
+            was run against; `reason` the leg: `rollup`, `served`, `view`
+            or `query`; `warn`). Cleared when the package reloads.
             `model-recompile-failed`: a model file that compiled before
             did not compile when the package bound new tables, although
             neither its text nor that of any file it imports changed

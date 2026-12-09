@@ -556,6 +556,15 @@ const queryRouteCounter = lazyCounter(
       "the query is not counted; 'live' is counted 'used' when it answered a " +
       "query the router counted a leg for.",
 );
+const answerUnprovenCounter = lazyCounter(
+   "publisher_query_answer_unproven_total",
+   "Queries a serving leg answered whose answer governance refused while it " +
+      "allowed the live answer, checked in full: each was answered live. " +
+      "Never expected: each one is a Publisher defect that a stored table " +
+      "could not serve (the server log has an error line, and the package a " +
+      "materialization-answer-unproven warning). Label: leg " +
+      "('view'|'query'|'rollup'|'served').",
+);
 const queryRouteDuration = lazyHistogram(
    "publisher_query_route_duration_ms",
    "Wall-clock time the router spent choosing how to answer a query, for a " +
@@ -968,6 +977,16 @@ export function recordContractCapture(
    outcome: "captured" | "unread",
 ): void {
    contractCaptureCounter().add(1, { tier, outcome });
+}
+
+/**
+ * Record a routed answer governance refused while it allowed live's, so the
+ * query was answered live ({@link answerUnprovenCounter}).
+ */
+export function recordAnswerUnproven(
+   leg: Exclude<RouteLeg, "live" | "extract">,
+): void {
+   answerUnprovenCounter().add(1, { leg });
 }
 
 /** Record how long the router took to choose the leg that answered a query. */

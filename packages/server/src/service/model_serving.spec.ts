@@ -361,6 +361,108 @@ describe("the query pipeline over a fake leg list", () => {
       }
    });
 
+   it("govern: a routed answer governance refuses while live is allowed is answered live, with the skip recorded, counted and reported", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const fake = host([]);
+         const reports: unknown[] = [];
+         const routedOnly = {
+            ...(fake.host.governor as object),
+            govern: async (_r: unknown, target: { runnable: unknown }) => {
+               if (target.runnable !== prepared.liveRunnable) {
+                  throw AccessDeniedError.forSource("orders");
+               }
+               return {
+                  runnable: target.runnable,
+                  decision: { grafts: [], enforced: [] },
+               };
+            },
+         };
+         const s = stages({
+            ...fake.host,
+            governor: routedOnly,
+            reportUnprovenAnswer: (r: unknown) => reports.push(r),
+         } as unknown as ModelServingHost);
+         const routedAnswer: Answer = {
+            leg: "rollup",
+            considered: [
+               { kind: "view", outcome: "skipped", reason: "not_applicable" },
+               { kind: "rollup", outcome: "used" },
+            ],
+            answer: answer({ rollupMember: "orders__rollup_0" }),
+            pastEntryPointGate: true,
+            runFailed: false,
+            databaseRead: new Set(),
+         };
+         const governed = (await s.govern(
+            ctxOf({ query: undefined, sourceName: "orders", queryName: "v" }),
+            admitted,
+            prepared,
+            routedAnswer,
+         )) as unknown as { runnable: unknown; answer: Answer };
+         expect(governed.runnable).toBe(prepared.liveRunnable);
+         expect(governed.answer.leg).toBe("live");
+         expect(governed.answer.considered).toEqual([
+            { kind: "view", outcome: "skipped", reason: "not_applicable" },
+            {
+               kind: "rollup",
+               outcome: "skipped",
+               reason: "does_not_answer",
+               code: "rollup_access_unproven",
+               members: {
+                  orders__rollup_0: { code: "rollup_access_unproven" },
+               },
+            },
+         ]);
+         expect(reports).toEqual([{ leg: "rollup", sourceName: "orders" }]);
+         expect(
+            await harness.collectAttributes(
+               "publisher_query_answer_unproven_total",
+            ),
+         ).toEqual([{ leg: "rollup" }]);
+         // Not a denial: the query was answered.
+         expect(
+            await harness.collectAttributes("publisher_query_route_total"),
+         ).toEqual([]);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   });
+
+   it("govern: a routed answer live refuses too is refused with live's own refusal", async () => {
+      const fake = host([]);
+      const liveDenial = AccessDeniedError.forSource("orders");
+      const s = stages({
+         ...fake.host,
+         governor: {
+            ...(fake.host.governor as object),
+            govern: async (_r: unknown, target: { runnable: unknown }) => {
+               throw target.runnable === prepared.liveRunnable
+                  ? liveDenial
+                  : new AccessDeniedError("the routed compile's own words");
+            },
+         },
+      } as unknown as ModelServingHost);
+      const routedAnswer: Answer = {
+         leg: "served",
+         considered: [{ kind: "served", outcome: "used" }],
+         answer: answer(),
+         pastEntryPointGate: false,
+         runFailed: false,
+         databaseRead: new Set(),
+      };
+      await expect(
+         s.govern(
+            ctxOf({ query: undefined, sourceName: "orders", queryName: "v" }),
+            admitted,
+            prepared,
+            routedAnswer,
+         ),
+      ).rejects.toBe(liveDenial);
+   });
+
    it("span: names how a query was served as the metrics do, with what it was measured on", () => {
       expect(
          querySpanAttributes({

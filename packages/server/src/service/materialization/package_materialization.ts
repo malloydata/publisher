@@ -65,7 +65,8 @@ import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import * as warnings from "./package_warnings";
-import type { IncrementalCheckState } from "./package_warnings";
+import type { IncrementalCheckState, UnprovenAnswer } from "./package_warnings";
+import type { UnprovenAnswerReport } from "./domain/leg_decline";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
 import type {
@@ -151,6 +152,9 @@ export interface PackageMaterializationOwner {
 /** How long a `/status` digest is reused while what it reads stands. */
 const DIGEST_TTL_MS = 5_000;
 
+/** At most this many unproven answers are kept for the package's warnings. */
+const MAX_UNPROVEN_ANSWERS = 50;
+
 /** The facade as `Package.materialization()` hands it out: without the plan's state. */
 export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
 
@@ -179,6 +183,12 @@ export class PackageMaterialization {
    private incrementalChecks = new Map<string, IncrementalCheckState>();
    /** See {@link setUnprovenGenerations}. */
    private unprovenGenerations: readonly UnprovenGeneration[] = [];
+   /**
+    * Each stored answer governance refused while it allowed live's
+    * ({@link noteUnprovenAnswer}), by model, leg and source, until the
+    * package's models are wired again (a reload). In memory.
+    */
+   private unprovenAnswers = new Map<string, UnprovenAnswer>();
    /**
     * A host owns this version's binding: a manifest it named bound, or its
     * instructed run committed (see Environment.isHostOwned). Never cleared:
@@ -485,14 +495,39 @@ export class PackageMaterialization {
       return this.binding.getFreshCompilerManifest(now);
    }
 
-   /** Point every model's policy at this package's snapshot; idempotent. */
+   /**
+    * Point every model's policy at this package's snapshot; idempotent. New
+    * models (a reload) start with no unproven answer reported.
+    */
    wireServingResolvers(): void {
+      this.unprovenAnswers.clear();
       this.owner.modelPolicy().setServingResolvers({
          snapshot: () => this.binding.servedSnapshot(),
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
          materializedTables: () => this.verdicts.tableCatalog(),
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
+         reportUnprovenAnswer: (modelPath, report) =>
+            this.noteUnprovenAnswer(modelPath, report),
       });
+   }
+
+   /**
+    * A query on `modelPath` whose stored answer governance refused while it
+    * allowed live's: kept, at most {@link MAX_UNPROVEN_ANSWERS}, for the
+    * `materialization-answer-unproven` warning.
+    */
+   private noteUnprovenAnswer(
+      modelPath: string,
+      report: UnprovenAnswerReport,
+   ): void {
+      const key = JSON.stringify([modelPath, report.leg, report.sourceName]);
+      if (
+         this.unprovenAnswers.has(key) ||
+         this.unprovenAnswers.size >= MAX_UNPROVEN_ANSWERS
+      ) {
+         return;
+      }
+      this.unprovenAnswers.set(key, { modelPath, ...report });
    }
 
    /**
@@ -992,6 +1027,7 @@ export class PackageMaterialization {
          ...this.simulationManifestWarnings(),
          ...this.incrementalCheckWarnings(),
          ...this.unprovenGenerationWarnings(),
+         ...warnings.unprovenAnswerWarnings([...this.unprovenAnswers.values()]),
          ...this.keptTableWarnings(),
          ...this.annotationFindingWarnings(),
          ...nearMisses,
