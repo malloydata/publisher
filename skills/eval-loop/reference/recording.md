@@ -34,6 +34,12 @@ Write the answer into `eval.toml` and go on:
     database = "<name>"
     append   = "<loader> {database} {table} {parquet} --key {key}"
     create   = "<loader> {database} {name} {csv}"
+    exists   = "<the exact text create prints when the table is already there>"
+
+`exists` is optional. With it, a create that fails with that text counts as
+loaded by an earlier push; without it, every failed create is a failure.
+`R flush` exits 1 while a table it loads itself still fails, and loads it
+again at the next flush.
 
 A host that sets `[storage]` itself (`kind = "manual"` when its own tool
 loads what `R flush` prints) is never asked. `python3 record.py --help` and

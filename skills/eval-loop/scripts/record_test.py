@@ -2855,11 +2855,15 @@ class PushTest(Base):
         self._run, self._pq = record.subprocess.run, record.to_parquet
         record.to_parquet = lambda f: f.with_suffix(".parquet")
         self.append_rc = 0
+        self.create_fails = None   # a create's failure text, or None when it loads
 
         def run(cmd, **kw):
             if not kw.get("shell"):
                 return self._run(cmd, **kw)
             self.cmds.append(shlex.split(cmd))
+            if cmd.startswith("fake-create") and self.create_fails is not None:
+                import subprocess
+                return subprocess.CompletedProcess([], 1, stdout="", stderr=self.create_fails)
             rc = self.append_rc if cmd.startswith("fake-append") else 0
             return mock_result(rc)
         record.subprocess.run = run
@@ -2915,6 +2919,26 @@ class PushTest(Base):
         self.assertTrue(creates[0][3].endswith(".csv"))
         names = (self.out / "tables.txt").read_text().split()
         self.assertTrue(all(n.startswith("opt_") and "__" in n for n in names))
+
+    def test_a_create_failure_is_loaded_only_on_the_hosts_exact_exists_text(self):
+        only_create = '[storage]\nkind = "command"\ndatabase = "d"\ncreate = "fake-create {database} {name} {csv}"\n'
+        self.storage(only_create)
+        # A failure that merely mentions EXISTS is not a table that exists.
+        self.create_fails = "ERROR: schema does not EXIST(S)"
+        self.assertEqual(self.push(), 1)
+        self.storage(only_create + 'exists = "TABLE_ALREADY_THERE"\n')
+        self.create_fails = "error TABLE_ALREADY_THERE: opt_step__x"
+        self.assertEqual(self.R("push")[0], 0)
+
+    def test_flush_fails_while_a_table_it_loads_itself_still_fails(self):
+        self.storage('[storage]\nkind = "command"\ndatabase = "d"\ncreate = "fake-create {database} {name} {csv}"\n')
+        self.create_fails = "no such database"
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(self.R("flush")[0], 1)
+        # Nothing new written: the retry still fails, so the flush is not done.
+        self.assertEqual(self.R("flush")[0], 1)
+        self.create_fails = None
+        self.assertEqual(self.R("flush")[0], 0)
 
     def test_per_batch_never_appends_and_database_can_be_named(self):
         self.storage(self.COMMAND)

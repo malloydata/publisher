@@ -3020,7 +3020,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                 ext = []
             print(f"# candidate {cid} is undecided: none of its tables answered a query in its confirm "
                   f"replay {label}, so it measured the model as it was, not the candidate. Likely causes: "
-                  f"the build is not READY yet; --as-of extended a query's source, which no stored table "
+                  f"the build has not finished yet; --as-of extended a query's source, which no stored table "
                   f"can answer (summary.json as_of_extended" + (f" ({', '.join(ext[:8])})" if ext else "")
                   + f"); or the router refused the tables (each row's path in results.jsonl says why). "
                   f"Fix the cause and run R measure --confirm {cid} again.", file=sys.stderr)
@@ -4999,11 +4999,9 @@ def cmd_options(a) -> int:
 
 # Two ways a batch reaches storage. Merged by key into one keyed table per
 # record type, `opt.<table>`, keyed by LOAD_KEYS (a revisioned table keeps every
-# revision, so its revision is part of the key), with load_database_table, which
-# reached dev in ms2data/service #8439 and reaches every other cell with its next
-# release; or loaded as a table of its own, `opt_<table>__<batch>`, where that
-# tool is missing. history_model.py reads both. Remove the per-batch fallback
-# once every cell has load_database_table.
+# revision, so its revision is part of the key), with the host's `append`
+# loader; or loaded as a table of its own, `opt_<table>__<batch>`, with its
+# `create` loader, where the host has no append. history_model.py reads both.
 KEYED_SCHEMA = "opt"
 LOAD_KEYS = {t: ("key", "revision") if "revision" in {c for c, _, _ in cols} else ("key",)
              for t, (_, cols) in SCHEMA.items()}
@@ -5094,10 +5092,12 @@ def cmd_flush(a) -> int:
         print(json.dumps(line), flush=True)
     if retry:
         print(f"# {len(retry)} table(s) printed before and not confirmed loaded: load them again "
-              f"(DATABASE_TABLE_EXISTS means it was loaded), then R flush --loaded <table> ...", file=sys.stderr)
+              f"(a load that reports the table already exists was loaded), then "
+              f"R flush --loaded <table> ...", file=sys.stderr)
     if not pending:
         print("# nothing written since the last flush", file=sys.stderr)
-        return 0
+        # A loader R runs itself failed again on a table: not done.
+        return 1 if auto and retry else 0
     n = int(st.get("flush_n", 0)) + 1
     merged: dict[str, dict[tuple, dict]] = {}
     lines = []
@@ -5134,7 +5134,7 @@ def cmd_flush(a) -> int:
             with loaded_path.open("a") as fh:
                 fh.write("".join(t + "\n" for t in ok))
         print(f"# flush {n}: {len(pending)} batch(es) in {len(lines)} table(s); {len(ok)} loaded", file=sys.stderr)
-        return 0 if len(ok) == len(lines) else 1
+        return 0 if len(ok) == len(lines) and not retry else 1
     for line in lines:
         print(line, flush=True)
     print(f"# flush {n}: {len(pending)} batch(es) in {len(lines)} table(s) to load", file=sys.stderr)
@@ -5172,6 +5172,10 @@ def cmd_parquet(a) -> int:
 #            {table} is the keyed table (opt.<table>), {key} its key columns,
 #            comma-separated, {name} the batch's table name. {parquet} makes
 #            R write the batch as Parquet first. Exit 0 means loaded.
+#            `exists` (optional): the exact text the host's create prints
+#            when the table is already there, so a create that fails with
+#            it counts as loaded by an earlier push. Without it, every
+#            failed create is a failure.
 #   manual   R prints each file to load; your host loads it with its own
 #            tool, and `R flush --loaded <table> ...` confirms it.
 #
@@ -5290,8 +5294,9 @@ def command_load(st: dict, src: pathlib.Path, per_batch: bool = False) -> str | 
     if not st.get("create"):
         return None
     rc, out = run_loader(st["create"], database=db, name=src.stem, csv=str(src))
-    # A create that says the table exists was loaded by an earlier push.
-    if rc != 0 and "EXISTS" not in out.upper():
+    # A create that fails with the host's own already-exists text ([storage]
+    # exists) was loaded by an earlier push. Any other failure is a failure.
+    if rc != 0 and not (st.get("exists") and str(st["exists"]) in out):
         print(f"{src.stem}: failed\n{out[-600:]}", file=sys.stderr)
         return None
     return src.stem
@@ -5582,7 +5587,8 @@ def parser() -> argparse.ArgumentParser:
     fl = P("flush", "print what to load since the last flush, merged into few tables (hosted: once a turn)")
     fl.set_defaults(database=None)
     fl.add_argument("--loaded", nargs="+", default=None, metavar="TABLE",
-                    help="the tables a load confirmed (READY or DATABASE_TABLE_EXISTS); the rest print again")
+                    help="the tables a load confirmed, a load that reports the table already exists "
+                         "included; the rest print again")
 
     pq = P("parquet", "each CSV as Parquet, for an append to its keyed table")
     pq.add_argument("files", nargs="+", type=pathlib.Path)
