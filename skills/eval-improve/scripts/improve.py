@@ -171,7 +171,7 @@ STORAGE_RULE = {
                  "eval-loop's `reference/latency-concepts.md`. Never `#(extract)`. " + NEVER,
     "lake": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The only form is "
                 "`#(extract)`, picked by the rule in eval-loop's `reference/latency-concepts.md` and "
-                "written as `malloy-materialization`'s `reference/extract.md` says. Never `#(materialize)`, "
+                "written as `malloy-materialization`'s `reference/serving.md` says. Never `#(materialize)`, "
                 "`#(rollup)` or `#@ persist`: each builds in the warehouse. " + NEVER,
     "either": "\nWHERE A TABLE MAY LIVE\n\nIn the source's own warehouse or as an `#(extract)`, picked "
               "by the rule in eval-loop's `reference/latency-concepts.md`. " + NEVER,

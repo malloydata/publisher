@@ -1342,6 +1342,14 @@ class StepsTest(Base):
         self.assertEqual(self.R("exec", "--", "slow")[0], 3)
         self.assertNotIn(f"opt_step__{wf}_{seq}_e", self.tables())
 
+    def test_sample_logs_writes_to_the_workdir_by_default(self):
+        self.R("begin", "--task", "sample-logs", "--target", TARGET)
+        rows = self.tmp / "q.json"
+        rows.write_text("[]")
+        self.R("sample-logs", "pick", "--rows", str(rows), "--since", "2026-11-24", "--until", "2026-12-01")
+        pick = next(c for c in self.fake.calls if "sample_logs.py" in " ".join(c))
+        self.assertEqual(pick[pick.index("--out") + 1], str(self.work / "logs"))
+
     def test_sample_logs_pick_then_keys(self):
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         logs, rows = self.tmp / "logs", self.tmp / "q.json"

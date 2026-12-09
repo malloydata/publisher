@@ -2,8 +2,10 @@
 """Pick the questions worth measuring from a window of logged questions.
 Stdlib only.
 
-  python3 sample_logs.py --rows /tmp/logs/questions.json --set /tmp/set \\
-    --target feederwatch --since 2026-11-24 --until 2026-12-01 [--n 20] [--out /tmp/logs]
+  python3 sample_logs.py --rows <workdir>/logs/questions.json --set <set> \\
+    --target feederwatch --since 2026-11-24 --until 2026-12-01 [--n 20] [--out <workdir>/logs]
+
+`--out` defaults to the set's workdir `logs/`.
 
 `--rows` is the result of the logs query in the `sample-logs` task: one row
 per distinct question text in the window, with `question`, `asks`, `users`,

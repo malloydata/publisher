@@ -3979,6 +3979,7 @@ def cmd_sample_logs(a) -> int:
     st.wf
     if st.task() != "sample-logs":
         raise Refused(f"the open step is {st.task()}, not sample-logs.", "R begin --task sample-logs")
+    a.logs = a.logs or workdir(a) / "logs"
     a.logs.mkdir(parents=True, exist_ok=True)
     if a.action == "pick":
         if not a.rows:
@@ -5503,7 +5504,8 @@ def parser() -> argparse.ArgumentParser:
     sl.add_argument("--n", type=int, default=20)
     sl.add_argument("--since", default=None)
     sl.add_argument("--until", default=None)
-    sl.add_argument("--logs", type=pathlib.Path, default=pathlib.Path("/tmp/logs"))
+    sl.add_argument("--logs", type=pathlib.Path, default=None,
+                    help="where the picked questions go; default <workdir>/logs")
     sl.add_argument("--minutes", type=float, default=7)
     sl.add_argument("--allow-no-identity", action="store_true",
                     help="pick: rows with no own_asks (a log query that could not name this run's identity)")
