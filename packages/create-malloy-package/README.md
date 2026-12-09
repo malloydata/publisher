@@ -367,7 +367,8 @@ npx @malloy-publisher/create-malloy-package@latest sales --data mydata.csv
   still writes the agent files and warns. With it, agent files already in this folder,
   from an earlier run or your own, are left as they were and named, and the `start` and
   `reset` scripts pass `--no-mcp-config-file-enabled` so the server writes no `.mcp.json`
-  either. The flag is `--client` rather
+  either. A rerun over an existing workspace keeps its `package.json`, and so keeps scripts
+  without that flag; add `--force` to set them again. The flag is `--client` rather
   than `--host` because the generated start command passes Publisher's own `--host`
   for the bind address, and two meanings of one flag name in a single workspace is a
   trap.
