@@ -377,6 +377,35 @@ describe("imports and curation", () => {
       }
    });
 
+   it("answers 404, not 409, for a refused source in a file off the surface, whatever that file exports", async () => {
+      const pkg = await load({
+         "orders.malloy": [
+            `source: orders is ${T} extend { dimension: d is nope }`,
+            `source: users is ${T}`,
+            "",
+         ].join("\n"),
+         "index.malloy": [
+            'import "orders.malloy"',
+            "export { users }",
+            "",
+         ].join("\n"),
+      });
+      const model = pkg.getModel("orders.malloy")!;
+      for (const request of [
+         { sourceName: "orders", queryName: "x" },
+         { query: "run: orders -> { aggregate: c is count() }" },
+      ]) {
+         const error = await model
+            .runQuery(unrecordedAudit(), request)
+            .catch((e: unknown) => e);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect(answer.status).toBe(404);
+         expect(answer.json).not.toHaveProperty("finding");
+      }
+   });
+
    it("leaves the package absent when index.malloy is refused (load-curation-refused)", async () => {
       const error = await load({
          "orders.malloy": `source: orders is ${T}\n`,

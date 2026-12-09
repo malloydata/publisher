@@ -3553,6 +3553,9 @@ export class Environment {
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
             onVersionLoaded: (packageName, loaded, isLatest) => {
+               this.refusedVersions.delete(
+                  `${packageName}@${loaded.getVersionId()}`,
+               );
                this.transition(packageName, { type: "versionServing" });
                void this.settleSharedBindings(packageName, loaded);
                // The package's load failure, and the retrieval index (keyed
@@ -3569,6 +3572,14 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /**
+    * The versions other than `latest` whose load left nothing servable, by
+    * `<package>@<version>`: `/status` lists each under `degraded`.
+    */
+   private readonly refusedVersions = new Map<
+      string,
+      { packageName: string; versionId: string; findings: LoadFinding[] }
+   >();
    /** See {@link getLoadRefusals}. */
    private readonly loadRefusals = new Map<
       string,
@@ -6784,10 +6795,11 @@ export class Environment {
          ?.latestOf(packageName)
          .catch(() => undefined);
       if (latest !== versionId) {
-         logger.warn("A package version that is not latest did not load", {
+         // Absent, but latest serves: listed as degraded, by its version.
+         this.refusedVersions.set(`${packageName}@${versionId}`, {
             packageName,
             versionId,
-            codes: error.findings.map((f) => f.code),
+            findings: error.findings,
          });
          return;
       }
@@ -6844,15 +6856,18 @@ export class Environment {
             ([, , version]) => version,
          ),
       ];
-      return copies
-         .filter((pkg) => pkg.getLoadFindings().length > 0)
-         .map((pkg) => ({
-            packageName: pkg.getPackageName(),
-            ...(pkg.getVersionId() !== undefined
-               ? { versionId: pkg.getVersionId() }
-               : {}),
-            findings: pkg.getLoadFindings(),
-         }));
+      return [
+         ...copies
+            .filter((pkg) => pkg.getLoadFindings().length > 0)
+            .map((pkg) => ({
+               packageName: pkg.getPackageName(),
+               ...(pkg.getVersionId() !== undefined
+                  ? { versionId: pkg.getVersionId() }
+                  : {}),
+               findings: pkg.getLoadFindings(),
+            })),
+         ...this.refusedVersions.values(),
+      ];
    }
 
    /**

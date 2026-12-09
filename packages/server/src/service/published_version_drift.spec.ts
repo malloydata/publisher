@@ -185,6 +185,10 @@ describe("a refused version that is not latest", () => {
          env.getVersionService()!.recheck(PKG, "1.0.0"),
       ).rejects.toThrow("every model in it is refused");
       expect(packageLoadProblems("testEnv", env)).toEqual([]);
+      // Listed as degraded, by its version, never as the package absent.
+      const [entry] = env.getDegradedCopies();
+      expect(entry).toMatchObject({ packageName: PKG, versionId: "1.0.0" });
+      expect(entry.findings[0].code).toBe("load-nothing-servable");
       expect(
          await count(
             await env.getPackage(parsePackageName(PKG), false),

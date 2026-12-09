@@ -2884,12 +2884,16 @@ export class Model {
 
    /**
     * The 409 for a source or named query of this file the load refused, by
-    * name. Under a query boundary only a name its exports reached is told
-    * of: any other answers as the boundary answers it (404), refused or not.
+    * name. Under a query boundary only a name the package surface reaches
+    * (this file on the surface, and the name among its exports) is told of:
+    * any other answers as the boundary answers it (404), refused or not.
     */
    public refusedPartError(name: string): RefusedPartError | undefined {
       const refusals = this.refusals;
-      if (!this.boundaryInert() && !refusals?.exported.has(name)) {
+      if (
+         !this.boundaryInert() &&
+         !(this.fileOnSurface() && refusals?.exported.has(name))
+      ) {
          return undefined;
       }
       const finding = refusals?.parts.get(name);
@@ -2904,7 +2908,9 @@ export class Model {
    /** The names of this file's refused sources and named queries. */
    public refusedPartNames(): string[] {
       return [...(this.refusals?.parts.keys() ?? [])].filter(
-         (name) => this.boundaryInert() || this.refusals!.exported.has(name),
+         (name) =>
+            this.boundaryInert() ||
+            (this.fileOnSurface() && this.refusals!.exported.has(name)),
       );
    }
 
