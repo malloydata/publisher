@@ -28,7 +28,7 @@ import { quotedIdentifier, stringLiteral } from "../../service/malloy_text";
 import type { PackageLookup } from "../../service/environment_ports";
 import { QueryPrivileges } from "../../service/model_query_request";
 import { runWithQueryTimeout } from "../../query_timeout";
-import { ModelNotFoundError } from "../../errors";
+import { modelNotQueryable } from "../../errors";
 import type { Environment } from "../../service/environment";
 import type { Model } from "../../service/model";
 import type { Package } from "../../service/package";
@@ -79,9 +79,7 @@ const plainQueryModelResolver: QueryModelResolver = async (
       { environmentName, packageName, modelPath },
    );
    if (!model || model.getType() === "notebook") {
-      throw new ModelNotFoundError(
-         `model '${modelPath}' in package '${packageName}' for environment '${environmentName}' not found`,
-      );
+      throw modelNotQueryable(modelPath);
    }
    await model.getModel();
    return { model, environment, pkg };

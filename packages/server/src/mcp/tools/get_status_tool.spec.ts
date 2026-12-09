@@ -255,7 +255,9 @@ describe("get_status", () => {
       const result = await handler();
       expect(result.isError).toBe(true);
       const payload = parse(result);
-      expect(payload.error).toContain("store not initialized");
+      // An unrecognized error is generalized, as the HTTP side answers it.
+      expect(payload.error).toContain("getStatus");
+      expect(payload.error).not.toContain("store not initialized");
    });
 
    it("carries each materializing package's counts, and how many items are not served", async () => {

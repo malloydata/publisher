@@ -41,6 +41,7 @@ import {
    ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
+   modelNotQueryableMessage,
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
@@ -1606,7 +1607,7 @@ export class Model {
    public assertFileOnSurface(): void {
       if (!this.fileOnSurface()) {
          throw this.notQueryable(
-            `No queryable model "${this.modelPath}".`,
+            modelNotQueryableMessage(this.modelPath),
             true,
             "model",
          );

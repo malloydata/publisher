@@ -3422,10 +3422,7 @@ describe("list_packages", () => {
       expect(environments[0].error).toBe("the store exploded");
    });
 
-   it("reports a non-Error throwable without inventing 'Unknown error'", async () => {
-      // The old per-site `error instanceof Error ? error.message : "Unknown
-      // error"` turned a thrown string into exactly the unhelpful text this
-      // tool's callers reported. classifyToolError stringifies it instead.
+   it("generalizes a non-Error throwable, as the HTTP side does", async () => {
       const handler = listHandler({
          listEnvironments: async () => {
             throw "the store exploded";
@@ -3433,9 +3430,9 @@ describe("list_packages", () => {
       });
       const result = await handler({});
       const parsed = parse(result);
-      expect(parsed.error).toContain("the store exploded");
-      expect(parsed.error).not.toContain("Unknown error");
-      expect(textBlock(result)).toContain("the store exploded");
+      expect(parsed.error).toContain("listPackages");
+      expect(parsed.error).not.toContain("the store exploded");
+      expect(textBlock(result)).not.toContain("the store exploded");
    });
 
    it("surfaces a total failure as a tool error, with suggestions", async () => {
@@ -3447,9 +3444,10 @@ describe("list_packages", () => {
       const result = await handler({});
       expect(result.isError).toBe(true);
       const parsed = parse(result);
-      expect(parsed.error).toContain("storage is unavailable");
+      // An unrecognized error is generalized, as the HTTP side answers it.
+      expect(parsed.error).not.toContain("storage is unavailable");
       expect(parsed.suggestions.length).toBeGreaterThan(0);
-      expect(textBlock(result)).toContain("storage is unavailable");
+      expect(textBlock(result)).not.toContain("storage is unavailable");
       // The envelope is this tool's, not get_context's: the same empty
       // `environments` the success path answers with, and an error that
       // names the operation that failed.

@@ -20,7 +20,7 @@
 import type { GivenValue } from "@malloydata/malloy";
 import {
    BadRequestError,
-   ModelNotFoundError,
+   modelNotQueryable,
    StorageAccessDeniedError,
 } from "../errors";
 import type { QuerySlotHandle, QuerySlots } from "../query_concurrency";
@@ -192,8 +192,7 @@ export const REST_QUERY_OPTIONS: Omit<QueryTransportOptions, "shape"> = {
    resolveModel: resolveCommandModel,
    // Worded exactly as Model.assertQueryBoundaryEarly's generic refusal, so
    // a 404 cannot tell a gated hidden file from a missing one.
-   modelNotFound: ({ modelPath }) =>
-      new ModelNotFoundError(`No queryable model "${modelPath}".`),
+   modelNotFound: ({ modelPath }) => modelNotQueryable(modelPath),
    // From the `x-publisher-bypass-authorize` header the route reads.
    honorBypassAuthorize: true,
    // The route's QuerySlots middleware holds the slot for the whole request.
