@@ -368,18 +368,14 @@ export function extractSourcesFromModelDef(
          ),
       );
    }
-   // The model's `##` notes, folded across imports as the `##(authorize)`
-   // refusal below reads them.
-   {
-      const folded = modelAnnotations(modelDef);
-      nearMissAuthorize.push(
-         ...collectAuthorizeNearMissesAllRoutes(
-            [...(folded.notes ?? []), ...(folded.blockNotes ?? [])].map(
-               (note) => note.text,
-            ),
-         ),
-      );
-   }
+   // The model's `##` notes at every level of its import lineage, as the
+   // `##(authorize)` refusal below reads them.
+   nearMissAuthorize.push(
+      ...collectAuthorizeNearMissesAllRoutes(
+         // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
+         annotationTexts(modelAnnotations(modelDef)) ?? [],
+      ),
+   );
    assertNoAuthorizeNearMisses(nearMissAuthorize);
 
    // See the return type's docs for these two maps.
@@ -387,11 +383,12 @@ export function extractSourcesFromModelDef(
    const attributedAuthorizeOwnNotes: AuthorizeOwnNotesMap = new Map();
 
    // Nothing reads a model's own notes for authorize, so a `##(authorize)` is
-   // always a misplacement. Folded across imports so one in an imported file
-   // is refused too. At most one finding: a `"file"` finding has no name to
-   // tell two apart.
+   // always a misplacement. Every level of the import lineage is read, so one
+   // in an imported file is refused too, whatever `##` notes the importer has.
+   // At most one finding: a `"file"` finding has no name to tell two apart.
    {
-      const fileNoteTexts = ownLevelNoteTexts(modelAnnotations(modelDef));
+      // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
+      const fileNoteTexts = annotationTexts(modelAnnotations(modelDef)) ?? [];
       if (containsAuthorizeAnnotationTag(fileNoteTexts)) {
          misplacedAuthorize.push({
             kind: "file",

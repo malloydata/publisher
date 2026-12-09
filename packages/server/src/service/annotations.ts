@@ -59,12 +59,13 @@ export function ownModelAnnotations(modelDef: ModelDef): AnnotationsDef {
  * (`dist/model/annotation_utils.js`): a cycle-safe post-order DFS over
  * `inheritsFrom`, folded so the local model sits at the top of `inherits`.
  *
- * A model with no `##` of its own adds no link, so `.notes` returns the nearest
- * ancestor that has notes. That matters because `source_extraction.ts` refuses
- * a file-level `##(authorize)` from this, and the refusal must fire for one in
- * an imported model too — otherwise the stray tag fails open. Only
- * `notes`/`blockNotes` are copied, so `ownNotes.inherits` cannot leak in.
- * Use this only for a policy gate that must survive being imported.
+ * A model with no `##` of its own adds no link. Read it through
+ * `new Annotations(...).texts()`, which walks every level: `source_extraction.ts`
+ * refuses a file-level `##(authorize)` from this, and the refusal must fire
+ * for one in an imported model whatever `##` notes the importer declares,
+ * or the stray tag fails open. Only `notes`/`blockNotes` are copied, so
+ * `ownNotes.inherits` cannot leak in. Use this only for a policy gate that
+ * must survive being imported.
  */
 export function modelAnnotations(modelDef: ModelDef): AnnotationsDef {
    return foldModelAnnotations(modelDef, () => true);

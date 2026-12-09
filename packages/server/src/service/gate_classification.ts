@@ -28,7 +28,6 @@ import { logger } from "../logger";
 import {
    annotationTexts,
    modelAnnotations,
-   ownLevelNoteTexts,
    type AnnotationNote,
    type AnnotationsDef,
 } from "./annotations";
@@ -1009,7 +1008,8 @@ export function collectRetiredRouteMarkers(
    if (!modelDef) return found;
 
    const fileMatch = containsRetiredRouteTag(
-      ownLevelNoteTexts(modelAnnotations(modelDef)),
+      // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
+      annotationTexts(modelAnnotations(modelDef)) ?? [],
    );
    if (fileMatch) {
       found.push(
