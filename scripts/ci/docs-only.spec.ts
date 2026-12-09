@@ -10,7 +10,6 @@ const REPO_ROOT = join(import.meta.dir, "..", "..");
 describe("isDocPath", () => {
   it.each([
     ".coderabbit.yaml",
-    "README.md",
     "REVIEW.md",
     "RELEASING.md",
     "docs/deployment.md",
@@ -24,6 +23,7 @@ describe("isDocPath", () => {
 
   it.each([
     // Read by a spec or written by a generator.
+    "README.md",
     "docs/configuration.md",
     "docs/annotation-reference.md",
     "docs/extracts.md",

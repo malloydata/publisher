@@ -160,7 +160,8 @@ against the pull request's base (the merge's first parent, as the `Release` chec
 queue's `base_sha`. A change is documentation only when every file is `.coderabbit.yaml` or a
 Markdown file at the top level or under `docs/`, `changelog/`, `.changeset/` or `.github/`, and
 is added or modified. A deleted or renamed doc, Markdown under `skills/`, `packages/` or
-`examples/`, and the docs a spec reads (`CHECKED_DOCS` in the script) all run the suites. When it
+`examples/`, and the docs a spec reads (`CHECKED_DOCS` in the script: the root `README.md` and four under
+`docs/`) all run the suites. When it
 is:
 
 - `Typecheck`, `Lint and check formatting` and `Docker smoke test` are skipped by their `if:`, which
@@ -177,7 +178,7 @@ is:
 Every gated job uses `!cancelled() && needs.changes.outputs.docs_only != 'true'`, so a failed
 `changes` job leaves `docs_only` empty and everything runs: the gate fails closed. A push to `main`
 always runs everything. A new required check in these workflows needs the same treatment, and a new
-spec that reads a doc under `docs/` adds it to `CHECKED_DOCS`.
+spec that reads a top-level or `docs/` Markdown file adds it to `CHECKED_DOCS`.
 
 The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
 queued ahead and the PR itself, before it merges. So every workflow behind a required check
