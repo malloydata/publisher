@@ -10,7 +10,10 @@
 
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
-import type { ExtractBuildOrder } from "../domain/extract_generation";
+import {
+   extractTargetFormOf,
+   type ExtractBuildOrder,
+} from "../domain/extract_generation";
 import type { SourceFailure } from "../domain/types";
 import { classifyBuildError } from "./build_failure_class";
 
@@ -88,13 +91,24 @@ export function isBuildConflict(error: unknown): boolean {
    return /\bTransaction conflict\b/i.test(text);
 }
 
+/** Why each build failure the contract words matters, as its finding's `why`. */
+const BUILD_FAILURE_WHY: Readonly<Record<string, string>> = {
+   "extract-merge-key-invalid":
+      "a merge replaces stored rows by their key, so a key that is null or repeated in a delta would drop or double rows",
+   "extract-generation-unconfirmed":
+      "the generation may hold rows, so it is never written again",
+   "extract-build-conflict":
+      "one generation is written by one build; the other build committed first",
+};
+
 /**
- * The `SourceFailure` `error` fails `order` with. A finding reports its
- * code, message and itself; a failure the contract words (unconfirmed, a
- * merge key, a lost race) its code and text; any other its text. It is
- * retryable unless the build refused it, the copy could not take a value
- * the origin sent, or the classifier reads it as deterministic; a lost race
- * always is.
+ * The `SourceFailure` `error` fails `order` with. An extract's failure is
+ * `code` `extract_finding`, its finding in `extractFinding`: the one the
+ * build raised, or, for a failure the contract words (unconfirmed, a merge
+ * key, a lost race), one built from its code and text with no fix. Any
+ * other failure reports its text alone. It is retryable unless the build
+ * refused it, the copy could not take a value the origin sent, or the
+ * classifier reads it as deterministic; a lost race always is.
  */
 export function extractFailureOf(
    order: ExtractBuildOrder,
@@ -121,12 +135,27 @@ export function extractFailureOf(
           : arrivedUntaken(error)
             ? `${prefix}a value the origin sent cannot be taken by the copy's column type, so no retry will build it: ${errMessage(error)}`
             : `${prefix}${errMessage(error)}`;
+   const extractFinding: ExtractFinding | undefined =
+      finding ??
+      (code === undefined
+         ? undefined
+         : {
+              code: code as ExtractFinding["code"],
+              severity: "error",
+              location: {
+                 file: planned.modelPath,
+                 line: planned.line,
+                 ...extractTargetFormOf(planned),
+              },
+              message: reason,
+              why: BUILD_FAILURE_WHY[code] ?? reason,
+              fix: [],
+           });
    return {
       sourceEntityId: planned.sourceEntityId,
       sourceName: planned.queryName,
       reason,
-      ...(finding ? { code: finding.code, extractFinding: finding } : {}),
-      ...(!finding && code !== undefined ? { code } : {}),
+      ...(extractFinding ? { code: "extract_finding", extractFinding } : {}),
       materializedTableId: order.instruction.materializedTableId,
       physicalTableName: order.table,
       connectionName: planned.originConnection,

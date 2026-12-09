@@ -1031,7 +1031,6 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
-   "incremental-merge-key-null": "a build failure's code, not a warning",
 };
 
 /**

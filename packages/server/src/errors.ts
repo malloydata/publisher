@@ -796,10 +796,10 @@ export class ExtractDeclarationsRefusedError extends BadRequestError {
 
 /**
  * A build refused before it wrote, because its table's `name=` is held by
- * something that is not this package's (`table-owned-elsewhere`), or by
- * something it cannot read (`table-ownership-unverified`). 400 with
+ * something that is not this package's (`table_owned_elsewhere`), or by
+ * something it cannot read (`table_ownership_unverified`). 400 with
  * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`. `code` is
- * the kebab-case code a run's failure record carries (an open string).
+ * the snake_case code a run's failure record carries (an open string).
  */
 /**
  * A package-scoped read of a table's columns, collations or stats on a
@@ -3359,7 +3359,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    table_ownership: {
       status: 400,
       reason: (error) =>
-         error.code === "table-ownership-unverified"
+         error.code === "table_ownership_unverified"
             ? "TABLE_OWNERSHIP_UNVERIFIED"
             : "TABLE_OWNED_ELSEWHERE",
       mcp: {

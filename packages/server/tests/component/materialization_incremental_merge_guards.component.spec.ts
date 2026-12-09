@@ -422,7 +422,7 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
                   ).failures ?? {},
                );
                expect(failures.map((f) => f.code)).toEqual([
-                  "incremental-merge-key-null",
+                  "incremental_merge_key_null",
                ]);
                expect(await storedRows()).toEqual(before);
             },
@@ -734,7 +734,7 @@ source: order_rows is orders -> {
             ).failures ?? {},
          );
          expect(failures.map((f) => f.code)).toEqual([
-            "incremental-merge-key-null",
+            "incremental_merge_key_null",
          ]);
          expect(await storedRows()).toEqual(before);
       },

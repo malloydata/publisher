@@ -139,5 +139,5 @@ SELECT table_name FROM information_schema.tables WHERE table_name = 'prt_a__g1'
 > them forgoes little. Auto-run itself no longer collides across packages or
 > environments: a name the author did not choose carries the package
 > (`<source>__p<hash>`), and a `name=` another package holds is refused at build
-> (`table-owned-elsewhere`, see `cross-environment-same-name`). Host-assigned
+> (`table_owned_elsewhere`, see `cross-environment-same-name`). Host-assigned
 > names are still the host's to keep distinct.

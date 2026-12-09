@@ -38,7 +38,7 @@ export const NEVER_AT_LOAD = [
    // The build plan refused a stored table the extract reads: refused
    // whatever is bound (extract_stored_upstreams.ts).
    "extract-upstream-refused",
-   // A build's own failures, never an `ExtractFindingCode`.
+   // A build's own failures, each carried as that build's finding.
    "extract-merge-key-invalid",
    "extract-generation-unconfirmed",
    "extract-build-conflict",

@@ -810,13 +810,13 @@ export function isMergeKeyNullFailure(err: unknown): boolean {
 /**
  * A merge's delta holds a NULL merge key: a NULL key has no identity, so no
  * merge can say which stored row it replaces. The delta rolled back and the
- * build fails, as an extract's does (`extract-merge-key-invalid`); it is
+ * build fails, as an extract's does; it is
  * never rebuilt in full, which would copy the NULL keys a next delta cannot
  * merge.
  */
 export class MergeKeyNullError extends Error {
    /** The SourceFailure `code`. */
-   readonly code = "incremental-merge-key-null";
+   readonly code = "incremental_merge_key_null";
 
    constructor(sourceName: string, mergeKeys: readonly string[]) {
       super(

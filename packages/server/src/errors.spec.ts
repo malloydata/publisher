@@ -117,7 +117,7 @@ describe("internalErrorToHttpError", () => {
    it("names which table-ownership refusal a 400 is", () => {
       expect(
          internalErrorToHttpError(
-            new TableOwnershipError("table-owned-elsewhere", "held"),
+            new TableOwnershipError("table_owned_elsewhere", "held"),
          ).json,
       ).toEqual({
          code: 400,
@@ -126,7 +126,7 @@ describe("internalErrorToHttpError", () => {
       });
       expect(
          internalErrorToHttpError(
-            new TableOwnershipError("table-ownership-unverified", "unknown"),
+            new TableOwnershipError("table_ownership_unverified", "unknown"),
          ).json,
       ).toEqual({
          code: 400,

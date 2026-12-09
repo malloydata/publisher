@@ -132,8 +132,8 @@ package builds or serves: `#@ preaggregate` keeps working, and its rollups still
 | `storage-rewritten-key` | A key on a rewritten `storage=` declaration was translated into the form its extract reads (`merge_key="id"` into `merge_key=["id"]`, `queryMetadata` into `query_metadata`), or dropped (`freshness.fallback=` or another `freshness.*` key an extract does not read, or `query_metadata` an extract's bag cannot hold); every other key is carried or fails the load ([extracts.md](extracts.md#rewritten-storage-declarations)). | Write the key as the warning says, or remove it. |
 
 A run can also refuse one source before writing anything, in the run's `failures` rather than as a
-package warning: `table-owned-elsewhere` when its `name=` holds a table another package marked, or
-one no run of this package wrote, and `table-ownership-unverified` when the holder cannot be read
+package warning: `table_owned_elsewhere` when its `name=` holds a table another package marked, or
+one no run of this package wrote, and `table_ownership_unverified` when the holder cannot be read
 ([whose table it is](materialization.md#whose-table-it-is)). The source answers live; give it
 another `name=`, or drop the other table if nothing needs it.
 

@@ -14814,8 +14814,8 @@ components:
           $ref: "#/components/schemas/ExtractFinding"
           description: >-
             Present on an
-            extract's build failure that carries an `ExtractFinding` (today
-            `extract-precision-lost`), so its fix reaches an agent. Absent
+            extract's build failure (`code` `extract_finding`): the finding,
+            its `code` saying which, with any fix for an agent. Absent
             otherwise.
         reason:
           type: string
@@ -14858,9 +14858,9 @@ components:
           type: string
           description: >-
             A bounded code for a failure a client may branch on, beside
-            `reason`'s prose: `table-owned-elsewhere` (the build's `name=` is
+            `reason`'s prose: `table_owned_elsewhere` (the build's `name=` is
             held by a table this package does not own),
-            `table-ownership-unverified` (who holds it could not be read), or
+            `table_ownership_unverified` (who holds it could not be read), or
             `contract_capture_failed` (the build wrote its table but could not
             read back its column contract, `ManifestEntry.contract`, which a
             table must carry to be served from). `contract_capture_failed` is
@@ -14909,19 +14909,26 @@ components:
             then `retryable: true`, and its `reason` says the digest could
             not be read.
             The source's table is not written.
-            `extract-precision-lost` (an extract's build met a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold; `reason` is the
-            finding's message and `extractFinding` carries it with its fix;
-            previous generations keep serving, and with none bound the extract
-            stays `awaiting_build`). It is not `retryable`: a rebuild fails the same
-            way until the origin's data or the model changes.
-            `extract-merge-key-invalid` (an orchestrated
-            incremental extract's staged delta held a null or duplicate merge
-            key, so nothing was written; not `retryable`, and the host reseeds
-            with a full generation). `extract-generation-unconfirmed` (in
-            development: the build's transaction committed but its snapshot
-            could not be confirmed; not `retryable`, since the generation may
-            exist: the host builds the next generation). `extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`.
-            `incremental-merge-key-null` (a stored incremental build's delta
+            `extract_finding` (an extract's build failed; `extractFinding`
+            carries the finding, its `code` saying which, and `reason` is its
+            message). Its codes: `extract-precision-lost` (a timestamp with a
+            digit past the microsecond, or a NaN in a Postgres `numeric`
+            column, which the copy's DECIMAL cannot hold; the finding carries
+            its fix; previous generations keep serving, and with none bound the
+            extract stays `awaiting_build`; not `retryable`: a rebuild fails the
+            same way until the origin's data or the model changes);
+            `extract-merge-key-invalid` (an orchestrated incremental extract's
+            staged delta held a null or duplicate merge key, so nothing was
+            written; not `retryable`, and the host reseeds with a full
+            generation); `extract-generation-unconfirmed` (the
+            build's transaction committed but its snapshot could not be
+            confirmed; not `retryable`, since the generation may exist: the
+            host builds the next generation); `extract-build-conflict` (a
+            concurrent build of the address committed first, so nothing was
+            written; `retryable`, its `reason` `generation <n> of <address> was
+            not written: a concurrent build of <address> committed first. Build
+            again`). The last three carry `fix: []`.
+            `incremental_merge_key_null` (a stored incremental build's delta
             held a NULL merge key, which no merge can match to a stored row,
             so nothing was written and the table is left as it was;
             not `retryable`, and never rebuilt in full: filter NULL keys out
@@ -15559,12 +15566,11 @@ components:
         when generation N is already recorded, as a table or a snapshot, and
         that source's build fails (reported in `failures`). The check is made
         inside the commit, not only before it: each build of an address, full
-        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (v0 `code` `extract-build-conflict`; v1 `reason` `EXTRACT_BUILD_CONFLICT`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table. Each build tags its commit with its
+        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (`extractFinding.code` `extract-build-conflict`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table. Each build tags its commit with its
         address and generation; that commit is the generation's `snapshot`. A
         build whose transaction committed but whose snapshot could not be
-        confirmed fails, never retryable (v0 `code`
-        `extract-generation-unconfirmed`; v1 `reason`
-        `EXTRACT_GENERATION_UNCONFIRMED`): the host moves on to the next
+        confirmed fails, never retryable (`extractFinding.code`
+        `extract-generation-unconfirmed`): the host moves on to the next
         generation. In `auto` mode the run reports that failure and moves on:
         the next build is generation N+1, and it is full. A failed extract build changes nothing that
         serves: the previous generation keeps serving. A standalone run in
@@ -15596,9 +15602,8 @@ components:
         failed merge-key check (with `merge_key=`, every key of the staged
         delta must be non-null and unique within it) ends the incremental
         build. Orchestrated, the build fails, reported in `failures` (a failed
-        merge-key check never retryable, v0 `code`
-        `extract-merge-key-invalid`, v1 `reason`
-        `EXTRACT_MERGE_KEY_INVALID`), and the host reseeds with a full
+        merge-key check never retryable, `extractFinding.code`
+        `extract-merge-key-invalid`), and the host reseeds with a full
         generation; in `auto` mode Publisher builds a full generation in the
         same run instead of failing (a head mismatch or a missing base
         snapshot included). That reseed takes the same generation number N
@@ -16071,6 +16076,9 @@ components:
         - extract-key-not-output
         - extract-watermark-unsupported
         - extract-upstream-refused
+        - extract-merge-key-invalid
+        - extract-generation-unconfirmed
+        - extract-build-conflict
       description: |
         The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
@@ -16095,11 +16103,15 @@ components:
         rollup's base, a persisted view or query), and an extract is built
         over that table, never from its origin's raw rows, so the extract
         alone is refused, whatever generation is bound, its readers failing
-        `EXTRACT_REFUSED` with a message naming that upstream. One exception:
-        `extract-precision-lost` appears only on a build failure, as that
-        build's `SourceFailure` (with `extractFinding`), never at load.
+        `EXTRACT_REFUSED` with a message naming that upstream.
 
-        `extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict` are not `ExtractFindingCode`s: each fails one build, as its `SourceFailure`'s code (v1 `reason` `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` or `EXTRACT_BUILD_CONFLICT`), with no `extractFinding`; the first two are never retryable, and `extract-build-conflict` is retryable.
+        Four codes are a build's failure, never decided at load:
+        `extract-precision-lost`, `extract-merge-key-invalid`,
+        `extract-generation-unconfirmed` and `extract-build-conflict`. Each
+        fails one build, as its `SourceFailure` (v0 `code` `extract_finding`,
+        v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`;
+        only `extract-build-conflict` is retryable, and only
+        `extract-precision-lost` may carry a fix.
 
         `extract-collation-order` is not an `ExtractFindingCode`: it is a
         notice, which refuses nothing and is never an `ExtractFinding`. It

@@ -569,7 +569,7 @@ const CASES: Array<[string, () => unknown]> = [
       "TableOwnershipError owned elsewhere",
       () =>
          new TableOwnershipError(
-            "table-owned-elsewhere",
+            "table_owned_elsewhere",
             "another package holds analytics.orders",
          ),
    ],
@@ -577,7 +577,7 @@ const CASES: Array<[string, () => unknown]> = [
       "TableOwnershipError unverified",
       () =>
          new TableOwnershipError(
-            "table-ownership-unverified",
+            "table_ownership_unverified",
             "who holds analytics.orders could not be read",
          ),
    ],
