@@ -352,8 +352,9 @@ build saw, and every answer from it is as of that build, not of the query. So th
 older than its last run, such a table is **rebuilt on every run**, scheduled or on demand, and never
 carried forward as unchanged. Its build plan entry says so (`sources[…].asOfBuild: true`): a host
 that instructs its own runs and reuses a ready table by its `sourceEntityId` must rebuild such a
-table on every run too, or it serves the same rows indefinitely. The package carries a `persist-reads-current-time` warning (severity
-`warn`, `subject` the source, the view as `<source> -> <view>`, or the query) that says its answers
+table on every run too, or it serves the same rows indefinitely. The package carries a `persist-reads-current-time` warning, or
+`materialize-reads-current-time` for a view or named query declared with `#(materialize)` (severity
+`warn`, `subject` the source, the view as `<source> -> <view>`, or the query), that says its answers
 are as of its build, names where its relation reads the clock (`` `where: ts ~ f'last 7 days'` ``,
 `` the field `recent` ``), and gives the alternatives below; its serve verdict's message says the same.
 Each statement of a run reads the warehouse clock when it runs, so a build of several statements,
@@ -730,8 +731,10 @@ into serving ([the column contract](#the-column-contract-and-what-a-bind-checks)
 `materialization-table-incompatible` and the serve verdict names the columns. The
 `database-column-type-mismatch` warning is retained, no longer produced. One exception is a fact of
 what the build wrote, not a change: a column a DuckLake table holds as a `DOUBLE` whatever it was
-built as (a 128-bit integer) leaves the table serving, but never that column. Rebuilding the table
-clears it.
+built as (a 128-bit integer) leaves the table serving, but never that column. Rebuilding does not
+clear it: DuckLake writes a 128-bit integer as a `DOUBLE` on every build, so a fresh table holds
+the same `DOUBLE`. To serve the column, cast it in the source to a type DuckLake holds exactly,
+such as a 64-bit integer when its values fit.
 
 ### What moves an address
 
@@ -1416,7 +1419,9 @@ everywhere else a window or a fallback is written: a model file's own `## freshn
 `## materialization.freshness` group fails with `materialize-invalid`; a source served through its
 base's table that writes its own `#@ freshness` group fails with `persist-invalid`; a `storage=`
 declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
-rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load;
+rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
+and a publish answers 400, as for the same mistake on an annotation (every other unusable
+`publisher.json` key answers 424);
 and a build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback`, or a
 `freshnessWindowSeconds` that is not a whole number greater than zero, is refused with 422
 `MANIFEST_INVALID`. An invalid value is never dropped or read as another one.

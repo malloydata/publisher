@@ -1848,7 +1848,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             // The package loads: only that source is refused.
             expect(await loadErrorsOf("stored_over")).toEqual([]);
             const message =
-               "st_over stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
+               "st_over stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Query st_reader itself, which is answered from the extract, or store over the extract query's own source";
             const plan = (await (
                await fetch(
                   `${server!.baseUrl}/api/v0/environments/${ENV}/packages/stored_over/build-plan`,
@@ -1865,9 +1865,9 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                >;
             };
             const queryMessage =
-               "pq stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
+               "pq stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Query st_reader itself, which is answered from the extract, or store over the extract query's own source";
             const rolledMessage =
-               "st_rolled stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
+               "st_rolled stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Query st_reader itself, which is answered from the extract, or store over the extract query's own source";
             const refused = Object.values(plan.refusedSources ?? {});
             expect(
                refused

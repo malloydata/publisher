@@ -21,6 +21,7 @@ import { extractRefinedLines } from "./extracts/extract_query_checks";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
+import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    managedSchemas,
    managedSchemasOf,
@@ -5883,12 +5884,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (killer && !setupCrash) {
             setupCrash = new ConnectionSetupCrashedError(
                fatalErrorType(killer),
+               PACKAGE_SANDBOX_CONNECTION,
             );
             logSetupCrash(
                {
                   owner: "package",
                   root: packagePath,
-                  connection: "duckdb",
+                  connection: PACKAGE_SANDBOX_CONNECTION,
                   kind: "sandbox",
                },
                setupCrash.fatalType,

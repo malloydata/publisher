@@ -282,7 +282,7 @@ source: kept is pg.table('public.orders') -> { select: id }
       ]);
    });
 
-   it("fails the load for what it cannot convert, one line per declaration", async () => {
+   it("#12: fails the load for what it cannot convert, one line per declaration", async () => {
       const s = await scan(
          {
             "m.malloy": `source: raw is pg.table('public.orders')
@@ -326,7 +326,7 @@ source: c is raw extend { measure: n is count() }
             modelPath: "m.malloy",
             line: 9,
             message:
-               "c's storage=\"lake\" is retired, and c is not a query: write it as a query, e.g. source: c is pg.table('public.orders') -> { select: * } extend { … }, or drop storage=",
+               "c's storage=\"lake\" is retired, and c is not a query: write it as a query, e.g. source: c is pg.table('public.orders') -> { select: id, amount } extend { … }, naming the columns it needs (select: * also copies a column an extract cannot hold, such as a GEOGRAPHY), or drop storage=",
          },
       ]);
    });
