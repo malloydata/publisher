@@ -109,7 +109,6 @@ import {
 import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
-   ROLLUP_NAMESPACE_DEPRECATED_CODE,
    ROLLUP_NOT_BUILT_CODE,
    ROLLUP_ROUTE_KEYS,
    routeOfNote,
@@ -141,7 +140,7 @@ import {
 import { declarationOf, readTimeTermsOf } from "./materialize_read_time";
 import type { SourceDefLike } from "./build_file_generator";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
-import { namespaceRewrite, readRollupContainer } from "./rollup_container";
+import { readRollupContainer } from "./rollup_container";
 import {
    measureAggregates,
    type MeasureAggregate,
@@ -280,8 +279,7 @@ export function rollupGateEnforcedAtRead(plan: unknown): boolean {
 
 /**
  * Why a declaration was not planned: an invalid one (`malformed`, which fails
- * the load), or a valid one refused alone with its refusal record; or one
- * planned with a warning naming its rewrite (`deprecated`).
+ * the load), or a valid one refused alone with its refusal record.
  */
 export type RollupRefusal = {
    code: string;
@@ -289,11 +287,7 @@ export type RollupRefusal = {
    /** The base source's name in the planning model. */
    sourceName: string;
    measure?: string;
-} & (
-   | { outcome: "malformed" }
-   | { outcome: "deprecated" }
-   | { outcome: "unservable"; refused: RefusalKey }
-);
+} & ({ outcome: "malformed" } | { outcome: "unservable"; refused: RefusalKey });
 
 /**
  * The refusal record of a rollup declaration refused before its rollup is
@@ -431,11 +425,9 @@ interface Declaration {
    grain: string[];
    /**
     * The schema or dataset its table is created in: its `name=`'s container,
-    * its deprecated `namespace=`, or its base's `name=` container.
+    * or its base's `name=` container.
     */
    namespace?: string;
-   /** {@link namespace} was written as the deprecated `namespace=`. */
-   deprecatedNamespace?: true;
    /** Its `name=`'s leaf, the readable prefix of its table's name. */
    prefix?: string;
    /** Its `freshness` group (freshness_declaration.ts). */
@@ -479,7 +471,11 @@ function readDeclaration(
       );
    }
    const keys = [...tag.entries()].map(([k]) => k);
-   const unknown = keys.filter((k) => !ROLLUP_ROUTE_KEYS.has(k));
+   // The retired `namespace=`, in any case, fails below with its rewrite.
+   const namespaceKey = keys.find((k) => k.toLowerCase() === "namespace");
+   const unknown = keys.filter(
+      (k) => !ROLLUP_ROUTE_KEYS.has(k) && k !== namespaceKey,
+   );
    if (unknown.length > 0) {
       return refuse(
          "rollup-unknown-key",
@@ -521,7 +517,11 @@ function readDeclaration(
       keys.includes(key) ? (tag.text(key) ?? "") : undefined;
    const placedIn = readRollupContainer({
       name: keyText("name"),
-      namespace: keyText("namespace"),
+      namespace:
+         namespaceKey === undefined
+            ? undefined
+            : (tag.text(namespaceKey) ?? ""),
+      grain: grain as string[],
    });
    if ("invalid" in placedIn) {
       return refuse(ROLLUP_INVALID_CODE, placedIn.invalid);
@@ -533,7 +533,6 @@ function readDeclaration(
          byCodepoint,
       ),
       ...(namespace !== undefined ? { namespace } : {}),
-      ...(placedIn.deprecatedNamespace ? { deprecatedNamespace: true } : {}),
       ...(placedIn.prefix !== undefined ? { prefix: placedIn.prefix } : {}),
       ...(fresh.freshness ? { freshness: fresh.freshness } : {}),
    };
@@ -726,31 +725,15 @@ function rollupDeclarationsOf(
    const sources = scopeOf(map);
    const declarations: Declaration[] = [];
    // A grain with no container of its own is created beside its base's
-   // database `name=`, and a deprecated `namespace=` is read with a warning
-   // naming `name=`.
+   // database `name=`.
    const inherited = basePersistNamespace(
       { annotations: def.annotations },
       { materialize: true },
    );
-   const deprecationWarned = new Set<string>();
-   const placed = (decl: Declaration): Declaration => {
-      if (decl.deprecatedNamespace && decl.namespace !== undefined) {
-         const key = `${decl.measure}\u0000${decl.namespace}`;
-         if (!deprecationWarned.has(key)) {
-            deprecationWarned.add(key);
-            refused.push({
-               outcome: "deprecated",
-               code: ROLLUP_NAMESPACE_DEPRECATED_CODE,
-               message: `Measure "${decl.measure}" of source "${sourceName}" places its rollup with namespace="${decl.namespace}": ${namespaceRewrite(decl.namespace)}.`,
-               sourceName,
-               measure: decl.measure,
-            });
-         }
-      }
-      return decl.namespace === undefined && inherited !== undefined
+   const placed = (decl: Declaration): Declaration =>
+      decl.namespace === undefined && inherited !== undefined
          ? { ...decl, namespace: inherited }
          : decl;
-   };
    for (const field of fields) {
       const name = fieldNameOf(field);
       if (name === undefined) continue;

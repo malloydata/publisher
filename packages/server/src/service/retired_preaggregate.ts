@@ -42,12 +42,16 @@ import {
    type AnnotationFinding,
 } from "./annotation_reader";
 import { annotationValue } from "./malloy_text";
+import {
+   isPlainNamePath,
+   rollupLeafOfGrain,
+} from "./materialization/domain/table_name";
 
 /** The retired word, compared in lower case. */
 const RETIRED = "preaggregate";
 
 /** The `#@` keys carried onto `#(rollup)` with their value as written. */
-const PLACEMENT_KEYS: ReadonlySet<string> = new Set(["name", "namespace"]);
+const PLACEMENT_KEYS: ReadonlySet<string> = new Set(["name"]);
 
 /** A bracketed route at the start of a note: `#(name)`, spaced or not. */
 const BRACKETED_ROUTE = /^##?\(\s*([^()\s]*)\s*\)/;
@@ -196,8 +200,9 @@ function rewriteOf(retired: Retired): { why: string; rewrite: string } {
       };
    }
    const level = retired.form === "route" ? retired.level : "#";
-   const { parts, storage, dropped, byHand } = translate(written);
+   const { parts, storage, dropped, byHand, placed } = translate(written);
    const notes = [
+      ...placed,
       ...(retired.form === "route" ? ["`#(rollup)` takes the same keys"] : []),
       ...(storage
          ? [
@@ -238,11 +243,15 @@ function translate(written: readonly Written[]): {
    storage: boolean;
    dropped: string[];
    byHand: string[];
+   /** What became of a retired `namespace=`, for the message. */
+   placed: string[];
 } {
    const parts = new Map<string, { text: string; nested: boolean }>();
    const dropped = new Set<string>();
    const byHand = new Set<string>();
    let storage = false;
+   let grainNames: string[] = [];
+   let namespace: string | undefined;
    const put = (key: string, text: string, nested: boolean) => {
       const was = parts.get(key);
       if (was === undefined || nested || !was.nested) {
@@ -260,6 +269,7 @@ function translate(written: readonly Written[]): {
          storage = true;
       } else if (key === "grain" && path.length === 1) {
          const grain = grainOf(w.value);
+         if (grain !== undefined) grainNames = grain;
          if (grain === undefined) byHand.add(shown);
          else
             put(
@@ -267,6 +277,9 @@ function translate(written: readonly Written[]): {
                `grain=[${grain.map(annotationValue).join(", ")}]`,
                nested,
             );
+      } else if (key.toLowerCase() === "namespace" && path.length === 1) {
+         namespace = scalarOf(w.value);
+         if (namespace === undefined) byHand.add(shown);
       } else if (
          (PLACEMENT_KEYS.has(key) && path.length === 1) ||
          (key === "freshness" && path.length <= 2)
@@ -283,11 +296,33 @@ function translate(written: readonly Written[]): {
          dropped.add(key);
       }
    }
+   const placed: string[] = [];
+   if (namespace !== undefined) {
+      const container = namespace.trim();
+      if (parts.has("name")) {
+         placed.push(
+            "namespace= is retired too, and name= places the table, so the rewrite leaves it out",
+         );
+      } else if (!isPlainNamePath(container)) {
+         byHand.add("namespace=");
+      } else {
+         put(
+            "name",
+            "name=" +
+               annotationValue(container + "." + rollupLeafOfGrain(grainNames)),
+            true,
+         );
+         placed.push(
+            "namespace= is retired too, and is written as name=: a name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed, rebuilt once under the new name, and the old one is dropped once the new one serves",
+         );
+      }
+   }
    return {
       parts: [...parts.values()].map((p) => p.text),
       storage,
       dropped: [...dropped],
       byHand: [...byHand],
+      placed,
    };
 }
 

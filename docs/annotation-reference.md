@@ -207,8 +207,8 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 ### `#(rollup)`
 
 - **Attaches to:** A measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.
-- **Keys:** `freshness`, `grain`, `name`, `namespace`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
+- **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.
+- **Keys:** `freshness`, `grain`, `name`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Does not parse:** `rollup-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `rollup-invalid`, which fails the load.
 

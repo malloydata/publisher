@@ -495,17 +495,16 @@ export const MATERIALIZE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * `#(rollup)`'s keys: the grain it stores a
- * measure at, where (a `storage=` destination, or a `name=` whose container
- * places it in the source's own warehouse; `namespace=` is that container's
- * deprecated spelling), and its `freshness` group, as on `#@ persist`. A
- * closed set: any other key is malformed.
+ * `#(rollup)`'s keys: the grain it stores a measure at, where (a `storage=`
+ * destination, or a `name=` whose container places it in the source's own
+ * warehouse), and its `freshness` group, as on `#@ persist`. A closed set:
+ * any other key is malformed, and the retired `namespace=` is
+ * `rollup-invalid`, with the `name=` to write.
  */
 export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
    "grain",
    "storage",
    "name",
-   "namespace",
    "freshness",
 ]);
 
@@ -718,7 +717,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["measure"],
       grammar:
-         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.",
+         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
    },
    // `#(rollup)`'s retired spelling, registered so every note on it fails
@@ -854,11 +853,6 @@ export const PERSIST_NOT_BUILT_CODE = "persist-not-built";
 export const MATERIALIZE_NOT_BUILT_CODE = "materialize-not-built";
 /** A valid rollup, or one measure of it, Publisher refuses alone. */
 export const ROLLUP_NOT_BUILT_CODE = "rollup-not-built";
-/**
- * A rollup placed with `namespace=`, the deprecated spelling of its `name=`
- * container: still read, with this warning.
- */
-export const ROLLUP_NAMESPACE_DEPRECATED_CODE = "deprecated-rollup-namespace";
 
 /**
  * A load failure's line: `text` ended with a full stop, then its `[code]`.

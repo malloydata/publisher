@@ -40,7 +40,7 @@ describe("the retired rollup spellings", () => {
          '`#@ preaggregate grain="a, b" name="s.t" storage="lake" freshness.window="1h" freshness.fallback="live"` is no longer read: `#@ preaggregate` is retired; storage= is left out: a rollup is built in its base\'s own warehouse; write `#(rollup) grain=["a", "b"] name="s.t" freshness.window="1h" freshness.fallback="live"`',
       );
       expect(line('#@ preaggregate grain=["a"] namespace="s"')).toContain(
-         'write `#(rollup) grain=["a"] namespace="s"`',
+         'write `#(rollup) grain=["a"] name="s.by_a"`',
       );
       expect(line("#@ preaggregate")).toContain("write `#(rollup)`");
    });
@@ -147,6 +147,25 @@ describe("the retired rollup spellings", () => {
       ]) {
          expect([text, isRetiredPreaggregate(text)]).toEqual([text, false]);
       }
+   });
+
+   it("writes a namespace= as a name= in that schema, in any case", () => {
+      for (const text of [
+         '#@ preaggregate grain="a, b" namespace="s"',
+         '#@ preaggregate grain="a, b" Namespace="s"',
+         '#(preaggregate) grain=["a", "b"] NAMESPACE="s"',
+      ]) {
+         expect(line(text)).toContain(
+            'write `#(rollup) grain=["a", "b"] name="s.by_a_b"`',
+         );
+         expect(line(text)).toContain("the table is renamed");
+      }
+      expect(
+         line('#@ preaggregate grain="a" namespace="s" name="s.t"'),
+      ).toContain('write `#(rollup) grain=["a"] name="s.t"`');
+      expect(line('#@ preaggregate grain="a" namespace=@env.NS')).toContain(
+         "namespace= written by hand",
+      );
    });
 
    it("names a key that reads the environment, to write by hand", () => {

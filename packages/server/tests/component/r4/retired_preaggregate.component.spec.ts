@@ -169,6 +169,40 @@ describe("the retired rollup spellings, as a package loads them", () => {
       }
    });
 
+   it("rewrites a namespace= to a name= in that schema, which loads", async () => {
+      const rewrite = rewriteOf(
+         (await loadFailure(
+            '#@ preaggregate grain="status" namespace="main"',
+         )) ?? "",
+      );
+      expect(rewrite).toBe('#(rollup) grain=["status"] name="main.by_status"');
+      // It loads; the table it builds in that schema is
+      // rollup_placement_key.spec.ts's (this fixture builds a rollup under
+      // its name= as one identifier, so it cannot serve a container's).
+      expect(await loadFailure(rewrite)).toBeUndefined();
+   });
+
+   it("fails namespace= on #(rollup), in any case, with the name= that loads in its place", async () => {
+      for (const note of [
+         '#(rollup) grain=["status"] namespace="main"',
+         '#(rollup) grain=["status"] Namespace="main"',
+         '#(rollup) grain=["status"] namespace="main" name="main.t"',
+      ]) {
+         const failure = (await loadFailure(note)) ?? "";
+         expect([note, failure]).toEqual([
+            note,
+            expect.stringContaining("[rollup-invalid]"),
+         ]);
+         expect(failure).toContain('has namespace="main", which is retired');
+      }
+      expect(
+         await loadFailure('#(rollup) grain=["status"] namespace="main"'),
+      ).toContain('write name="main.by_status" in its place');
+      expect(
+         await loadFailure('#(rollup) grain=["status"] name="main.by_status"'),
+      ).toBeUndefined();
+   });
+
    it("leaves #(rollup) as it was", async () => {
       expect(await loadFailure('#(rollup) grain=["status"]')).toBeUndefined();
       const run = await served('#(rollup) grain=["status"]');

@@ -386,13 +386,13 @@ source: other is pg.table('public.other') extend {
    // are what it makes of them.
    const ORDERS_RAW = `source: orders_raw is pg.table('public.orders')\n`;
 
-   it("drops storage= from a rollup that also names namespace=, keeping namespace= (namespace-with-storage)", async () => {
+   it("drops storage= from a rollup that also names name=, keeping name= (name-with-storage)", async () => {
       const s = await scan({
          "m.malloy":
             ORDERS_RAW +
             `source: orders is orders_raw extend {
   measure:
-    #(rollup) grain=["category"] namespace="ns_a" storage="lake"
+    #(rollup) grain=["category"] name="ns_a.by_category" storage="lake"
     total is amount.sum()
 }
 `,
@@ -409,7 +409,7 @@ source: other is pg.table('public.other') extend {
          },
       ]);
       expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
-         `    #(rollup) grain=["category"] namespace="ns_a"${" ".repeat(' storage="lake"'.length)}`,
+         `    #(rollup) grain=["category"] name="ns_a.by_category"${" ".repeat(' storage="lake"'.length)}`,
       );
    });
 
@@ -459,7 +459,7 @@ source: other is pg.table('public.other') extend {
             `#@ persist storage="lake"
 source: orders is orders_raw -> { select: * } extend {
   measure:
-    #(rollup) grain=["category"] namespace="ns_a"
+    #(rollup) grain=["category"] name="ns_a.by_category"
     total is amount.sum()
 }
 `,

@@ -573,7 +573,7 @@ The rewrite is exact:
 - `#(preaggregate) …` is `#(rollup) …`, its keys as written.
 - `#@ preaggregate …` is `#(rollup)` with its keys translated one to one: `grain` (a
   comma-separated string becomes a list: `grain="a, b"` is `grain=["a", "b"]`), `name`,
-  `namespace` and every `freshness.*` key, written beside the directive or inside it
+  and every `freshness.*` key, written beside the directive or inside it
   (`#@ preaggregate { grain="a" }`). `storage=`, which `#(rollup)` drops, and a key `#(rollup)`
   has no equivalent for are named in the message and left out of the rewrite. A key that reads
   the environment (`name=@env.TABLE`) is named, to write on `#(rollup)` by hand.
@@ -585,8 +585,11 @@ A rollup the rewrite declares plans the same rollup and builds under the same re
 the retired spelling built under. A rollup builds in its base's warehouse: a `storage=` on it is
 dropped, with a `storage-rewritten` warning (a rollup over a base whose own `storage=` is
 rewritten into an extract is refused, `rollup-not-built` with reason `extract_reader_stored`).
-`namespace="x"` is deprecated: write `name="x.<table>"`, whose container places the table where
-`namespace=` did and whose leaf starts its name (`x.<table>__p<hash>`). A `#(rollup)` with no
+`namespace="x"` is retired too, on `#(rollup)` and in a retired spelling's rewrite: write
+`name="x.by_<grain>"`, whose container places the table where `namespace=` did and whose leaf
+starts its name (`x.by_<grain>__p<hash>`). No leaf keeps the readable name `namespace=` gave the
+table, which joins its parts with `__`, so the table is renamed: it is rebuilt once under the new
+name, and the old one is dropped once the new one serves. A `#(rollup)` with no
 `name=` takes its base's `name=` container. A query the rollup answers reports
 `servedBy.kind: "rollup"`.
 [preaggregation.md](preaggregation.md#rollup-materialization-v2) has the full list of rules.

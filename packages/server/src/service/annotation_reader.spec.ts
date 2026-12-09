@@ -271,13 +271,12 @@ describe("the materialization v2 routes", () => {
       );
    });
 
-   it("registers #(rollup) with its keys: grain, storage, name (and the deprecated namespace), and freshness", () => {
+   it("registers #(rollup) with its keys: grain, storage, name and freshness", () => {
       expect(PUBLISHER_ROUTES.rollup).toMatchObject({ payload: "tag" });
       expect([...(PUBLISHER_ROUTES.rollup?.keys ?? [])].sort()).toEqual([
          "freshness",
          "grain",
          "name",
-         "namespace",
          "storage",
       ]);
       // `#(preaggregate)` is its retired spelling: every note on it fails the

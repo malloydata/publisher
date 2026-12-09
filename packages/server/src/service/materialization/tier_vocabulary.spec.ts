@@ -14,7 +14,6 @@ import * as fs from "fs";
 import * as path from "path";
 import { BUILD_TIERS } from "../../materialization_metrics";
 import {
-   ROLLUP_NAMESPACE_DEPRECATED_CODE,
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
 } from "../annotation_reader";
@@ -79,9 +78,6 @@ describe("the rollup vocabulary", () => {
    it("names its codes for #(rollup)", () => {
       expect(ROLLUP_NOT_BUILT_CODE).toBe("rollup-not-built");
       expect(ROLLUP_INVALID_CODE).toBe("rollup-invalid");
-      expect(ROLLUP_NAMESPACE_DEPRECATED_CODE).toBe(
-         "deprecated-rollup-namespace",
-      );
    });
 
    it("keeps preaggregate an accepted origin where releases wrote it, and produces none on new fields", () => {

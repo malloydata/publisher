@@ -74,18 +74,18 @@ source: step_three is step_two extend { measure: n is count() }
  * Three rollups over storage=, as a package loads them:
  * a rollup over a persisted base with storage= (the base becomes an extract,
  * the rollup is refused over its reader), and two whose own storage= is
- * dropped (beside namespace=, and two destinations at one grain).
+ * dropped (beside name=, and two destinations at one grain).
  */
 const SPELLINGS = `#@ persist storage="lake"
 source: base is pg.table('public.orders') -> { select: id, code, amount } extend {
   measure:
-    #(rollup) grain=["code"] namespace="ns_a"
+    #(rollup) grain=["code"] name="ns_a.by_code"
     revenue is amount.sum()
 }
 
 source: named is pg.table('public.orders') extend {
   measure:
-    #(rollup) grain=["code"] namespace="ns_a" storage="lake"
+    #(rollup) grain=["code"] name="ns_a.by_code" storage="lake"
     revenue is amount.sum()
 }
 
@@ -749,7 +749,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
             "extract_reader_stored",
             `base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
          ],
-         // named's storage= is dropped and its namespace= kept: it is placed
+         // named's storage= is dropped and its name= kept: it is placed
          // in the warehouse's schema ns_a, which this one does not hold.
          [
             "named__rollup__code",

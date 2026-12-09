@@ -86,6 +86,16 @@ export function readableSegment(raw: string | undefined): string {
 }
 
 /**
+ * The `name=` leaf a rollup's retired `namespace=` is rewritten with:
+ * `by_<grain>`, lowercased, its words joined by single underscores, so it is
+ * a valid leaf ({@link isReadablePrefix}). No leaf reproduces the readable
+ * name `namespace=` gave the table, which joins its parts with `__`.
+ */
+export function rollupLeafOfGrain(grain: readonly string[]): string {
+   return readableSegment(["by", ...grain].join("_"));
+}
+
+/**
  * `modelPath` with one generated companion suffix ({@link COMPANION_SUFFIXES})
  * removed, so a companion reads as its author's file: `a.malloy.preaggregate.malloy`
  * is `a.malloy`, and `a_preaggregate.malloy` is itself.

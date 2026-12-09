@@ -131,7 +131,6 @@ export const ANNOTATION_FINDING_CODES = [
    "materialize-extension-full-refresh",
    "materialize-extension-keeps-moved-rows",
    "persist-incremental-no-merge-key",
-   "deprecated-rollup-namespace",
    "annotation-near-miss",
    "annotation-malformed-route",
    "annotation-gate-near-miss",

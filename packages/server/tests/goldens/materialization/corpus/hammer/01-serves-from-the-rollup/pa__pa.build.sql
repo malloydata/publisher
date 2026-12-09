@@ -71,7 +71,7 @@ source: orders is pa_orders -> {
   select: order_id, category, region, amount
 } extend {
   measure:
-    #(rollup) grain=["region"] namespace="rollups"
+    #(rollup) grain=["region"] name="rollups.by_region"
     regional is amount.sum()
   measure:
     #(rollup) grain=["category"]
@@ -89,7 +89,7 @@ source: orders is pa_orders -> {
   select: order_id, category, region, amount
 } extend {
   measure:
-    #(rollup) grain=["region"] namespace="rollups"
+    #(rollup) grain=["region"] name="rollups.by_region"
     regional is amount.sum()
   measure:
     #(rollup) grain=["category"]
