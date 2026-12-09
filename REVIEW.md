@@ -11,7 +11,7 @@ the contributor: it should help them land a good change, and help them learn the
 
 Every comment carries one of three labels, so the contributor knows what to do with it:
 
-- **Must fix before merging**: something breaks, is lost, leaks or misleads if it ships.
+- **Must fix (blocking)**: something breaks, is lost, leaks or misleads if it ships.
 - **Nit**: a small improvement the contributor may take or leave.
 - **Follow-up**: worth doing, but not in this pull request; it can become an issue or a later
   pull request.
@@ -22,7 +22,7 @@ And every comment says where the problem comes from, checked against `main`:
 - **Made worse**: it is on `main`, and this pull request makes it worse or reaches it more often.
 - **Pre-existing**: it is on `main`, and this pull request leaves it as it was.
 
-A pre-existing problem is never "Must fix before merging": a contributor is not asked to fix
+A pre-existing problem is never "Must fix (blocking)": a contributor is not asked to fix
 what they did not cause. It is a Follow-up, raised only when it matters in the code the pull
 request touches.
 
@@ -170,8 +170,8 @@ Do not comment on:
 - **Be kind.** Comment on the code, never on the person.
 - **Explain why**: the case that goes wrong, or the cost, and what would fix it. Pointing out the
   problem and letting the author choose the fix is often better than writing the fix for them.
-- **Start every comment with its label and its origin**, such as "Must fix before merging ·
-  introduced" or "Follow-up · pre-existing". Keep "must fix" for what this pull request
+- **Start every comment with its label and its origin**, such as "Must fix (blocking) ·
+  introduced" or "Follow-up · pre-existing". Keep "Must fix (blocking)" for what this pull request
   introduces or makes worse and that breaks, is lost, leaks or misleads if it ships; a better
   way that is not required is a nit; a larger improvement outside this change's scope, and any
   pre-existing problem, is a follow-up. Check `main` before calling something introduced.
@@ -187,14 +187,14 @@ Do not comment on:
 
 A review opens with a one-line outcome, so the contributor knows what to do next:
 
-- **No blockers. Ship it.** No "Must fix before merging" comment. Any nits and follow-ups are
+- **No blockers. Ship it.** No "Must fix (blocking)" comment. Any nits and follow-ups are
   optional; say how many there are.
-- **Needs changes before merge**, with the number of must-fix comments; each says what to
+- **Needs changes before merge**, with the number of Must fix (blocking) comments; each says what to
   change.
 - **Needs a maintainer's look**: a question the review could not answer from the code; name the
   question and where to look.
 
-Then, briefly: what the pull request does; how many comments are must-fix, nits and follow-ups,
+Then, briefly: what the pull request does; how many comments are Must fix (blocking), Nit and Follow-up,
 and how many of them are pre-existing on `main`; the modes and surfaces it touches; whether it
 is breaking and how it deprecates; decisions in it that are hard to undo (a migration, a public
 name, a wire format, a new dependency); and anything done notably well. List checks for a

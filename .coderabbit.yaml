@@ -13,7 +13,8 @@ language: en-US
 # Most pull requests come from the community, so a review should read like a maintainer's.
 # This changes wording only; how much is posted is set by `profile` and the `**` instruction.
 tone_instructions: >-
-  Friendly, clear and concise, like a senior maintainer helping a contributor. No emoji.
+  Crisp and clear. Start each comment with Must fix (blocking), Nit or Follow-up, then
+  introduced, made worse or pre-existing (on main), e.g. "Nit · pre-existing".
 
 reviews:
   # chill, not quiet: quiet posts only Critical and Major findings inline, and a real
@@ -26,13 +27,13 @@ reviews:
   high_level_summary: true
   high_level_summary_in_walkthrough: true
   high_level_summary_instructions: >-
-    Open with one line, the outcome. When the review has no "Must fix before merging"
+    Open with one line, the outcome. When the review has no "Must fix (blocking)"
     comment, the line is exactly "No blockers. Ship it." (any nits and follow-ups are
     optional, so say how many there are after it). When it has one or more, the line is
     "Needs changes before merge", with the count. When a question could not be answered
     from the code, the line is "Needs a maintainer's look", naming the question and where
     to look. Then, as short bullets: what the pull request does, in at most two sentences;
-    how many comments are Must fix before merging, Nit and Follow-up, and how many of them
+    how many comments are Must fix (blocking), Nit and Follow-up, and how many of them
     are pre-existing on `main` rather than introduced or made worse; whether it does what
     its title and description say; which ways Publisher runs it affects (local,
     standalone, driven by a control plane) and which public surfaces it touches (REST API,
@@ -117,14 +118,14 @@ reviews:
         calling the API), complexity, tests, names, comments and docs, in every changed
         line and the code around it.
 
-        Start every comment with one of three labels: "Must fix before merging" (something
+        Start every comment with one of three labels: "Must fix (blocking)" (something
         breaks, is lost, leaks or misleads if it ships), "Nit" (a small improvement the
         contributor may take or leave) or "Follow-up" (worth doing, but not in this pull
         request). After the label, say where the problem comes from, checked against `main`:
         "introduced" (this pull request adds it), "made worse" (it is on `main` and this pull
         request makes it worse or reaches it more often) or "pre-existing" (it is on `main`
-        and this pull request leaves it as it was), for example "Must fix before merging ·
-        introduced". A pre-existing problem is never "Must fix before merging": it is a
+        and this pull request leaves it as it was), for example "Must fix (blocking) ·
+        introduced". A pre-existing problem is never "Must fix (blocking)": it is a
         Follow-up, raised only when it matters in code the pull request touches. Explain
         why: the case that goes wrong or the cost, and what would fix it.
         Comment on the code, never the person, and say what is done well when something is.
