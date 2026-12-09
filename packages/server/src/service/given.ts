@@ -21,7 +21,7 @@ import {
    TemporalFilterExpression,
 } from "@malloydata/malloy-filter";
 import { BadRequestError } from "../errors";
-import { marksSecure } from "./annotation_reader";
+import { marksSecure, routeGroup } from "./annotation_reader";
 import { isReservedRoute } from "./annotations";
 import { referencedGivenNames } from "./authorize";
 import { MARKDOWN_ROUTE } from "./notebook";
@@ -146,7 +146,7 @@ export function readGivenControlSpec(
    const rangeMax = tagNumeric(tag, "range_max");
    if (rangeMax !== undefined) spec.rangeMax = rangeMax;
 
-   const suggest = tag.tag("suggest");
+   const suggest = routeGroup(tag, "suggest");
    if (suggest) {
       const parsed: GivenSuggestSpec = {};
       const query = presentText(suggest, "query");
