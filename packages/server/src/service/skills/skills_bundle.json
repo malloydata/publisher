@@ -636,28 +636,28 @@
                "size": 7629
             },
             "templates/history-package/cost.malloy.tmpl": {
-               "digest": "sha256:51370ac7e7a251a309598f5fb478b93345a38aa827c6a5e097277fd41b247aae",
-               "size": 5070
+               "digest": "sha256:0dbe694951146ed7aceb2ab967822c7ab10f183209d80d18256dee0e034177e9",
+               "size": 5150
             },
             "templates/history-package/public/app.css": {
                "digest": "sha256:ab3cb3d1cb830fcf49a8010c583c170de6c4170807626f9343392335573b53d1",
                "size": 10607
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:685679dcf9f8765edff4177cc01f3d9ec4ad350fa8cc1ead0ee0b0e1947ca3bf",
-               "size": 187820
+               "digest": "sha256:34f71ef3f306068068a87dc225fffdba609397f1ad1f0e06d0979a584f3c8a89",
+               "size": 169394
             },
             "templates/history-package/public/index.html": {
                "digest": "sha256:e7a262ea469419f00e2afcade3b9411f5d74c635025409584c2c6f8276db87bc",
                "size": 1111
             },
             "templates/history-package/public/words.js": {
-               "digest": "sha256:575976a06c98fe21e1b7f73d5a30d5df99efe540779dfb40dc57a3adef174026",
-               "size": 47211
+               "digest": "sha256:24621203822780014c61e8f69288a21333435803dc89bd6a8228ec6cc3baacf4",
+               "size": 46341
             },
             "templates/history-package/public/words.test.mjs": {
-               "digest": "sha256:859974bf82441d62214779ad6740b2371205f67983caabb198504707ff53e25f",
-               "size": 25816
+               "digest": "sha256:6bb253950c2f863b0efc68b1bc700e29be9f7a8b51db278a9ba7ead690fcb240",
+               "size": 31907
             },
             "templates/optimization-package/history.malloy.tmpl": {
                "digest": "sha256:6a9cac979cc879cce667181c371c543dd478055a576230c6069e5cf68dd5bb4f",
@@ -1229,8 +1229,8 @@
                "size": 5650
             },
             "assets/data-app/kit/kit.css": {
-               "digest": "sha256:2afb361628d04fc2d31a922d652bcb744c76f1e157825d48282d9d61a295e312",
-               "size": 34243
+               "digest": "sha256:e7b2a9fb1735b0b47e4f77342ef4de0bef7a09a81b6416359e172b28ce3ad9bf",
+               "size": 34335
             },
             "assets/data-app/kit/kit.js": {
                "digest": "sha256:194c7d9c5b3db2310585324a89ec56b325ac2560ca36aed3a1c49cff59055bfc",
