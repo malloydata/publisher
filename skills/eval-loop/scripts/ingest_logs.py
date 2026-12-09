@@ -86,6 +86,19 @@ def normalise(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def iso_time(v: Any) -> Any:
+    """A timestamp as ISO 8601 UTC text. A host may log a number (epoch
+    seconds, or milliseconds when it is that large): stored as it came, it
+    could not be compared with a text watermark, and the run stopped after
+    appending, with no watermark saved."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return v
+    import datetime
+    secs = v / 1000 if abs(v) >= 1e11 else v
+    t = datetime.datetime.fromtimestamp(secs, datetime.timezone.utc)
+    return t.strftime("%Y-%m-%dT%H:%M:%S") + (f".{t.microsecond:06d}".rstrip("0") if t.microsecond else "") + "Z"
+
+
 ACTUAL = "actual"
 
 
@@ -130,6 +143,8 @@ def ingest(data: pathlib.Path, table: str, rows: Iterable[dict[str, Any]], packa
     new, left_out, transcripts = [], {}, []
     for raw in rows:
         row = normalise(raw)
+        if ts and ts in row:
+            row[ts] = iso_time(row[ts])
         if "scenario" in cols and not row.get("scenario"):
             # What happened, unless a simulation says which option it predicts.
             row["scenario"] = ACTUAL
@@ -188,9 +203,12 @@ def main(argv: list[str] | None = None) -> int:
     excluded = set(cfg.get("optimization", "exclude_environments") or [])
     environment = cfg.get("optimization", "production_environment")
     data = install_for(cfg)
-    results = [ingest(data, INPUT_TABLE[n], read_jsonl(p), package, excluded, environment)
-               for n, p in inputs.items()]
-    marks = update_watermarks(data, results)
+    results = []
+    for n, p in inputs.items():
+        # Each table's watermark is saved as soon as its rows are, so a later
+        # table that fails does not leave stored rows with no watermark.
+        results.append(ingest(data, INPUT_TABLE[n], read_jsonl(p), package, excluded, environment))
+        marks = update_watermarks(data, results[-1:])
     for r in results:
         out = "; ".join(f"{n} {why}" for why, n in sorted(r["left_out"].items()))
         extra = f" (+{r['transcripts']} transcripts)" if r["transcripts"] else ""

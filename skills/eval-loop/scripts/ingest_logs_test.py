@@ -70,6 +70,11 @@ class Ingest(unittest.TestCase):
                        "storefront", set())
         self.assertEqual(il.update_watermarks(self.data, [r2])["prod_turns"], "2026-11-24T10:00:00Z")
 
+    def test_a_numeric_timestamp_is_stored_and_watermarked_as_text(self):
+        r = il.ingest(self.data, "prod_turns", [turn("t1", at=1764000000123)], "storefront", set())
+        self.assertEqual(il.update_watermarks(self.data, [r])["prod_turns"], "2025-11-24T16:00:00.123Z")
+        r = il.ingest(self.data, "prod_turns", [turn("t2", at="2025-11-25T00:00:00Z")], "storefront", set())
+        self.assertEqual(il.update_watermarks(self.data, [r])["prod_turns"], "2025-11-25T00:00:00Z")
     def test_versions_are_keyed_on_package_and_version(self):
         v = {"package": "storefront", "version": "1.4.0", "commit": "abc",
              "published_at": "2026-11-20T00:00:00Z"}
