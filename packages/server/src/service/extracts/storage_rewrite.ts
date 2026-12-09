@@ -62,7 +62,11 @@ import {
    type Uncarried,
 } from "../governance/ir/source_root";
 import { readRoute, storageOf } from "../materialization/plan/declaration";
-import { PLAIN_PROPERTY } from "../materialization/domain/query_metadata_group";
+import {
+   PLAIN_PROPERTY,
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "../materialization/domain/query_metadata_group";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -614,12 +618,33 @@ function writtenKeys(own: readonly StorageNote[], route: string): WrittenKey[] {
                walk(node, true);
                continue;
             }
+            for (const sub of deletedPaths(node)) {
+               // A nested deletion (`-freshness.window`) removes that path
+               // from what an earlier note wrote.
+               for (const earlier of out) {
+                  if (
+                     earlier.key === key &&
+                     earlier.inPersist === inPersist &&
+                     earlier.node.has(...sub)
+                  ) {
+                     earlier.node = earlier.node.clone();
+                     earlier.node.delete(...sub);
+                  }
+               }
+            }
             out.push({ key, node, line: n.line, inPersist });
          }
       };
       walk(tag, false);
    }
    return out;
+}
+
+/** The path below `node` of each property a deletion (`-window`) removes. */
+function deletedPaths(node: Tag): string[][] {
+   return [...node.entries()].flatMap(([k, child]) =>
+      node.has(k) ? deletedPaths(child).map((sub) => [k, ...sub]) : [[k]],
+   );
 }
 
 /** A path as written, with its value or `{ … }` when it has one: for a warning. */
@@ -690,7 +715,7 @@ function extractNote(
         note: string;
         keyChanges: KeyChange[];
      }
-   | { problem: string; line?: number } {
+   | { problem: string; line?: number; code?: string } {
    if (keys.some((k) => k.key === "inline")) {
       return {
          problem:
@@ -755,6 +780,15 @@ function extractNote(
             } else if (!PLAIN_PROPERTY.test(k)) {
                drop(w, [key, k], child, DROPPED.metadataName);
             } else {
+               if (child.scalarType() !== "string") {
+                  // Query metadata holds strings, on every route: a number,
+                  // a boolean or a date fails the load, never carried.
+                  return {
+                     line: w.line,
+                     code: QUERY_METADATA_INVALID_CODE,
+                     problem: queryMetadataValueProblem(k),
+                  };
+               }
                carry(w, `query_metadata.${k}`, child);
             }
          }
@@ -815,8 +849,9 @@ function extractNote(
       parts.push(`${key}=${v}`);
    }
    for (const path of carried.keys()) {
-      if (path.startsWith("query_metadata.")) {
-         parts.push(`${path}=${value(path)}`);
+      const text = carried.get(path)?.node.text();
+      if (path.startsWith("query_metadata.") && text !== undefined) {
+         parts.push(`${path}=${quoted(text)}`);
       }
    }
    return {
@@ -1026,7 +1061,7 @@ export function rewriteStorage(
                fail("extract-invalid", `${retired}, and ${note.problem}`);
             } else {
                result.findings.push({
-                  code: "extract-invalid",
+                  code: note.code ?? "extract-invalid",
                   modelPath: file.modelPath,
                   line: note.line,
                   message: `${authored} on ${subject} (${file.modelPath}:${note.line + 1}): ${note.problem}`,

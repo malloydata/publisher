@@ -447,6 +447,11 @@ export interface RouteSpec {
     * the group's closed key set. Any other key in it does nothing.
     */
    groups?: Readonly<Record<string, ReadonlySet<string>>>;
+   /**
+    * The keys, a group's spelled `group.key`, the route reads as one value:
+    * a key written under one (`refresh.extra=`) is not read.
+    */
+   valueKeys?: ReadonlySet<string>;
    /** Keys the route no longer accepts, each with what to write instead. */
    retiredKeys?: Readonly<Record<string, string>>;
    /**
@@ -971,6 +976,15 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key`, `lookback` and `query_metadata` as on `#(materialize)`.",
       keys: EXTRACT_KEYS,
       groups: { freshness: EXTRACT_FRESHNESS_KEYS },
+      valueKeys: new Set([
+         "into",
+         "refresh",
+         "watermark",
+         "merge_key",
+         "lookback",
+         "freshness.window",
+         "freshness.max",
+      ]),
    },
    // How an extract's output column compares. On a source or the model it
    // is misplaced; its own reader checks its keys and its parse.
@@ -1272,12 +1286,15 @@ export interface UnreadKey {
    near?: string;
    /** The group the key is in (`freshness`), for a key in one. */
    group?: string;
+   /** The value key it is written under (`refresh`), for a key under one. */
+   under?: string;
 }
 
 /**
  * The keys `tag` sets that `route` does not read, in the order written: each
  * top-level key outside its key set (or `keys`, when narrower), then each
- * key in one of its groups (`freshness`) outside the group's set. A retired
+ * key in one of its groups (`freshness`) outside the group's set, then each
+ * key written under one of its value keys (`refresh.extra=`). A retired
  * key is not one: it has its own finding. Every route's readers ask this
  * here, and word their findings themselves.
  */
@@ -1326,6 +1343,13 @@ export function unreadRouteKeys(
             group: name,
             ...(near ? { near: `${name}.${near}` } : {}),
          });
+      }
+   }
+   for (const under of spec?.valueKeys ?? []) {
+      const value = tag.tag(...under.split("."));
+      if (!value || !tag.has(...under.split("."))) continue;
+      for (const key of written(value)) {
+         out.push({ path: `${under}.${key}`, under });
       }
    }
    return out;

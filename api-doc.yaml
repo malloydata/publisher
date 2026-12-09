@@ -4921,6 +4921,11 @@ components:
       description: |
         The request conflicts with the package's current state. `reason` says
         which conflict:
+          * STORED_DATA_MISSING: a data file of a stored table or an extract
+            the query read is gone from its database's storage (deleted under
+            it). The query and the model are fine; a retry on any replica
+            fails the same way, and it answers once the table is rebuilt. The
+            body names the source read and no storage path.
           * VERSION_CONFLICT: the version is already published with different
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
@@ -12293,7 +12298,8 @@ components:
             CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
-            RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
+            RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
+            STORED_DATA_MISSING, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED,

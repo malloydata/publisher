@@ -697,7 +697,8 @@ export class Model {
 
    /**
     * The sources THIS file declares deprecated `#(filter)` annotations on: the
-    * annotation is written in this file, on the source's own statement. Unlike
+    * annotation is written in this file (a `.malloynb`'s cells included), on
+    * the source's own statement. Unlike
     * `filterMap`, which also holds every source that inherits a filter (an
     * `extend` of a filtered source) and every filtered source an import brings
     * in, this names each declaration exactly once, in the file to change.
@@ -712,7 +713,7 @@ export class Model {
             (note) =>
                isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
          if (declares) names.push(entry.as || entry.name);
       }
@@ -757,11 +758,6 @@ export class Model {
    }
 
    /**
-    * Whether a document URL is this model's own file. Compared as resolved
-    * paths: a suffix match on {@link modelPath} would take
-    * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
-    */
-   /**
     * Whether a note at `url` is this file's own: written in the file, or in
     * one of its `.malloynb` cells, each compiled as an `internal://`
     * document, as the annotation scan reads it (`authoredNotes`).
@@ -770,6 +766,11 @@ export class Model {
       return this.declaredHere(url) || url.startsWith("internal://");
    }
 
+   /**
+    * Whether a document URL is this model's own file. Compared as resolved
+    * paths: a suffix match on {@link modelPath} would take
+    * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
+    */
    private declaredHere(url: string): boolean {
       if (this.modelFile === undefined) return false;
       try {

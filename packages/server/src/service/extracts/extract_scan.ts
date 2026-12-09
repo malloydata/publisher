@@ -3565,14 +3565,16 @@ function readDeclaration(
       ok = false;
       finding(code, message);
    };
-   for (const { path, group } of unreadRouteKeys(tag, "extract", {
+   for (const { path, group, under } of unreadRouteKeys(tag, "extract", {
       countOldForms: true,
    })) {
       fail(
          "extract-unknown-key",
-         group !== undefined
-            ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
-            : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
+         under !== undefined
+            ? `${path}= is not read on #(extract): ${under}= takes one value, not keys of its own`
+            : group !== undefined
+              ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
+              : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
       );
    }
    const into = tag.text("into");
@@ -3610,7 +3612,7 @@ function readDeclaration(
       ? readQueryMetadataGroup(tag.tag("query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
-      fail("extract-invalid", metadata.problem);
+      fail(metadata.code ?? "extract-invalid", metadata.problem);
    }
    if (!ok || into === undefined) return undefined;
    return {
