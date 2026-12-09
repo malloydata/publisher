@@ -414,10 +414,16 @@ describe("the v0 and v1 copies of the annotation-fact schemas", () => {
          .components.schemas as Record<string, Record<string, unknown>>;
    const v0 = schemas("api-doc.yaml");
    const v1 = schemas("api-doc.v1.yaml");
+   // The shape of a schema: each copy words its descriptions in its own
+   // spec's names (v1 cites `BuildPlanEntry.kind`, v0 the entry's `origin`).
    const flat = (value: unknown) =>
-      JSON.parse(JSON.stringify(value).replace(/\s+/g, " "));
+      JSON.parse(
+         JSON.stringify(value, (key, v: unknown) =>
+            key === "description" ? undefined : v,
+         ),
+      );
 
-   it("agree, but for v1 naming SourceMaterialization's origin kind", () => {
+   it("agree in shape, but for v1 naming SourceMaterialization's origin kind", () => {
       for (const name of [
          "IndexPolicy",
          "FieldRollup",

@@ -9913,12 +9913,20 @@ components:
       type: object
       readOnly: true
       description: >-
-        How a source is stored, read from the package's build plan
-        (`GET …/build-plan`) so the two always agree: the plan entry of the
-        file that declares the source, so a source a model imports reports
-        its own file's entry. Absent exactly when the source is answered
-        live: the plan does not store it, or refuses it for a reason that
-        serves it live.
+        How the package's build plan (`GET …/build-plan`) stores the source:
+        PLANNED storage, read from the plan entry of the file that declares
+        the source (a source a model imports reports its own file's entry),
+        so it always agrees with the plan. It does not say a query is
+        answered from a table: one not built yet, one stale past its window
+        whose fallback is live, and one the served copy cannot answer all
+        answer live while the plan still stores the source. What answers is
+        the source's serve verdict (`ServeVerdict.servePath`, and
+        `MaterializationItem.serves`, on `GET …/packages/{pkg}/status`). Absent when the plan does not store
+        the source: it plans no table for it, or refuses it for a reason
+        that answers it live. Also absent when the plan is not available
+        (`…/build-plan` answers `BUILD_PLAN_UNAVAILABLE` or asks the caller
+        to retry), so read the plan to tell that from a source it does not
+        store.
       required: [origin, refresh]
       properties:
         origin:

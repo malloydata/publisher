@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { components } from "../api";
-import { ModelNotFoundError } from "../errors";
+import { BuildPlanRefreshingError, ModelNotFoundError } from "../errors";
 import { logger } from "../logger";
 import type { PackageLookup } from "../service/environment_ports";
 import { withAnnotationFacts } from "../service/annotation_facts";
@@ -148,11 +148,29 @@ export class ModelController {
       const withFacts = withAnnotationFacts(
          compiled,
          model.annotationFacts(),
-         p.isBuildPlanUnavailable() ? undefined : p.getServedBuildPlan(),
+         servedPlanIfAvailable(p),
       );
       const shown = options.givens
          ? withoutLockedSources(withFacts, options.givens)
          : withFacts;
       return sourceText === undefined ? shown : { ...shown, sourceText };
+   }
+}
+
+/**
+ * The plan `…/build-plan` serves, or undefined while it is not available
+ * (not derived, or its extracts still planning): a model read never waits
+ * on the plan, and omits the facts read from it instead.
+ */
+function servedPlanIfAvailable(p: {
+   isBuildPlanUnavailable(): boolean;
+   getServedBuildPlan(): components["schemas"]["BuildPlan"];
+}): components["schemas"]["BuildPlan"] | undefined {
+   if (p.isBuildPlanUnavailable()) return undefined;
+   try {
+      return p.getServedBuildPlan();
+   } catch (error) {
+      if (error instanceof BuildPlanRefreshingError) return undefined;
+      throw error;
    }
 }

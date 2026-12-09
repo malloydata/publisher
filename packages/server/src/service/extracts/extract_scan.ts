@@ -2538,12 +2538,17 @@ function declarationsOf(
          const read = extractTag(file.file, def);
          if (!read) continue;
          const line = (def.node.start?.line ?? 1) - 1;
-         const finding = (code: string, message: string) =>
+         const finding = (
+            code: string,
+            message: string,
+            into?: ExtractFinding["into"],
+         ) =>
             findings.push({
                code,
                modelPath: file.file.modelPath,
                message,
                line,
+               ...(into ? { into } : {}),
             });
          const rewrite = generated.get(`${file.file.modelPath}\u0000${line}`);
          /**
@@ -2556,9 +2561,11 @@ function declarationsOf(
             code: string,
             q: string,
             message: string,
+            /** The parsed `into=` target, once it has parsed. */
+            into?: ExtractFinding["into"],
          ) => {
             if (!rewrite) {
-               finding(code, `#(extract) on ${q}: ${message}`);
+               finding(code, `#(extract) on ${q}: ${message}`, into);
                return;
             }
             const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
@@ -2567,6 +2574,7 @@ function declarationsOf(
                modelPath: file.file.modelPath,
                line: at,
                message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
+               ...(into ? { into } : {}),
             });
          };
          // A rollup inside a hand-written extract: one inside a rewritten
@@ -2625,6 +2633,7 @@ function declarationsOf(
                "extract-invalid",
                q,
                `freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
+               { connection: declared.connection, table: declared.target },
             );
             continue;
          }
@@ -3396,6 +3405,7 @@ function declarationsOf(
             code: "extract-target-duplicate",
             modelPath: d.modelPath,
             line: d.at.line,
+            into: { connection: d.connection, table: d.target },
             message: `${d.queryName} extracts into ${d.connection}.${d.target}, as ${declared
                .filter((o) => o !== d)
                .map((o) => `${o.queryName} (${o.modelPath})`)
