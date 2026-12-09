@@ -24,8 +24,8 @@ class Predict(unittest.TestCase):
         ev = [{"kind": "score", "qid": f"q{i}", "verdict": "match" if i < 8 else "no_match"} for i in range(10)]
         ev.append({"kind": "score", "qid": "q10", "verdict": "unscorable"})
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
-        got = pr.from_quality_run(run)
-        self.assertEqual((got["predicted"], got["metric_version"]), (0.8, "j3:abcdef012345"))
+        [got] = pr.from_quality_run(run)
+        self.assertEqual((got["predicted"], got["metric_version"], got["basis"]), (0.8, "j3:abcdef012345", "answer"))
         self.assertLess(got["low"], 0.8)
         self.assertGreater(got["high"], 0.8)
         self.assertIn("10 decided cases", got["method"])
@@ -57,10 +57,12 @@ class Outcomes(unittest.TestCase):
         op.append(self.data / "prod_turns.csv", op.APPENDED["prod_turns"][2],
                   [{"turn_id": f"t{i}", "model_version": "1.5.0"} for i in range(4)])
         op.append(self.data / "prod_judgments.csv", op.APPENDED["prod_judgments"][2],
-                  [{"turn_id": "t0", "metric_version": "j", "right": True},
-                   {"turn_id": "t1", "metric_version": "j", "right": True},
-                   {"turn_id": "t2", "metric_version": "j", "right": False},
-                   {"turn_id": "t3", "metric_version": "other", "right": False}])
+                  [{"turn_id": "t0", "metric_version": "j", "right": True, "basis": "answer"},
+                   {"turn_id": "t1", "metric_version": "j", "right": True, "basis": "answer"},
+                   {"turn_id": "t2", "metric_version": "j", "right": False, "basis": "answer"},
+                   {"turn_id": "t3", "metric_version": "other", "right": False, "basis": "answer"},
+                   # Judged on the final query alone: never in an answer-basis rate.
+                   {"turn_id": "t3", "metric_version": "j", "right": False, "basis": "final_query"}])
         self.versions = [{"version": "1.5.0", "commit": "abc1234def", "published_at": "x"}]
 
     def pred(self, **kw):
@@ -73,6 +75,22 @@ class Outcomes(unittest.TestCase):
         self.assertEqual((o["version"], o["measured"], o["n"]), ("1.5.0", 0.6667, 3))
         self.assertTrue(o["inside_range"])
         self.assertEqual(o["gap"], round(0.6667 - 0.8, 4))
+
+    def test_a_final_query_prediction_reads_only_final_query_verdicts(self):
+        o, _ = pr.outcome(self.pred(basis="final_query", min_n="1"), self.versions, self.data, None, AT)
+        self.assertEqual((o["measured"], o["n"]), (0.0, 1))
+
+    def test_a_run_judged_two_ways_predicts_each_apart(self):
+        run = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, run, True)
+        (run / "run.json").write_text(json.dumps({"judgeVersion": "j"}))
+        ev = [{"kind": "attempt", "qid": "a", "answer_text": "42", "final_query": "run: x"},
+              {"kind": "attempt", "qid": "b", "answer_text": "", "final_query": "run: x"},
+              {"kind": "score", "qid": "a", "verdict": "match"},
+              {"kind": "score", "qid": "b", "verdict": "no_match"}]
+        (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        got = {g["basis"]: g["predicted"] for g in pr.from_quality_run(run)}
+        self.assertEqual(got, {"answer": 1.0, "final_query": 0.0})
 
     def test_not_due_or_too_little_production_waits_and_says_why(self):
         o, why = pr.outcome(self.pred(check_after=(AT + datetime.timedelta(days=1)).isoformat()),

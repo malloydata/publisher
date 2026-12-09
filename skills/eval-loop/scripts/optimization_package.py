@@ -85,7 +85,7 @@ TABLES: dict[str, dict[str, Any]] = {
         "made_from": "VARCHAR", "candidate_commit": "VARCHAR", "pr_url": "VARCHAR",
         "metric": "VARCHAR", "metric_version": "VARCHAR", "baseline": "DOUBLE",
         "predicted": "DOUBLE", "low": "DOUBLE", "high": "DOUBLE", "method": "VARCHAR",
-        "min_n": "INTEGER", "check_after": "TIMESTAMP",}},
+        "min_n": "INTEGER", "check_after": "TIMESTAMP", "basis": "VARCHAR",}},
     "outcomes": {"key": ('prediction_id',), "at": 'checked_at', "columns": {
         "prediction_id": "VARCHAR", "checked_at": "TIMESTAMP", "version": "VARCHAR",
         "measured": "DOUBLE", "n": "INTEGER", "inside_range": "BOOLEAN", "gap": "DOUBLE",

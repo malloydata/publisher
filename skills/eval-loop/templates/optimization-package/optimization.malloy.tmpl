@@ -117,7 +117,7 @@ source: predictions is duckdb.sql("""
     mean_gap is outcome.gap.avg()
   #(doc) Every prediction, newest first, with production's answer.
   view: recent is {
-    group_by: made_at, loop, metric, made_from, candidate_commit, baseline, predicted, low, high,
+    group_by: made_at, loop, metric, basis, made_from, candidate_commit, baseline, predicted, low, high,
       state, check_after, outcome.version, outcome.measured, outcome.n, pr_url
     order_by: made_at desc
     limit: 50

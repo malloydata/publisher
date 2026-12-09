@@ -57,6 +57,7 @@ sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 import flip_table  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
+from judge_sample import basis as judge_basis  # noqa: E402
 from optimization_package import APPENDED, append, install_for, metric_version, read, read_actual  # noqa: E402
 
 Z90 = 1.645
@@ -79,32 +80,49 @@ def now() -> datetime.datetime:
 
 def row(loop: str, made_from: str, commit: str, pr: str | None, metric: str, mversion: str | None,
         baseline: float | None, predicted: float, low: float, high: float, method: str,
-        min_n: int, days: int, at: datetime.datetime, option: str | None = None) -> dict[str, Any]:
+        min_n: int, days: int, at: datetime.datetime, option: str | None = None,
+        basis: str | None = None) -> dict[str, Any]:
     # Two options of one simulation at one commit are two predictions. A
     # prediction with no option keeps the id it always had, so a re-run
     # still finds it recorded.
-    key = f"{made_from}|{commit}|{metric}" + (f"|{option}|{mversion}" if option else "")
+    # A `final_query` prediction is apart from the `answer` one of the same
+    # run; an `answer` prediction keeps the id it always had.
+    key = (f"{made_from}|{commit}|{metric}" + (f"|{option}|{mversion}" if option else "")
+           + (f"|{basis}" if basis and basis != "answer" else ""))
     pid = hashlib.sha256(key.encode()).hexdigest()[:16]
     return {"prediction_id": pid, "made_at": at.isoformat(timespec="seconds"), "loop": loop,
             "made_from": made_from, "candidate_commit": commit, "pr_url": pr, "metric": metric,
             "metric_version": mversion, "baseline": baseline, "predicted": predicted, "low": low,
-            "high": high, "method": method, "min_n": min_n,
+            "high": high, "method": method, "min_n": min_n, "basis": basis,
             "check_after": (at + datetime.timedelta(days=days)).isoformat(timespec="seconds")}
 
 
-def from_quality_run(run: pathlib.Path) -> dict[str, Any]:
-    """The candidate's pass rate on the eval set, as a prediction of production's."""
+def from_quality_run(run: pathlib.Path) -> list[dict[str, Any]]:
+    """The candidate's pass rate on the eval set, as a prediction of
+    production's: one per verdict `basis` among its cases (judge_sample.basis:
+    `answer` when the attempt holds the prose, else `final_query`). The two
+    are different numbers, so each is predicted and checked on its own."""
     meta = json.loads((run / "run.json").read_text())
-    verdicts = [e.get("verdict") for e in read_jsonl(run / "events.jsonl") if e.get("kind") == "score"]
-    passed = sum(1 for v in verdicts if flip_table.passed(v) is True)
-    decided = sum(1 for v in verdicts if flip_table.passed(v) is not None)
-    if not decided:
+    events = read_jsonl(run / "events.jsonl")
+    # A run this harness spawned holds each answer's prose; with no attempt
+    # event the verdict judged the answer.
+    of = {e.get("qid"): judge_basis(e) or "answer" for e in events if e.get("kind") == "attempt"}
+    by: dict[str, list[Any]] = {}
+    for e in events:
+        if e.get("kind") == "score" and flip_table.passed(e.get("verdict")) is not None:
+            by.setdefault(of.get(e.get("qid"), "answer"), []).append(e.get("verdict"))
+    if not by:
         raise SystemExit(f"{run.name} has no decided case, so it predicts nothing. "
                          f"Fix: name a run with judged cases.")
-    low, high = wilson(passed, decided)
-    return {"metric": "quality_rate", "metric_version": metric_version(meta),
-            "predicted": round(passed / decided, 4), "low": low, "high": high,
-            "method": f"pass rate on {decided} decided cases of {run.name}; 90% Wilson interval"}
+    out = []
+    for b, verdicts in sorted(by.items()):
+        passed, decided = sum(1 for v in verdicts if flip_table.passed(v) is True), len(verdicts)
+        low, high = wilson(passed, decided)
+        out.append({"metric": "quality_rate", "metric_version": metric_version(meta), "basis": b,
+                    "predicted": round(passed / decided, 4), "low": low, "high": high,
+                    "method": f"pass rate on {decided} decided cases of {run.name} judged on "
+                              f"{b}; 90% Wilson interval"})
+    return out
 
 
 def weighted(preds: list[dict[str, Any]], limit_ms: float | None) -> tuple[float, float | None]:
@@ -139,12 +157,15 @@ def from_simulation(sim: dict[str, Any], option: str | None, band: float,
 
 
 def measure(metric: str, mversion: str | None, version: str, data: pathlib.Path,
-            limit_ms: float | None) -> tuple[float | None, int]:
-    """Production's value of one metric for one published version, and its n."""
+            limit_ms: float | None, basis: str | None = None) -> tuple[float | None, int]:
+    """Production's value of one metric for one published version, and its n.
+    A quality rate reads only verdicts of the prediction's `basis`: `answer`
+    and `final_query` verdicts are never mixed."""
     if metric == "quality_rate":
         turns = {t["turn_id"] for t in read(data / "prod_turns.csv") if t["model_version"] == version}
         js = [j for j in read_actual(data / "prod_judgments.csv")
               if j["turn_id"] in turns and j["metric_version"] == (mversion or "")
+              and (j.get("basis") or "") == (basis or "answer")
               and j["right"] in ("True", "False")]
         n = len(js)
         return (round(sum(j["right"] == "True" for j in js) / n, 4) if n else None), n
@@ -174,7 +195,8 @@ def outcome(p: dict[str, str], versions: list[dict[str, str]], data: pathlib.Pat
         return None, ("expired: no published version has this commit yet (edited before "
                       "merging, or not merged); checked again on every run")
     version = match[0]["version"]
-    measured, n = measure(p["metric"], p["metric_version"] or None, version, data, limit_ms)
+    measured, n = measure(p["metric"], p["metric_version"] or None, version, data, limit_ms,
+                          p.get("basis") or None)
     if measured is None or n < int(p["min_n"] or 1):
         return None, f"version {version} has {n} of the {p['min_n']} needed"
     low, high, pred = float(p["low"]), float(p["high"]), float(p["predicted"])
@@ -206,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
         if not a.commit or not (a.quality_run or a.simulation):
             raise SystemExit("predict needs --commit and one of --quality-run or --simulation")
         if a.quality_run:
-            got = [from_quality_run(cfg.workdir() / "runs" / a.quality_run)]
+            got = from_quality_run(cfg.workdir() / "runs" / a.quality_run)
             loop, made_from, min_n = "quality", a.quality_run, a.min_n or 20
         else:
             sim = json.loads((cfg.workdir() / "simulations" / a.simulation / "options.json").read_text())
@@ -214,11 +236,11 @@ def main(argv: list[str] | None = None) -> int:
             loop, made_from, min_n = "speed", a.simulation, a.min_n or 100
         have = {r["prediction_id"] for r in read(data / "predictions.csv")}
         live = max(read(data / "model_versions.csv"), key=lambda v: v["published_at"], default=None)
-        base = {g["metric"]: (measure(g["metric"], g["metric_version"], live["version"], data, limit)[0]
-                              if live else None) for g in got}
-        rows = [row(loop, made_from, a.commit, a.pr, g["metric"], g["metric_version"], base[g["metric"]],
+        base = [(measure(g["metric"], g["metric_version"], live["version"], data, limit,
+                         g.get("basis"))[0] if live else None) for g in got]
+        rows = [row(loop, made_from, a.commit, a.pr, g["metric"], g["metric_version"], b,
                     g["predicted"], g["low"], g["high"], g["method"], min_n,
-                    a.check_after_days, at, g.get("option")) for g in got]
+                    a.check_after_days, at, g.get("option"), g.get("basis")) for g, b in zip(got, base)]
         new = [r for r in rows if r["prediction_id"] not in have]
         append(data / "predictions.csv", cols, new)
         for r in rows:
