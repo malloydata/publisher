@@ -239,6 +239,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # it said, so a run shows where its settings came from.
                 "evalConfig",
                 "serverVersion", "diagnoserModel", "improverModel",
+                # The cases judging failed on (a judge error or an unreadable
+                # reply): no verdict, counted with the voided cases.
+                "judgeErrors",
                 "rubricSha",
                 # The prompt the judge was SHOWN, hashed. `rubricSha` covers
                 # the judge's skill file and not the harness's own prompt

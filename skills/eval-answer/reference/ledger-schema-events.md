@@ -150,8 +150,11 @@ cap this one ran under). It is the only time an answerer is run twice: a voided
 attempt is not evidence about the model, so a second one is not picking the
 better of two answers. A case voided twice is left out of the rate and named,
 and the run is recorded, unless more than half the cases are voided. `unscorable`
-(no established golden) and `judge_unparseable` do not suppress the rate: the
-first is a dataset state no arm can fix, and the second already has a retry.
+(no established golden) does not suppress the rate: it is a dataset state no
+arm can fix. `judge_unparseable` and `judge_error` do not suppress it alone,
+but they count with the voided cases: when the voided and unjudged cases are
+more than half, the run is `incomplete`. The routine also reports no number
+when no case was decided.
 
 Aggregates count decided verdicts only. `match` and `no_match` are the pass and
 the fail; **`near_match`, `needs_human` and null are none of the above** and stay

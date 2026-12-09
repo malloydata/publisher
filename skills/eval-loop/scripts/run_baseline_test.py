@@ -3193,6 +3193,10 @@ class Recovery(unittest.TestCase):
         self.assertEqual(f(False, None, ["a"], True), "complete")
         self.assertEqual(f(False, "1.0.1", ["a"], True), "incomplete")   # latest moved
         self.assertEqual(f(True, None, ["a"], True), "aborted")
+        # Judge errors count with the voided cases.
+        self.assertEqual(f(False, None, [], False, ["a", "b"], 2), "incomplete")
+        self.assertEqual(f(False, None, [], False, ["a"], 2), "complete")     # exactly half
+        self.assertEqual(f(False, None, ["c"], True, ["a", "b"], 4), "incomplete")
 
 
 class FollowUps(unittest.TestCase):

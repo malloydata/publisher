@@ -56,8 +56,9 @@ the last line printed. The exit status says whether the number can be used:
      out, the diagnosis was skipped at the cost cap, a stored answer's rows
      changed, a query errored, or improve made an edit that something stopped
      before it was measured. The number is recorded
-  5  the run did not finish, stopped at the cost cap, or more than half its
-     cases are voided, so there is no number
+  5  the run did not finish, stopped at the cost cap, more than half its
+     cases are voided or could not be judged, or no case was decided, so
+     there is no number
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
@@ -130,6 +131,7 @@ def quality_number(run: pathlib.Path, set_dir: pathlib.Path | None = None) -> di
             "retrieval": meta.get("retrievalSplit"),
             "truncated": meta.get("truncated") or [],
             "contaminated": meta.get("contaminated") or [],
+            "judgeErrors": meta.get("judgeErrors") or [],
             "recovered": meta.get("recovered") or [],
             "costUsd": {"answerer": meta.get("answererCostUsd"),
                         "judge": meta.get("judgeCostUsd"),
@@ -351,7 +353,14 @@ class Routine:
             # model failures, so it is not made.
             n = self.result["number"]
             return NO_NUMBER, (f"the run is {status}: {len(n['truncated'])} truncated, "
-                               f"{len(n['contaminated'])} contaminated. No number is recorded")
+                               f"{len(n['contaminated'])} contaminated, {len(n['judgeErrors'])} "
+                               f"the judge could not judge. No number is recorded")
+        if not self.result["number"]["decided"]:
+            # A pass rate of 0 of 0 is not a number: nothing is diagnosed or
+            # shared.
+            n = self.result["number"]
+            return NO_NUMBER, (f"no case was decided ({len(n['judgeErrors'])} the judge could not "
+                               f"judge). No number is recorded")
         spent = sum(self.result["number"]["costUsd"].get(k) or 0 for k in ("answerer", "judge"))
         # The number is in hand. A diagnosis costs an agent per failure, so with
         # the cap already reached it waits for a person to ask for it, and the

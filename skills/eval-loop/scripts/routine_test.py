@@ -72,6 +72,19 @@ class Kinds(unittest.TestCase):
 
     # ---------------------------------------------------------------- quality
 
+    def test_a_run_with_no_decided_case_has_no_number_and_is_not_shared(self):
+        def judged_none():
+            self.answer_run(self.run_dir)
+            (self.run_dir / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (
+                {"kind": "attempt", "qid": "a"},
+                {"kind": "score", "qid": "a", "verdict": None, "reason": "judge_error: x"},
+                {"kind": "attempt", "qid": "b"},
+                {"kind": "score", "qid": "b", "verdict": None, "reason": "judge_error: x"})))
+        code, ran, r, _ = self.go("quality", on={"run": judged_none})
+        self.assertEqual((code, ran), (5, ["check", "verify", "run"]))
+        self.assertIn("no case was decided", r["reason"])
+        self.assertFalse(self.store.exists())
+
     def test_quality_runs_its_steps_in_order_and_reports_the_pass_rate(self):
         code, ran, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
         self.assertEqual((code, ran), (0, ["check", "verify", "run", "diagnose",

@@ -150,7 +150,7 @@ the answerers, the judge and the diagnosis each cost.
 | 1 | A step failed. Nothing after it ran. |
 | 3 | Could not start: the set's config, or no run to take queries from. |
 | 4 | Done, and a person should look: a case was voided twice and left out of the rate, the diagnosis was skipped at the cost cap, a stored answer's rows changed, or a query errored. The number is recorded. |
-| 5 | The run did not finish, stopped at the cost cap, or more than half its cases are voided, so there is no number. |
+| 5 | The run did not finish, stopped at the cost cap, more than half its cases are voided or could not be judged, or no case was decided, so there is no number. |
 
 `eval.py versions` shows how each version scored and how fast its queries
 ran. `eval.py history` builds the same as a page, which opens with one line per

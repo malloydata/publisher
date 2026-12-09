@@ -3057,7 +3057,8 @@ def may_leave_out(still: list[str], recovered: list[str], n_cases: int) -> bool:
                 and all(q in recovered for q in still))
 
 
-def run_status(aborted: bool, moved: Any, still: list[str], left_out: bool) -> str:
+def run_status(aborted: bool, moved: Any, still: list[str], left_out: bool,
+               judge_errors: list[str] = (), n_cases: int = 0) -> str:
     """`complete`, `incomplete` or `aborted`, for run.json.
 
     A run whose voided cases each had a second attempt is `complete` with
@@ -3065,10 +3066,19 @@ def run_status(aborted: bool, moved: Any, still: list[str], left_out: bool) -> s
     comparison sets the named ones aside (flip_table reads both lists).
     Leaving it `incomplete` meant one case that would not finish stopped the
     record moving for good.
+
+    A case the judge could not judge (`judge_errors`) has no verdict either,
+    so it counts with the voided cases: when they are more than half the
+    cases, the run is `incomplete`. A run whose every judgement failed is
+    otherwise "complete" with a rate of 0 of 0.
     """
     if aborted:
         return "aborted"
-    return "incomplete" if (moved or (still and not left_out)) else "complete"
+    if moved or (still and not left_out):
+        return "incomplete"
+    if judge_errors and 2 * (len(still) + len(judge_errors)) > n_cases:
+        return "incomplete"
+    return "complete"
 
 
 JUDGE_PROMPT = """/eval-judge
@@ -5439,6 +5449,11 @@ def main(argv: list[str] | None = None) -> int:
     recovered_all = sorted(q for q, x in attempts.items() if x.get("recovered_from"))
     still = truncated + contaminated
     left_out = may_leave_out(still, recovered_all, len(cases))
+    # The cases with no verdict because judging them failed: run_status
+    # counts them with the voided ones.
+    judge_errors = sorted(q for q, v in verdicts.items()
+                          if (v.get("reason") or "").startswith("judge_error")
+                          or v.get("reason") == "judge_unparseable")
 
     # Read off the attempts before the summary, which words its warnings by
     # where the answers came from.
@@ -5547,8 +5562,9 @@ def main(argv: list[str] | None = None) -> int:
                       # because `flip_table.py` reads `truncated` and
                       # `contaminated` off this file to name which cases one
                       # arm left unscored that the other scored.
-                      abortReason=abort_reason,
-                      status=run_status(aborted, moved, still, left_out))
+                      abortReason=abort_reason, judgeErrors=judge_errors,
+                      status=run_status(aborted, moved, still, left_out,
+                                        judge_errors, len(cases)))
     # An aborted arm wrote a partial ledger and said so in run.json; it did not
     # do what was asked, and a caller reading 0 would treat it as an arm. A run
     # split across two package versions is refused the same way.
