@@ -4,7 +4,8 @@
 // The nightly workflows tell an unattended agent what to do, and the skill sets
 // they load tell it the rules. When the two disagree the agent picks one, so
 // these checks hold the workflows to the skills: the annotations the
-// malloy-materialization skill writes, no push, and production questions that
+// malloy-materialization skill writes, an improve run that ends in one pull
+// request it never merges, and production questions that
 // reach a commit only through sample-logs with personal data dropped
 // (eval-loop's reference/log-scrape.md, "Handling what logs contain").
 import { test } from "node:test";
@@ -26,12 +27,20 @@ test("no workflow or optimizer writes a retired annotation", async () => {
   }
 });
 
-test("no workflow or optimizer tells the agent to push or open a pull request", async () => {
-  for (const f of [...workflows, ...optimizers]) {
-    for (const sentence of (await read(f)).split(/(?<=[.:])\s/)) {
-      if (/pull request/i.test(sentence)) assert.match(sentence, /\bnot\b|a person/i, `${f}: ${sentence}`);
-    }
+test("an improve run opens one pull request, records it with R pr, and never merges or publishes", async () => {
+  const improve = workflows.filter((w) => w.includes("-improve/"));
+  assert.equal(improve.length, 2);
+  for (const f of [...improve, ...optimizers]) {
+    const text = await read(f);
+    assert.match(text, /one pull request/, f);
+    assert.match(text, /push that branch/, f);
+    assert.match(text, /`R pr --url <url>`/, f);
+    assert.match(text, /[Nn]ever merge/, f);
+    assert.match(text, /never publish/, f);
+    assert.doesNotMatch(text, /Do not push|Never publish, push or merge|a person pushes it/, f);
   }
+  // The run measures; it never changes the package in a run-only workflow.
+  for (const f of workflows.filter((w) => w.includes("-run/"))) assert.doesNotMatch(await read(f), /pull request/, f);
 });
 
 test("questions from the logs come in through sample-logs, with personal data dropped", async () => {

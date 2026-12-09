@@ -40,9 +40,12 @@ Rules that hold on every task:
   not substitute an earlier one.
 - When the set has a `test` split, quote that rate. It is the only one no edit
   was chosen on.
-- Never publish, push or merge. An accepted edit is left on a branch named
-  `eval/<label>`. Name the branch in your report: a person pushes it and
-  opens the pull request.
+- An improve run ends in one pull request with the net change. The routine
+  leaves an accepted edit on a branch named `eval/<label>`; push that branch
+  and open the pull request from it. When the run is recorded with `R`,
+  record it with `R pr --url <url>`, which only records the pull request and
+  refuses until the confirm check of the kept edits has passed. Never merge
+  and never publish: merging is the approval, and that is a person's.
 - If a store for runs is configured, the routine shares the run itself. If
   your host has its own skill for saving eval runs, use it after the routine
   ends, and say where the run went.

@@ -4,7 +4,7 @@ Follow your `quality-optimizer` skill: it says how to find `<skills>` and `<set>
 and the rules that hold on every task.
 
 Measure the package's answer quality, then try one edit that raises it, and
-leave an accepted edit on a branch for a person.
+open one pull request for an accepted edit.
 
 1. The model's repository must have nothing uncommitted. Check with
    `git status --porcelain`. If it prints anything, report that and stop: the
@@ -35,10 +35,16 @@ leave an accepted edit on a branch for a person.
    repository owns. One agent makes one edit. The edit is asked twice as an
    experiment beside the main package, and the acceptance rules decide.
 4. Read the result file. Its `improve` section says what happened to the edit.
-5. If it names a branch, name it in your report with the edit in one line,
-   the cases it aimed at, the rules it passed, and the runs, all from the
-   commit message the routine wrote. Do not push it or open a pull request: a
-   person does that after reading your report.
+5. If it names a branch, push that branch and open one pull request from it
+   with the net change. Its title is the edit in one line. Its body gives the
+   cases the edit aimed at, the rules it passed, and the runs, all from the
+   commit message the routine wrote. When this run is recorded with `R` (a
+   workflow run you started with `R begin`), record the pull request with
+   `R pr --url <url>`. `R pr` does not push or open anything: it records
+   the pull request you opened against the run's kept candidates, and it
+   refuses while kept edits screened on focus questions have no passing
+   confirm check. If you cannot push or open one,
+   name the branch and say why.
 
 Report:
 
@@ -48,11 +54,11 @@ Report:
 - If rejected, the rule it failed, in the routine's words.
 - If never measured, why. "The agent doubts the answer key on these cases" is
   a finding about the set: name the cases and say a person has to settle them.
-- The branch.
+- The pull request's link, or the branch and why there is no pull request.
 
-Do not push, publish or merge. Do not make a second edit by hand when the
+Never merge the pull request and never publish. Do not make a second edit by hand when the
 routine's edit was rejected: the rejection is recorded in `attempts.jsonl` so
 the next night starts from it.
 
-Done when the result file exists, and an accepted edit is on a branch that a
-person can review.
+Done when the result file exists, and an accepted edit is in one open pull
+request, or on a branch your report names with why it has none.
