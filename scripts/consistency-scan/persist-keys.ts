@@ -28,9 +28,8 @@
 //         storage-rewritten, a warning in this release (still rewritten to an
 //         extract, failing in a future release), rewrite
 //         `#(extract) into="<connection>.<table>"`. On a view or named query
-//         the server fails the load: materialize-retired-key on
-//         `#(materialize)`, persist-retired-key on `#@ persist`. This scan
-//         still reports the `#@ persist` case as storage-rewritten.
+//         the load fails: materialize-retired-key on `#(materialize)`,
+//         persist-retired-key on `#@ persist`.
 //         On `#(rollup)`, `#(preaggregate)` or `#@ preaggregate`: a non-empty
 //         value is storage-rewritten (dropped, with a warning); `storage=""`
 //         is rollup-invalid (fails the load).
@@ -299,12 +298,15 @@ function scanFile(file: string, out: Finding[]): void {
       if (keys[0] === "persist" || keys.includes("persist")) {
         const storage = storageValue(payload);
         if (storage !== undefined) {
+          const position = positionAfter(lines, idx);
           push(
             "R3",
-            "storage-rewritten",
+            position === "view" || position === "query"
+              ? "persist-retired-key"
+              : "storage-rewritten",
             `#(extract) into="<connection>.<table>" (storage=${storage} is retired)`,
           );
-          out[out.length - 1].position = positionAfter(lines, idx);
+          out[out.length - 1].position = position;
         }
         const others = [
           ...keys.filter((k) => k !== "persist"),

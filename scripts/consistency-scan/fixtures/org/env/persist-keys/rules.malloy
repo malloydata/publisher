@@ -34,3 +34,9 @@ source: h is a extend {
   #@ preaggregate grain="x" storage="lake"
   measure: m3 is count()
 }
+#@ persist storage="lake"
+query: qs is a -> { select: * }
+source: i is a extend {
+  #@ persist storage="lake"
+  view: vps is { select: * }
+}
