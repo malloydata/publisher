@@ -3549,6 +3549,24 @@ class SetVersionTest(Base):
         answers = [a for a in self.rows("opt_answer__") if a["qid"] == "q1"]
         self.assertEqual({a["case_sha"] for a in answers}, {cases["q1"]["content_sha"]})
 
+    def test_a_run_killed_while_storing_the_set_stores_it_the_next_time(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        real, killed = record.write, []
+
+        def write(out, table, batch, rows, strict=False):
+            if table == "set_member" and not killed:
+                killed.append(table)
+                raise KeyboardInterrupt
+            return real(out, table, batch, rows, strict)
+        record.write = write
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.R("measure")
+            self.R("measure")
+        finally:
+            record.write = real
+        self.assertEqual({r["qid"] for r in self.rows("opt_set_member__")}, set(QIDS))
+
     def test_a_set_already_stored_is_not_stored_again(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")

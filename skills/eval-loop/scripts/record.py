@@ -2652,8 +2652,6 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     if sha in seen:
         return members
     seen.append(sha)
-    st["sets_seen"] = seen
-    st.save()
     batch = f"{st.wf}_s{len(seen)}{resumed_tag(st)}"
     splits = [m["split"] for m in members.values()]
     write(a.out, "set_version", batch, [{
@@ -2665,6 +2663,10 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
         have = {(r.get("qid"), r.get("content_sha")) for r in stored_rows(a, t)}
         write(a.out, t, batch, [r for r in rows[t] if not (cases.get(r["qid"]) or {}).get(pulled)
                                 and (r["qid"], members[r["qid"]][col]) not in have])
+    # Marked stored only once every row is written: a run killed part way
+    # writes them all again (the same batch names) the next time.
+    st["sets_seen"] = seen
+    st.save()
     return members
 
 
