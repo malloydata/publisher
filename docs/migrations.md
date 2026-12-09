@@ -14,7 +14,8 @@ refusal means.
 ## What a boot does
 
 1. Refuses the store, before changing anything, if it was written by 0.0.195 or earlier, before projects became
-   environments: it holds `projects` and has neither `environments` nor a ledger. `PUBLISHER_STORE_TOO_OLD`.
+   environments: it holds `projects`, no `environments`, and no ledger row for 0001 (no ledger, or an empty one an
+   earlier release's interrupted boot left). `PUBLISHER_STORE_TOO_OLD`.
    Nothing in it can be carried forward, so the operator chooses `--initialize-storage` knowingly. (Migration
    0001's drop of those tables, and its comments, are from before this check; its file stays as shipped
    because every store's ledger holds its checksum, and it now finds no such store.)
@@ -35,7 +36,7 @@ refusal means.
 
 ```mermaid
 flowchart TD
-    A["Open publisher.db"] --> O{"Holds projects, and neither<br/>environments nor schema_migrations?"}
+    A["Open publisher.db"] --> O{"Holds projects, no environments,<br/>and no ledger row for 0001?"}
     O -- "yes: 0.0.195 or earlier" --> R0["Refuse: PUBLISHER_STORE_TOO_OLD"]
     O -- no --> B["Create schema_migrations if absent"]
     B --> C{"Ledger has a migration this release does not know,<br/>marked compatible_with_prior = false?"}

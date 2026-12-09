@@ -13,6 +13,7 @@ import {
    shapeOfFreshStore,
    type StoreShape,
 } from "../duckdb/schema_shape";
+import { dropProjectsSchema } from "./0001_drop_projects_schema";
 import { MIGRATIONS } from "./index";
 import { type Migration, migrationChecksum, migrationLabel } from "./migration";
 
@@ -135,10 +136,13 @@ export async function migrate(
    // Checked here and not in migration 0001, whose file every store's ledger
    // holds the checksum of. 0001's drop no longer finds such a store: this
    // refuses it, and --initialize-storage drops its tables before 0001 runs.
+   // The ledger may exist without 0001's row: an earlier release's boot
+   // commits the ledger before 0001's own transaction, so one that stopped
+   // between the two leaves the legacy tables beside an empty ledger.
    if (
-      !(await hasTable(db, LEDGER_TABLE)) &&
       !(await hasTable(db, "environments")) &&
-      (await hasTable(db, "projects"))
+      (await hasTable(db, "projects")) &&
+      !(await ledgerRecords(db, dropProjectsSchema.id))
    ) {
       throw new StoreTooOldError();
    }
@@ -297,6 +301,19 @@ export async function declaredShape(
          });
       }
    });
+}
+
+/** Whether the store's ledger records migration `version` (false with no ledger). */
+async function ledgerRecords(
+   db: DuckDBConnection,
+   version: number,
+): Promise<boolean> {
+   if (!(await hasTable(db, LEDGER_TABLE))) return false;
+   const rows = await db.all<{ one: number }>(
+      `SELECT 1 AS one FROM ${LEDGER_TABLE} WHERE version = ?`,
+      [version],
+   );
+   return rows.length > 0;
 }
 
 async function hasTable(db: DuckDBConnection, table: string): Promise<boolean> {

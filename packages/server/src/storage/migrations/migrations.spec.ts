@@ -496,6 +496,23 @@ describe("a store from before projects became environments (0.0.195 or earlier)"
       ).toEqual([{ n: 1 }]);
    });
 
+   it("is refused beside an empty ledger, which a ledger release's boot that stopped before 0001 committed leaves", async () => {
+      const db = await legacyStore();
+      // What an earlier release's migrate() commits before 0001's own
+      // transaction: the ledger table, with no row.
+      await db.run(
+         `CREATE TABLE ${LEDGER_TABLE} (version INTEGER PRIMARY KEY, name VARCHAR NOT NULL, checksum VARCHAR NOT NULL, compatible_with_prior BOOLEAN NOT NULL, applied_at TIMESTAMP NOT NULL)`,
+      );
+      const before = await tables(db);
+      await expect(migrate(db)).rejects.toBeInstanceOf(StoreTooOldError);
+      expect(await tables(db)).toEqual(before);
+      expect(
+         await db.all<{ n: number }>(
+            "SELECT count(*)::INTEGER AS n FROM packages",
+         ),
+      ).toEqual([{ n: 1 }]);
+   });
+
    it("is refused by a boot without --initialize-storage, and rebuilt by one with it", async () => {
       const db = await legacyStore();
       await expect(initializeSchema(db)).rejects.toBeInstanceOf(
