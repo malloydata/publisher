@@ -56,6 +56,24 @@ class Log(unittest.TestCase):
                           b["status"]),
                          ("r1|t9", 2291, 2000, "2026-11-29T09:59:58+00:00", None, "ok"))
 
+    def test_a_refused_query_is_no_row_and_is_counted(self):
+        # Trimmed from Publisher 0.22.1's log: a refused query's record has an
+        # outcome and a status, and no decision, source or gates.
+        refused = [
+            'info: Access record {"adHoc":true,"durationMs":5,"environment":"default","event":"access",'
+            '"modelPath":"index.malloy","outcome":"denied_filter","package":"feederwatch","status":403}',
+            'info: Access record {"adHoc":true,"durationMs":3,"environment":"default","event":"access",'
+            '"modelPath":"index.malloy","outcome":"denied_lock","package":"feederwatch","status":403}',
+            'info: Access record {"adHoc":true,"durationMs":4,"environment":"default","event":"access",'
+            '"modelPath":"index.malloy","outcome":"refused_surface","package":"feederwatch","status":404}',
+            'info: Access record {"adHoc":true,"durationMs":93,"environment":"default","event":"access",'
+            '"modelPath":"index.malloy","outcome":"bad_request","package":"feederwatch","status":400}']
+        left: dict = {}
+        with tempfile.TemporaryDirectory() as d:
+            queries, _ = lh.from_log(self.write(d, "publisher.log", [HEAD, ACCESS, *refused]), left)
+        self.assertEqual(len(queries), 1)
+        self.assertEqual(left, {"denied_filter": 1, "denied_lock": 1, "refused_surface": 1, "bad_request": 1})
+
     def test_two_identical_queries_are_two_rows_and_a_rotation_adds_nothing_twice(self):
         with tempfile.TemporaryDirectory() as d:
             log = self.write(d, "publisher.log", [HEAD, ACCESS, ACCESS])

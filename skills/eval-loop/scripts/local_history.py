@@ -146,11 +146,22 @@ def events(files: Iterable[pathlib.Path]) -> Iterable[tuple[str, dict[str, Any],
             yield event, rec, rec.get("timestamp") or session or fallback, rid
 
 
-def from_log(log: pathlib.Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """(queries, builds) from a server log and its rotated file."""
+def from_log(log: pathlib.Path, left_out: dict[str, int] | None = None
+             ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(queries, builds) from a server log and its rotated file.
+
+    A query the server refused or could not run (an access record whose
+    `outcome` is not `ok`: `denied_filter`, `denied_lock`, `refused_surface`,
+    `bad_request` on 0.22) ran nothing, so it is no row: its few ms would
+    read as a fast live query. It is counted in `left_out` by outcome."""
     queries, built = [], []
     for event, rec, at, rid in events(log_files(log)):
         if event == "Access record":
+            outcome = rec.get("outcome")
+            if outcome not in (None, "ok"):
+                if left_out is not None:
+                    left_out[str(outcome)] = left_out.get(str(outcome), 0) + 1
+                continue
             queries.append(query_row(rec, at, rid))
         else:
             built.append(build_row(event, rec, at, rid))
@@ -213,9 +224,12 @@ def main(argv: list[str] | None = None) -> int:
         if not log_files(a.log):
             raise SystemExit(f"no log at {a.log}. Fix: name the server's own log: "
                              f"publisher.log in its server root (serve.py writes it there)")
-        queries, built = from_log(a.log)
+        left_out: dict[str, int] = {}
+        queries, built = from_log(a.log, left_out)
         write(a.out / "queries.jsonl", queries)
-        print(f"{len(queries)} queries -> {a.out / 'queries.jsonl'}")
+        print(f"{len(queries)} queries -> {a.out / 'queries.jsonl'}"
+              + (f"; left out {sum(left_out.values())} refused or failed ("
+                 + ", ".join(f"{n} {o}" for o, n in sorted(left_out.items())) + ")" if left_out else ""))
     if a.builds:
         cfg = config.load(pathlib.Path(a.set_dir))
         built += builds(cfg.model_publisher(), cfg.get("model", "environment"),
