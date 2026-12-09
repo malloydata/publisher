@@ -30,8 +30,27 @@ class Values(unittest.TestCase):
         self.assertEqual(gl.check(diff("  #(doc) about 46,486 units"), KEYS), [])
 
     def test_short_numbers_are_not_checked(self):
-        # A year, a small count and a rate appear in honest docs.
-        self.assertEqual(gl.check(diff("  #(doc) 12 regions, since 2025, rate 0.5023"), KEYS), [])
+        # A year, a small count and a short rate appear in honest docs.
+        self.assertEqual(gl.check(diff("  #(doc) 12 regions, since 2025, rate 0.5"), KEYS), [])
+
+    def test_a_negative_key_is_stated_by_its_magnitude(self):
+        keys = {"drop": {"change": -1830000}}
+        for written in ("down 1,830,000", "a 1.83 million decline", "fell by 1.83M"):
+            with self.subTest(written=written):
+                self.assertEqual([h["qid"] for h in gl.check(diff(f"  #(doc) {written}"), keys)], ["drop"])
+
+    def test_a_figure_scaled_by_a_word_is_found_and_a_round_one_is_not(self):
+        keys = {"big": {"n": 1234000}, "huge": {"n": 4.5e9}}
+        self.assertEqual([h["qid"] for h in gl.check(diff("  #(doc) about 1.23 million"), keys)], ["big"])
+        self.assertEqual([h["qid"] for h in gl.check(diff("  #(doc) 4.5 billion rows"), keys)], ["huge"])
+        self.assertEqual(gl.check(diff("  #(doc) over 2 million"), {"m": {"n": 2000000}}), [])
+
+    def test_a_small_decimal_or_percent_that_states_the_key_is_found(self):
+        keys = {"aov": {"avg": 48.2271}, "share": {"r": 0.1234}, "rate": 0.5023}
+        for written, qid in (("$48.23", "aov"), ("12.34%", "share"), ("0.5023", "rate")):
+            with self.subTest(written=written):
+                self.assertEqual([h["qid"] for h in gl.check(diff(f"  #(doc) it is {written}"), keys)],
+                                 [qid])
 
     def test_a_five_digit_count_in_the_key_is_found(self):
         hits = gl.check(diff("  #(doc) there were 11,204 orders"), KEYS)
@@ -112,6 +131,10 @@ class RedactShortFigures(unittest.TestCase):
     def test_a_rate_written_as_a_percent_is_redacted(self):
         out = gl.redact("The correct failure rate is 4.2%, or 0.042.", [(0.0423, "")])
         self.assertEqual(out, "The correct failure rate is [golden], or [golden].")
+
+    def test_a_negative_or_word_scaled_key_is_redacted(self):
+        out = gl.redact("It fell 1,830,000, about 1.83 million; also -1830000.", [({"d": -1830000}, "")])
+        self.assertEqual(out, "It fell [golden], about [golden]; also -[golden].")
 
     def test_a_small_count_that_is_the_key_is_redacted_and_a_digit_is_not(self):
         out = gl.redact("Real turns: 57 over 2 runs.", [({"n": 57}, "")])

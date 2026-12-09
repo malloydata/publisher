@@ -119,8 +119,10 @@ def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | No
                 + ". Settle each through the golden side door first"
                 + (f". It said: {said}" if said else ""))
     if result.get("goldenLeak"):
+        named = sorted({x["qid"] for x in result["goldenLeak"] if x.get("qid")})
+        held = any(x.get("heldOut") for x in result["goldenLeak"])
         return ("the edit states a case's answer ("
-                + ", ".join(sorted({x["qid"] for x in result["goldenLeak"]})) + "), so it was not measured")
+                + ", ".join(named + (["a held-out case"] if held else [])) + "), so it was not measured")
     if result.get("duplicateOf"):
         return (f"the edit is the same as one rejected on {result['duplicateOf'].get('at')}, "
                 f"so it was not measured again")

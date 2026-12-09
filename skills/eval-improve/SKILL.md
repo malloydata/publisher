@@ -285,9 +285,13 @@ on only with a written reason (`--leak-ok <qid>` or `--repeat-ok <issue>`,
 with `--why`), stored on the cluster's result.
 
 - **It states a case's answer.** A number in a line you added that states a
-  number some case accepts, at the precision written: one of three or more
-  significant digits and at least 100 (a year is not one), a decimal of five
-  or more, or a suffixed figure such as 489K. Or a golden query pasted whole. A doc says what a field MEANS and how it is computed. It
+  number some case accepts, at the precision written and by its size, the
+  sign ignored: one of three or more significant digits and at least 100 (a
+  year is not one), a decimal of three or more significant digits ("$48.23",
+  "12.34%" for 0.1234), or a figure scaled by a suffix or a word (489K, "1.23
+  million"). Or a golden query pasted whole. When the case is held out, the
+  report says only "an edit states a held-out answer", with no case or
+  figure, and `--leak-ok` cannot pass it: take the figures out. A doc says what a field MEANS and how it is computed. It
   does not say what it currently adds up to. A value in a doc passes the case
   that asks for it and teaches the model nothing, and it is wrong by next
   month.

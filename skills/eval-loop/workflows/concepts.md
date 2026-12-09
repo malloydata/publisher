@@ -188,7 +188,8 @@ model, a dev key included: describe how to compute the answer. An edit
 made through `eval-improve`'s `improve.py` is checked by `golden_leak.py`
 against every key, held-out included, and stopped when it states one
 (`--leak-ok <qid> --why "business constant: ..."` goes on, for a figure that
-is not the answer). An
+is not the answer). A hit on a held-out key names neither the case nor the
+figure, and `--leak-ok` cannot pass it. An
 edit you write yourself is not checked by a script, so the rule is yours to
 keep.
 

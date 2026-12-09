@@ -615,7 +615,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     # re-answered. An edit that states a case's answer passes that case for
     # nothing, and one that was already rejected would cost two runs to
     # reject again.
-    leak = golden_leak.check(diff, a.keys, a.golden_queries, a.accepted)
+    leak = sealed_leaks(golden_leak.check(diff, a.keys, a.golden_queries, a.accepted),
+                        {q for q, c in cases.items() if ledger.is_held_out(c)})
     again = attempts.same_edit(a.prior, diff)
 
     helper.unlink(missing_ok=True)
@@ -639,6 +640,27 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
            **(r.json or {})}
     out.write_text(json.dumps(res, indent=2))
     return res
+
+
+HELD_OUT_LEAK = {"qid": None, "heldOut": True, "kind": "value", "found": None, "line": None}
+
+
+def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[str, Any]]:
+    """The leaks as the conductor may see them. A hit on a holdout or test
+    case names neither the case, the figure nor the line: any of them would
+    tell the conductor a held-out answer. It becomes one entry, `heldOut`,
+    which --leak-ok cannot pass: the edit has to drop the figure."""
+    out = [x for x in leak if x.get("qid") not in held_out]
+    if len(out) < len(leak):
+        out.append(dict(HELD_OUT_LEAK))
+    return out
+
+
+def leak_said(x: dict[str, Any]) -> str:
+    """One leak in words, never a held-out case's qid or figure."""
+    if x.get("heldOut"):
+        return "an edit states a held-out answer"
+    return f"the edit states {x['qid']}'s answer ({x['kind']}: {x['found']})"
 
 
 def split_ids(text: str) -> set[str]:
@@ -933,10 +955,12 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 for line in (aud.get("tail") or [])[-6:]:
                     print(f"      {line}")
             for g in (r.get("goldenSuspect") or []):
-                print(f"  ! golden_suspect {g.get('qid')} via {g.get('entity')}: "
-                      f"{g.get('stored')} -> {g.get('rederived')}")
+                # The stored and re-derived values are a golden's, held-out
+                # ones included: they stay in the cluster's artifacts.
+                print(f"  ! golden_suspect {g.get('qid')} via {g.get('entity')}: no longer "
+                      f"re-derives to its stored value")
             for x in (r.get("goldenLeak") or []):
-                print(f"  ! the edit states {x['qid']}'s answer ({x['kind']}): {x['found']}")
+                print(f"  ! {leak_said(x)}")
             if r.get("duplicateOf"):
                 dup = r["duplicateOf"]
                 print(f"  ! this same edit was REJECTED on {dup.get('at')} ({dup.get('what')}): "
@@ -996,7 +1020,13 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         for r, g, aud in blocked:
             print(f"  {r['issue_id']}")
             for x in open_leaks(r):
-                print(f"    the edit states {x['qid']}'s answer ({x['kind']}: {x['found']}). "
+                if x.get("heldOut"):
+                    print(f"    {leak_said(x)}. Which case and which figure are not shown, "
+                          f"since either would tell you a held-out answer. Take out the "
+                          f"figures the edit adds and run improve again; --leak-ok "
+                          f"cannot pass a held-out key")
+                    continue
+                print(f"    {leak_said(x)}. "
                       f"Re-asking that case would pass it for nothing. Take the value out "
                       f"of the edit; or, when it is a constant of the business and not "
                       f"the answer, --leak-ok {x['qid']} --why \"business constant: ...\"")

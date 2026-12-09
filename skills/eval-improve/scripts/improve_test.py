@@ -489,6 +489,22 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         r = self.improve("  #(doc) Net sales, about 464,861 last year")
         self.assertEqual([(x["qid"], x["kind"]) for x in r["goldenLeak"]], [("q1", "value")])
 
+    def test_a_held_out_answer_is_reported_without_its_case_or_figure(self):
+        self.cases["h1"] = {"qid": "h1", "split": "holdout", "question": "Held?",
+                            "golden": {"kind": "scalar", "status": "verified", "value": {"n": 731942}}}
+        r = self.improve("  #(doc) Orders were about 731,942 last year")
+        self.assertEqual(r["goldenLeak"], [improve.HELD_OUT_LEAK])
+        stored = (self.root / "run" / "artifacts" / "clusters" / "r:c1" / "result.json").read_text()
+        for secret in ("h1", "731"):
+            self.assertNotIn(secret, json.dumps(r["goldenLeak"]))
+            self.assertNotIn(secret, stored)
+        self.assertEqual(improve.leak_said(r["goldenLeak"][0]), "an edit states a held-out answer")
+        # --leak-ok cannot pass it: there is no qid to name.
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, argparse.Namespace(leak_ok={"h1"}, repeat_ok=set(), why="x"),
+                                     self.root / "run" / "artifacts")
+        self.assertEqual(len(improve.blocking([r])), 1)
+
     def test_an_edit_that_states_a_figure_only_the_rubric_accepts_is_reported(self):
         self.cases["q1"]["golden"]["rubric"] = (
             "Accept $440,000-$450,000 (the realised basis). Reject $512,300.")

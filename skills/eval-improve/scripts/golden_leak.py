@@ -14,11 +14,14 @@ This looks at the lines an edit ADDS, and reports:
           its rubric's accepting clause or its mustState, or a value inside a
           range the rubric accepts ("accept $487,500-$490,500"). A figure
           matches at the precision it is written, so for a key of 488970.54
-          "$489,000", "489K" and "$0.49M" all match. What counts as a figure,
-          and what matches, is `verify_goldens.quoted_figures` and
-          `figure_matches`, the rubric-figure check's own definition: years,
-          small counts and short rates are not figures, because they appear
-          in honest docs.
+          "$489,000", "489K", "$0.49M" and "0.49 million" all match. A
+          figure is compared by its magnitude, so a key of -1830000 is
+          stated by "1,830,000". What counts as a figure is
+          `verify_goldens.quoted_figures`, the rubric-figure check's own
+          definition, plus a figure scaled by a word ("1.23 million") and a
+          small decimal of three or more significant digits ("$48.23", and
+          "12.34%" for a key of 0.1234): years, small counts and short
+          rates are not figures, because they appear in honest docs.
   query   a case's golden query, or its verifying query, pasted whole.
 
 Every case of the set is checked, not only the cluster's: an edit for one
@@ -49,7 +52,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 from verify_goldens import (  # noqa: E402
     Figure, _walk_strings, accepting_clause, figure_matches, key_figures,
-    quoted_figures)
+    quoted_figures)  # noqa: F401  (quoted_figures is part of this module's surface)
 
 MIN_QUERY = 60
 # Two figures joined like this in an accepting clause are a range it accepts.
@@ -65,22 +68,66 @@ def accepted_text(golden: dict[str, Any] | None) -> str:
                      if isinstance(t, str) and t)
 
 
+# A figure written with its magnitude as a word: "1.23 million", "4.5 bn".
+_WORD_SCALED = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s?(thousand|million|billion|trillion|mn|bn)\b",
+                          re.I)
+_WORD_SCALE = {"thousand": 1e3, "million": 1e6, "mn": 1e6, "billion": 1e9, "bn": 1e9,
+               "trillion": 1e12}
+# A small decimal written to two or more places, such as "$48.23" or
+# "12.34%". `quoted_figures` leaves these out of the rubric check on purpose;
+# as an answer an edit states, they are as specific as a large figure.
+_SMALL_DECIMAL = re.compile(r"(?<![\w.,])(\d{1,2}\.\d{2,})(\s?%)?(?![\w])")
+
+
+def _sig(tok: str) -> int:
+    return len(re.sub(r"\D", "", tok).lstrip("0"))
+
+
+def leak_figures(text: str) -> list[Figure]:
+    """Every figure in `text` that may state an answer: `quoted_figures`, plus
+    a figure scaled by a word ("1.23 million") and a small decimal of three
+    or more significant digits ("$48.23"; "12.34%" also as 0.1234)."""
+    figs = quoted_figures(text)
+    taken = [(f.start, f.end) for f in figs]
+    for m in _WORD_SCALED.finditer(text):
+        mant = m.group(1)
+        if _sig(mant) < 2:
+            continue  # "2 million" is a round number
+        scale = _WORD_SCALE[m.group(2).lower()]
+        decimals = len(mant.split(".")[1]) if "." in mant else 0
+        figs.append(Figure(m.group(), float(mant) * scale, 0.5 * 10 ** -decimals * scale,
+                           m.start(), m.end()))
+        taken.append(m.span())
+    for m in _SMALL_DECIMAL.finditer(text):
+        tok = m.group(1)
+        if _sig(tok) < 3:
+            continue
+        n, tol = float(tok), 0.5 * 10 ** -len(tok.split(".")[1])
+        if not any(a <= m.start() < b for a, b in taken):
+            figs.append(Figure(tok, n, tol, m.start(), m.start() + len(tok)))
+        if m.group(2):
+            figs.append(Figure(m.group(), n / 100, tol / 100, m.start(), m.end()))
+    return sorted(figs, key=lambda f: f.start)
+
+
 def targets(key: Any, text: str = "") -> tuple[list[float], list[tuple[float, float]]]:
-    """(values, ranges) one case accepts as its answer."""
+    """(values, ranges) one case accepts as its answer, as magnitudes: a key
+    of -1830000 is stated by "1,830,000" or "down 1.83 million" just the same."""
     values = key_figures(key)
     values += [f.value for s in _walk_strings(key) if isinstance(s, str)
-               for f in quoted_figures(s)]
-    figs = quoted_figures(text)
+               for f in leak_figures(s)]
+    figs = leak_figures(text)
     values += [f.value for f in figs]
-    ranges = [(min(a.value, b.value), max(a.value, b.value))
+    ranges = [(min(abs(a.value), abs(b.value)), max(abs(a.value), abs(b.value)))
               for a, b in zip(figs, figs[1:])
               if _RANGE_JOIN.fullmatch(text[a.end:b.start])]
-    return values, ranges
+    return [abs(v) for v in values], ranges
 
 
 def leaks(f: Figure, values: list[float], ranges: list[tuple[float, float]]) -> bool:
-    return (figure_matches(f, values)
-            or any(lo - f.tol <= f.value <= hi + f.tol for lo, hi in ranges))
+    v = abs(f.value)
+    return (figure_matches(f._replace(value=v), values)
+            or any(lo - f.tol <= v <= hi + f.tol for lo, hi in ranges))
 
 
 def added_lines(diff: str) -> list[str]:
@@ -107,7 +154,7 @@ def check(diff: str, keys: dict[str, Any], queries: dict[str, list[str]] | None 
     wanted = {q: targets(keys.get(q), accepted.get(q, ""))
               for q in {*keys, *accepted}}
     for line in added:
-        for f in quoted_figures(line):
+        for f in leak_figures(line):
             for qid, (values, ranges) in wanted.items():
                 if leaks(f, values, ranges):
                     hit = {"qid": qid, "kind": "value", "found": f.text,
@@ -149,6 +196,7 @@ def _exact_forms(v: Any) -> list[str]:
             return [t] if len(t) >= 3 else []
         return [t] if len(re.sub(r"\D", "", t)) >= 2 else []
     if isinstance(v, (int, float)):
+        v = abs(v)  # "-1830000" is stated by "1830000" too
         forms = {repr(v) if isinstance(v, float) else str(v)}
         if isinstance(v, float) and v.is_integer():
             forms.add(str(int(v)))
@@ -210,8 +258,12 @@ def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK,
         return text
     text, held = _hold(text, keep)
     wanted = [targets(key, acc) for key, acc in cases]
-    spans = [(f.start, f.end) for f in quoted_figures(text)
-             if any(leaks(f, v, r) for v, r in wanted)]
+    spans: list[tuple[int, int]] = []
+    for f in leak_figures(text):
+        sp = (f.start, f.end)
+        if (any(leaks(f, v, r) for v, r in wanted)
+                and not any(a < sp[1] and sp[0] < b for a, b in spans)):
+            spans.append(sp)
     every = [h for v, r in wanted for h in v + [x for lo_hi in r for x in lo_hi]]
     spans += [sp for sp in _short_figures(text, every)
               if not any(a < sp[1] and sp[0] < b for a, b in spans)]
