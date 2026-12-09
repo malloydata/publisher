@@ -270,6 +270,14 @@ def _deletes(payload: str, word: str) -> bool:
     return bool(found) and found[-1] == "-"
 
 
+def _writes_retired_preaggregate(payload: str) -> bool:
+    """Whether a `#@` payload writes `preaggregate` in any form, `-preaggregate`
+    and `- preaggregate` included: Publisher fails every one of them at load
+    as the retired rollup spelling (retired_preaggregate.ts), so none clears
+    a line above it."""
+    return re.search(r"(?:^|[^\w])preaggregate(?!\w)", _blank_strings(payload), re.I) is not None
+
+
 def model_notes(text: str) -> list[dict[str, Any]]:
     """Each annotation in Malloy text with its route and payload, and each line
     of code between them: `{"line", "note": True, "route", "payload", "text"}`
@@ -320,10 +328,10 @@ PROSE_ROUTES = ("doc", '"', "markdown")
 def table_tag(route: str | None, payload: str) -> str | None:
     """The TABLE_TAGS name a note on `route` declares, or None."""
     if route == "@":
+        if _writes_retired_preaggregate(payload):
+            return "#@ preaggregate"
         if _directive(payload, "persist"):
             return "#@ persist"
-        if _directive(payload, "preaggregate"):
-            return "#@ preaggregate"
         return None
     return f"#({route})" if route in ("materialize", "rollup", "preaggregate", "extract") else None
 
@@ -366,10 +374,8 @@ def table_annotations(text: str) -> list[dict[str, Any]]:
             if item["route"] is not None and item["route"] not in PROSE_ROUTES:
                 lines.append(item["payload"])
             # A later `#@ -persist` deletes the directive across the route.
-            if item["route"] == "@":
-                for word in ("persist", "preaggregate"):
-                    if _deletes(item["payload"], word):
-                        pending[:] = [a for a in pending if a["tag"] != f"#@ {word}"]
+            if item["route"] == "@" and _deletes(item["payload"], "persist"):
+                pending[:] = [a for a in pending if a["tag"] != "#@ persist"]
             tag = table_tag(item["route"], item["payload"])
             if tag:
                 pending.append({"tag": tag, "text": item["text"], "payload": item["payload"],
@@ -424,7 +430,9 @@ def check_annotations(before: str, after: str) -> dict[str, list[Any]]:
     held, to report and never to refuse.
     """
     def key(a: dict[str, Any]) -> tuple[Any, ...]:
-        return (" ".join(a["text"].split()), a.get("on"), a.get("name"))
+        # The whole payload, so a key added on a block note's body line counts.
+        return (" ".join(a["text"].split()), " ".join(a["payload"].split()),
+                a.get("on"), a.get("name"))
     old = Counter(key(a) for a in table_annotations(before))
     added, kept = [], []
     for a in table_annotations(after):
