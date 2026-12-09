@@ -5,7 +5,7 @@
  * `#(classification) <class>` on a field, and the two package warnings it
  * drives: `classification-coverage` on a published source with unclassified
  * fields once any field in the package carries a class, and
- * `classification-malformed` on an annotation that names no single class.
+ * `classification-unread` on an annotation that names no single class.
  * Drives `Package.create` on the worker path, as the other warnings specs do.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -30,7 +30,7 @@ import { BadRequestError } from "../errors";
 import {
    CLASSIFICATION_COVERAGE,
    CLASSIFICATION_DOWNGRADE,
-   CLASSIFICATION_MALFORMED,
+   CLASSIFICATION_UNREAD,
    isClassificationLine,
    readCarries,
    readClassification,
@@ -392,7 +392,7 @@ source: totals is ${ROWS} extend {
       const found = await warnings();
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
-         code: CLASSIFICATION_MALFORMED,
+         code: CLASSIFICATION_UNREAD,
          model: "orders.malloy",
          subject: "orders",
          severity: "warn",
@@ -415,7 +415,7 @@ source: totals is ${ROWS} extend {
       const found = await warnings();
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
-         code: CLASSIFICATION_MALFORMED,
+         code: CLASSIFICATION_UNREAD,
          subject: "orders",
       });
       expect(found[0].message).toContain("2 malformed");
@@ -1620,7 +1620,7 @@ export { s0 }
 `,
       );
       expect(
-         (await warnings()).filter((w) => w.code === CLASSIFICATION_MALFORMED),
+         (await warnings()).filter((w) => w.code === CLASSIFICATION_UNREAD),
       ).toEqual([]);
    });
 

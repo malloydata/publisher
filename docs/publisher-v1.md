@@ -1068,7 +1068,7 @@ Two facts shape it:
 All `warn`, with codes `entities-…`, counted by `publisher_package_entities_findings_total{reason}`, and left out of `/entities`: `parameterized-source`, `multiple-required-filters`, `required-filter-missing-dimension`/`required-filter-non-public-dimension`. Credible's control plane already refuses a publish on these codes (`#(index)` off a dimension, and `sharing=`/`schedule=` on it, now fail the load as `index-invalid` and `index-retired-key`); for a server that does not index, they stay warnings. Refuse at the Publisher's own publish once `#(index)` is a documented Publisher annotation rather than a hosted one. An optional `#(filter)` on an unknown dimension is logged only (`entities/source_extraction.ts:426`); give it a code.
 
 #### H6: classification and manifest
-- [ ] `classification-malformed` is `warn` with no metric (`classification.ts:519`). Add a metric, then refuse at publish (a `#(carries)` leak is already refused).
+- [ ] `classification-unread` is `warn` with no metric (`classification.ts:519`). Add a metric, then refuse at publish (a `#(carries)` leak is already refused).
 - [ ] An invalid `explores` entry is logged at load and rejected at publish. Put it in `Package.warnings` too.
 - [ ] A root `index.MALLOY` with the wrong case is ignored with a warning (`package_manifest.ts:415`). Refuse at publish.
 - [ ] Unknown keys in `materialization` are dropped silently (inferred, `package_manifest.ts:270`). Warn with a code, then refuse.
@@ -1078,7 +1078,7 @@ Misplaced, near-miss and legacy-string `#(authorize)`, and grammar failures; an 
 
 #### Tasks
 - [ ] H0 first.
-- [ ] Add metrics where there are none: render tags, dropped persist, unknown persist keys, preaggregate access, the persistence-policy findings, `classification-malformed`.
+- [ ] Add metrics where there are none: render tags, dropped persist, unknown persist keys, preaggregate access, the persistence-policy findings, `classification-unread`.
 - [ ] Put the persistence-policy findings into `Package.warnings` (log-only today).
 - [ ] Give every invalid-annotation finding a stable `code`, and list the codes in `LoadWarning.code` (v1) / `PackageWarning.code` (v0).
 - [ ] Have `POST …:compile` at scope `package` report every finding a load reports (report-text lints included), so authors see them before publishing.

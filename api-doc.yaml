@@ -7558,7 +7558,7 @@ components:
             `#(classification)` while some field in the package does (one
             per source, `model` naming its file and `subject` the source;
             `warn`; see docs/classification.md).
-            `classification-malformed`: a `#(classification)` annotation
+            `classification-unread`: a `#(classification)` annotation
             that names no single class (one per field, `subject` the
             source; `warn`).
             `classification-downgrade`: a field that declares a lower
