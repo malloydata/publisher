@@ -145,13 +145,16 @@ async function lockedSourceKeys(
       const modelPath = apiModel.path;
       if (!modelPath) continue;
       const model = pkg.getModel(modelPath);
-      let sources;
+      if (!model) continue;
+      let names: string[];
       try {
-         sources = model?.getSources?.();
+         names = (model.getSources?.() ?? []).flatMap((s) =>
+            s.name ? [s.name] : [],
+         );
       } catch {
          continue;
       }
-      for (const name of lockedForCaller(sources, givens)) {
+      for (const name of await lockedForCaller(model, names, givens)) {
          keys.add(sourceContextKey(modelPath, name));
       }
    }

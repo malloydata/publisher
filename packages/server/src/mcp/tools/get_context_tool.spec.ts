@@ -1883,6 +1883,19 @@ describe("get_context discovery under a lock (secure givens)", () => {
             authorize: ["'debug' in $MODE"],
          },
       ],
+      // The locks above, as the query route's evaluator decides them on
+      // secure givens alone: `plain` reads only a plain given, so it admits.
+      lockOutcome: async (
+         name: string,
+         givens: Readonly<Record<string, unknown>>,
+      ) => {
+         const roles = givens.ROLES;
+         const holds = (role: string) =>
+            Array.isArray(roles) && roles.includes(role);
+         if (name === "chart") return holds("clinician") ? "admit" : "deny";
+         if (name === "billing") return holds("billing") ? "admit" : "deny";
+         return "admit";
+      },
    };
    const handlerFor = () =>
       captureHandler({

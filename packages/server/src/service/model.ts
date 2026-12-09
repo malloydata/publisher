@@ -887,6 +887,13 @@ export class Model {
       return this.governor.assertAuthorized(...args);
    }
 
+   /** See {@link QueryGovernor.lockOutcome}. */
+   public lockOutcome(
+      ...args: Parameters<QueryGovernor["lockOutcome"]>
+   ): ReturnType<QueryGovernor["lockOutcome"]> {
+      return this.governor.lockOutcome(...args);
+   }
+
    /** See {@link QueryGovernor.assertAuthorizedForAllSources}. */
    public assertAuthorizedForAllSources(
       ...args: Parameters<QueryGovernor["assertAuthorizedForAllSources"]>

@@ -128,7 +128,7 @@ import {
    type AuthorizeBypassEntryPoint,
    type AuthorizeGateSite,
 } from "../../authorize_metrics";
-import { decideLock } from "../authorize_lock";
+import { decideLock, type LockOutcome } from "../authorize_lock";
 import { type HydrationRuntime } from "../model_runtime";
 
 /** One caller join the live query reaches, and what it resolves to. */
@@ -1291,6 +1291,53 @@ export class QueryGovernor {
          }
       })();
       return this.anyAuthorizeNote;
+   }
+
+   /**
+    * What the `#(authorize)` locks on `sourceName` decide for a caller holding
+    * `givens`, from the same gate shapes and the same {@link decideLock}
+    * {@link assertAuthorized} uses, so discovery and the query route cannot
+    * disagree. Row filters scope rows, not schema, and are skipped. A gate the
+    * load could not resolve is `"unresolvable"`, as the query would refuse it.
+    *
+    * `secureOnly`: a term on a given that is not `#(secure)` counts as
+    * admitted. Discovery passes it, since a caller can send any value for a
+    * plain given; it decides on what the trusted tier set.
+    */
+   public async lockOutcome(
+      sourceName: string,
+      givens: Readonly<Record<string, GivenValue>>,
+      options: { secureOnly?: boolean } = {},
+   ): Promise<LockOutcome> {
+      const gates = this.entryPointGatesBySource.get(sourceName);
+      if (!gates) return "admit";
+      const modelDef = this.modelDef;
+      if (!modelDef) return "unresolvable";
+      const secure = new Set(
+         (this.givens ?? [])
+            .filter((g) => g.secure === true)
+            .map((g) => g.name),
+      );
+      const assumeAdmitted = options.secureOnly
+         ? (name: string) => !secure.has(name)
+         : undefined;
+      for (const entry of gates) {
+         const resolution = await this.resolveGateShape(
+            entry,
+            modelDef,
+            this.defaultGraftScope(),
+         );
+         if (resolution.shape === "row_level") continue;
+         if (resolution.shape === "rejected") return "unresolvable";
+         const outcome = decideLock(
+            resolution.condition.e,
+            (id) => resolution.givenNamesById.get(id),
+            givens,
+            assumeAdmitted,
+         );
+         if (outcome !== "admit") return outcome;
+      }
+      return "admit";
    }
 
    /**

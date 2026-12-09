@@ -9,6 +9,7 @@ import { withAnnotationFacts } from "../service/annotation_facts";
 import { lockedForCaller } from "../service/discovery_lock";
 import type { GivenValue } from "@malloydata/malloy";
 import type { VersionRef } from "../service/identity";
+import type { Model } from "../service/model";
 import { loadedPackage } from "./loaded_package";
 
 type ApiModel = components["schemas"]["Model"];
@@ -37,11 +38,16 @@ export interface ModelReadOptions {
  * `sources` entries, the named `queries` over them, and their `sourceInfos`
  * (JSON strings, matched on their `name`).
  */
-function withoutLockedSources(
+async function withoutLockedSources(
+   model: Pick<Model, "lockOutcome">,
    compiled: ApiCompiledModel,
    givens: Record<string, GivenValue>,
-): ApiCompiledModel {
-   const locked = lockedForCaller(compiled.sources, givens);
+): Promise<ApiCompiledModel> {
+   const locked = await lockedForCaller(
+      model,
+      (compiled.sources ?? []).flatMap((s) => (s.name ? [s.name] : [])),
+      givens,
+   );
    if (locked.size === 0) return compiled;
    const nameOfInfo = (info: string): string | undefined => {
       try {
@@ -151,7 +157,7 @@ export class ModelController {
          servedPlanIfAvailable(p),
       );
       const shown = options.givens
-         ? withoutLockedSources(withFacts, options.givens)
+         ? await withoutLockedSources(model, withFacts, options.givens)
          : withFacts;
       return sourceText === undefined ? shown : { ...shown, sourceText };
    }

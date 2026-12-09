@@ -2,86 +2,143 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Discovery under a lock: a source is omitted only when a `#(authorize)` term
- * keyed on a `#(secure)` given cannot admit the caller's value, or the secure
- * given was not supplied. Plain givens, row filters and an absent `givens`
- * hide nothing.
+ * Discovery under a lock must agree with the query route. For every secure
+ * given value below, a source is hidden from discovery exactly when
+ * `assertAuthorized` (the query route's lock) refuses the caller, including
+ * values of the wrong type, which the query route never admits. Plain givens,
+ * row filters and an absent `givens` hide nothing.
  */
-import { describe, expect, it } from "bun:test";
-import type { components } from "../api";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { GivenValue } from "@malloydata/malloy";
+import { AccessDeniedError } from "../errors";
+import {
+   loadAuthorizeModel,
+   type LoadedAuthorizeModel,
+} from "../test_helpers/authorize_fixture";
 import { lockedForCaller } from "./discovery_lock";
 
-type ApiSource = components["schemas"]["Source"];
+const MODEL = `##! experimental.givens
+#(secure)
+given: G :: string
+#(secure)
+given: L :: string[]
+given: MODE :: string[]
 
-const GIVENS: ApiSource["givens"] = [
-   { name: "ROLES", type: "string[]", secure: true },
-   { name: "ORGS", type: "string[]", secure: true },
-   { name: "TIER", type: "string", secure: true },
-   { name: "MODE", type: "string[]" },
-];
+#(authorize) '5' = $G
+source: eq5 is duckdb.table('customers')
 
-const sources: ApiSource[] = [
-   { name: "open", givens: GIVENS },
-   { name: "chart", givens: GIVENS, authorize: ["'clinician' in $ROLES"] },
-   { name: "billing", givens: GIVENS, authorize: ["'billing' in $ROLES"] },
-   { name: "gold", givens: GIVENS, authorize: ["'gold' = $TIER"] },
-   { name: "plain", givens: GIVENS, authorize: ["'debug' in $MODE"] },
-   {
-      name: "both",
-      givens: GIVENS,
-      authorize: ["'clinician' in $ROLES and 'debug' in $MODE"],
-   },
-   { name: "rows", givens: GIVENS, accessFilter: ["org in $ORGS"] },
-   { name: "vault", givens: GIVENS, authorize: ["false"] },
-   { name: "reopened", givens: GIVENS, authorize: ["true"] },
-];
+#(authorize) 'admin' = $G
+source: eq_admin is duckdb.table('customers')
 
-describe("lockedForCaller", () => {
-   it("hides nothing with no givens", () => {
-      expect(lockedForCaller(sources, undefined).size).toBe(0);
-      expect(lockedForCaller(undefined, { ROLES: ["x"] }).size).toBe(0);
-   });
+#(authorize) 'admin' in $L
+source: in_admin is duckdb.table('customers')
 
-   it("omits a source whose secure lock the caller's value does not satisfy", () => {
-      const locked = lockedForCaller(sources, {
-         ROLES: ["clinician"],
-         TIER: "silver",
-         MODE: ["debug"],
-      });
-      expect([...locked].sort()).toEqual(["billing", "gold", "vault"]);
-   });
+#(authorize) '1' in $L
+source: in_1 is duckdb.table('customers')
 
-   it("omits a source whose secure lock reads a given the trusted tier did not supply", () => {
-      const locked = lockedForCaller(sources, { TIER: "gold" });
-      expect([...locked].sort()).toEqual(["billing", "both", "chart", "vault"]);
-   });
+source: inherited is eq_admin extend {}
 
-   it("never hides on a plain given, and judges a mixed lock on its secure terms only", () => {
-      const locked = lockedForCaller(sources, {
-         ROLES: ["clinician", "billing"],
-         TIER: "gold",
-      });
-      // `plain` reads only MODE; `both` reads ROLES (admitted) and MODE (ignored).
-      expect([...locked].sort()).toEqual(["vault"]);
-   });
+#(authorize) false
+source: vault is duckdb.table('customers')
 
-   it("matches the decoded literal, whichever quote the lock was written with", () => {
-      const quoted: ApiSource[] = [
-         { name: "dq", givens: GIVENS, authorize: ['"it\'s" in $ROLES'] },
-      ];
-      expect(lockedForCaller(quoted, { ROLES: ["it's"] }).size).toBe(0);
-      expect(lockedForCaller(quoted, { ROLES: ['"it\'s"'] }).size).toBe(1);
-   });
+#(access_filter) region in $L
+source: rows is duckdb.table('customers')
 
-   it("matches a scalar exactly and an array by membership", () => {
-      expect(lockedForCaller(sources, { TIER: "Gold", ROLES: [] })).toContain(
-         "gold",
+source: open is duckdb.table('customers')
+
+#(authorize) 'debug' in $MODE
+source: plain is duckdb.table('customers')
+
+#(authorize) 'admin' in $L and 'debug' in $MODE
+source: mixed is duckdb.table('customers')
+`;
+
+let loaded: LoadedAuthorizeModel;
+
+beforeAll(async () => {
+   loaded = await loadAuthorizeModel(MODEL);
+   expect(loaded.error).toBeUndefined();
+});
+
+afterAll(async () => {
+   await loaded.cleanup();
+});
+
+async function hidden(
+   source: string,
+   givens: Record<string, unknown>,
+): Promise<boolean> {
+   const locked = await lockedForCaller(
+      loaded.model,
+      [source],
+      givens as Record<string, GivenValue>,
+   );
+   return locked.has(source);
+}
+
+async function queryDenied(
+   source: string,
+   givens: Record<string, unknown>,
+): Promise<boolean> {
+   try {
+      await loaded.model.assertAuthorized(
+         source,
+         givens as Record<string, GivenValue>,
       );
-      expect(
-         lockedForCaller(sources, { TIER: "gold", ROLES: ["admin"] }),
-      ).toContain("chart");
-      expect(
-         lockedForCaller(sources, { TIER: "gold", ROLES: ["admin"] }),
-      ).not.toContain("gold");
+      return false;
+   } catch (error) {
+      if (error instanceof AccessDeniedError) return true;
+      throw error;
+   }
+}
+
+describe("discovery and the query route decide a lock the same way", () => {
+   const rows: Array<[string, Record<string, unknown>, boolean]> = [
+      // Mis-typed secure givens: the query route cannot decide them.
+      ["eq5", { G: 5 }, true],
+      ["eq_admin", { G: ["admin"] }, true],
+      ["in_admin", { L: "admin" }, true],
+      ["in_1", { L: [1] }, true],
+      ["inherited", { G: ["admin"] }, true],
+      // Well-typed.
+      ["eq5", { G: "5" }, false],
+      ["eq5", { G: "6" }, true],
+      ["eq_admin", { G: "admin" }, false],
+      ["eq_admin", { G: "Admin" }, true],
+      ["in_admin", { L: ["x", "admin"] }, false],
+      ["in_admin", { L: [] }, true],
+      ["in_1", { L: ["1"] }, false],
+      ["inherited", { G: "admin" }, false],
+      // A secure given the trusted tier did not supply.
+      ["eq_admin", { MODE: ["debug"] }, true],
+      ["vault", { G: "admin" }, true],
+      // Row filters scope rows, not schema; no gate admits.
+      ["rows", { L: ["nowhere"] }, false],
+      ["open", { G: "x" }, false],
+   ];
+   for (const [source, givens, expected] of rows) {
+      it(`${source} with ${JSON.stringify(givens)}`, async () => {
+         expect(await queryDenied(source, givens)).toBe(expected);
+         expect(await hidden(source, givens)).toBe(expected);
+      });
+   }
+});
+
+describe("discovery decides on secure givens only", () => {
+   it("hides nothing with no givens", async () => {
+      const locked = await lockedForCaller(
+         loaded.model,
+         ["eq_admin", "vault"],
+         undefined,
+      );
+      expect(locked.size).toBe(0);
+   });
+
+   it("never hides on a plain given, and judges a mixed lock on its secure terms", async () => {
+      expect(await hidden("plain", { G: "x" })).toBe(false);
+      expect(await hidden("mixed", { L: ["admin"] })).toBe(false);
+      expect(await hidden("mixed", { L: ["other"], MODE: ["debug"] })).toBe(
+         true,
+      );
    });
 });
