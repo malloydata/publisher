@@ -33,12 +33,12 @@ source: answer is orders_pg.sql("SELECT 1 as n")
 ## Store the last migration's row deleted
 
 ```sql
-DELETE FROM schema_migrations WHERE version = 21
+DELETE FROM schema_migrations WHERE version = 22
 ```
 
 ## Ledger
 
-count: 20
+count: 21
 
 ## Restart
 
