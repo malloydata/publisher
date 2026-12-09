@@ -461,7 +461,7 @@ export interface RouteSpec {
  * The `#@` persistence route's keys. `persist` and its directives, and the
  * pre-aggregation directive and its keys, which share the route.
  */
-const PERSIST_KEYS: ReadonlySet<string> = new Set([
+export const PERSIST_KEYS: ReadonlySet<string> = new Set([
    "persist",
    "name",
    "storage",

@@ -25,7 +25,7 @@ On the comment-carrying backends the bag is part of the statement text, so it sh
 
 Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postgres `application_name`) are deliberately not used: a pooled session serves many queries, so a session-level tag would attribute all of them to whichever one set it last.
 
-**An extract's build carries it on every origin read.** A read through DuckDB's native query-passthrough is tagged as a stored build's is (BigQuery labels, a Snowflake `QUERY_TAG`, the leading comment elsewhere), and a staged read passes the bag to its connector. The bag is the origin connection's default and enforced layers, the package's declared `queryMetadata`, and the run's context with `source` naming the extract's query.
+**An extract's build carries it on every origin read.** A read through DuckDB's native query-passthrough is tagged as a stored build's is (BigQuery labels, a Snowflake `QUERY_TAG`, the leading comment elsewhere), and a staged read passes the bag to its connector. The bag is the origin connection's default and enforced layers, the package's declared `queryMetadata`, and the run's context with `source` naming the extract's query. An extract rewritten from a retired `storage=` declaration also carries that declaration's own `query_metadata`, over the package's property by property, as a source's does ([extracts.md](extracts.md#rewritten-storage-declarations)); a hand-written `#(extract)` takes none.
 
 ## What Publisher adds by itself
 

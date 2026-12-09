@@ -142,6 +142,12 @@ export interface PlannedExtract {
    /** The retired `storage=` declaration it was generated from, when it was. */
    generatedFrom?: ExtractPlanWire["generatedFrom"];
    /**
+    * A generated extract's `query_metadata`, from the declaration it was
+    * generated from: its origin reads carry it over the package's. Never on
+    * the wire.
+    */
+   queryMetadata?: Record<string, string>;
+   /**
     * A generated extract's decision digest (extract_scan.ts), which its
     * build records in its generation's snapshot tag. Never on the wire.
     */
