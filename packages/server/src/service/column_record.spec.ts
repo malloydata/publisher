@@ -20,6 +20,7 @@ import {
    lostTableCode,
    driftRefusals,
 } from "./column_record";
+import { testFileURL } from "../test_helpers/test_file_url";
 
 const T = "warehouse:public.t";
 const U = "warehouse:public.u";
@@ -173,7 +174,7 @@ describe("lostTableCode", () => {
 
 describe("driftRefusals", () => {
    const at = (line: number) => ({
-      url: "file:///p/m.malloy",
+      url: testFileURL("p", "m.malloy"),
       range: {
          start: { line, character: 8 },
          end: { line, character: 40 },
