@@ -48,6 +48,7 @@ function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
       sourceID: "orders_extract@a.malloy",
       target: "credible.orders",
       connection: "credible",
+      table: "orders",
       address: ADDRESS,
       queryName: "orders_extract",
       modelPath: "a.malloy",

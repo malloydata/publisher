@@ -24,7 +24,10 @@ import {
    readRouteTag,
    RECOGNIZED_PERSIST_KEYS,
    routeOfNote,
+   marksSecure,
+   routeDeletesKey,
    sigilLineNames,
+   sigilLineOpens,
    tagPayloadKeys,
    persistKeysRetiredFindings,
 } from "./annotation_reader";
@@ -451,9 +454,11 @@ describe("readRouteList", () => {
 
 describe("marksAgentHidden", () => {
    // The matchers the catalog, the plan and the source extraction each wrote
-   // by hand before the one reader; the reader must hide everything they hid.
+   // by hand, at each level; every spelling they read warns.
    const OLD_SOURCE = /^#\|?\s*[([{<]?\s*agent-hidden\b/;
    const OLD_FILE = /^##\|?\s*[([{<]?\s*agent-hidden\b/;
+   const old = (text: string) =>
+      OLD_SOURCE.test(text.trimStart()) || OLD_FILE.test(text.trimStart());
    const notes = [
       "#(agent-hidden)",
       "#[agent-hidden]",
@@ -478,24 +483,16 @@ describe("marksAgentHidden", () => {
    ];
    const all = [...notes, ...notes.map((n) => (n ? `#${n}` : n))];
 
-   it("hides exactly what the hand-written matchers hid, at each level", () => {
+   it("reads exactly what the hand-written matchers read, at either level", () => {
       for (const text of all) {
-         expect([text, marksAgentHidden(text, "source")]).toEqual([
-            text,
-            OLD_SOURCE.test(text),
-         ]);
-         expect([text, marksAgentHidden(text, "file")]).toEqual([
-            text,
-            OLD_FILE.test(text),
-         ]);
+         expect([text, marksAgentHidden(text)]).toEqual([text, old(text)]);
       }
    });
 
-   it("hides at least what the hand-written matchers hid, over a grid", () => {
-      // Every prefix, opener, spelling and closer combined. A miss here
-      // exposes a source the author meant to withhold. The one shape the
-      // reader hides past the old matchers is a `###(agent-hidden)` file
-      // note, which Malloy routes to `agent-hidden`.
+   it("reads at least what the hand-written matchers read, over a grid", () => {
+      // Every prefix, opener, spelling and closer combined. The one shape
+      // read past the old matchers is a `###(agent-hidden)` file note, which
+      // Malloy routes to `agent-hidden`.
       const prefixes = [
          ...["#", "##", "###", "#|", "##|", "# ", "#\t", "#\n"],
          ...["#| ", "#|\n", " #", "#  |"],
@@ -516,29 +513,19 @@ describe("marksAgentHidden", () => {
             for (const w of words)
                for (const c of closes) {
                   const text = p + o + w + c;
-                  if (
-                     OLD_SOURCE.test(text) &&
-                     !marksAgentHidden(text, "source")
-                  )
-                     missed.push(`source ${JSON.stringify(text)}`);
-                  if (OLD_FILE.test(text) && !marksAgentHidden(text, "file"))
-                     missed.push(`file ${JSON.stringify(text)}`);
+                  if (old(text) && !marksAgentHidden(text))
+                     missed.push(JSON.stringify(text));
                }
       expect(missed).toEqual([]);
-      expect(marksAgentHidden("###(agent-hidden)", "file")).toBe(true);
+      expect(marksAgentHidden("###(agent-hidden)")).toBe(true);
    });
 
    it("reads a block note, a glued prefix and a malformed prefix", () => {
-      expect(marksAgentHidden("#|(agent-hidden)\n", "source")).toBe(true);
-      expect(marksAgentHidden("##|(agent-hidden)\n", "file")).toBe(true);
-      expect(marksAgentHidden("#(agent-hidden)x", "source")).toBe(true);
-      expect(marksAgentHidden("#( agent-hidden )", "source")).toBe(true);
-      expect(marksAgentHidden("##agent-hidden", "file")).toBe(true);
-   });
-
-   it("keeps the levels apart", () => {
-      expect(marksAgentHidden("##(agent-hidden)", "source")).toBe(false);
-      expect(marksAgentHidden("#(agent-hidden)", "file")).toBe(false);
+      expect(marksAgentHidden("#|(agent-hidden)\n")).toBe(true);
+      expect(marksAgentHidden("##|(agent-hidden)\n")).toBe(true);
+      expect(marksAgentHidden("#(agent-hidden)x")).toBe(true);
+      expect(marksAgentHidden("#( agent-hidden )")).toBe(true);
+      expect(marksAgentHidden("##agent-hidden")).toBe(true);
    });
 });
 
@@ -657,8 +644,65 @@ describe("sigilLineNames", () => {
       ["#@ x\npreaggregate", true],
       ["# x preaggregate", false],
       ["##@ x preaggregate", false],
+      ["#|@ x\npreaggregate", true],
+      ["#|@ preaggregate\n|#", true],
    ] as const)("%p: %p", (text, names) => {
       expect(sigilLineNames(text, "@", "preaggregate")).toBe(names);
+   });
+});
+
+describe("sigilLineOpens", () => {
+   // As the compiler routes the note: a block note is read, a key glued to
+   // the sigil declares nothing.
+   it.each([
+      ['#@ persist name="t"', "persist", true],
+      ['#|@ persist\nname="t"', "persist", true],
+      ['#|@ persist name="t"\n|#', "persist", true],
+      ['#@persist name="t"', "persist", false],
+      ["#@ -persist", "-persist", true],
+      ["#|@ -persist\n|#", "-persist", true],
+      ["#@-persist", "-persist", false],
+      ['#@ name="t" persist', "persist", false],
+      ["##@ persist", "persist", false],
+      ["#(materialize) persist", "persist", false],
+   ] as const)("%p opens with %p: %p", (text, key, opens) => {
+      expect(sigilLineOpens(text, "@", key)).toBe(opens);
+   });
+});
+
+describe("routeDeletesKey", () => {
+   // Malloy deletes a key wherever on the route it is written.
+   it.each([
+      [["#@ -persist"], true],
+      [['#@ name="t" -persist'], true],
+      [["#|@ -persist\n|#"], true],
+      [["#|@\n-persist"], true],
+      [["#@ persist", "#@ -persist"], true],
+      [["#@-persist"], false],
+      [["#@ persist"], false],
+      [["#(materialize) -persist"], false],
+      [[], false],
+   ] as const)("%p: %p", (texts, deletes) => {
+      expect(routeDeletesKey(texts, "@", "persist")).toBe(deletes);
+   });
+});
+
+describe("marksSecure", () => {
+   it.each([
+      ["#(secure)", true],
+      ["#(secure)x", true],
+      ["#[secure]", true],
+      ["#|(secure)", true],
+      ["##(secure)", true],
+      ["#( secure )", true],
+      ["#(SECURE)", true],
+      ["#(Secure)", true],
+      ["# (secure)", true],
+      ["#(secure_ish)", false],
+      ["#(insecure)", false],
+      ["#(doc) not secure", false],
+   ] as const)("%p: %p", (text, secure) => {
+      expect(marksSecure([text])).toBe(secure);
    });
 });
 

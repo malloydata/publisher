@@ -40,6 +40,8 @@ one line in its registry entry.
 | A note on an owned route where the route does not attach (a `#(classification)` on a source, an `#(index)` on a measure, view or join) | `<route>-invalid` | fails the load |
 | A note on an owned route whose tag payload does not parse | `<route>-unparseable` | fails the load |
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
+| A deletion (`-key`) of a key the route neither takes nor has retired (`#(index) -bogus`, `# drill { -bogus }`); deleting a key it takes or has retired (`#(materialize) -storage`, `-sharing`) declares nothing | as that key: `<route>-unknown-key` | as that key: fails the load, or warns on a route or owned tag that warns |
+| A plain `key=` (or a bare `key`) written after a `-key` deleted it on the same route of the same object, on a route Publisher reads (on the `#` route, a tag it owns; never a render tag). Malloy keeps the deletion, so the key stays deleted; only `key:=` sets it again, and a key written into a deleted group (`-freshness`, then `freshness.window=`) is set | `annotation-deleted-key-reset`, naming both lines | warns |
 | A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`) | warns, or fails the load |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
@@ -121,10 +123,10 @@ which spelling the Console's given control renders today.
   are checked: a bad fallback or window fails the load (`materialize-invalid`), and
   `## queryMetadata.*` is an old key form.
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
-- `#(agent-hidden)` is deprecated and warns. It hides a source from agent retrieval and the agent
-  catalog and leaves it queryable by name. `index.malloy` curation replaces it only where answering
-  404 by name is acceptable: a curated-out source is not queryable by name, and on a curated package
-  a source a notebook declares answers 404 too. It is not the same control.
+- `#(agent-hidden)` is deprecated, warns, and has no effect: nothing reads it, so a marked source
+  appears in agent retrieval and the agent catalog like any other (`ignored` in its registry entry).
+  The way to keep a source from agents is `index.malloy` curation, which also makes it unqueryable
+  by name.
 - The unknown-key findings on the `#` route's owned tags warn: failing the load on them is a later
   decision, after a scan of deployed packages. The artifact tag's keys are the report lint's
   (`does nothing in Publisher`), read from the registry, with no code yet.

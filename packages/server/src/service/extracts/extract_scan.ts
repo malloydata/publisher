@@ -52,8 +52,12 @@ import {
 } from "../../utils";
 import {
    declaresRoute,
+   governanceRouteOf,
+   routeOfNote,
    sigilLineNames,
+   routeGroup,
    unreadRouteKeys,
+   writesPath,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -297,6 +301,8 @@ export interface ExtractFinding {
    detail?: string;
    /** The connection the finding is about, when it names one. */
    connection?: string;
+   /** The target the declaration's `into=` names, when it parsed. */
+   into?: { connection: string; table: string };
 }
 
 /**
@@ -492,19 +498,21 @@ const NOTE_OPENERS = new Set([
  */
 export function declaresExtract(text: string): boolean {
    if (!EXTRACT_NOTE.test(text)) return false;
-   const file = parseFile("internal://extract.malloy", "extract.malloy", text);
-   if (!file) return true;
-   const at = {
-      url: file.url,
-      range: {
-         start: { line: 0, character: 0 },
-         end: { line: 0, character: 0 },
-      },
-   };
-   const notes = file.tokens
+   const notes = noteOpenersIn(text);
+   return notes === undefined || declaresRoute(notes, EXTRACT_ROUTE);
+}
+
+/**
+ * The opening text of every note Malloy reads in `text` (a line note whole,
+ * a block note's first line, which carries its route), never text in a
+ * comment or a string; undefined when the text does not parse.
+ */
+export function noteOpenersIn(text: string): string[] | undefined {
+   const file = parseFile("internal://notes.malloy", "notes.malloy", text);
+   if (!file) return undefined;
+   return file.tokens
       .filter((token) => NOTE_OPENERS.has(file.symbol(token)))
-      .map((token) => ({ text: token.text ?? "", at }));
-   return new Annotations({ notes }).forRoute(EXTRACT_ROUTE).length > 0;
+      .map((token) => token.text ?? "");
 }
 
 /**
@@ -1902,17 +1910,15 @@ function writtenTextOf(file: ParsedFile, def: Definition): string {
 
 /** Whether `def`'s text, its notes included, carries a `#(classification)` or `#(carries)` note. */
 function classifiesInText(file: ParsedFile, def: Definition): boolean {
-   const route = /#\s*\(\s*(classification|carries)\s*\)/;
-   if ([...def.blockNotes, ...def.notes].some((n) => route.test(n.text))) {
+   const access = (text: string) => {
+      const route = governanceRouteOf(text);
+      return route === "classification" || route === "carries";
+   };
+   if ([...def.blockNotes, ...def.notes].some((n) => access(n.text))) {
       return true;
    }
    if (!def.node.start || !def.node.stop) return true;
-   return route.test(
-      file.text.slice(
-         file.at(def.node.start.start),
-         file.at(def.node.stop.stop + 1),
-      ),
-   );
+   return innerNotesOf(file, def).some(access);
 }
 
 /** Every parse node under `node`, `node` included. */
@@ -1994,10 +2000,15 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
    );
 }
 
-/** The notes inside `def`'s own text: its fields' and views'. */
+/**
+ * The notes inside `def`'s own text: its fields' and views', a block note
+ * as its opener and body (undented, which reading its route and words
+ * does not need).
+ */
 function innerNotesOf(file: ParsedFile, def: Definition): string[] {
    const inner: string[] = [];
    if (def.node.start && def.node.stop) {
+      let block: string | undefined;
       for (
          let i = def.node.start.tokenIndex;
          i <= def.node.stop.tokenIndex;
@@ -2005,8 +2016,20 @@ function innerNotesOf(file: ParsedFile, def: Definition): string[] {
       ) {
          const token = file.tokens[i];
          if (!token || (token.channel ?? 0) !== 0) continue;
-         if (file.symbol(token) !== "ANNOTATION") continue;
-         inner.push(token.text ?? "");
+         const symbol = file.symbol(token);
+         const text = token.text ?? "";
+         if (symbol === "ANNOTATION") inner.push(text);
+         else if (
+            symbol === "BLOCK_ANNOTATION_BEGIN" ||
+            symbol === "DOC_BLOCK_ANNOTATION_BEGIN"
+         ) {
+            block = text;
+         } else if (symbol === "BLOCK_ANNOTATION_TEXT" && block !== undefined) {
+            block += text;
+         } else if (symbol === "BLOCK_ANNOTATION_END" && block !== undefined) {
+            inner.push(block);
+            block = undefined;
+         }
       }
    }
    return inner;
@@ -2151,7 +2174,7 @@ function compareDeclarations(
       const field = expectField && atBlock;
       expectField = false;
       const read = [...(field ? block : []), ...notes]
-         .filter((n) => /^#\(column\)/.test(n))
+         .filter((n) => routeOfNote(n) === "column")
          .map((n) => readColumnNote(n));
       if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
          continue;
@@ -2536,12 +2559,17 @@ function declarationsOf(
          const read = extractTag(file.file, def);
          if (!read) continue;
          const line = (def.node.start?.line ?? 1) - 1;
-         const finding = (code: string, message: string) =>
+         const finding = (
+            code: string,
+            message: string,
+            into?: ExtractFinding["into"],
+         ) =>
             findings.push({
                code,
                modelPath: file.file.modelPath,
                message,
                line,
+               ...(into ? { into } : {}),
             });
          const rewrite = generated.get(`${file.file.modelPath}\u0000${line}`);
          /**
@@ -2554,9 +2582,11 @@ function declarationsOf(
             code: string,
             q: string,
             message: string,
+            /** The parsed `into=` target, once it has parsed. */
+            into?: ExtractFinding["into"],
          ) => {
             if (!rewrite) {
-               finding(code, `#(extract) on ${q}: ${message}`);
+               finding(code, `#(extract) on ${q}: ${message}`, into);
                return;
             }
             const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
@@ -2565,6 +2595,7 @@ function declarationsOf(
                modelPath: file.file.modelPath,
                line: at,
                message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
+               ...(into ? { into } : {}),
             });
          };
          // A rollup inside a hand-written extract: one inside a rewritten
@@ -2623,6 +2654,7 @@ function declarationsOf(
                "extract-invalid",
                q,
                `freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
+               { connection: declared.connection, table: declared.target },
             );
             continue;
          }
@@ -3394,6 +3426,7 @@ function declarationsOf(
             code: "extract-target-duplicate",
             modelPath: d.modelPath,
             line: d.at.line,
+            into: { connection: d.connection, table: d.target },
             message: `${d.queryName} extracts into ${d.connection}.${d.target}, as ${declared
                .filter((o) => o !== d)
                .map((o) => `${o.queryName} (${o.modelPath})`)
@@ -3602,8 +3635,8 @@ function readDeclaration(
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
-   const metadata = tag.has("query_metadata")
-      ? readQueryMetadataGroup(tag.tag("query_metadata"))
+   const metadata = writesPath(tag, "query_metadata")
+      ? readQueryMetadataGroup(routeGroup(tag, "query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
       fail(metadata.code ?? "extract-invalid", metadata.problem);

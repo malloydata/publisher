@@ -27,8 +27,14 @@ import {
    type LogMessage,
 } from "@malloydata/malloy";
 import { parseAnnotation, Tag } from "@malloydata/malloy-tag";
-import { parseBounded, parseRouteTag } from "./motly";
+import { parseBounded, parseRouteTag, routeGroup, writesPath } from "./motly";
+
+export { routeGroup, writesPath };
 import { oldKeyForms } from "./old_key_forms";
+// A deep import: the statement parser, which keeps the order and line of each
+// statement, is not on the package's public index (see old_key_forms.ts).
+import { parse as parseStatements } from "@malloydata/motly-ts-parser/build/parser/src/parser";
+import type { Statement } from "@malloydata/motly-ts-parser/build/parser/src/ast";
 import type { components } from "../api";
 
 type RefusedSource = components["schemas"]["RefusedSource"];
@@ -65,40 +71,36 @@ export function declaresRoute(
 }
 
 /**
- * Whether `text` is a line written with `#` and the sigil `sigil` (`"@"`
- * for `#@`) and, given `key`, opening with that key after them:
- * `sigilLineOpens(text, "@", "persist")` holds for `#@ persist name="t"`.
- * Read from the text, as Publisher's `#@` readers always have, so it holds
- * for a line the tag parser refuses, and for one Malloy routes nowhere or
- * elsewhere because the key is glued to the sigil (`#@persist`, malformed;
- * `#@-persist`, Malloy's route `@-`). `spaced` asks for whitespace between
- * the sigil and the key. A key written `-name` is the clearing line
- * (`#@ -persist`, `#@-persist`); written `- name`, a space may follow its
- * `-`. A key written after another (`#@ name="t" persist`) does not open
- * the line. Every reader that asks "is this a `#@ persist` (or
- * `#@ -persist`) line" asks it here (the annotation
+ * Whether `text` is a note Malloy routes to the sigil route `sigil` (`"@"`
+ * for `#@`) and, given `key`, whose payload opens with that key:
+ * `sigilLineOpens(text, "@", "persist")` holds for `#@ persist name="t"`
+ * and for the block `#|@ persist … |#`. Routed as the compiler routes it, so
+ * a key glued to the sigil (`#@persist`, `#@-persist`) declares nothing, as
+ * it declares nothing to Malloy; the near-miss scan reports it. A model
+ * note (`##@`) is never a source's. A key written `-name` is the clearing
+ * line (`#@ -persist`); written `- name`, a space may follow its `-`. A key
+ * written after another (`#@ name="t" persist`) does not open the note:
+ * whether a route deletes a key wherever it is written is
+ * {@link routeDeletesKey}'s question. Every reader that asks "is this a
+ * `#@ persist` (or `#@ -persist`) note" asks it here (the annotation
  * ratchet, `layer_rules.spec.ts`).
  */
 export function sigilLineOpens(
    text: string,
    sigil: string,
    key?: string,
-   spaced = false,
 ): boolean {
-   const line = text.trimStart();
-   const prefix = `#${sigil}`;
-   if (!line.startsWith(prefix)) return false;
-   const rest = line.slice(prefix.length);
-   if (spaced && !/^\s/.test(rest)) return false;
-   return key === undefined || opensWith(rest, key);
+   const note = text.trimStart();
+   if (note.startsWith("##") || routeOfNote(note) !== sigil) return false;
+   return key === undefined || opensWith(payloadOfNote(note), key);
 }
 
 /**
- * Whether `text` is a line written with `#` and the sigil `sigil` that names
- * `word` as a word among its keys, anywhere after the sigil (`#@ name="t"
- * persist`, `#@ {persist}`), not only first ({@link
- * sigilLineOpens}). Read from the text, so it holds for a line the tag
- * parser refuses.
+ * Whether `text` is a note Malloy routes to the sigil route `sigil` that
+ * names `word` as a word among its keys, anywhere in its payload
+ * (`#@ name="t" persist`, `#@ {persist}`), not only first ({@link
+ * sigilLineOpens}). Read from the payload's text, so it holds for a payload
+ * the tag parser refuses.
  */
 export function sigilLineNames(
    text: string,
@@ -106,8 +108,300 @@ export function sigilLineNames(
    word: string,
 ): boolean {
    if (!sigilLineOpens(text, sigil)) return false;
-   const rest = text.trimStart().slice(`#${sigil}`.length);
-   return new RegExp(`^[^\\n]*[\\s{]${word}\\b`).test(rest);
+   const payload = payloadOfNote(text.trimStart());
+   return new RegExp(`(?:^|[\\s{])${word}\\b`).test(payload);
+}
+
+/**
+ * Whether the notes on `route` among `texts`, read together as one tag the
+ * way Malloy merges a route, delete `key`: `#@ -persist`, `#@ name="t"
+ * -persist` and the block `#|@ -persist |#` all do; the glued `#@-persist`,
+ * which Malloy routes nowhere, does not. Notes that do not parse delete
+ * nothing (the parse finding is reported elsewhere).
+ */
+export function routeDeletesKey(
+   texts: Iterable<string>,
+   route: string,
+   key: string,
+): boolean {
+   const payloads: string[] = [];
+   for (const text of texts) {
+      if (routeOfNote(text) === route) {
+         payloads.push(withoutBlockCloser(payloadOfNote(text)));
+      }
+   }
+   if (payloads.length === 0) return false;
+   const { tag, messages } = parseBounded([
+      `# ${key}`,
+      ...payloads.map((payload) => `# ${payload}`),
+   ]);
+   return tag !== undefined && messages.length === 0 && !tag.has(key);
+}
+
+/**
+ * `notes` on one route of one object, split into the declarations the route
+ * reads: one, the route merged as the compiler merges it, except on a route
+ * read one declaration per note ({@link RouteSpec.declarationPerNote}). There,
+ * a note that only deletes keys (`#(rollup) -storage`) declares nothing of its
+ * own: it is read with the declaration before it, or, before any, the first
+ * after it.
+ */
+export function routeDeclarations<T extends { text: string }>(
+   notes: readonly T[],
+   route: string,
+): T[][] {
+   if (!PUBLISHER_ROUTES[route]?.declarationPerNote) {
+      return notes.length > 0 ? [[...notes]] : [];
+   }
+   const out: T[][] = [];
+   let leading: T[] = [];
+   for (const note of notes) {
+      const payload = withoutBlockCloser(payloadOfNote(note.text.trimStart()));
+      const { tag, messages } = parseBounded([`# ${payload}`]);
+      const deletesOnly =
+         tag !== undefined &&
+         messages.length === 0 &&
+         [...tag.entries()].length > 0 &&
+         [...tag.entries()].every(([key]) => !tag.has(key));
+      if (deletesOnly && out.length > 0) out[out.length - 1].push(note);
+      else if (deletesOnly) leading.push(note);
+      else {
+         out.push([...leading, note]);
+         leading = [];
+      }
+   }
+   if (leading.length > 0) out.push(leading);
+   return out;
+}
+
+/**
+ * The offsets in `payload` of each top-level statement that sets `key`
+ * (`storage="lake"`, its trailing space included), found by MOTLY's own
+ * statement parser, so never inside a quoted value. None when it does not
+ * parse.
+ */
+export function keyStatementSpans(
+   payload: string,
+   key: string,
+): { start: number; end: number }[] {
+   try {
+      return parseStatements(payload)
+         .filter(
+            (st) =>
+               (st.kind === "setEq" || st.kind === "assignBoth") &&
+               st.path.length === 1 &&
+               st.path[0] === key,
+         )
+         .map((st) => ({
+            start: st.span.begin.offset,
+            end: st.span.end.offset,
+         }));
+   } catch {
+      return [];
+   }
+}
+
+/** The code of {@link deletedKeyResets}' warning. */
+export const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
+
+/** One write or deletion of a key path, in the order the route reads it. */
+interface KeyStatement {
+   path: string[];
+   deletes: boolean;
+   /** Which note, by index, and its 0-based line within that note. */
+   note: number;
+   line: number;
+}
+
+function keyStatements(
+   statements: readonly Statement[],
+   prefix: string[],
+   note: number,
+   out: KeyStatement[],
+): void {
+   for (const statement of statements) {
+      if (statement.kind === "clearAll") continue;
+      const path = [...prefix, ...statement.path];
+      // A block (`key { … }`, `key: { … }`) writes the keys inside it, each
+      // its own statement; the block itself sets nothing.
+      if (
+         statement.kind !== "updateProperties" &&
+         statement.kind !== "replaceProperties"
+      ) {
+         out.push({
+            path,
+            deletes: statement.kind === "define" && statement.deleted,
+            note,
+            line: statement.span.begin.line,
+         });
+      }
+      if ("properties" in statement && statement.properties) {
+         keyStatements(statement.properties, path, note, out);
+      }
+   }
+}
+
+/**
+ * Each key a note sets with `key=` (or a bare `key`, or `key { … }`) after
+ * an earlier `-key` on the same route deleted it. The compiler keeps the
+ * deletion: only `key:=` sets a deleted key again, so the author almost
+ * certainly expected a key that is not set. `notes` are one object's notes on
+ * one route, in order; a route the registry does not read as MOTLY tag
+ * properties, or notes that do not parse, give none. Each names the line of
+ * the deletion and of the write (1-based, from the note's `at`), and is a
+ * warning: the notes still load as the compiler reads them.
+ */
+export function deletedKeyResets(
+   notes: readonly { text: string; at?: DocumentLocation }[],
+   route: string,
+): AnnotationFinding[] {
+   const spec = PUBLISHER_ROUTES[route];
+   // `#(filter)` is read by its own frozen tokenizer, not merged as MOTLY.
+   if (spec?.payload !== "tag" || route === "filter") return [];
+   const owned = spec.ownedTags
+      ? new Set(Object.keys(spec.ownedTags))
+      : undefined;
+   const findings: AnnotationFinding[] = [];
+   for (const declaration of routeDeclarations(notes, route)) {
+      const payloads = declaration.map((note) =>
+         withoutBlockCloser(payloadOfNote(note.text.trimStart())),
+      );
+      const { tag, messages } = parseBounded(payloads.map((p) => `# ${p}`));
+      if (!tag || messages.length > 0) continue;
+      const all: KeyStatement[] = [];
+      try {
+         payloads.forEach((payload, i) =>
+            keyStatements(parseStatements(payload), [], i, all),
+         );
+      } catch {
+         continue;
+      }
+      // On the `#` route only the tags Publisher owns (`# drill`, a given's
+      // controls) are Publisher's: Malloy's render tags are never checked.
+      const ops = owned ? all.filter((op) => owned.has(op.path[0])) : all;
+      const lineOf = (op: KeyStatement) => {
+         const at = declaration[op.note].at;
+         return at ? at.range.start.line + op.line + 1 : undefined;
+      };
+      const reported = new Set<string>();
+      ops.forEach((write, i) => {
+         // A write the compiler applies (`key:=`, or a key below a deleted
+         // group) reads as set: no warning.
+         if (write.deletes || tag.has(...write.path)) return;
+         const deletion = ops
+            .slice(0, i)
+            .find(
+               (op) =>
+                  op.deletes &&
+                  op.path.length <= write.path.length &&
+                  op.path.every((k, j) => k === write.path[j]),
+            );
+         if (!deletion) return;
+         const key = deletion.path.join(".");
+         if (reported.has(key)) return;
+         reported.add(key);
+         const spelled = routeSpelling(route);
+         const deletedAt = lineOf(deletion);
+         const writtenAt = lineOf(write);
+         const at = declaration[write.note].at;
+         findings.push({
+            route,
+            outcome: "unservable",
+            code: ANNOTATION_DELETED_KEY_RESET_CODE,
+            message:
+               `\`${write.path.join(".")}=\`${writtenAt ? ` on line ${writtenAt}` : ""} does not set it again: ` +
+               `\`-${key}\`${deletedAt ? ` on line ${deletedAt}` : ""} deleted it from \`${spelled}\`, and a later ` +
+               "`key=` does not restore a deleted key, so it stays deleted",
+            rewrite: `write \`${key}:=…\` to set it again, or remove \`-${key}\``,
+            ...(at ? { at } : {}),
+         });
+      });
+   }
+   return findings;
+}
+
+/**
+ * A payload without a block note's closing `|#` (or `|##`), which a note read
+ * from source text keeps and a compiled note does not.
+ */
+function withoutBlockCloser(payload: string): string {
+   return payload.replace(/\|##?\s*$/, "");
+}
+
+/** The routes that govern access, which a near-miss spelling never escapes. */
+const GOVERNANCE_ROUTES: ReadonlySet<string> = new Set([
+   "classification",
+   "carries",
+   "secure",
+   "authorize",
+   "access_filter",
+]);
+
+/**
+ * A bracketed route word after the sigil, with any spacing or case:
+ * `#( secure )`, `#(Secure)`, `# (classification)`, `#| [carries]`.
+ */
+const SPACED_BRACKET_ROUTE =
+   /^##?\|?[ \t]*[([{<][ \t]*([A-Za-z_][\w-]*)[ \t]*[)\]}>]/;
+
+/**
+ * The governance route a note is on, read wide so that it fails closed: the
+ * route Publisher reads (glued included), or a near-miss spelling of one by
+ * spacing or case (`#( classification )`, `# (classification)`,
+ * `#(Secure)`), which the near-miss scan warns about. Undefined for any
+ * other note. A reader of a governance route never reads one narrower than
+ * this.
+ */
+export function governanceRouteOf(text: string): string | undefined {
+   const note = text.trimStart();
+   const read = publisherRouteOf(note);
+   if (read !== undefined && GOVERNANCE_ROUTES.has(read)) return read;
+   const word = SPACED_BRACKET_ROUTE.exec(note)?.[1];
+   if (word === undefined) return undefined;
+   const folded = foldRouteName(word);
+   for (const route of GOVERNANCE_ROUTES) {
+      if (foldRouteName(route) === folded) return route;
+   }
+   return undefined;
+}
+
+/**
+ * The payloads of every note in `texts` on the governance route `route`, as
+ * {@link governanceRouteOf} reads it, in order: a near-miss spelling's
+ * payload is what follows its bracketed route word.
+ */
+export function governancePayloads(
+   texts: ReadonlyArray<string>,
+   route: string,
+): string[] {
+   const out: string[] = [];
+   for (const text of texts) {
+      if (governanceRouteOf(text) !== route) continue;
+      const note = text.trimStart();
+      const read = readNote(note);
+      if (read && foldRouteName(read.route) === foldRouteName(route)) {
+         out.push(read.payload);
+         continue;
+      }
+      const spaced = SPACED_BRACKET_ROUTE.exec(note);
+      out.push(spaced ? note.slice(spaced[0].length).trimStart() : "");
+   }
+   return out;
+}
+
+/**
+ * Whether a given's notes mark it secure: any note on the `secure` route as
+ * {@link governanceRouteOf} reads it, the glued `#(secure)x` and a spacing
+ * or case variant included. The one reader of the route, so the given's
+ * `secure` flag, the package's secure givens, the discovery lock, the access
+ * record, the report manifest and retrieval's keying cannot disagree, and a
+ * misspelt note fails closed (the near-miss scan warns about it).
+ */
+export function marksSecure(texts: Iterable<string>): boolean {
+   for (const text of texts) {
+      if (governanceRouteOf(text) === "secure") return true;
+   }
+   return false;
 }
 
 /**
@@ -341,32 +635,28 @@ export function isIndexFamilyNote(text: string): boolean {
    );
 }
 
-/** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
+/** A deprecated mark nothing reads: every note on it warns, in every spelling. */
 export const AGENT_HIDDEN_ROUTE = "agent-hidden";
 
 /**
- * Every spelling of the mark that hides, past Malloy's own route: a malformed
- * prefix (`#( agent-hidden )`, `#agent-hidden`, `#(agent-hidden)x`) and a
- * MOTLY tag naming it (`# agent-hidden`, `# (agent-hidden)`). Read wide on
- * purpose: a missed mark exposes a source the author meant to withhold, and
- * the hosted service reads the plan's verdict.
+ * Every spelling of the mark past Malloy's own route: a malformed prefix
+ * (`#( agent-hidden )`, `#agent-hidden`, `#(agent-hidden)x`) and a MOTLY tag
+ * naming it (`# agent-hidden`, `# (agent-hidden)`). Each one warns, so an
+ * author who meant to hide a source learns that nothing does.
  */
 const AGENT_HIDDEN_MARK = /^#\|?\s*[([{<]?\s*agent-hidden\b/;
 
 /**
- * Whether a note marks agent-hidden at `level`: `#(agent-hidden)` on a
- * source, `##(agent-hidden)` on a model file. Every bracket pair Malloy
- * routes and a block note (`#|(agent-hidden) … |#`) count, as do the
- * near-miss spellings {@link AGENT_HIDDEN_MARK} lists.
+ * Whether a note is an agent-hidden mark, `#(agent-hidden)` or
+ * `##(agent-hidden)`, so it warns as one: every bracket pair Malloy routes, a
+ * block note (`#|(agent-hidden) … |#`) and the near-miss spellings
+ * {@link AGENT_HIDDEN_MARK} lists count, so `#( agent-hidden )` is no near
+ * miss.
  */
-export function marksAgentHidden(
-   text: string,
-   level: "source" | "file",
-): boolean {
-   if (!text.startsWith("#")) return false;
-   const fileLevel = text.startsWith("##");
-   if (fileLevel !== (level === "file")) return false;
-   const note = fileLevel ? text.slice(1) : text;
+export function marksAgentHidden(text: string): boolean {
+   const trimmed = text.trimStart();
+   if (!trimmed.startsWith("#")) return false;
+   const note = trimmed.startsWith("##") ? trimmed.slice(1) : trimmed;
    return (
       routeOfNote(note) === AGENT_HIDDEN_ROUTE || AGENT_HIDDEN_MARK.test(note)
    );
@@ -489,10 +779,22 @@ export interface RouteSpec {
     */
    deprecation?: "warn" | "fail";
    /**
+    * With `deprecation: "warn"`: nothing reads the route, so its warning says
+    * the note has no effect and is ignored.
+    */
+   ignored?: true;
+   /**
     * On the `#` route: the tags Publisher owns there, by top-level key, each
     * where it attaches. Malloy's render tags on the route stay Malloy's.
     */
    ownedTags?: Readonly<Record<string, OwnedTag>>;
+   /**
+    * Each note on the route is its own declaration (`#(rollup)`: each line
+    * is one grain), rather than the route merged as one tag. A note that
+    * only deletes keys belongs to the declaration beside it
+    * ({@link routeDeclarations}).
+    */
+   declarationPerNote?: true;
 }
 
 /**
@@ -944,6 +1246,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
+      declarationPerNote: true,
    },
    // `#(rollup)`'s retired spelling, registered so every note on it fails
    // the load (service/retired_preaggregate.ts) with the rewrite to
@@ -985,18 +1288,18 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
       keys: COLUMN_KEYS,
    },
-   // Deprecated. Hides a source from agent retrieval and the agent catalog;
-   // it stays queryable by name (retrieval/model/catalog.ts,
-   // entities/source_extraction.ts). Read in every spelling
-   // `marksAgentHidden` lists, and each one warns.
+   // Deprecated, and read by nothing: a marked source is served to agents
+   // and retrieval like any other. Every spelling `marksAgentHidden` lists
+   // warns.
    "agent-hidden": {
       payload: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "None. On a source it keeps the source out of agent retrieval and the agent catalog; `##(agent-hidden)` on a model file does so for every source the file declares. The source stays queryable by name. Still read while it warns.",
+         "None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.",
       replacedBy:
-         "where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now",
+         "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
+      ignored: true,
       enforcement: "warn",
    },
    // Deprecated, still read (service/filter.ts): every source declaring one
@@ -1202,10 +1505,7 @@ export function readRouteTag(
    const spelled = routeSpelling(route);
    const retiredKeyCode = `${route === "@" ? "persist" : route}-retired-key`;
    if (accepted) {
-      const unread = unreadRouteKeys(tag, route, {
-         keys: accepted,
-         countDeleted: true,
-      });
+      const unread = unreadRouteKeys(tag, route, { keys: accepted });
       const unknown = ({ path, near }: UnreadKey): AnnotationFinding => ({
          route,
          // Every route's key set is closed: a typo (`nmae=`) would otherwise
@@ -1217,6 +1517,8 @@ export function readRouteTag(
       for (const [key] of tag.entries()) {
          const retired = retiredRewrite(spec, key);
          if (retired !== undefined) {
+            // Deleting a retired key (`-sharing`) declares nothing.
+            if (!tag.has(key)) continue;
             findings.push({
                route,
                outcome: "malformed",
@@ -1234,7 +1536,7 @@ export function readRouteTag(
       // every route that takes the group (`#(materialize)` and the rollup
       // routes check theirs where they are planned).
       const group = accepted.has("freshness")
-         ? tag.tag("freshness")
+         ? routeGroup(tag, "freshness")
          : undefined;
       const problem =
          route === "@" && group ? freshnessValueProblem(group) : undefined;
@@ -1264,25 +1566,26 @@ export interface UnreadKey {
 }
 
 /**
- * The keys `tag` sets that `route` does not read, in the order written: each
+ * The keys `tag` writes that `route` does not read, in the order written: each
  * top-level key outside its key set (or `keys`, when narrower), then each
  * key in one of its groups (`freshness`) outside the group's set, then each
  * key written under one of its value keys (`refresh.extra=`). A retired
  * key is not one: it has its own finding. Every route's readers ask this
  * here, and word their findings themselves.
+ *
+ * The one `-key` policy: a deletion is written like a key. Deleting a key
+ * the route reads, or has retired, declares nothing and is not reported;
+ * deleting any other key is reported as the unknown key it names.
  */
 export function unreadRouteKeys(
    tag: Tag,
    route: string,
    {
       keys,
-      countDeleted = false,
       countOldForms = false,
    }: {
       /** The keys to accept, when narrower than the route's. */
       keys?: ReadonlySet<string>;
-      /** Count a deleted key (`-name`) as written. */
-      countDeleted?: boolean;
       /**
        * Count an old key form (`queryMetadata`), which the old-key-form check
        * otherwise reports with its rewrite.
@@ -1293,10 +1596,7 @@ export function unreadRouteKeys(
    const spec = PUBLISHER_ROUTES[route];
    const accepted = keys ?? spec?.keys;
    if (!accepted) return [];
-   const written = (t: Tag) =>
-      [...t.entries()]
-         .map(([key]) => key)
-         .filter((key) => countDeleted || t.has(key));
+   const written = (t: Tag) => [...t.entries()].map(([key]) => key);
    const out: UnreadKey[] = [];
    for (const key of written(tag)) {
       if (accepted.has(key) || retiredRewrite(spec, key) !== undefined)
@@ -1306,7 +1606,7 @@ export function unreadRouteKeys(
    }
    for (const [name, groupKeys] of Object.entries(spec?.groups ?? {})) {
       if (!accepted.has(name)) continue;
-      const group = tag.tag(name);
+      const group = routeGroup(tag, name);
       if (!group) continue;
       for (const key of written(group)) {
          if (groupKeys.has(key)) continue;
@@ -1319,7 +1619,7 @@ export function unreadRouteKeys(
       }
    }
    for (const under of spec?.valueKeys ?? []) {
-      const value = tag.tag(...under.split("."));
+      const value = routeGroup(tag, ...under.split("."));
       if (!value || !tag.has(...under.split("."))) continue;
       for (const key of written(value)) {
          out.push({ path: `${under}.${key}`, under });
@@ -1434,7 +1734,8 @@ export function persistKeysRetiredFindings(
       return [];
    }
    if (!tag.has("persist")) return [];
-   const nested = position === "source" ? undefined : tag.tag("persist");
+   const nested =
+      position === "source" ? undefined : routeGroup(tag, "persist");
    // `storage=` on a result is retired, as on `#(materialize)` there.
    const storage: AnnotationFinding[] =
       position !== "source" && (tag.has("storage") || !!nested?.has("storage"))
@@ -1454,7 +1755,8 @@ export function persistKeysRetiredFindings(
    const carried = new Tag({});
    for (const from of [tag, nested]) {
       for (const [key, value] of from?.entries() ?? []) {
-         if (PERSIST_PUBLISHER_KEYS.has(key)) {
+         // A deletion (`#@ -name`) writes no key to move.
+         if (PERSIST_PUBLISHER_KEYS.has(key) && from?.has(key)) {
             carried.properties = { ...carried.properties, [key]: value };
          }
       }
@@ -1517,6 +1819,7 @@ function nestedPersistKeyFindings(nested: Tag): AnnotationFinding[] {
    for (const [key] of nested.entries()) {
       const retired = retiredRewrite(spec, key);
       if (retired !== undefined) {
+         if (!nested.has(key)) continue;
          out.push({
             route: "@",
             outcome: "malformed",

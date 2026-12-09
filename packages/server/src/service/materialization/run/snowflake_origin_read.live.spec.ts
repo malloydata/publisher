@@ -302,6 +302,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
             sourceID: `${query}@live.malloy`,
             target: `lake.${query}`,
             connection: "lake",
+            table: `${query}`,
             address,
             queryName: query,
             modelPath: "live.malloy",

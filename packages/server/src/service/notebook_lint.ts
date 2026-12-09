@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { routeGroup } from "./annotation_reader";
 import { type LogMessage } from "@malloydata/malloy";
 import { isUnparsedReportTagFinding } from "./report_manifest";
 import {
@@ -22,6 +23,7 @@ import {
 } from "./notebook";
 import {
    docCommentText,
+   experimentalFlagKeys,
    motlyParseErrors,
    motlyTag,
    tagNumeric,
@@ -161,7 +163,11 @@ export function lintNotebookText(
       children.push(root.getChild(i));
 
    let artifact: { text: string; line: number } | undefined;
-   let givensEnabled = false;
+   // The compiler-flag notes, read as Malloy merges the route.
+   const flagNotes: {
+      text: string;
+      at: { url: string; range: { start: unknown; end: unknown } };
+   }[] = [];
    let firstGiven: number | undefined;
    let closerLine: number | undefined;
    const modelNotes: string[] = [];
@@ -193,8 +199,16 @@ export function lintNotebookText(
             // A block note ends at its closer, which is not part of the tag text.
             const bodyText = modelNoteBody(noteText);
             modelNotes.push(bodyText);
-            if (/^##!\s*experimental\b[\s\S]*\bgivens\b/.test(noteText))
-               givensEnabled = true;
+            if (routeOfNote(bodyText) === "!") {
+               const at = { line: lineOfNode(note), character: 0 };
+               flagNotes.push({
+                  text: bodyText,
+                  at: {
+                     url: "internal://lint.malloy",
+                     range: { start: at, end: at },
+                  },
+               });
+            }
             docNotes.push({ line: lineOfNode(note), text: bodyText });
             if (!artifact && note.start && isArtifactNoteText(noteText)) {
                artifact = {
@@ -248,7 +262,10 @@ export function lintNotebookText(
    lintBlocks();
    lintHeadings();
 
-   if (firstGiven !== undefined && !givensEnabled) {
+   if (
+      firstGiven !== undefined &&
+      !experimentalFlagKeys(flagNotes).includes("givens")
+   ) {
       add(
          firstGiven,
          "notebook-givens-not-enabled",
@@ -620,7 +637,7 @@ export function lintNotebookText(
    function lintUnreferencedMarkdownBlocks(tagNote: { text: string }): void {
       if (motlyParseErrors([tagNote.text])[0] !== undefined) return;
       const entries =
-         motlyTag([tagNote.text])?.tag("artifact")?.array("tiles") ?? [];
+         routeGroup(motlyTag([tagNote.text]), "artifact")?.array("tiles") ?? [];
       const textTiles = entries
          .filter((tile) => tagText(tile, "kind") === "text")
          .map((tile) => tagText(tile));
@@ -651,7 +668,7 @@ export function lintNotebookText(
          );
          return;
       }
-      const tag = motlyTag([tagNote.text])?.tag("artifact");
+      const tag = routeGroup(motlyTag([tagNote.text]), "artifact");
       if (!tag) return;
       lintLayout(tagNote.line, tagText(tag, "layout"));
       if (linear) {
@@ -671,7 +688,7 @@ export function lintNotebookText(
             );
          }
       }
-      const columns = motlyTag(modelNotes)?.tag("dashboard");
+      const columns = routeGroup(motlyTag(modelNotes), "dashboard");
       if (linear && columns?.has("columns")) {
          const width = tagNumeric(columns, "columns");
          if (width !== 1) {

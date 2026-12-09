@@ -68,7 +68,8 @@ import {
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    type PackageAnnotationFinding,
-   sigilLineOpens,
+   routeDeletesKey,
+   routeGroup,
 } from "../../annotation_reader";
 import {
    declares,
@@ -84,7 +85,7 @@ import {
 } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
-import { redactDriverText } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 import {
    createGateClassificationDeps,
@@ -1380,7 +1381,7 @@ function addModelFreshnessFindings(
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
    for (const path of [["freshness"], ["materialization", "freshness"]]) {
-      const group = tag.tag(...path);
+      const group = routeGroup(tag, ...path);
       if (!group) continue;
       const problem = freshnessValueProblem(group);
       if (problem === undefined) continue;
@@ -1733,7 +1734,7 @@ function addOwnFreshnessFindings(
 ): void {
    const tag = ownAtTag(annotations);
    if (!tag) return;
-   const group = tag.tag("freshness");
+   const group = routeGroup(tag, "freshness");
    const problem = group ? freshnessValueProblem(group) : undefined;
    if (problem !== undefined) {
       addAnnotationFinding(parts, {
@@ -1803,10 +1804,13 @@ function ownAtTag(annotations: unknown): ReturnType<typeof readNotesIfAny> {
 
 /** Whether a source's own notes opt it out of a stored table (`#@ -persist`). */
 function ownNotesOptOut(annotations: unknown): boolean {
-   return ownNotes(annotations).some(
-      (note) =>
-         typeof (note as { text?: unknown })?.text === "string" &&
-         sigilLineOpens((note as { text: string }).text, "@", "-persist"),
+   return routeDeletesKey(
+      ownNotes(annotations).flatMap((note) => {
+         const text = (note as { text?: unknown })?.text;
+         return typeof text === "string" ? [text] : [];
+      }),
+      "@",
+      "persist",
    );
 }
 
@@ -3468,7 +3472,7 @@ function upstreamUnread(
       const errors = unread.flatMap((t) => {
          const reading = readings[upstreamTableKey(t)];
          return reading && "unread" in reading && reading.detail
-            ? [`"${t.table}": ${redactDriverText(reading.detail)}`]
+            ? [`"${t.table}": ${redactSecrets(reading.detail)}`]
             : [];
       });
       const overExtract = unread.some((t) => namesExtractAddress(t.table));

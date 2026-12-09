@@ -83,7 +83,7 @@ import * as nodePath from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
 import { errorCodeOf } from "../../error_code";
-import { redactCredentials, redactDriverText } from "../../pg_helpers";
+import { redactSecrets } from "../../redaction";
 import { logger } from "../../logger";
 import {
    confinedPackagePath,
@@ -323,21 +323,31 @@ interface ExtractPackage {
    packagePath: string;
 }
 
+/** The target a declaration's `into=` names, as its findings carry it. */
+function intoOf(d: Pick<ExtractDeclaration, "connection" | "target">): {
+   connection: string;
+   table: string;
+} {
+   return { connection: d.connection, table: d.target };
+}
+
 /** A declaration that cannot be bound fails the load, with every finding. */
 export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
    constructor(findings: Parameters<typeof formatExtractFindings>[0]) {
       super(
-         redactCredentials(
+         redactSecrets(
             `${EXTRACT_DECLARATIONS_HEADER}\n${formatExtractFindings(findings)}`,
+            "operator",
          ),
          findings.map((f) => ({
             code: f.code,
             modelPath: f.modelPath,
             ...(f.line !== undefined ? { line: f.line + 1 } : {}),
-            message: redactCredentials(f.message),
+            message: redactSecrets(f.message, "operator"),
             ...(f.connection !== undefined ? { connection: f.connection } : {}),
+            ...(f.into !== undefined ? { into: f.into } : {}),
             ...(f.detail !== undefined
-               ? { detail: redactCredentials(f.detail) }
+               ? { detail: redactSecrets(f.detail, "operator") }
                : {}),
          })),
       );
@@ -1407,6 +1417,7 @@ export class ExtractBoundConnection implements Connection {
             why: found.why ?? "",
             ...(found.detail !== undefined ? { detail: found.detail } : {}),
             fix: found.fix ?? [],
+            into: intoOf(declaration),
          });
          // The finding, and every finding of its kind: an origin's describe
          // may find several (a column each), and an author fixes them all
@@ -2165,7 +2176,7 @@ export class ExtractBoundConnection implements Connection {
          // A catalog that cannot be read says nothing of what it holds:
          // never "not found". A generation served here before keeps
          // serving; with none, readers are told to retry.
-         const problem = `the destination's catalog could not be read: ${redactDriverText(this.asWritten(errMessage(error)))}`;
+         const problem = `the destination's catalog could not be read: ${redactSecrets(this.asWritten(errMessage(error)))}`;
          // Once per failure, not per statement: logged again only after a
          // read succeeds, or with another error.
          if (this.catalogUnreadableLogged !== problem) {
@@ -2175,7 +2186,7 @@ export class ExtractBoundConnection implements Connection {
                {
                   destination: d?.name,
                   code: errorCodeOf(error),
-                  error: redactDriverText(this.asWritten(errMessage(error))),
+                  error: redactSecrets(this.asWritten(errMessage(error))),
                   targets: wanted.length,
                },
             );
@@ -2860,7 +2871,7 @@ function compileErrorsOf(error: unknown): string {
  * line of its message ("SQL compilation error:" first).
  */
 function failureTextOf(error: unknown): string {
-   return redactDriverText(unredactedFailureText(error));
+   return redactSecrets(unredactedFailureText(error));
 }
 
 /** {@link failureTextOf} before its redaction. */
@@ -2893,7 +2904,7 @@ function describeFailureDetail(
    sql: string | undefined,
    error: unknown,
 ): string {
-   return redactDriverText(
+   return redactSecrets(
       `connection: ${connection}; query: ${sql ?? "(not sent: it did not compile)"}; error: ${failureTextOf(error)}`,
    );
 }
@@ -3348,6 +3359,7 @@ export class ExtractBinder {
             modelPath: r.modelPath,
             line: r.line,
             message: `${r.name} refines ${d.connection}.${d.target}, an extract's target, and does not compile against its stored copy: ${needs}`,
+            into: intoOf(d),
          });
       }
       if (findings.length > 0) throw new ExtractDeclarationError(findings);
@@ -3699,6 +3711,7 @@ export class ExtractBinder {
                        ? destinationUnknown(declared, d.connection)
                        : destinationUnconfigured(declared, d.connection),
                     connection: d.connection,
+                    into: intoOf(d),
                  },
          );
       }
@@ -3720,6 +3733,7 @@ export class ExtractBinder {
                modelPath: d.modelPath,
                line: d.at.line,
                message: originUnconfigured(d.queryName, c),
+               into: intoOf(d),
             });
          }
       }
@@ -3889,6 +3903,7 @@ export class ExtractBinder {
             modelPath: d.modelPath,
             line: d.at.line,
             message,
+            into: intoOf(d),
          });
       const into = new Set(scan.declarations.map((d) => d.connection));
       const managed = new Set(
@@ -4123,6 +4138,7 @@ export class ExtractBinder {
                ...(finding.detail !== undefined
                   ? { detail: finding.detail }
                   : {}),
+               into: intoOf(declaration),
             });
          }
       }
@@ -5161,6 +5177,7 @@ export class ExtractBinder {
             sourceID: `${d.queryName}@${d.modelPath}`,
             target: target.declared,
             connection: d.connection,
+            table: d.target,
             address: target.address,
             queryName: d.queryName,
             targetKind: d.targetKind,

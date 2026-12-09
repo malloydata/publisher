@@ -23,6 +23,16 @@ describe("stripDocAnnotations", () => {
       );
    });
 
+   it("ends a block note at a closer with trailing text, keeping the definition after it", () => {
+      const code = ["#|(doc)", "Description", "|# // end", "x is 1"].join("\n");
+      expect(stripDocAnnotations(code)).toBe("x is 1");
+   });
+
+   it("does not end a `#|` block at a `|##` line", () => {
+      const code = ["#|(doc)", "|## not a closer", "|#", "x is 1"].join("\n");
+      expect(stripDocAnnotations(code)).toBe("x is 1");
+   });
+
    it("drops a `#(doc)` line, leaving the definition", () => {
       const code = [
          "#(doc) Year the recall was reported (truncated to Jan 1)",

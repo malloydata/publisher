@@ -317,7 +317,7 @@ package. A request with no `search_text` is a listing: it enumerates what its ta
 index and no model, and works in every state. The engine answers in six steps, each with one job:
 
 1. **Authorize.** The request's scope (model, source, field), with the sources the caller may not see
-   taken out: deny-all and `#(agent-hidden)` sources, and those whose `#(authorize)` lock cannot admit
+   taken out: deny-all sources, and those whose `#(authorize)` lock cannot admit
    the caller's givens. The givens also say which stored values the caller may match. A given that
    no source in the scope declares is refused, naming it; a `filter_params` name none declares gets
    a warning.
@@ -365,14 +365,11 @@ The engine builds its own index when a package loads (and on reload): a catalog 
 text for each field, a keyword index, a value index of `#(index)` dimensions and the embedding vectors.
 It is built in the background, one package at a time across the whole server, because the embedding
 provider and its rate limit are shared. A reload does not repeat work: every model call and every
-embedding is stored by content, so a package that changed nothing costs none. A source marked
-`#(agent-hidden)` gets no card of its own, in any file that imports it; its fields are reached
-through the joins of the sources that are served. `##(agent-hidden)` on a model file hides the
-sources defined in that file, unless a file without the mark imports them. The mark is deprecated:
-it is still read, and warns `deprecated-agent-hidden`. Leaving a source out of `index.malloy`'s
-`export { … }` replaces it only where answering 404 by name is acceptable
-([discovery-and-access.md](discovery-and-access.md)); `#(agent-hidden)` leaves the source queryable
-by name.
+embedding is stored by content, so a package that changed nothing costs none. `#(agent-hidden)` and
+`##(agent-hidden)` have no effect: a marked source is indexed and served like any other, and the
+mark warns `deprecated-agent-hidden`. To keep a source from agents, leave it out of `index.malloy`'s
+`export { … }` ([discovery-and-access.md](discovery-and-access.md)), which also makes it
+unqueryable by name.
 
 ### Embeddings
 

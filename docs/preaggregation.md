@@ -78,7 +78,7 @@ A rollup also serves queries grouped by any **subset** of its grain, so this one
 
 ### Several grains on one measure, and why you would
 
-Each `#(rollup)` line is one grain, and each grain is its own table:
+Each `#(rollup)` line is one grain, and each grain is its own table. A line that only deletes keys (`#(rollup) -storage`) declares no grain: it deletes them from the line above it.
 
 ```malloy
   #(rollup) grain=["category"]
