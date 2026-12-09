@@ -1300,8 +1300,8 @@
       ]
     }
   },
-  "DashboardNotFoundError": {
-    "class": "DashboardNotFoundError",
+  "ReportNotFoundError": {
+    "class": "ReportNotFoundError",
     "http": {
       "status": 404,
       "json": {

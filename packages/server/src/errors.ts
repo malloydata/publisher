@@ -993,14 +993,13 @@ export class ModelNotFoundError extends Error {
 }
 
 /**
- * No dashboard with that slug in the package. Distinct from
- * {@link ModelNotFoundError}: a `dashboards/*.malloy` with no `# artifact` tag
- * is a shared include, so the file can exist as a model and still not be a
- * dashboard.
+ * No report at that path in the package. Distinct from
+ * {@link ModelNotFoundError}: a `.malloy` file with no `## artifact` tag is a
+ * model, so the file can exist and still not be a report.
  */
-export class DashboardNotFoundError extends Error {
-   get kind(): "dashboard_not_found" {
-      return "dashboard_not_found";
+export class ReportNotFoundError extends Error {
+   get kind(): "report_not_found" {
+      return "report_not_found";
    }
 
    constructor(message: string) {
@@ -2900,7 +2899,7 @@ interface ErrorByKind {
    environment_not_found: EnvironmentNotFoundError;
    package_not_found: PackageNotFoundError;
    model_not_found: ModelNotFoundError;
-   dashboard_not_found: DashboardNotFoundError;
+   report_not_found: ReportNotFoundError;
    skill_not_found: SkillNotFoundError;
    workflow_not_found: WorkflowNotFoundError;
    skill_set_not_found: SkillSetNotFoundError;
@@ -3013,7 +3012,7 @@ const ERROR_CLASSES: {
    environment_not_found: EnvironmentNotFoundError,
    package_not_found: PackageNotFoundError,
    model_not_found: ModelNotFoundError,
-   dashboard_not_found: DashboardNotFoundError,
+   report_not_found: ReportNotFoundError,
    skill_not_found: SkillNotFoundError,
    workflow_not_found: WorkflowNotFoundError,
    skill_set_not_found: SkillSetNotFoundError,
@@ -3410,7 +3409,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    package_not_found: { ...NOT_FOUND, mcpSetup: "package" },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
-   dashboard_not_found: { status: 404, mcp: { advice: "internal" } },
+   report_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },
    workflow_not_found: {
       status: 404,

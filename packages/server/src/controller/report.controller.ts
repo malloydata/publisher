@@ -6,13 +6,13 @@ import { components } from "../api";
 import {
    BadRequestError,
    CompileRefusedError,
-   DashboardNotFoundError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    InstalledFromLocationError,
    InvalidModelPathError,
    PackageNotFoundError,
    PackageVersionError,
+   ReportNotFoundError,
    WriteConflictError,
    WriteRollbackFailedError,
    WriteRolledBackError,
@@ -162,7 +162,7 @@ export class ReportController {
             ? await p.getReport(reportPath)
             : undefined;
       if (!report) {
-         throw new DashboardNotFoundError(
+         throw new ReportNotFoundError(
             `Report ${reportPath} does not exist in package ${packageName}`,
          );
       }

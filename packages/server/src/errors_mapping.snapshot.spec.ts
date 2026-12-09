@@ -32,7 +32,7 @@ import {
    ConnectionSaveError,
    ResultShapeError,
    ResultTruncatedError,
-   DashboardNotFoundError,
+   ReportNotFoundError,
    DestinationNotFoundError,
    ContainerNotFoundError,
    DatabaseBusyError,
@@ -293,10 +293,7 @@ const CASES: Array<[string, () => unknown]> = [
          }),
    ],
    ["ModelNotFoundError", () => new ModelNotFoundError("Model not found")],
-   [
-      "DashboardNotFoundError",
-      () => new DashboardNotFoundError("Report not found"),
-   ],
+   ["ReportNotFoundError", () => new ReportNotFoundError("Report not found")],
    ["SkillNotFoundError", () => new SkillNotFoundError("Skill not found")],
    [
       "WorkflowNotFoundError",
