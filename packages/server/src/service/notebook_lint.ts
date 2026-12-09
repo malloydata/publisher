@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { routeGroup } from "./annotation_reader";
 import { type LogMessage } from "@malloydata/malloy";
 import { isUnparsedReportTagFinding } from "./report_manifest";
 import {
@@ -636,7 +637,7 @@ export function lintNotebookText(
    function lintUnreferencedMarkdownBlocks(tagNote: { text: string }): void {
       if (motlyParseErrors([tagNote.text])[0] !== undefined) return;
       const entries =
-         motlyTag([tagNote.text])?.tag("artifact")?.array("tiles") ?? [];
+         routeGroup(motlyTag([tagNote.text]), "artifact")?.array("tiles") ?? [];
       const textTiles = entries
          .filter((tile) => tagText(tile, "kind") === "text")
          .map((tile) => tagText(tile));
@@ -667,7 +668,7 @@ export function lintNotebookText(
          );
          return;
       }
-      const tag = motlyTag([tagNote.text])?.tag("artifact");
+      const tag = routeGroup(motlyTag([tagNote.text]), "artifact");
       if (!tag) return;
       lintLayout(tagNote.line, tagText(tag, "layout"));
       if (linear) {
@@ -687,7 +688,7 @@ export function lintNotebookText(
             );
          }
       }
-      const columns = motlyTag(modelNotes)?.tag("dashboard");
+      const columns = routeGroup(motlyTag(modelNotes), "dashboard");
       if (linear && columns?.has("columns")) {
          const width = tagNumeric(columns, "columns");
          if (width !== 1) {
