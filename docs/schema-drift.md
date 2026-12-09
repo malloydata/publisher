@@ -92,6 +92,16 @@ eleven elements:
 - `cause`, `message`, `phase` and `detectedAt` are left out: they can differ between two reports of
   the same finding (`cause` depends on whether the text compiled earlier in this process).
 
+**A worked example.** The source `orders`, declared at line 8, character 0 of `orders.malloy`, in
+version `1.4.0` of package `sales` in environment `prod`, refused as `load-compile-failed`: no
+output column and no connection, so the last two positions are `null`. The serialized array is
+
+```json
+["prod","sales","1.4.0","source","load-compile-failed","orders","orders.malloy",8,0,null,null]
+```
+
+and its SHA-256 begins `3f8966d3fcfcbad3…`, so the `id` is `3f8966d3fcfcbad3`.
+
 The `id` values in the examples below are illustrative, not computed.
 
 **Model names only, outside `detail`.** `message`, `why`, `fix` and `location` name files, sources,
