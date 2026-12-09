@@ -807,7 +807,7 @@ match:
 | `E6_base_unrefused`                      | A base refused in v1 only through `refuseDatabaseTablesSharedWithARefusal` against an inherited-only extension (D7), matched on the refusal's structured fields (reason and the sibling's `sourceID`), never on a message substring                                                                                                                                                                                                                                                                                                     | expected |
 | `E7_persist_over_materialize_planned`    | A `storage=` `#@ persist` over a `#(materialize)` table in its destination, refused `upstream_table_unusable` by the base, now planned over that table, with its new edge (D6)                                                                                                                                                                                                                                                                                                                                                          | expected |
 | `E8_sql_upstream_stored`                 | A view, query, rollup or persist source **over a persisted `.sql()` upstream** that now has an edge to that table and builds over it, or is refused at plan as `upstream_table_unusable` or `generated_build_failed` (D10). A root source whose companion build fails is not E8                                                                                                                                                                                                                                                         | expected |
-| `E9_preaggregate_warning_text`           | A finding a `#@ preaggregate` line raises (`deprecated-preaggregate-annotation`, or a `rollup-*` code about a measure such a line annotates, never one a `#(rollup)` line raised) with the same code, subject and tier, and the same load outcome, whose **text or count** changed (D8 as decided: the synonym text, `#(rollup)`'s wording for an invalid line, one warning per line). The rollup plans, addresses and tables are identical                                                                                             | expected |
+| `E9_preaggregate_warning_text`           | A finding a `#@ preaggregate` line raises (its deprecation warning, or a `rollup-*` code about a measure such a line annotates, never one a `#(rollup)` line raised) with the same code, subject and tier, and the same load outcome, whose **text or count** changed (D8 as decided: the synonym text, `#(rollup)`'s wording for an invalid line, one warning per line). The rollup plans, addresses and tables are identical                                                                                             | expected |
 | `E10_declaring_file_layers`              | An imported persisted source whose freshness, `queryMetadata` or gate outcome changed to exactly what its declaring file's `##` layers give, recomputed by the classifier from that file, from what the last importing model's gave (decision B). Its address, name and table are unchanged. **A loosening is never E10**: a gate going `rejected` → `row_level`, `attributed` `false` → `true`, or `inheritedRowFilter` `true` → `false` is `unexpected`                                                                               | expected |
 | `E11_preaggregate_judged_as_rollup`      | A `#@ preaggregate` line judged by `#(rollup)`'s rules alone (D8, as decided 2026-11-28): a base-only finding of one of v1's four spelling-only rules (a grain through a join, conflicting destinations or containers at one grain, a `storage=` with a quote or backslash, a fan-out join), the base's `join_not_in_grain` refusal of that source's rollups, those rollups now planned with their placement advisories, and, when the base's load failed for those findings alone, the load row and everything the candidate now plans | expected |
 | `E12_incremental_judged_on_refused`      | The candidate's load newly failing only on an incremental-declaration rejection (`refresh="incremental"` with no `watermark=`, and the other keys judged without the build's columns) of a source the base refused `free_parameter`, with the rows that failure takes away                                                                                                                                                                                                                                                              | expected |
@@ -1011,10 +1011,10 @@ move): `hasFanoutJoin`, `isFanoutJoin` and `basePersistNamespace` go to `plan/ro
 `plan/rollup_container.ts`. `basePersistNamespace` reads the base's `#@ persist` `name=` container,
 so at the flip it uses `tableOwnerOf`.
 
-**The warning.** The code stays `deprecated-preaggregate-annotation` (`annotation_reader.ts:468`).
-Its reason for existing is unchanged, and hosts and dashboards already key on it. The usage counter
-it feeds (`preaggregate_annotation` in `deprecated_usage_metrics.ts`) stays. The warning is
-emitted by `deprecated/lints.ts:84-97`. Today it is shown only with `materialize.enabled` on
+**The warning (superseded 2026-12-08).** Both spellings are now retired: a note in either fails
+the load as `preaggregate-retired`, naming the exact `#(rollup)` line to write, and the deprecation
+warning, its lint and its usage counter are gone. What follows records the warning as designed. It
+was emitted by `deprecated/lints.ts:84-97`. Today it is shown only with `materialize.enabled` on
 (`:111-117`); with D9 it is always shown.
 
 Today's message is:
@@ -1118,8 +1118,9 @@ None is treated as breaking.
 10. `#@ preaggregate` is a deprecated synonym of `#(rollup)`: it is read by the rollup leg, and
     plans, refuses and loads exactly as the `#(rollup)` line it rewrites to, keeping none of the
     four rules v1 applied to the spelling alone (decided 2026-11-28; plan-diff class
-    `E11_preaggregate_judged_as_rollup`). It warns with `deprecated-preaggregate-annotation`
-    and the signed-off message text (D8, revised). `#(preaggregate)` stays a synonym under the same
+    `E11_preaggregate_judged_as_rollup`). It warned with a deprecation warning and the
+    signed-off message text (D8, revised); since 2026-12-08 either spelling fails the load as
+    `preaggregate-retired`. `#(preaggregate)` stays a synonym under the same
     code, with its "one release" wording replaced (signed off).
 11. `materialize.enabled` loses its off position (D9).
 12. `#(materialize)` on an unbound parameterized table source is refused `free_parameter`, not
@@ -1179,9 +1180,9 @@ extension over an ungated base's stored table, is a flip gate.
 **D8. `#@ preaggregate`: revised by Kyle, a synonym, not a retirement.** `#@ preaggregate` does
 not fail the load. It is a pure synonym of `#(rollup)`: it behaves identically and shares the v2
 rollup leg's implementation. The line is read as `#(rollup)`, and the v1 synthesis and classifier
-are deleted with the v1 walk. Using it warns that it is deprecated and to write `#(rollup)`, under
-the existing `deprecated-preaggregate-annotation` code, with the message text in the preaggregate
-section (signed off). `#(preaggregate)` stays a synonym under the same code, its "one release"
+are deleted with the v1 walk. Using it warns that it is deprecated and to write `#(rollup)`, with the
+message text in the preaggregate section (signed off). Superseded on 2026-12-08: either spelling
+fails the load as `preaggregate-retired`, with the exact `#(rollup)` rewrite. `#(preaggregate)` stays a synonym under the same code, its "one release"
 wording replaced (signed off). The authoring rule is unchanged: docs, skills and examples use
 `#(rollup)` only. This replaces the earlier choice of `rollup-retired-annotation` and its
 counter-triggered fallback.
