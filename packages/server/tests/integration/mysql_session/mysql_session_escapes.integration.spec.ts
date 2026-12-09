@@ -123,4 +123,23 @@ describe.skipIf(!url)("MySQL session string escaping", () => {
       expect(await count(`tenant = 'd\\\\\\'e'`)).toBe(1);
       expect(await count(`tenant = 'a'`)).toBe(1);
    });
+
+   it("clears it on the session that replaces one the server killed", async () => {
+      const connection =
+         await environment.malloyConfig.connections.lookupConnection("my");
+      const session = async () =>
+         (
+            await connection.runSQL(
+               "SELECT CONNECTION_ID() AS id, @@SESSION.sql_mode AS m",
+            )
+         ).rows[0] as { id: number; m: string };
+      const before = await session();
+      await admin.runSQL(`KILL ${Number(before.id)}`);
+      // The statement that meets the killed session may fail with it.
+      await session().catch(() => undefined);
+      const after = await session();
+      expect(after.id).not.toBe(before.id);
+      expect(after.m).not.toContain("NO_BACKSLASH_ESCAPES");
+      expect(await count(`tenant = 'b\\\\c'`)).toBe(1);
+   });
 });
