@@ -205,7 +205,11 @@ out inline is a different query, and runs as its source runs.
 
 The copy is read back with the outputs live gives: in the target's order, each with its timeframe
 (`order_date.month` stays a month) and the notes it carries as written, its source fields' included:
-render tags, `#(doc)`, `#(classification)` and any app's own route. A note that directs a build or a
+render tags, `#(doc)`, `#(classification)` and any app's own route. Each output carries exactly one
+`#(classification)`, the class live gives it by lineage: its own when it declares one, else the one
+it inherits from the field it copies, else that of the fields it reads, so `aggregate: total is
+birds` carries `birds`'s class. A `#(carries)` on the target, or on a source over it, holds the copy
+as it holds live. A note that directs a build or a
 gate (`#@`, `#(rollup)`), and `#(column)`, are not carried. A call of a view or named query target
 (`run: s -> v`, `run: q`, either refined) also answers with the drill metadata live gives it, so a
 client's "rows behind this value" are live's: each output's `#(malloy)` metadata (an aggregate's
@@ -218,10 +222,14 @@ answer is marked not drillable, so a client offers no rows behind a value rather
 A refinement that aggregates the copy (`run: q + { aggregate: c is count() }`) is refused, as any
 refinement that does not compile against it. Three limits, none of which changes a row:
 
-- Each note takes a line of its own, and the re-root of a named query or a query-shaped source
-  keeps every later line where it is, so when the target's query part has fewer line breaks than its
-  notes need, its outputs are read without notes. A view target's notes always fit, unless its own
-  file calls it at the head of a definition (`query: r is s -> v`).
+- Each note runs to the end of its line, so it takes one line break, and the re-root of a named
+  query or a query-shaped source keeps every later line where it is (a view target is found by where
+  its name is). So when the target's query part has fewer line breaks than its outputs have notes,
+  its outputs are read without notes. A query of one line has none to spare. A view target's notes
+  always fit, unless its own file calls it at the head of a definition (`query: r is s -> v`). When
+  the notes left out would
+  carry a class, the load fails instead with `extract-notes-no-room` ([Findings](#findings)), since
+  an output read without its class is unclassified. Spread the query over the lines the finding names.
 - A timestamp truncated under a `timezone:` is read without its timeframe: the copy holds it
   truncated in that zone, and reading it back truncates in UTC.
 - A retired `storage=` declaration's copy carries no notes (its `storage-rewritten` warning names
@@ -1243,6 +1251,7 @@ and `s` for a query-shaped source; `<target>` is the `into=` value.
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
 | `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |
 | `extract-and-stored` | declaration | `<q> declares both #(extract) and <#(materialize) or #@ persist>: an extract is a copy that replaces its origin, and <the annotation> stores a table in the source's own database, so keep one`, for a definition whose own notes carry `#(extract)` and `#(materialize)`, or `#(extract)` and a `#@` note writing `persist`; and, `<the annotation>` being `#(rollup)`, for one that carries `#(extract)` and a field inside it carries `#(rollup)` |
+| `extract-notes-no-room` | declaration | `<q>'s copy cannot carry its outputs' classes: each note takes a line of its own, and its query is written on <n> lines where its notes need <m>. Spread the query over at least <m> lines.`; for a view target its own file calls at the head of a definition, `<q>'s copy cannot carry its outputs' classes: its file calls it at the head of a definition (one that starts <source> -> <view>), where the copy has one line and each note needs a line of its own. Make that call from a file that imports <file> whole.` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
 | `extract-destination-unconfigured` | declaration | `<declared>: <name> is not a connection this environment configures (it may still be being created): configure the managed database <name>, or name one this environment has in into=`, when the environment has no connection `<name>`; `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection); for a rewritten `storage=` declaration, `<dest> has no managed DuckLake connection over its catalog: add one`, or, with more than one candidate and none of the destination's name, `<dest> has more than one managed DuckLake connection or storage destination over its catalog (connections <names>; destinations <names>): name the managed connection to extract into <dest>` |
 | `extract-origin-unconfigured` | declaration | `<q> reads <c>, which is not a connection this environment configures: configure <c>, or read the extract's origin through one that is`, on the declaration's line. An origin the environment configures but cannot reach is `extract-origin-unreachable`, which never fails the load |
@@ -1253,7 +1262,7 @@ hand-written extract and a generated one alike:
 
 | Finding | No generation bound | A generation bound at its address |
 |---|---|---|
-| the author's text or the configuration: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported`, and every declaration finding (`extract-not-query`, `extract-invalid`, `extract-destination-unconfigured`, `extract-origin-unconfigured`, `extract-into-invalid`, `extract-unknown-key`, `extract-refined`, `extract-refinement-filters-output`, `extract-target-duplicate`, `extract-in-notebook`, `extract-and-stored`, `extract-unparseable`) | the package's load fails | the package's load fails |
+| the author's text or the configuration: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported`, and every declaration finding (`extract-not-query`, `extract-invalid`, `extract-destination-unconfigured`, `extract-origin-unconfigured`, `extract-into-invalid`, `extract-unknown-key`, `extract-refined`, `extract-refinement-filters-output`, `extract-target-duplicate`, `extract-notes-no-room`, `extract-in-notebook`, `extract-and-stored`, `extract-unparseable`) | the package's load fails | the package's load fails |
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding, and its next build fails without changing what serves |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 

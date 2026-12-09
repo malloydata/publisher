@@ -45,7 +45,9 @@ source: research is core extend {
 A field's `#(classification)` is one quoted class, `"phi.financial"`, or a quoted list when the
 field sits under several regimes at once, `["phi.direct_identifier", "gdpr.personal"]`: an SSN is
 a HIPAA direct identifier, GDPR personal data and NIST PII in the same column. A field has one
-`#(classification)`; a second is malformed, because the list says it in one place. **Publisher
+`#(classification)`; a second is malformed, because the list says it in one place. A class written
+on a query output that copies a classified field (`group_by: #(classification) "geo.region"
+state`) is that output's own, and replaces the one it would inherit from `state`. **Publisher
 reads the shape and never the vocabulary.** `"phi.direct_identifier"`, `"confidential"`,
 `"pci.pan"` and `"none"` are all just text to it; which classes a package may use, and what each
 permits, is the policy's to say and a review's to check. A dotted path is the convention

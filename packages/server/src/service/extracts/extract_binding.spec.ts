@@ -1538,6 +1538,165 @@ source: sales_copy is pg.table('main.src_sales') -> {
       }
    });
 
+   describe("each output's class on its copy", () => {
+      const OBS = `source: obs is pg.table('main.src_obs') extend {
+  dimension:
+    #(classification) "geo"
+    st is state
+  measure:
+    #(classification) "none"
+    birds is how_many.sum()
+}
+`;
+
+      /**
+       * `text`'s re-root, compiled over copies of its extracts' targets
+       * (each a table of `st` and `total`): each output of `source` with
+       * the notes it is read back with, and the source's #(carries) leaks.
+       */
+      const copyOf = async (name: string, text: string, source: string) => {
+         await origin.runSQL(
+            "CREATE OR REPLACE TABLE src_obs AS SELECT 'US-NY' AS state, 3::BIGINT AS how_many",
+         );
+         const dir = writePackage(name, { "c.malloy": OBS + text });
+         const binder = mappingBinderFor(name, dir);
+         const [file] = await binder.rerootedFiles(await binder.scan());
+         const copies = session(`${name}_copies`);
+         await copies.runSQL(
+            `CREATE TABLE ${source} AS SELECT 'US-NY' AS st, 3::BIGINT AS total`,
+         );
+         try {
+            const url = pathToFileURL(path.join(dir, "c.malloy"));
+            const runtime = new Runtime({
+               urlReader: { readURL: async () => file.source },
+               connections: {
+                  lookupConnection: async (n) =>
+                     n === "credible" ? copies : origin,
+               },
+            });
+            const model = runtime.loadModel(url);
+            const prepared = await model
+               .loadQuery(`run: ${source} -> { select: * }`)
+               .getPreparedResult();
+            const outputs = (
+               prepared.resultExplore.structDef as {
+                  fields: { name: string; annotations?: never }[];
+               }
+            ).fields.map((f) => ({
+               name: f.name,
+               notes: new Annotations(f.annotations)
+                  .texts()
+                  .map((t) => t.trim()),
+            }));
+            const leaks = classificationFindingsBySource(
+               "c.malloy",
+               (await model.getModel())._modelDef,
+            ).get(source)?.leaks;
+            return { outputs, leaks };
+         } finally {
+            await copies.close();
+         }
+      };
+
+      it("is the class live gives it by lineage, an aggregate's inherited class included, so a #(carries) over the copy loads", async () => {
+         const { outputs, leaks } = await copyOf(
+            "copy_lineage",
+            `
+#(carries) ["geo", "none"]
+#(extract) into="credible.obs_counts"
+source: obs_counts is obs -> {
+  group_by:
+    st
+  aggregate:
+    total is birds
+}
+`,
+            "obs_counts",
+         );
+         expect(outputs).toEqual([
+            { name: "st", notes: ['#(classification) "geo"'] },
+            { name: "total", notes: ['#(classification) ["none"]'] },
+         ]);
+         expect(leaks).toEqual([]);
+      });
+
+      it("is one note, the output's own, when it declares a class over the one it inherits", async () => {
+         const { outputs } = await copyOf(
+            "copy_own_class",
+            `
+#(extract) into="credible.obs_regions"
+source: obs_regions is obs -> {
+  group_by:
+    #(classification) "geo.coarse"
+    st
+}
+`,
+            "obs_regions",
+         );
+         expect(outputs).toEqual([
+            { name: "st", notes: ['#(classification) "geo.coarse"'] },
+         ]);
+      });
+
+      it("fails the load, naming the extract, when its query has no room for the notes that carry its classes", async () => {
+         const dir = writePackage("copy_no_room", {
+            "c.malloy": `${OBS}
+#(extract) into="credible.obs_short"
+source: obs_short is obs -> { group_by: st; aggregate: total is birds }
+`,
+         });
+         const binder = mappingBinderFor("copy_no_room", dir);
+         const error = await failureOf(
+            binder.rerootedFiles(await binder.scan()),
+         );
+         expect(error).toBeInstanceOf(ExtractDeclarationError);
+         expect((error as Error).message).toContain(
+            "c.malloy:11: [extract-notes-no-room] obs_short's copy cannot carry its outputs' classes: each note takes a line of its own, and its query is written on 1 line where its notes need 3. Spread the query over at least 3 lines.",
+         );
+
+         // Three lines are enough: a note may start mid-line, so each takes
+         // one line break, not one per output as well.
+         const roomy = writePackage("copy_three_lines", {
+            "c.malloy": `${OBS}
+#(extract) into="credible.obs_short"
+source: obs_short is obs -> {
+  group_by: st
+  aggregate: total is birds }
+`,
+         });
+         const roomyBinder = mappingBinderFor("copy_three_lines", roomy);
+         const [file] = await roomyBinder.rerootedFiles(
+            await roomyBinder.scan(),
+         );
+         expect(file.source).toContain(
+            `obs_short is credible.table('obs_short') -> { select: #(classification) "geo"\nst, #(classification) ["none"]\ntotal }`,
+         );
+
+         // A view target its own file calls at the head of a definition
+         // has one line for its copy, whatever its query's length.
+         const called = writePackage("copy_no_room_view", {
+            "c.malloy": `${OBS}
+source: obs_views is obs extend {
+  #(extract) into="credible.obs_view"
+  view: by_st is {
+    group_by:
+      st
+  }
+}
+query: r is obs_views -> by_st
+`,
+         });
+         const viewBinder = mappingBinderFor("copy_no_room_view", called);
+         const viewError = await failureOf(
+            viewBinder.rerootedFiles(await viewBinder.scan()),
+         );
+         expect(viewError).toBeInstanceOf(ExtractDeclarationError);
+         expect((viewError as Error).message).toContain(
+            "[extract-notes-no-room] obs_views.by_st's copy cannot carry its outputs' classes: its file calls it at the head of a definition (one that starts obs_views -> by_st), where the copy has one line and each note needs a line of its own. Make that call from a file that imports c.malloy whole.",
+         );
+      });
+   });
+
    it("reads a truncation made under a timezone: back as live answers it, set on the query, on its head source or on the target's extension", async () => {
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_ts AS SELECT * FROM (VALUES (1::BIGINT, TIMESTAMP '2024-03-01 03:30:00'), (2, TIMESTAMP '2024-03-05 23:30:00')) t(id, ts)",

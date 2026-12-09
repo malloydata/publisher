@@ -12,14 +12,15 @@
 
 import type { Reroot } from "./served_copy";
 import {
+   copiedColumnNotes,
    readCompiledSourceClassifications,
    type FieldClassification,
 } from "../../classification";
+import type { AnnotationsDef } from "../../annotations";
 import {
    hiddenAccess,
    queryTimezoneOf,
 } from "../../governance/ir/compiled_model";
-import { annotationValue } from "../../malloy_text";
 import type { Binding } from "../domain/binding";
 import type { MaterializePlan } from "../domain/table_plans";
 import { givenReadingFilterTerms } from "../plan/persist_dynamic_terms";
@@ -672,12 +673,17 @@ export function persistColumnsOf(
       );
    }
    // Each with its field's annotations (`#(doc)`, `# label`, `#
-   // percent` on the query's output field), as a `#(materialize)` column
-   // carries them, so the stored field reads back as the author's.
+   // percent` on the query's output field) and its one class by lineage,
+   // as a `#(materialize)` column carries them, so the stored field reads
+   // back as the author's.
+   const lineage = readCompiledSourceClassifications(def);
    const columns: ServedColumn[] = narrowed
       .filter((c) => !leftOut.has(c.name))
       .map((c) => {
-         const notes = fieldNotes(fieldsByName.get(c.name));
+         const notes = storedColumnNotes(
+            fieldsByName.get(c.name),
+            lineage.get(c.name),
+         );
          const cast = castTo.get(c.name);
          const field = fieldsByName.get(c.name) as
             | { type?: unknown }
@@ -704,27 +710,25 @@ export function persistColumnsOf(
 }
 
 /**
- * The notes a stored column carries in the `type:`: its field's own
- * ({@link fieldNotes}), and, when the field declares no class but the
- * compile of record infers one from what its expression reads, that class
- * declared, since the column stands in for the expression. A malformed
- * declaration is left as written.
+ * The notes a stored column carries in the `type:`: its field's own and
+ * inherited ({@link fieldNotes}), with exactly one class, the one the compile
+ * of record gives the field by lineage ({@link copiedColumnNotes}): a
+ * declared class as written, or, when the field declares none but its
+ * expression reads a classified field, that class declared, since the column
+ * stands in for the expression. A malformed declaration is left as written.
  */
 export function storedColumnNotes(
    field: unknown,
    classified: FieldClassification | undefined,
 ): string[] {
-   const notes = fieldNotes(field);
-   if (
-      !classified ||
-      classified.declared.length > 0 ||
-      classified.malformed !== undefined ||
-      classified.classifications.length === 0
-   ) {
-      return notes;
-   }
-   const classes = classified.classifications.map(annotationValue).join(", ");
-   return [...notes, `#(classification) [${classes}]`];
+   const f = field as
+      | { annotations?: AnnotationsDef; annotation?: AnnotationsDef }
+      | undefined;
+   return copiedColumnNotes(
+      fieldNotes(field),
+      f?.annotations ?? f?.annotation,
+      classified,
+   );
 }
 
 /**

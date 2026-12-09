@@ -32,6 +32,25 @@ describe("storedColumnNotes", () => {
       ).toEqual(['#(doc) "shouted"', '#(classification) ["pii", "a\\"b"]']);
    });
 
+   it("keeps one class, the nearest declared, when a field declares one over the one it inherits", () => {
+      expect(
+         storedColumnNotes(
+            {
+               annotations: {
+                  notes: [{ text: '#(classification) "coarse"' }],
+                  inherits: {
+                     notes: [
+                        { text: '#(classification) "geo"' },
+                        { text: "# label=Region" },
+                     ],
+                  },
+               },
+            },
+            classified({ declared: ["coarse"], classifications: ["coarse"] }),
+         ),
+      ).toEqual(["# label=Region", '#(classification) "coarse"']);
+   });
+
    it("adds nothing for an unclassified or malformed field", () => {
       expect(storedColumnNotes(field(), classified({}))).toEqual([]);
       expect(storedColumnNotes(undefined, undefined)).toEqual([]);

@@ -56,6 +56,7 @@ type ExtractDeclarationCode =
    | "extract-into-invalid"
    | "extract-invalid"
    | "extract-not-query"
+   | "extract-notes-no-room"
    | "extract-origin-unconfigured"
    | "extract-refined"
    | "extract-refinement-filters-output"
@@ -89,6 +90,7 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-invalid": "text",
    "extract-key-not-output": "text",
    "extract-not-query": "text",
+   "extract-notes-no-room": "text",
    "extract-origin-unconfigured": "text",
    "extract-origin-unsupported": "text",
    "extract-refined": "text",
