@@ -332,8 +332,10 @@ def fails(row: dict[str, Any], model: dict[str, Any], extracted: dict[str, dict[
         return (f"EXTRACT_JOIN_LIVE: it reads {', '.join(sorted(reads & set(extracted)))} from an extract "
                 f"and {', '.join(live)} live, a join across two connections")
     for s, need in needs(row, model).items():
-        lacking = sorted(need - set(extracted[s].get("columns") or []))
-        if s in extracted and lacking and extracted[s].get("columns") is not None:
+        if s not in extracted or extracted[s].get("columns") is None:
+            continue
+        lacking = sorted(need - set(extracted[s]["columns"]))
+        if lacking:
             return (f"EXTRACT_MISSING_COLUMN: the extract of {s} does not select {', '.join(lacking)}, "
                     f"so the query does not compile (estimate: the columns are read off the model's text)")
     return None

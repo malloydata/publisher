@@ -105,6 +105,12 @@ source: plain is duckdb.table('p.csv') extend { measure: n is count() }
                                                            self.model, ex, {"users"}))
         # A query on a source nothing extracts is not touched.
         self.assertIsNone(extracts.fails(row("d", source="users"), self.model, ex, set()))
+        # A join the caller did not name, to a source nothing extracts: the
+        # join's own key is checked on the extracted side, never a KeyError.
+        self.assertIn("does not select user_id",
+                      extracts.fails(row("e", grouped=["users.state"]), self.model, ex, set()))
+        keyed = {"orders": {"columns": ["amount", "status", "user_id"]}}
+        self.assertIsNone(extracts.fails(row("f", grouped=["users.state"]), self.model, keyed, set()))
 
 
 class InTheSimulation(Model):
