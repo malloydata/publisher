@@ -13,6 +13,7 @@
 
 import { expressionIsScalar } from "@malloydata/malloy";
 import { isQueryShaped } from "../../materialization/domain/query_shaped";
+import { publisherRouteOf } from "../../annotation_reader";
 
 /**
  * What a compiled source is rooted on, through every alias, `extend`,
@@ -97,10 +98,22 @@ export function annotationTexts(annotation: unknown): string[] {
    ];
 }
 
-/** Whether `annotation` holds an access-relevant note: `#(classification)` or `#(carries)`. */
+/** The access-relevant routes a copy of rows cannot carry. */
+const ACCESS_ROUTES: ReadonlySet<string> = new Set([
+   "classification",
+   "carries",
+]);
+
+/** The access route a note is on, as Publisher reads it, or undefined. */
+function accessRouteOf(text: string): string | undefined {
+   const route = publisherRouteOf(text);
+   return route !== undefined && ACCESS_ROUTES.has(route) ? route : undefined;
+}
+
+/** Whether `annotation` holds an access-relevant note: `#(classification)` or `#(carries)`, in any spelling the registry reads. */
 export function classifies(annotation: unknown): boolean {
-   return annotationTexts(annotation).some((t) =>
-      /^#\s*\(\s*(classification|carries)\s*\)/.test(t),
+   return annotationTexts(annotation).some(
+      (t) => accessRouteOf(t) !== undefined,
    );
 }
 
@@ -157,9 +170,9 @@ export function uncarriedOf(head: unknown): Uncarried[] {
       out.push({ kind: "timezone", name: h.queryTimezone });
    }
    for (const text of annotationTexts(h.annotations)) {
-      const route = /^#\s*\(\s*(classification|carries)\s*\)/.exec(text);
+      const route = accessRouteOf(text);
       if (route) {
-         out.push({ kind: "access annotations", name: `#(${route[1]})` });
+         out.push({ kind: "access annotations", name: `#(${route})` });
       }
    }
    return out.sort(

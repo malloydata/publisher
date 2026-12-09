@@ -52,6 +52,8 @@ import {
 } from "../../utils";
 import {
    declaresRoute,
+   publisherRouteOf,
+   routeOfNote,
    sigilLineNames,
    unreadRouteKeys,
 } from "../annotation_reader";
@@ -475,19 +477,21 @@ const NOTE_OPENERS = new Set([
  */
 export function declaresExtract(text: string): boolean {
    if (!EXTRACT_NOTE.test(text)) return false;
-   const file = parseFile("internal://extract.malloy", "extract.malloy", text);
-   if (!file) return true;
-   const at = {
-      url: file.url,
-      range: {
-         start: { line: 0, character: 0 },
-         end: { line: 0, character: 0 },
-      },
-   };
-   const notes = file.tokens
+   const notes = noteOpenersIn(text);
+   return notes === undefined || declaresRoute(notes, EXTRACT_ROUTE);
+}
+
+/**
+ * The opening text of every note Malloy reads in `text` (a line note whole,
+ * a block note's first line, which carries its route), never text in a
+ * comment or a string; undefined when the text does not parse.
+ */
+export function noteOpenersIn(text: string): string[] | undefined {
+   const file = parseFile("internal://notes.malloy", "notes.malloy", text);
+   if (!file) return undefined;
+   return file.tokens
       .filter((token) => NOTE_OPENERS.has(file.symbol(token)))
-      .map((token) => ({ text: token.text ?? "", at }));
-   return new Annotations({ notes }).forRoute(EXTRACT_ROUTE).length > 0;
+      .map((token) => token.text ?? "");
 }
 
 /** A file's text digest, as {@link boundExtractFiles} names it. */
@@ -1873,17 +1877,15 @@ function writtenTextOf(file: ParsedFile, def: Definition): string {
 
 /** Whether `def`'s text, its notes included, carries a `#(classification)` or `#(carries)` note. */
 function classifiesInText(file: ParsedFile, def: Definition): boolean {
-   const route = /#\s*\(\s*(classification|carries)\s*\)/;
-   if ([...def.blockNotes, ...def.notes].some((n) => route.test(n.text))) {
+   const access = (text: string) => {
+      const route = publisherRouteOf(text);
+      return route === "classification" || route === "carries";
+   };
+   if ([...def.blockNotes, ...def.notes].some((n) => access(n.text))) {
       return true;
    }
    if (!def.node.start || !def.node.stop) return true;
-   return route.test(
-      file.text.slice(
-         file.at(def.node.start.start),
-         file.at(def.node.stop.stop + 1),
-      ),
-   );
+   return innerNotesOf(file, def).some(access);
 }
 
 /** Every parse node under `node`, `node` included. */
@@ -1969,10 +1971,15 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
    );
 }
 
-/** The notes inside `def`'s own text: its fields' and views'. */
+/**
+ * The notes inside `def`'s own text: its fields' and views', a block note
+ * as its opener and body (undented, which reading its route and words
+ * does not need).
+ */
 function innerNotesOf(file: ParsedFile, def: Definition): string[] {
    const inner: string[] = [];
    if (def.node.start && def.node.stop) {
+      let block: string | undefined;
       for (
          let i = def.node.start.tokenIndex;
          i <= def.node.stop.tokenIndex;
@@ -1980,8 +1987,20 @@ function innerNotesOf(file: ParsedFile, def: Definition): string[] {
       ) {
          const token = file.tokens[i];
          if (!token || (token.channel ?? 0) !== 0) continue;
-         if (file.symbol(token) !== "ANNOTATION") continue;
-         inner.push(token.text ?? "");
+         const symbol = file.symbol(token);
+         const text = token.text ?? "";
+         if (symbol === "ANNOTATION") inner.push(text);
+         else if (
+            symbol === "BLOCK_ANNOTATION_BEGIN" ||
+            symbol === "DOC_BLOCK_ANNOTATION_BEGIN"
+         ) {
+            block = text;
+         } else if (symbol === "BLOCK_ANNOTATION_TEXT" && block !== undefined) {
+            block += text;
+         } else if (symbol === "BLOCK_ANNOTATION_END" && block !== undefined) {
+            inner.push(block);
+            block = undefined;
+         }
       }
    }
    return inner;
@@ -2128,7 +2147,7 @@ function compareDeclarations(
       const field = expectField && atBlock;
       expectField = false;
       const read = [...(field ? block : []), ...notes]
-         .filter((n) => /^#\(column\)/.test(n))
+         .filter((n) => routeOfNote(n) === "column")
          .map((n) => readColumnNote(n));
       if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
          continue;
