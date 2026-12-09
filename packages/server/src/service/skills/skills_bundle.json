@@ -564,8 +564,8 @@
                "size": 31847
             },
             "scripts/rules.py": {
-               "digest": "sha256:273e37e059184e98b32edc588515bc63b977ec81c79e2dad7665dd3af267d8fd",
-               "size": 19928
+               "digest": "sha256:106a49193089067fde4cb21ef0ef0f20f19a335c5158a90772025b8a4dd8ab43",
+               "size": 20727
             },
             "scripts/run_baseline.py": {
                "digest": "sha256:8ea662c7928cda0c9b91d17a3c308a3ff8d684051464ade6aa5f633b5df2daea",

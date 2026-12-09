@@ -140,6 +140,19 @@ class TableAnnotations(unittest.TestCase):
                                ("#@ preaggregate", 5, "k")])
         self.assertEqual(len(rules.check_annotations("", model)["refused"]), 3)
 
+    def test_preaggregate_as_a_value_is_no_key(self):
+        model = ("source: s is bq.table('s')\n#@ name=preaggregate tags=[a, preaggregate]\n"
+                 "query: q is s -> { select: * }\n#@ x.preaggregate=1\nquery: r is s -> { select: * }\n")
+        got = [(a["tag"], a["name"]) for a in rules.table_annotations(model)]
+        self.assertEqual(got, [("#@ preaggregate", "r")])
+
+    def test_a_closer_with_trailing_text_ends_the_block(self):
+        model = ('#|(materialize)\n  name="t"\n|# // end\nsource: s is bq.table(\'s\')\n'
+                 '  #|(materialize)\n  name="u"\n|# not at the column\n  |#\n  source: t is bq.table(\'t\')\n')
+        got = [(a["tag"], a["name"], a["payload"]) for a in rules.table_annotations(model)]
+        self.assertEqual(got, [("#(materialize)", "s", 'name="t"'),
+                               ("#(materialize)", "t", 'name="u"\n|# not at the column')])
+
     def test_a_setting_added_inside_a_block_note_is_added(self):
         before = '#|(materialize)\n  name="t"\n|#\nsource: s is bq.table(\'s\')\n'
         after = '#|(materialize)\n  name="t"\n  storage="lake"\n|#\nsource: s is bq.table(\'s\')\n'

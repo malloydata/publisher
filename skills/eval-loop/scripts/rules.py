@@ -271,11 +271,20 @@ def _deletes(payload: str, word: str) -> bool:
 
 
 def _writes_retired_preaggregate(payload: str) -> bool:
-    """Whether a `#@` payload writes `preaggregate` in any form, `-preaggregate`
-    and `- preaggregate` included: Publisher fails every one of them at load
-    as the retired rollup spelling (retired_preaggregate.ts), so none clears
-    a line above it."""
-    return re.search(r"(?:^|[^\w])preaggregate(?!\w)", _blank_strings(payload), re.I) is not None
+    """Whether a `#@` payload writes `preaggregate` as a key, at any depth and
+    in any form (`preaggregate`, `x.preaggregate=`, `-preaggregate`,
+    `- preaggregate`): Publisher fails every one at load as the retired
+    rollup spelling (retired_preaggregate.ts), so none clears a line above
+    it. A value (`name=preaggregate`, a list item) is no key."""
+    text = _blank_strings(payload)
+    for m in re.finditer(r"(?<!\w)preaggregate(?!\w)", text, re.I):
+        before = text[:m.start()]
+        if before.count("[") > before.count("]"):
+            continue
+        if before.rstrip().endswith("="):
+            continue
+        return True
+    return False
 
 
 def model_notes(text: str) -> list[dict[str, Any]]:
@@ -305,9 +314,18 @@ def model_notes(text: str) -> list[dict[str, Any]]:
             start = i
             body = raw
             if re.match(r"#{1,2}\|", raw):
-                while i + 1 < len(lines) and not re.fullmatch(r"\|#{1,2}", lines[i].strip()):
+                # Malloy's lexer: the closer sits at the opener's column, may
+                # carry text after it, and `|##` never closes a `#|` block.
+                column = len(lines[i]) - len(lines[i].lstrip(" \t"))
+                closer = "|##" if raw.startswith("##|") else "|#"
+
+                def closes(line: str) -> bool:
+                    rest = line[column:]
+                    return (line[:column].strip(" \t") == "" and rest.startswith(closer)
+                            and not (closer == "|#" and rest[2:3] == "#"))
+                while i + 1 < len(lines) and not closes(lines[i]):
                     i += 1
-                    if not re.fullmatch(r"\|#{1,2}", lines[i].strip()):
+                    if not closes(lines[i]):
                         body += "\n" + lines[i].strip()
             route, payload = route_of(body)
             out.append({"line": start + 1, "note": True, "route": route,
