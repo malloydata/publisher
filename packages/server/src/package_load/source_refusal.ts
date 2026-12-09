@@ -370,7 +370,10 @@ function classify(
       code: "load-compile-failed",
       names: statement.names,
       keyword: statement.keyword,
-      declaration: text.slice(statement.head, statement.end),
+      // With its own notes, so a query on it can tell whether a gate locks
+      // it (`Model.refusedPartError`); annotations are trivia to the readers
+      // of its bases.
+      declaration: text.slice(statement.from, statement.end),
       line: head.line,
       character: head.character,
       ...endOf(text, statement.end),

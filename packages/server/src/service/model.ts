@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { authorizeAnnotationRoute } from "./authorize";
+import { annotationNotesIn, lexAll } from "./malloy_lexer_core";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -237,7 +239,7 @@ import {
 } from "./materialization/domain/column_contract";
 import { type AnnotationFinding } from "./annotation_reader";
 import type { LoadFinding } from "./load_findings";
-import { RefusedPartError } from "../errors";
+import { AccessDeniedError, RefusedPartError } from "../errors";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -2909,18 +2911,55 @@ export class Model {
     * (this file on the surface, and the name among its exports) is told of:
     * any other answers as the boundary answers it (404), refused or not.
     */
-   public refusedPartError(name: string): RefusedPartError | undefined {
+   public refusedPartError(
+      name: string,
+      privileges: { bypassAuthorize?: boolean } = {},
+   ): RefusedPartError | AccessDeniedError | undefined {
       const refusals = this.refusals;
       if (!this.boundaryInert() && !this.refusedNameOnSurface(name)) {
          return undefined;
       }
       const finding = refusals?.parts.get(name);
-      return finding
-         ? new RefusedPartError(finding, {
-              environment: refusals!.environment,
-              package: this.packageName,
-           })
-         : undefined;
+      if (!finding) return undefined;
+      // A gate's decision comes before a refusal: a refused source an
+      // `#(authorize)` locks (its own, or one on a source it is built from)
+      // cannot be decided, since nothing of it compiled, so every caller
+      // hears the gate's 403, exactly what an unauthorized caller hears of
+      // a healthy one. Only a caller past the gates (the bypass) is told it
+      // is refused; `/status` tells the operator.
+      if (!privileges.bypassAuthorize && this.refusedPartGated(name)) {
+         return AccessDeniedError.forSource(name, "lock");
+      }
+      return new RefusedPartError(finding, {
+         environment: refusals!.environment,
+         package: this.packageName,
+      });
+   }
+
+   /**
+    * Whether a gate may apply to refused `name`: an authorize or access
+    * filter note on its own declaration, or a source it is built from that
+    * is gated (live) or itself refused and gated. Fail closed: a
+    * declaration that does not read counts as gated.
+    */
+   private refusedPartGated(name: string, seen = new Set<string>()): boolean {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      const declaration = this.refusals?.declarations.get(name);
+      if (declaration === undefined) return this.governor.gatesSource(name);
+      const tokens = lexAll(declaration);
+      if (!tokens) return true;
+      const head = tokens[0]?.start ?? declaration.length;
+      const own = annotationNotesIn(declaration, tokens, 0, head).some(
+         (note) => authorizeAnnotationRoute(note.text) !== undefined,
+      );
+      if (own) return true;
+      const bases = buildDerivationBaseMap(declaration).get(name) ?? [];
+      return [...bases].some((base) =>
+         this.refusals?.parts.has(base)
+            ? this.refusedPartGated(base, seen)
+            : this.governor.gatesSource(base),
+      );
    }
 
    /** The names of this file's refused sources and named queries. */
@@ -3882,7 +3921,8 @@ export class Model {
          governor: this.governor,
          compilationError: () => this.compilationError,
          refusedModelError: () => this.refusedModelError(),
-         refusedPartError: (name) => this.refusedPartError(name),
+         refusedPartError: (name, privileges) =>
+            this.refusedPartError(name, privileges),
          refusedPartNames: () => this.refusedPartNames(),
          assertFileQueryable: () => this.assertFileQueryable(),
          modelMaterializer: () => this.modelMaterializer,

@@ -347,8 +347,15 @@ export interface ModelServingHost {
    compilationError(): MalloyError | Error | undefined;
    /** The 409 every query on the model answers when its load refused the file. */
    refusedModelError(): RefusedPartError | undefined;
-   /** The 409 for a source or named query of the model its load refused, by name. */
-   refusedPartError(name: string): RefusedPartError | undefined;
+   /**
+    * The 409 for a source or named query of the model its load refused, by
+    * name; a gate's 403 instead when a gate may lock it and the caller is not
+    * past the gates.
+    */
+   refusedPartError(
+      name: string,
+      privileges?: { bypassAuthorize?: boolean },
+   ): RefusedPartError | AccessDeniedError | undefined;
    /** The names of the model's refused sources and named queries. */
    refusedPartNames(): string[];
    /** The file-level half of the query boundary (404 off the surface). */
@@ -699,10 +706,20 @@ export class ModelServing {
       const { bypassAuthorize, includeHiddenFilesAndSources } = ctx.privileges;
       const boundary = includeHiddenFilesAndSources
          ? "cleared"
-         : this.boundaryOrRefusal(sourceName, queryName, query);
+         : this.boundaryOrRefusal(
+              sourceName,
+              queryName,
+              query,
+              bypassAuthorize,
+           );
       // A refused source's gate cannot be read, so it is refused, not
       // admitted: after the boundary, before any gate is asked of it.
-      const refused = this.refusedPartReached(sourceName, queryName, query);
+      const refused = this.refusedPartReached(
+         sourceName,
+         queryName,
+         query,
+         bypassAuthorize,
+      );
       if (refused) throw refused;
       // Text carrying an annotation is left to the forgery rejecter below.
       const callerRegion: CallerRegion | undefined =
@@ -732,6 +749,7 @@ export class ModelServing {
       sourceName: string | undefined,
       queryName: string | undefined,
       query: string | undefined,
+      bypassAuthorize: boolean,
    ): "cleared" | "deferred" {
       try {
          return this.host.assertQueryBoundaryEarly(
@@ -741,7 +759,12 @@ export class ModelServing {
          );
       } catch (error) {
          if (!(error instanceof NotQueryableError)) throw error;
-         const refused = this.refusedPartReached(sourceName, queryName, query);
+         const refused = this.refusedPartReached(
+            sourceName,
+            queryName,
+            query,
+            bypassAuthorize,
+         );
          throw refused ?? error;
       }
    }
@@ -754,7 +777,8 @@ export class ModelServing {
       sourceName: string | undefined,
       queryName: string | undefined,
       query: string | undefined,
-   ): RefusedPartError | undefined {
+      bypassAuthorize = false,
+   ): RefusedPartError | AccessDeniedError | undefined {
       const names = [
          ...(sourceName !== undefined ? [sourceName] : []),
          ...(queryName !== undefined && sourceName === undefined
@@ -763,7 +787,7 @@ export class ModelServing {
          ...extractRunTargetSourceNames(query),
       ];
       for (const name of names) {
-         const refused = this.host.refusedPartError(name);
+         const refused = this.host.refusedPartError(name, { bypassAuthorize });
          if (refused) return refused;
       }
       return undefined;
@@ -775,13 +799,16 @@ export class ModelServing {
     */
    private refusedPartInText(
       query: string | undefined,
-   ): RefusedPartError | undefined {
+      bypassAuthorize = false,
+   ): RefusedPartError | AccessDeniedError | undefined {
       if (query === undefined) return undefined;
       const refusedNames = this.host.refusedPartNames();
       if (refusedNames.length === 0) return undefined;
       const named = collectIdentifierNames(query);
       for (const name of refusedNames) {
-         if (named.has(name)) return this.host.refusedPartError(name);
+         if (named.has(name)) {
+            return this.host.refusedPartError(name, { bypassAuthorize });
+         }
       }
       return undefined;
    }

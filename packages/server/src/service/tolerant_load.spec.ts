@@ -21,6 +21,7 @@ import {
    writeTempPackage,
 } from "../test_helpers/temp_package";
 import { unrecordedAudit } from "./access_record";
+import { QueryPrivileges } from "./model_query_request";
 import type { LoadFinding } from "./load_findings";
 import { MODEL_RECOMPILE_FAILED, Package } from "./package";
 import { PackageLoadPool } from "../package_load/package_load_pool";
@@ -496,12 +497,26 @@ describe("refusing never widens access", () => {
             "source load-dependency-refused gated",
             "source load-dependency-refused gated_join",
          ]);
-         // Never a row, whatever the caller passes.
-         const answer = await refusal(
-            pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), {
+         // Never a row, whatever the caller passes: the gate's 403 to a
+         // caller, since its gate cannot be decided; the refusal past it.
+         const denied403 = await pkg
+            .getModel("a.malloy")!
+            .runQuery(unrecordedAudit(), {
                query: "run: gated -> { aggregate: c is count() }",
                givens: { REGIONS: ["x"] },
-            }),
+            })
+            .catch((e: unknown) => e);
+         expect(
+            internalErrorToHttpError(denied403 as Error, { log: false }).status,
+         ).toBe(403);
+         const answer = await refusal(
+            pkg
+               .getModel("a.malloy")!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query: "run: gated -> { aggregate: c is count() }" },
+                  QueryPrivileges.of({ bypassAuthorize: true }),
+               ),
          );
          expect(answer.status).toBe(409);
          // The surviving gated source keeps its gate.
@@ -664,6 +679,79 @@ describe("a stored source whose definition no longer compiles", () => {
       expect(refused?.sourceID).toMatch(/^gone@file:/);
       expect(Object.keys(served.sources)).not.toContain(refused?.sourceID);
       expect(refused?.message).not.toContain("gone.csv");
+   });
+});
+
+describe("a refused source a gate locks", () => {
+   const model = (table: string) =>
+      [
+         "##! experimental.givens",
+         "given: ROLE :: string",
+         "#(authorize) $ROLE = 'admin'",
+         `source: locked is duckdb.table('${table}') extend {}`,
+         "#(authorize) $ROLE = 'admin'",
+         `source: gated_base is ${T}`,
+         "source: child is gated_base extend { dimension: d is nope }",
+         `source: ok is ${T}`,
+         "",
+      ].join("\n");
+
+   async function answer(
+      pkg: Package,
+      source: string,
+      options: { givens?: Record<string, string>; bypass?: boolean } = {},
+   ) {
+      const error = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            {
+               query: `run: ${source} -> { aggregate: c is count() }`,
+               ...(options.givens ? { givens: options.givens } : {}),
+            },
+            options.bypass
+               ? QueryPrivileges.of({ bypassAuthorize: true })
+               : QueryPrivileges.none,
+         )
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      const http = internalErrorToHttpError(error as Error, { log: false });
+      return {
+         status: http.status,
+         reason: http.json.reason,
+         message: http.json.message,
+      };
+   }
+
+   it("answers an unauthorized caller the gate's 403, exactly as for the healthy source; never its refusal", async () => {
+      const healthy = await load({ "m.malloy": model("data/t.csv") });
+      const drifted = await load({ "m.malloy": model("data/gone.csv") });
+      expect(summary(drifted.getLoadFindings())).toEqual([
+         "source load-table-missing locked",
+         "source load-compile-failed child",
+      ]);
+      // Refused on its own gate, and on a gate of a source it is built from.
+      for (const source of ["locked", "child"]) {
+         const denied = await answer(drifted, source);
+         expect(denied.status).toBe(403);
+         expect(denied.reason).toBe("ACCESS_DENIED");
+         expect(denied.message).not.toContain("refused");
+      }
+      const unrefused = await answer(healthy, "locked");
+      expect(await answer(drifted, "locked")).toEqual(unrefused);
+      // Admitted, the caller still cannot tell (the gate is undecidable
+      // without the source); past the gates, the refusal answers.
+      expect(
+         (await answer(drifted, "locked", { givens: { ROLE: "admin" } }))
+            .status,
+      ).toBe(403);
+      const bypassed = await answer(drifted, "locked", { bypass: true });
+      expect([bypassed.status, bypassed.reason]).toEqual([
+         409,
+         "SOURCE_UNAVAILABLE",
+      ]);
    });
 });
 

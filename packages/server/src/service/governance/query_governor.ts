@@ -1312,6 +1312,11 @@ export class QueryGovernor {
       return structs;
    }
 
+   /** Whether an entry-point gate applies to `sourceName` (any gate, lock or row filter). */
+   public gatesSource(sourceName: string): boolean {
+      return (this.entryPointGatesBySource.get(sourceName)?.length ?? 0) > 0;
+   }
+
    /**
     * Runtime authorize gate. Throws `AccessDeniedError` (403) when a gate on
     * `sourceName` denies or cannot be classified; a row-filter gate is deferred
