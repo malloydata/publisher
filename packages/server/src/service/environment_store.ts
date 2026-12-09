@@ -51,15 +51,19 @@ import {
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
 import {
-   countQuarantine,
-   hasInterruptedQuarantine,
-   quarantineStore,
-   recordQuarantine,
-   recordQuarantineRefused,
-   recoverInterruptedQuarantine,
+   countRecreation,
+   hasInterruptedSetAside,
+   RECREATABLE,
+   recordRecreateRefused,
+   recordRecreation,
+   recoverInterruptedSetAside,
+   setAsideRefusalCode,
+   setAsideStore,
    storeIdentity,
+   StoreUnusableError,
    unusableStoreReason,
-} from "../storage/quarantine";
+   unusableStoreRemedy,
+} from "../storage/unusable_store";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    storageDestinationRoot,
@@ -630,6 +634,12 @@ export class EnvironmentStore
     * this `/status` reads as still starting. Reported as `initError`.
     */
    private initError: string | null = null;
+
+   /**
+    * The store this boot could not use and did not recreate, when that is
+    * why initialization failed.
+    */
+   public storeUnusable: StoreUnusableError | undefined;
    private environmentMutexes = new Map<string, Mutex>();
    /**
     * Read in the constructor, not after storage opens: write paths check it
@@ -1267,38 +1277,54 @@ export class EnvironmentStore
    }
 
    /**
-    * Open publisher.db. First finish any quarantine an earlier boot started
-    * and did not complete. With `store.onUnusable: quarantine`, a store the
-    * migration runner refuses or DuckDB cannot read is then moved aside and an
-    * empty one opened, once; a second failure is the boot's. Anything else (a
-    * lock, a permission, a full disk), or a quarantine that cannot be done
-    * safely, refuses with the original error.
+    * Open publisher.db. First finish any recreation an earlier boot started
+    * and did not complete. A store the migration runner refuses or DuckDB
+    * cannot read is unusable: with `store.onUnusable: recreate`, and for a
+    * reason it acts on (a store too new, a file DuckDB cannot read), it is set
+    * aside and an empty one opened, once. Otherwise, or when it cannot be set
+    * aside safely, startup fails with {@link StoreUnusableError}, naming the
+    * reason and the ways to recover. Anything else (a lock, a permission, a
+    * full disk) is the boot's own failure, as before.
     */
    private async openStore(reInit: boolean): Promise<void> {
       const root = this.serverRootPath;
-      const recovered = hasInterruptedQuarantine(root)
-         ? await recoverInterruptedQuarantine(root)
+      const recovered = hasInterruptedSetAside(root)
+         ? await recoverInterruptedSetAside(root)
          : undefined;
-      if (recovered) recordQuarantine(recovered);
+      if (recovered) recordRecreation(recovered);
       try {
          await this.storageManager.initialize(reInit);
-         if (!recovered) countQuarantine();
+         if (!recovered) countRecreation();
       } catch (error) {
-         const reason =
-            settings.get("store.onUnusable") === "quarantine"
-               ? unusableStoreReason(error)
-               : undefined;
+         const reason = unusableStoreReason(error);
          if (!reason) throw error;
+         const detail = redactSecrets(
+            error instanceof Error ? error.message : String(error),
+            "operator",
+         );
+         const mode = settings.get("store.onUnusable");
+         if (mode !== "recreate" || !RECREATABLE.has(reason)) {
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               unusableStoreRemedy(reason, mode),
+            );
+         }
          // After the failed open closed its handle: what failed, as it is now.
          const failed = storeIdentity(root);
-         let quarantine;
+         let setAside;
          try {
-            quarantine = await quarantineStore(root, reason, failed);
-         } catch (refusal) {
-            recordQuarantineRefused(refusal);
-            throw error;
+            setAside = await setAsideStore(root, reason, failed);
+         } catch (refused) {
+            const refusal = setAsideRefusalCode(refused);
+            recordRecreateRefused(reason, refusal);
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               unusableStoreRemedy(reason, mode, refusal),
+            );
          }
-         recordQuarantine(quarantine);
+         recordRecreation(setAside, detail);
          await this.storageManager.initialize(reInit);
       }
    }
@@ -1380,10 +1406,20 @@ export class EnvironmentStore
          markNotReady();
          // Redacted because initialization errors can carry connection strings.
          this.initError = redactSecrets(messageWithFilesystemCause(error));
+         // A store this boot cannot use: startup fails with its reason and remedy.
+         if (error instanceof StoreUnusableError) this.storeUnusable = error;
          // A store the migration runner refused is an operator's outcome with a
          // coded reason, not a crash: logged once, without a stack trace.
          const code = (error as { code?: unknown } | null)?.code;
-         if (typeof code === "string" && code.startsWith("PUBLISHER_STORE_")) {
+         if (error instanceof StoreUnusableError) {
+            logger.error(error.message, {
+               code: error.code,
+               reason: error.reason,
+            });
+         } else if (
+            typeof code === "string" &&
+            code.startsWith("PUBLISHER_STORE_")
+         ) {
             logger.error("publisher.db refused at startup", {
                code,
                reason: this.initError,

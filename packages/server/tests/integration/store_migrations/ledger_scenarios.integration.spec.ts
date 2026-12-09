@@ -124,6 +124,7 @@ function expectRefused(b: Boot, code: string, detail: string): void {
    expect(b.liveness).toBe(200);
    expect(b.initError).toContain(code);
    expect(b.initError).toContain(detail);
+   expect(b.initError).toContain("To recover");
    expect(b.log).toContain("PUBLISHER_INIT_FAILED");
 }
 

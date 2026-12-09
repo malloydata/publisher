@@ -1829,13 +1829,13 @@ export const CONTRACT: Record<string, Case[]> = {
       { name: "unset", expect: value("refuse") },
       {
          name: "PUBLISHER_STORE_ON_UNUSABLE",
-         env: { PUBLISHER_STORE_ON_UNUSABLE: "quarantine" },
-         expect: value("quarantine"),
+         env: { PUBLISHER_STORE_ON_UNUSABLE: "recreate" },
+         expect: value("recreate"),
       },
       {
          name: "any case, with surrounding space",
-         env: { PUBLISHER_STORE_ON_UNUSABLE: " Quarantine " },
-         expect: value("quarantine"),
+         env: { PUBLISHER_STORE_ON_UNUSABLE: " Recreate " },
+         expect: value("recreate"),
       },
       {
          name: "blank",
@@ -1846,18 +1846,18 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "a value outside the set fails",
          env: { PUBLISHER_STORE_ON_UNUSABLE: "rebuild" },
          expect: fails(
-            'store.onUnusable from PUBLISHER_STORE_ON_UNUSABLE: expected one of "refuse" or "quarantine", got "rebuild"',
+            'store.onUnusable from PUBLISHER_STORE_ON_UNUSABLE: expected one of "refuse" or "recreate", got "rebuild"',
          ),
       },
       {
          name: "the flag",
-         argv: ["--store-on-unusable", "quarantine"],
-         expect: value("quarantine"),
+         argv: ["--store-on-unusable", "recreate"],
+         expect: value("recreate"),
       },
       {
          name: "the file, under its key",
-         file: { store: { onUnusable: "quarantine" } },
-         expect: value("quarantine"),
+         file: { store: { onUnusable: "recreate" } },
+         expect: value("recreate"),
       },
    ],
    "duckdb.tempDirectory": [

@@ -8,16 +8,18 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import {
-   QUARANTINE_DIR,
-   QUARANTINE_JOURNAL,
-   QUARANTINE_LOCK,
-   QuarantineRefusedError,
-   quarantineStore,
-   recoverInterruptedQuarantine,
+   UNUSABLE_DIR,
+   SET_ASIDE_JOURNAL,
+   SET_ASIDE_LOCK,
+   SetAsideRefusedError,
+   setAsideStore,
+   recoverInterruptedSetAside,
    storeIdentity,
+   StoreUnusableError,
    unusableStoreReason,
+   unusableStoreRemedy,
    type UnusableStoreReason,
-} from "./quarantine";
+} from "./unusable_store";
 
 function coded(code: string): Error {
    return Object.assign(new Error(`refused: ${code}`), { code });
@@ -74,13 +76,13 @@ describe("which refusals mean the store itself cannot be used", () => {
    });
 });
 
-describe("quarantining the store", () => {
+describe("setting the store aside", () => {
    let root: string;
    const at = (iso: string) => new Date(iso);
-   const quarantineRoot = () => path.join(root, QUARANTINE_DIR);
+   const unusableRoot = () => path.join(root, UNUSABLE_DIR);
 
    beforeEach(() => {
-      root = fs.mkdtempSync(path.join(os.tmpdir(), "store-quarantine-"));
+      root = fs.mkdtempSync(path.join(os.tmpdir(), "store-set-aside-"));
    });
    afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -96,16 +98,16 @@ describe("quarantining the store", () => {
       );
    }
 
-   const quarantine = (iso = "2026-12-08T10:00:00Z") =>
-      quarantineStore(root, "unreadable", storeIdentity(root), at(iso));
+   const setAside = (iso = "2026-12-08T10:00:00Z") =>
+      setAsideStore(root, "unreadable", storeIdentity(root), at(iso));
 
    it("moves publisher.db, its log and publisher_data's entries into one dated folder", async () => {
       writeStore();
 
-      const moved = await quarantine();
+      const moved = await setAside();
 
       expect(moved.dir).toBe(
-         path.join(quarantineRoot(), "2026-12-08T10-00-00-000Z"),
+         path.join(unusableRoot(), "2026-12-08T10-00-00-000Z"),
       );
       expect(fs.readdirSync(moved.dir).sort()).toEqual([
          "publisher.db",
@@ -134,30 +136,30 @@ describe("quarantining the store", () => {
       // publisher_data can be a mount point, which cannot be renamed or removed: it stays, emptied.
       expect(fs.readdirSync(path.join(root, "publisher_data"))).toEqual([]);
       // The transition is closed: no journal, no lock.
-      expect(fs.readdirSync(quarantineRoot())).toEqual([
+      expect(fs.readdirSync(unusableRoot())).toEqual([
          "2026-12-08T10-00-00-000Z",
       ]);
-      expect(fs.existsSync(path.join(root, QUARANTINE_LOCK))).toBe(false);
+      expect(fs.existsSync(path.join(root, SET_ASIDE_LOCK))).toBe(false);
    });
 
    it("moves only what is there", async () => {
       fs.writeFileSync(path.join(root, "publisher.db"), "db");
 
-      const moved = await quarantine();
+      const moved = await setAside();
 
       expect(moved.moved).toEqual(["publisher.db"]);
       expect(fs.readdirSync(moved.dir)).toEqual(["publisher.db"]);
    });
 
-   it("keeps only the newest quarantine, removing the older one once the new one is whole", async () => {
+   it("keeps only the newest store set aside, removing the older one once the new one is whole", async () => {
       writeStore();
-      const first = await quarantine("2026-12-08T10:00:00Z");
+      const first = await setAside("2026-12-08T10:00:00Z");
       writeStore();
 
-      const second = await quarantine("2026-12-08T11:00:00Z");
+      const second = await setAside("2026-12-08T11:00:00Z");
 
       expect(fs.existsSync(first.dir)).toBe(false);
-      expect(fs.readdirSync(quarantineRoot())).toEqual([
+      expect(fs.readdirSync(unusableRoot())).toEqual([
          path.basename(second.dir),
       ]);
    });
@@ -166,10 +168,10 @@ describe("quarantining the store", () => {
       writeStore();
       fs.writeFileSync(path.join(root, "publisher.config.json"), "{}");
 
-      await quarantine();
+      await setAside();
 
       expect(fs.readdirSync(root).sort()).toEqual([
-         QUARANTINE_DIR,
+         UNUSABLE_DIR,
          "publisher.config.json",
          "publisher_data",
       ]);
@@ -182,9 +184,9 @@ describe("quarantining the store", () => {
       fs.rmSync(path.join(root, "publisher.db"));
       fs.writeFileSync(path.join(root, "publisher.db"), "someone else's");
 
-      const refused = quarantineStore(root, "unreadable", failed);
+      const refused = setAsideStore(root, "unreadable", failed);
 
-      await expect(refused).rejects.toBeInstanceOf(QuarantineRefusedError);
+      await expect(refused).rejects.toBeInstanceOf(SetAsideRefusedError);
       await expect(refused).rejects.toMatchObject({ refusal: "store_changed" });
       expect(fs.readFileSync(path.join(root, "publisher.db"), "utf8")).toBe(
          "someone else's",
@@ -214,24 +216,24 @@ describe("quarantining the store", () => {
          const { value } = await reader.read();
          expect(new TextDecoder().decode(value)).toContain("holding");
 
-         const refused = quarantineStore(root, "too_new", storeIdentity(root));
+         const refused = setAsideStore(root, "too_new", storeIdentity(root));
 
          await expect(refused).rejects.toMatchObject({ refusal: "store_held" });
          expect(fs.existsSync(db)).toBe(true);
-         expect(fs.existsSync(quarantineRoot())).toBe(false);
-         expect(fs.existsSync(path.join(root, QUARANTINE_LOCK))).toBe(false);
+         expect(fs.existsSync(unusableRoot())).toBe(false);
+         expect(fs.existsSync(path.join(root, SET_ASIDE_LOCK))).toBe(false);
       } finally {
          holder.kill();
          await holder.exited;
       }
    });
 
-   it("refuses while a live process holds the root's quarantine lock", async () => {
+   it("refuses while a live process holds the root's set-aside lock", async () => {
       writeStore();
-      fs.writeFileSync(path.join(root, QUARANTINE_LOCK), String(process.pid));
+      fs.writeFileSync(path.join(root, SET_ASIDE_LOCK), String(process.pid));
 
-      await expect(quarantine()).rejects.toMatchObject({
-         refusal: "quarantine_busy",
+      await expect(setAside()).rejects.toMatchObject({
+         refusal: "set_aside_busy",
       });
       expect(fs.existsSync(path.join(root, "publisher.db"))).toBe(true);
    });
@@ -239,21 +241,21 @@ describe("quarantining the store", () => {
    it("takes over a lock its holder left behind", async () => {
       writeStore();
       // A pid no process has: the holder is gone.
-      fs.writeFileSync(path.join(root, QUARANTINE_LOCK), "2147483646");
+      fs.writeFileSync(path.join(root, SET_ASIDE_LOCK), "2147483646");
 
-      const moved = await quarantine();
+      const moved = await setAside();
 
       expect(moved.moved).toContain("publisher.db");
-      expect(fs.existsSync(path.join(root, QUARANTINE_LOCK))).toBe(false);
+      expect(fs.existsSync(path.join(root, SET_ASIDE_LOCK))).toBe(false);
    });
 
-   describe("a quarantine a boot started and did not finish", () => {
+   describe("a set-aside a boot started and did not finish", () => {
       function interruptedAfterTheDatabase(): string {
          writeStore();
-         const dir = path.join(quarantineRoot(), "2026-12-08T10-00-00-000Z");
+         const dir = path.join(unusableRoot(), "2026-12-08T10-00-00-000Z");
          fs.mkdirSync(dir, { recursive: true });
          fs.writeFileSync(
-            path.join(quarantineRoot(), QUARANTINE_JOURNAL),
+            path.join(unusableRoot(), SET_ASIDE_JOURNAL),
             JSON.stringify({ dir: path.basename(dir), reason: "too_new" }),
          );
          // It stopped after moving publisher.db and before the rest.
@@ -266,9 +268,9 @@ describe("quarantining the store", () => {
 
       it("is finished into the folder it named, and reported as recovered", async () => {
          const dir = interruptedAfterTheDatabase();
-         fs.mkdirSync(path.join(quarantineRoot(), "2026-12-01T00-00-00-000Z"));
+         fs.mkdirSync(path.join(unusableRoot(), "2026-12-01T00-00-00-000Z"));
 
-         const recovered = await recoverInterruptedQuarantine(root);
+         const recovered = await recoverInterruptedSetAside(root);
 
          expect(recovered).toEqual({
             reason: "too_new",
@@ -281,19 +283,19 @@ describe("quarantining the store", () => {
             "publisher.db.wal",
             "publisher_data",
          ]);
-         // Closed: the journal and the older quarantine are gone.
-         expect(fs.readdirSync(quarantineRoot())).toEqual([path.basename(dir)]);
+         // Closed: the journal and the older store set aside are gone.
+         expect(fs.readdirSync(unusableRoot())).toEqual([path.basename(dir)]);
          expect(fs.existsSync(path.join(root, "publisher.db.wal"))).toBe(false);
       });
 
       it("is finished even when its journal cannot be read", async () => {
          interruptedAfterTheDatabase();
          fs.writeFileSync(
-            path.join(quarantineRoot(), QUARANTINE_JOURNAL),
+            path.join(unusableRoot(), SET_ASIDE_JOURNAL),
             "{not json",
          );
 
-         const recovered = await recoverInterruptedQuarantine(
+         const recovered = await recoverInterruptedSetAside(
             root,
             at("2026-12-08T12:00:00Z"),
          );
@@ -308,8 +310,64 @@ describe("quarantining the store", () => {
       it("is nothing to do without a journal", async () => {
          writeStore();
 
-         expect(await recoverInterruptedQuarantine(root)).toBeUndefined();
+         expect(await recoverInterruptedSetAside(root)).toBeUndefined();
          expect(fs.existsSync(path.join(root, "publisher.db"))).toBe(true);
       });
+   });
+});
+
+describe("what a boot that cannot use its store tells the operator", () => {
+   it("names the reason in words and in a code, with the error it failed with", () => {
+      const error = new StoreUnusableError(
+         "too_new",
+         "PUBLISHER_STORE_TOO_NEW: 9999_from_the_future",
+         unusableStoreRemedy("too_new", "refuse"),
+      );
+      expect(error.code).toBe("PUBLISHER_STORE_TOO_NEW");
+      expect(error.message).toStartWith(
+         "publisher.db cannot be used (PUBLISHER_STORE_TOO_NEW): a newer release migrated it past what this release reads (PUBLISHER_STORE_TOO_NEW: 9999_from_the_future). To recover: ",
+      );
+      expect(new StoreUnusableError("unreadable", "x", "y").code).toBe(
+         "PUBLISHER_STORE_UNREADABLE",
+      );
+   });
+
+   it("too new: the release that migrated it, recreate, or --initialize-storage", () => {
+      expect(unusableStoreRemedy("too_new", "refuse")).toBe(
+         "To recover: run the release that migrated it, or a newer one (its release notes name the migration); or set store.onUnusable=recreate to set this store aside and start on an empty one; or start once with --initialize-storage, which rebuilds the store from the config and discards what was created through the API.",
+      );
+   });
+
+   it("unreadable: a backup, recreate, or moving the files; not --initialize-storage, which must open the store", () => {
+      const remedy = unusableStoreRemedy("unreadable", "refuse");
+      expect(remedy).toContain(
+         "restore a backup of publisher.db taken together with its .wal",
+      );
+      expect(remedy).toContain("store.onUnusable=recreate");
+      expect(remedy).toContain(
+         "move publisher.db and its .wal out of the server root",
+      );
+      expect(remedy).toContain("--initialize-storage cannot help");
+   });
+
+   it("a changed migration or a schema mismatch: never recreate, which would hide a broken release", () => {
+      for (const reason of ["migration_changed", "schema_mismatch"] as const) {
+         for (const mode of ["refuse", "recreate"] as const) {
+            const remedy = unusableStoreRemedy(reason, mode);
+            expect(remedy).not.toContain("set store.onUnusable=recreate");
+            expect(remedy).toContain(
+               "store.onUnusable=recreate does not act on this",
+            );
+            expect(remedy).toContain("--initialize-storage");
+         }
+      }
+   });
+
+   it("under recreate, says why the store could not be set aside, and drops recreate from the options", () => {
+      const remedy = unusableStoreRemedy("too_new", "recreate", "store_held");
+      expect(remedy).toStartWith(
+         "store.onUnusable=recreate could not set it aside (store_held). To recover: ",
+      );
+      expect(remedy).not.toContain("set store.onUnusable=recreate");
    });
 });

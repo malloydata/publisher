@@ -4,9 +4,11 @@
 /// <reference types="bun-types" />
 
 // `store.onUnusable`: what a boot does with a publisher.db it cannot use.
-// `refuse` (the default) leaves the server up and not ready with the files
-// untouched; `quarantine` moves the store aside and starts on an empty one, for
-// a deployment whose store is a projection an orchestrator re-places.
+// `refuse` (the default) fails startup with the reason and the ways to recover,
+// the files untouched;
+// `recreate` says why the store is unusable, sets it aside and starts on an
+// empty one, for a deployment whose store is a projection an orchestrator
+// re-places. A changed migration or a schema mismatch fail under either.
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -14,7 +16,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { logger } from "../logger";
-import { QUARANTINE_DIR, QUARANTINE_JOURNAL } from "../storage/quarantine";
+import { UNUSABLE_DIR, SET_ASIDE_JOURNAL } from "../storage/unusable_store";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
    startMetricsHarness,
@@ -24,11 +26,12 @@ import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { EnvironmentStore } from "./environment_store";
 
-const QUARANTINES = "publisher_store_quarantines_total";
+const RECREATIONS = "publisher_store_recreations_total";
 
 interface StoreInternals {
    initError: string | null;
    isInitialized: boolean;
+   storeUnusable?: { code: string; reason: string; remedy: string };
    storageManager: { close(): Promise<void> };
 }
 
@@ -96,32 +99,36 @@ describe("a boot that cannot use publisher.db", () => {
       instance.closeSync();
    }
 
-   it("refuses by default, and leaves the files as they were", async () => {
+   it("fails startup by default, naming the reason and the ways to recover, and leaves the files as they were", async () => {
       writeDamagedStore();
       const before = fs.readFileSync(db);
 
       const booted = await boot();
 
       expect(booted.isInitialized).toBe(false);
+      expect(booted.storeUnusable?.code).toBe("PUBLISHER_STORE_UNREADABLE");
       expect(booted.initError).toMatch(/not a valid DuckDB database file/);
+      expect(booted.initError).toContain("DuckDB cannot read it");
+      expect(booted.initError).toContain("To recover: restore a backup");
+      expect(booted.initError).toContain("store.onUnusable=recreate");
       expect(fs.readFileSync(db).equals(before)).toBe(true);
-      expect(fs.existsSync(path.join(root, QUARANTINE_DIR))).toBe(false);
+      expect(fs.existsSync(path.join(root, UNUSABLE_DIR))).toBe(false);
       expect(
-         await harness.collectCounter(QUARANTINES, { reason: "unreadable" }),
+         await harness.collectCounter(RECREATIONS, { reason: "unreadable" }),
       ).toBe(0);
    });
 
-   it("with quarantine, moves a damaged store aside and starts on an empty one", async () => {
+   it("with recreate, says why the store is unusable, sets it aside and starts on an empty one", async () => {
       writeDamagedStore();
       const before = fs.readFileSync(db);
       const warn = spyOn(logger, "warn");
 
-      const booted = await boot("quarantine");
+      const booted = await boot("recreate");
 
       expect(booted.initError).toBeNull();
       expect(booted.isInitialized).toBe(true);
-      const [moved] = fs.readdirSync(path.join(root, QUARANTINE_DIR));
-      const dir = path.join(root, QUARANTINE_DIR, moved);
+      const [moved] = fs.readdirSync(path.join(root, UNUSABLE_DIR));
+      const dir = path.join(root, UNUSABLE_DIR, moved);
       expect(
          fs.readFileSync(path.join(dir, "publisher.db")).equals(before),
       ).toBe(true);
@@ -137,40 +144,42 @@ describe("a boot that cannot use publisher.db", () => {
          fs.existsSync(path.join(root, "publisher_data", "env1", "kept")),
       ).toBe(false);
       expect(
-         await harness.collectCounter(QUARANTINES, { reason: "unreadable" }),
+         await harness.collectCounter(RECREATIONS, { reason: "unreadable" }),
       ).toBe(1);
       expect(
-         await harness.collectCounter(QUARANTINES, { reason: "too_new" }),
+         await harness.collectCounter(RECREATIONS, { reason: "too_new" }),
       ).toBe(0);
       expect(warn).toHaveBeenCalledWith(
-         "publisher.db could not be used; moved it aside",
+         expect.stringMatching(
+            /^publisher\.db cannot be used: DuckDB cannot read it .*not a valid DuckDB database file.*\. Recreating it: set aside in .*, starting on an empty store\.$/s,
+         ),
          expect.objectContaining({
-            code: "store_quarantined",
+            code: "store_recreated",
             reason: "unreadable",
-            quarantine: dir,
+            setAside: dir,
          }),
       );
       warn.mockRestore();
    });
 
-   it("with quarantine, moves aside a store a newer release migrated past what this one reads", async () => {
+   it("with recreate, sets aside a store a newer release migrated past what this one reads", async () => {
       await writeTooNewStore();
 
-      const booted = await boot("quarantine");
+      const booted = await boot("recreate");
 
       expect(booted.isInitialized).toBe(true);
       expect(
-         await harness.collectCounter(QUARANTINES, { reason: "too_new" }),
+         await harness.collectCounter(RECREATIONS, { reason: "too_new" }),
       ).toBe(1);
-      expect(fs.readdirSync(path.join(root, QUARANTINE_DIR))).toHaveLength(1);
+      expect(fs.readdirSync(path.join(root, UNUSABLE_DIR))).toHaveLength(1);
    });
 
-   it("finishes a quarantine an earlier boot left half done, before it opens a store, even with the default", async () => {
+   it("finishes a recreation an earlier boot left half done, before it opens a store, even with the default", async () => {
       writeDamagedStore();
-      const dir = path.join(root, QUARANTINE_DIR, "2026-12-08T10-00-00-000Z");
+      const dir = path.join(root, UNUSABLE_DIR, "2026-12-08T10-00-00-000Z");
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(
-         path.join(root, QUARANTINE_DIR, QUARANTINE_JOURNAL),
+         path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL),
          JSON.stringify({ dir: path.basename(dir), reason: "unreadable" }),
       );
       // The earlier boot stopped after moving publisher_data's entries, before the database.
@@ -187,31 +196,66 @@ describe("a boot that cannot use publisher.db", () => {
       expect(
          fs.readFileSync(path.join(dir, "publisher.db")).equals(damaged),
       ).toBe(true);
-      expect(fs.readdirSync(path.join(root, QUARANTINE_DIR))).toEqual([
+      expect(fs.readdirSync(path.join(root, UNUSABLE_DIR))).toEqual([
          path.basename(dir),
       ]);
       expect(
-         await harness.collectCounter(QUARANTINES, { reason: "unreadable" }),
+         await harness.collectCounter(RECREATIONS, { reason: "unreadable" }),
       ).toBe(1);
    });
 
-   it("refuses a too-new store by default", async () => {
+   it("fails startup on a too-new store by default, pointing at the release that migrated it", async () => {
       await writeTooNewStore();
 
       const booted = await boot();
 
       expect(booted.isInitialized).toBe(false);
-      expect(booted.initError).toMatch(/PUBLISHER_STORE_TOO_NEW|newer/);
-      expect(fs.existsSync(path.join(root, QUARANTINE_DIR))).toBe(false);
+      expect(booted.storeUnusable?.code).toBe("PUBLISHER_STORE_TOO_NEW");
+      expect(booted.initError).toContain(
+         "a newer release migrated it past what this release reads",
+      );
+      expect(booted.initError).toContain(
+         "run the release that migrated it, or a newer one",
+      );
+      expect(booted.initError).toContain("--initialize-storage");
+      expect(fs.existsSync(path.join(root, UNUSABLE_DIR))).toBe(false);
    });
 
-   it("with quarantine, opens a healthy store as is", async () => {
+   it("with recreate, still fails startup on a migration that changed, and moves nothing", async () => {
+      await boot();
+      await closeStore();
+      const instance = await DuckDBInstance.create(db);
+      const connection = await instance.connect();
+      await connection.run(
+         "UPDATE schema_migrations SET checksum = 'sha256:edited' WHERE version = 1",
+      );
+      connection.closeSync();
+      instance.closeSync();
+
+      const booted = await boot("recreate");
+
+      expect(booted.isInitialized).toBe(false);
+      expect(booted.storeUnusable?.code).toBe(
+         "PUBLISHER_STORE_MIGRATION_CHANGED",
+      );
+      expect(booted.initError).toContain(
+         "store.onUnusable=recreate does not act on this",
+      );
+      expect(fs.existsSync(path.join(root, UNUSABLE_DIR))).toBe(false);
+      expect(
+         await harness.collectCounter(RECREATIONS, {
+            reason: "migration_changed",
+         }),
+      ).toBe(0);
+   });
+
+   it("with recreate, opens a healthy store as is", async () => {
       await boot();
       await closeStore();
 
-      const booted = await boot("quarantine");
+      const booted = await boot("recreate");
 
       expect(booted.isInitialized).toBe(true);
-      expect(fs.existsSync(path.join(root, QUARANTINE_DIR))).toBe(false);
+      expect(fs.existsSync(path.join(root, UNUSABLE_DIR))).toBe(false);
    });
 });

@@ -41,24 +41,28 @@ flowchart TD
     F -- "yes: extras from a newer release are fine" --> G["Ready"]
 ```
 
-A refusal stops startup with `PUBLISHER_INIT_FAILED` and the code in its message; readiness never turns
-`200`, and `publisher.db` is not changed by the refusal. The server stays up, not ready, with `publisher.db`
-closed, until it is restarted.
+A refusal stops startup with `PUBLISHER_INIT_FAILED`: its message names the code, says in words why the store
+cannot be used, and lists the ways to recover for that reason. Readiness never turns `200`, and `publisher.db`
+is not changed by the refusal. The server stays up, not ready, with `publisher.db` closed, until it is
+restarted. A store DuckDB cannot read at all is refused the same way, with `PUBLISHER_STORE_UNREADABLE`.
 
 That is the default, `store.onUnusable: refuse`. The refusal writes nothing, but a
 `PUBLISHER_STORE_SCHEMA_MISMATCH` comes after this release has applied the migrations the store lacked, which
 stay applied. A deployment whose store is a projection an orchestrator rebuilds (a worker pool whose control
-plane places packages again) can set `store.onUnusable: quarantine` (`PUBLISHER_STORE_ON_UNUSABLE`). A refused
-store, or one DuckDB cannot read, is then moved into `<root>/.quarantine/<time>/` (`publisher.db`, its `.wal`
-and the entries of `publisher_data/`), and the boot starts on an empty store. The move is journalled, so a boot
-that stops partway is finished by the next. It logs `store_quarantined` and counts
-`publisher_store_quarantines_total{reason}`. A store another process holds or has replaced is never moved
-(`store_quarantine_refused`). What was created through the API is gone from the running server, so a
-standalone server keeps `refuse` ([configuration.md](configuration.md)).
+plane places packages again) can set `store.onUnusable: recreate` (`PUBLISHER_STORE_ON_UNUSABLE`). A store too
+new for this release (a rollback), or one DuckDB cannot read, is then set aside under `<root>/.unusable/<time>/`
+(`publisher.db`, its `.wal` and the entries of `publisher_data/`), and the boot starts on an empty store. It
+logs why the store was unusable and where it was set aside (`store_recreated`), and counts
+`publisher_store_recreations_total{reason}`. The move is journalled, so a boot that stops partway is finished by
+the next. A changed migration or a schema mismatch are refused under either setting: they mean this release
+disagrees with the store, and recreating would hide a broken release. A store another process holds or has
+replaced is never set aside (`store_recreate_refused`), and the boot refuses. What was created through the API
+is gone from the running server, so a standalone server keeps `refuse` ([configuration.md](configuration.md)).
 
 | Code | Means | What to do |
 |---|---|---|
-| `PUBLISHER_STORE_TOO_NEW` | A newer release migrated the store in a way this one cannot read. It names the migrations. | Run that release or a newer one. |
+| `PUBLISHER_STORE_TOO_NEW` | A newer release migrated the store in a way this one cannot read. It names the migrations. | Run that release or a newer one. Or set `store.onUnusable: recreate`, or start once with `--initialize-storage`; both discard what was created through the API. |
+| `PUBLISHER_STORE_UNREADABLE` | DuckDB cannot read `publisher.db`: not a database file, cut short, or a block or log entry that fails its check. It quotes DuckDB's reason. | Restore a backup of `publisher.db` taken together with its `.wal`. Or set `store.onUnusable: recreate`, or move `publisher.db` and its `.wal` out of the root and start again on an empty store. `--initialize-storage` cannot help: it must open the store to rebuild it. |
 | `PUBLISHER_STORE_MIGRATION_CHANGED` | A migration the store applied was edited or renamed afterwards, so its current form never ran here. It names each, with the recorded and current checksums in full. | Run the release that migrated the store, or restore a backup. The fix for the edit is a new migration and the edited one put back. If the change was deliberate and the store matches, [repair the checksum](#repairing-a-checksum). `--initialize-storage` rebuilds the store from the config and discards what was created through the API. |
 | `PUBLISHER_STORE_SCHEMA_MISMATCH` | The store differs from the schema the migrations declare, and no migration explains it: changed by hand, by an unreleased build, or by an older release's `--init` that kept the ledger. | Restore a backup of `publisher.db`, or start with `--initialize-storage`, which rebuilds the store from the config and discards what was created through the API. |
 

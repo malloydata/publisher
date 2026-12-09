@@ -7,7 +7,7 @@
  *
  * Server A runs on the root with a published package. Server B is started on
  * the same root, once plain, once with `--initialize-storage` (which would
- * empty the store if B got in) and once with `store.onUnusable: quarantine`
+ * empty the store if B got in) and once with `store.onUnusable: recreate`
  * (which would move A's store aside if a lock counted as an unusable store). DuckDB's file lock keeps B out: B answers
  * PUBLISHER_INIT_FAILED naming the lock conflict, is never ready, and stays
  * up. A keeps serving, and what A has on disk (publisher.db and
@@ -89,9 +89,9 @@ describe.skipIf(process.platform === "win32")(
          { name: "without --initialize-storage", init: false },
          { name: "with --initialize-storage", init: true },
          {
-            name: "with store.onUnusable=quarantine",
+            name: "with store.onUnusable=recreate",
             init: false,
-            env: { PUBLISHER_STORE_ON_UNUSABLE: "quarantine" },
+            env: { PUBLISHER_STORE_ON_UNUSABLE: "recreate" },
          },
       ];
       for (const { name, init, env } of variants) {
@@ -124,7 +124,7 @@ describe.skipIf(process.platform === "win32")(
             expect(await listingOfA()).toEqual(listingBefore);
             expect((await answerOfA()).body).toEqual([{ n: 5 }]);
             expect(onDisk()).toEqual(before);
-            expect(fs.existsSync(path.join(root, ".quarantine"))).toBe(false);
+            expect(fs.existsSync(path.join(root, ".unusable"))).toBe(false);
          }, 200_000);
       }
    },
