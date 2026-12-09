@@ -45,13 +45,14 @@ reviews:
   auto_assign_reviewers: false
 
   # Keep the comments and the walkthrough to what the author acts on: no "Prompt for
-  # AI agents" block in each comment, no sequence diagrams, effort score, label
-  # suggestions, and no offer to generate tests. The walkthrough is open, not folded,
-  # so its summary is read; the review details inside it stay collapsed and show which
-  # guidelines and files a review used. Status messages stay on: when a review is
-  # skipped or paused, the walkthrough says why.
+  # AI agents" block in each comment, no effort score or label suggestions, and no
+  # offer to generate tests. Sequence diagrams stay on: they show how a change moves
+  # through the code, which is the hard part of reviewing a read path or a workflow.
+  # The walkthrough is open, not folded, so its summary is read; the review details
+  # inside it stay collapsed and show which guidelines and files a review used. Status
+  # messages stay on: when a review is skipped or paused, the walkthrough says why.
   enable_prompt_for_ai_agents: false
-  sequence_diagrams: false
+  sequence_diagrams: true
   estimate_code_review_effort: false
   suggested_labels: false
   collapse_walkthrough: false
