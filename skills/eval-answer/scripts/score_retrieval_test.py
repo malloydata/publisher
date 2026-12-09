@@ -162,6 +162,22 @@ class Recall(unittest.TestCase):
         r = score_case(case(required=[M_SALES, D_STATUS]), events, KEY, "no_match")
         self.assertEqual(r["recall"], 0.5, "sample 2's call leaked into sample 1")
 
+    def test_a_response_not_recorded_leaves_a_short_recall_unmeasured(self):
+        unread = dict(calls([])[0], rankedSummary=None)
+        r = score_case(case(required=[M_SALES, D_STATUS]),
+                       calls([M_SALES]) + [unread], KEY, "no_match")
+        self.assertEqual((r["recall"], r["precision"], r["retrieval_unmeasured"]),
+                         (None, None, True))
+        self.assertEqual(r["where_to_fix"], "retrieval not measured")
+        self.assertEqual(cascade([r])["unmeasured"], 1)
+        # A full recall stays full, and a FAILED call delivered nothing.
+        full = score_case(case(required=[M_SALES]), calls([M_SALES]) + [unread],
+                          KEY, "match")
+        self.assertEqual(full["recall"], 1.0)
+        failed = dict(unread, error="validation error")
+        r = score_case(case(required=[M_SALES]), [failed], KEY, "no_match")
+        self.assertEqual((r["recall"], r["retrieval_unmeasured"]), (0.0, False))
+
     def test_execute_query_calls_are_not_retrieval(self):
         events = calls([M_SALES]) + [
             {"kind": "tool_call", "tool": "execute_query", "qid": "q",
@@ -588,7 +604,7 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
                                      NOT_RETURNED, REFUSAL, UNMEASURED)
         here = os.path.dirname(os.path.abspath(__file__))
         tpl = os.path.join(here, "..", "..", "eval-loop", "templates",
-                           "eval-run-package", "eval_run.malloy")
+                           "eval-run-package", "eval_run.malloy.tmpl")
         with open(tpl) as fh:
             literals = set(re.findall(r"where_to_fix = '([^']+)'", fh.read()))
         emitted = {t[2] for t in (DELIVERED, MODEL, NEVER_ASKED, NOT_RETURNED,
@@ -597,19 +613,17 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
 
     def package_file(self, *parts):
         here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "..", "..", "eval-loop", "templates",
-                               "eval-run-package", *parts)) as fh:
+        path = os.path.join(here, "..", "..", "eval-loop", "templates",
+                            "eval-run-package", *parts)
+        # Template models and manifests end in `.tmpl`, so nothing serves them.
+        if not os.path.exists(path):
+            path += ".tmpl"
+        with open(path) as fh:
             return fh.read()
 
     def notebook_text(self):
-        """The notebook, at its `.malloy` path or the legacy `.malloynb` one that
-        run packages built before the switch still carry."""
-        for parts in (("notebooks", "eval_run.malloy"), ("eval_run.malloynb",)):
-            try:
-                return self.package_file(*parts)
-            except FileNotFoundError:
-                continue
-        raise FileNotFoundError("eval-run-package has no notebook")
+        """The run package's report."""
+        return self.package_file("run_report.malloy")
 
     def emitted(self):
         from score_retrieval import (DELIVERED, MODEL, NEVER_ASKED,
@@ -797,8 +811,14 @@ class TargetKinds(unittest.TestCase):
         # misattributes: too narrow blames the agent for not asking when it
         # did, too wide reads a real never-asked as a retrieval failure.
         here = os.path.dirname(os.path.abspath(__file__))
+        # find.ts, not get_context_request.ts: value search is on by default,
+        # and find.ts is the map it answers a value target with.
         src = os.path.join(here, "..", "..", "..", "packages", "server", "src",
-                           "mcp", "tools", "get_context_request.ts")
+                           "retrieval", "search", "find.ts")
+        if not os.path.exists(src):
+            # A copy of the skills outside a Publisher checkout has no server
+            # source to compare with; Publisher's own run of this test does.
+            self.skipTest("no Publisher server source beside these skills")
         with open(src, encoding="utf-8") as fh:
             text = fh.read()
         block = text.split("const KINDS_BY_TARGET")[1].split("};")[0]
@@ -861,6 +881,64 @@ class TargetKinds(unittest.TestCase):
             missing_kinds={"measure"}, asked_kinds={"measure", "dimension"})
         self.assertNotIn("never asked", where)
         self.assertEqual(owner, "undecided")
+
+
+class Split(unittest.TestCase):
+    """The retrieval split: four groups of scored answers, the rest apart."""
+
+    def test_each_answer_lands_in_one_group(self):
+        code = score_retrieval.split_code
+        self.assertEqual(code(1.0, True), "found_right")
+        self.assertEqual(code(1.0, False), "found_wrong")
+        self.assertEqual(code(0.5, True), "missed_right")
+        self.assertEqual(code(0.0, False), "missed_wrong")
+        # A key that names nothing is never counted as found.
+        self.assertEqual(code(None, True), "not_checkable")
+        self.assertEqual(code(None, False), "not_checkable")
+        # No verdict is outside the split, whatever search did.
+        self.assertEqual(code(1.0, None), "not_scored")
+
+    def test_counts_add_up_and_recall_is_over_the_checked_answers(self):
+        c = score_retrieval.split_counts([(1.0, True), (1.0, True), (1.0, False), (0.5, True),
+                                          (0.0, False), (None, True), (1.0, None)])
+        self.assertEqual((c["found_right"], c["found_wrong"], c["missed_right"], c["missed_wrong"]),
+                         (2, 1, 1, 1))
+        self.assertEqual((c["checked"], c["found"], c["not_checkable"], c["not_scored"]), (5, 3, 1, 1))
+        self.assertEqual(c["mean_recall"], 0.7)  # (1 + 1 + 1 + 0.5 + 0) / 5
+        self.assertIsNone(score_retrieval.split_counts([(None, True)])["mean_recall"])
+
+    def test_the_line_says_what_search_found_first(self):
+        # The same example as the history app's words.test.mjs: the two must say the same sentence.
+        rows = ([(1.0, True, 5, 5)] * 37 + [(1.0, False, 5, 5)] * 4
+                + [(0.4, True, 2, 5)] * 2 + [(0.2, False, 1, 5)] + [(0.0, False, 0, 5)] * 6)
+        c = score_retrieval.split_counts(rows)
+        self.assertEqual((c["entities_found"], c["entities_needed"]), (210, 250))
+        self.assertEqual(score_retrieval.split_line(c),
+                         "Search found 84% of the entities the answers needed (210 of 250, over 50 questions). "
+                         "It found every one for 41 questions; 37 of those were answered right. "
+                         "For the other 9 it missed something; 2 of those were right anyway.")
+        everything = score_retrieval.split_counts([(1.0, True, 1, 1), (1.0, False, 2, 2)])
+        self.assertEqual(score_retrieval.split_line(everything, "case"),
+                         "Search found 100% of the entities the answers needed (3 of 3, over 2 cases). "
+                         "It found every one for 2 cases; 1 of those was answered right.")
+
+    def test_a_split_without_counts_says_the_mean(self):
+        c = score_retrieval.split_counts([(1.0, True), (0.5, False)])
+        self.assertNotIn("entities_needed", c)
+        self.assertTrue(score_retrieval.split_line(c, "case").startswith(
+            "Search found 75% of the entities each answer needed, on average over 2 cases."))
+        # One answer without counts makes the pool unknown, never a partial sum.
+        self.assertNotIn("entities_needed", score_retrieval.split_counts([(1.0, True, 1, 1), (0.5, False)]))
+
+    def test_unchecked_answers_are_said_apart(self):
+        c = score_retrieval.split_counts([(1.0, True), (None, False)])
+        self.assertTrue(score_retrieval.split_line(c).endswith(
+            "1 question could not be checked: the key names no entity, or a search response was not recorded."))
+        self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([(None, True)])),
+                         "Search was not checked: for the 1 question scored, the key names no entity "
+                         "or no search response was recorded.")
+        self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([])),
+                         "Search was not checked: no answer was scored.")
 
 
 if __name__ == "__main__":

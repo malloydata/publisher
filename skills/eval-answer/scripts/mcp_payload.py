@@ -56,6 +56,13 @@ from typing import Any
 
 ENTITY_KINDS = {"source", "dimension", "measure", "view", "join", "query"}
 
+# Keys whose contents were not handed to the caller as results, so the walk
+# skips them. resource_id repeats the parent's identity. joins name other
+# sources without returning them. debug (a host's, when asked for) lists the
+# candidates from before reranking, so an entity the reranker dropped would
+# count as returned.
+NOT_RETURNED = {"resource_id", "joins", "debug"}
+
 
 def search_terms(tool_input: dict[str, Any]) -> list[str]:
     """What the answerer asked for, across both request conventions."""
@@ -121,11 +128,12 @@ def entity_hits(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if ident in seen:
             return
         seen.add(ident)
-        mt = (ent if ent is not None else card or {}).get("matched_targets")
+        own = ent if ent is not None else card or {}
+        mt = own.get("matched_targets")
         hits.append({
             "entity_id": ident,
             "source": source,
-            "relevance": (ent or {}).get("relevance"),
+            "relevance": own.get("relevance"),
             # None and [] are different claims: None is "this path publishes
             # no attribution" (a source hit, or a lexical run), [] is "the
             # server attributed it to no target".
@@ -185,6 +193,36 @@ def target_shapes(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
         text = t.get("search_text") or t.get("text")
         out.append({"type": t.get("target_type") or "?",
                     "has_text": bool(isinstance(text, str) and text.strip())})
+    return out
+
+
+def search_targets(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
+    """The `search_targets` the answerer sent, one row per target, as sent.
+
+    `search_terms` flattens each target to `"measure: revenue"` and drops one
+    with no text; `target_shapes` keeps the type and loses the text. Neither
+    can be compared target by target against a golden's `searchTargets`, and
+    both lose `example_values`. This keeps the three fields a golden target
+    names, in the request's own order, so `score_targets.py` can pair each
+    golden target with what the agent actually asked for.
+
+    `example_values` is kept when the host's get_context accepts it.
+    Publisher's does not, so on Publisher it is only ever absent.
+    """
+    out: list[dict[str, Any]] = []
+    for t in tool_input.get("search_targets") or []:
+        if not isinstance(t, dict):
+            continue
+        text = t.get("search_text") or t.get("text")
+        row: dict[str, Any] = {
+            "target_type": t.get("target_type") or "?",
+            "search_text": text.strip() if isinstance(text, str) and text.strip()
+            else None}
+        values = t.get("example_values")
+        if isinstance(values, list) and values:
+            row["example_values"] = [v for v in values
+                                     if isinstance(v, (str, int, float))]
+        out.append(row)
     return out
 
 
@@ -289,9 +327,7 @@ def entity_ids(payload: Any) -> list[str]:
                 found[ident] = (rank, seq)
 
         for key, value in node.items():
-            if key in ("resource_id", "joins"):
-                # resource_id repeats the parent's identity; joins name other
-                # sources without returning them, so neither is a hit.
+            if key in NOT_RETURNED:
                 continue
             walk(value, in_sources or key == "sources")
 
@@ -329,8 +365,9 @@ def doc_tokens(payload: Any) -> list[str]:
             for t in texts:
                 for m in _IDENT.findall(t):
                     out.setdefault(m, None)
-            for v in node.values():
-                walk(v)
+            for k, v in node.items():
+                if k != "debug":
+                    walk(v)
 
     walk(payload)
     return list(out)
