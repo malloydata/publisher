@@ -138,6 +138,7 @@ describe("validateSourceLineGateGivenUsage", () => {
          struct([]),
          { givenUsage: [{ id: "ROLE" }] },
          deep,
+         new Map(),
          { givens: {} } as unknown as ModelDef,
          (cause, detail) => warnings.push(`${cause}: ${detail}`),
       );
@@ -163,6 +164,7 @@ describe("validateSourceLineGateGivenUsage", () => {
             struct([]),
             { givenUsage: [] },
             e,
+            new Map(),
             { givens: {} } as unknown as ModelDef,
             (cause) => warnings.push(cause),
          );
@@ -178,6 +180,7 @@ describe("validateSourceLineGateGivenUsage", () => {
          struct([]),
          { givenUsage: [] },
          { node: "true" },
+         new Map(),
          { givens: {} } as unknown as ModelDef,
          (cause) => warnings.push(cause),
       );

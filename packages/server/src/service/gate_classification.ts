@@ -54,7 +54,7 @@ import {
 } from "./authorize_grammar";
 import { AUTHORIZE_ROUTE } from "./authorize_routes";
 import type { CallerJoinPath } from "./caller_joins";
-import { expandRefSummaryGivenIds } from "./gate_dimension";
+import { expandRefSummaryGivenIds, surfaceGivensById } from "./gate_dimension";
 import {
    ANCESTOR_WALK_MAX_DEPTH,
    gatePlan,
@@ -345,7 +345,7 @@ export async function resolveGateShape(
         condition: FilterCondition;
         /** The givens the gate compares. */
         givenNames: readonly string[];
-        /** Given id → name, resolved against the model the lift ran through. */
+        /** Given id → the name callers send for it in the model the lift ran through. */
         givenNamesById: ReadonlyMap<string, string>;
      }
    | { shape: "rejected"; cause?: RowLevelGateRejectionCause }
@@ -429,11 +429,15 @@ export async function resolveGateShape(
    let cached = deps.gateShapeCache.get(cacheKey);
    if (!cached) {
       let condition: FilterCondition;
+      let surfaceGivens: ReturnType<typeof surfaceGivensById>;
       try {
          condition = await liftGateCondition(
             liftTarget,
             filterText,
             graftScope.materializer,
+         );
+         surfaceGivens = surfaceGivensById(
+            (await graftScope.materializer.getModel()).givens,
          );
       } catch (err) {
          // A legacy quoted-string gate (`#(authorize) "org_id = 999"`) that
@@ -513,9 +517,13 @@ export async function resolveGateShape(
                   detail: `this gate references \`${expansion.unresolvedPath}\`, which could not be resolved on the graft target`,
                };
             } else {
+               // The name a caller sends for each id is its surface name in
+               // the model the lift ran through, which an importer's rename
+               // makes differ from the declaration's. An id off that surface
+               // has no name here, and the check below denies it.
                const givenNamesById = new Map<string, string>();
                for (const id of expansion.givenIds) {
-                  const name = graftScope.modelDef.givens?.[id]?.name;
+                  const name = surfaceGivens.get(id)?.name;
                   if (name) givenNamesById.set(id, name);
                }
                const givenNames = Array.from(givenNamesById.values());

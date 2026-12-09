@@ -177,6 +177,7 @@ export async function extractCheckedModel(
             struct,
             condition.refSummary as ExpandableRefSummary | undefined,
             condition.e,
+            compiled.givens,
             modelDef,
             (cause, detail) => {
                recordRowLevelGateRejected(cause);
