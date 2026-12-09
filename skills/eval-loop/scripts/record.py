@@ -28,6 +28,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     judge a sample of a quality run's answers again and store
                     how often a sure verdict changed; once per set version
   R candidate --targets q1,q2 | --option O  --title "..." [--what "..."]
+              [--target-ok QIDS] [--max-tries N] [--why "..."]
+                    a gate it would refuse (no judge check, too many mixed
+                    verdicts, past 3 candidates, a flagged target) opens with
+                    --why, stored on the candidate row
   R decide          quality: the keep rule, by eval.py accept: kept, rejected,
                     inconclusive, or more runs needed (then R measure --rerun)
   R predict --metric p95_ms|p50_ms|total_ms|usd_per_day --before X --after Y
@@ -67,8 +71,9 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     question. The only writer of a review and of a case's state
   R repair --qid Q --golden FILE [--record FILE] --reason "..."
                     the repair agent only: a key or rubric it fixed, scored at
-                    once as `repaired` until a person reviews it; at most 2 a
-                    workflow run, and never the question
+                    once as `repaired` until a person reviews it; usually at
+                    most 2 a workflow run (more with --why), and never the
+                    question
   R check --abandon drop a half-measured or unfinished check; it is stored as
                     INVALID with the test `abandoned`
   R options --simulation DIR
@@ -262,6 +267,18 @@ CHECK_TESTS = ("unscored", "doubted_goldens", "run_failed", "unclassified_flips"
 MAX_UNSCORED_SHARE = 0.05
 MAX_DOUBTED = 2
 MAX_TRIES = 3
+# The gates the conductor may go past with a written reason (`--why`), which
+# is stored on the row: R candidate's, on the candidate row; R repair's, in
+# the repair note of the key it writes. Each is advice, not an honesty guard.
+CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target")
+REPAIR_GATES = ("max_repairs", "repeat_repair")
+GATE_WORDS = {"no_judge_check": "no judge check of this set version",
+              "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",
+              "max_tries": f"more than {MAX_TRIES} candidates in one workflow run",
+              "doubted_target": "a target whose key the judge doubted in the baseline check",
+              "mixed_target": "a target the judge check gave mixed verdicts",
+              "max_repairs": "more than 2 repairs in one workflow run",
+              "repeat_repair": "a second repair of the same question in one workflow run"}
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
 # questions this many times on each model it names, and a candidate gets at
 # most this many rounds before it is decided on what is there.
@@ -613,7 +630,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # empty when it started from the published model.
         ("base_candidate_id", "varchar", V),
         # `R candidate --title` and `--what`: what the edit is, and why.
-        ("title", "varchar", V), ("summary", "varchar", V)]),
+        ("title", "varchar", V), ("summary", "varchar", V),
+        # The gates `R candidate` went past (CANDIDATE_GATES, comma-joined),
+        # and the conductor's reason (`--why`).
+        ("gates", "varchar", V), ("why", "varchar", V)]),
     # `beside_confirm`: the baseline replayed beside a confirm replay on the
     # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
@@ -855,7 +875,7 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("timing", "skipped"): 4000, ("timing_call", "error"): 4000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
-               ("host_build", "error"): 1000, ("decision", "explanation"): 2000}
+               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000}
 CUT = " […]"
 
 
@@ -1632,8 +1652,11 @@ def resume(a) -> int:
     if kind == "quality" and kept:
         _, c = max(kept, key=lambda x: x[0])
         st["baseline_check"], st["base_candidate"] = c["check"], c["id"]
+    # A confirm check measured before a later candidate's check confirms
+    # nothing now: R candidate after it starts one again (cmd_candidate).
+    last_cand = max((int(c.get("check") or 0) for c in st.cands().values()), default=0)
     for n, ck in st["checks"].items():
-        if ck.get("mark") == "confirm":
+        if ck.get("mark") == "confirm" and int(n) > last_cand:
             ids = [c["id"] for _, c in kept_quality(st)]
             st["confirm"] = {"check": int(n), "verdict": ck["verdict"], "cids": ids, "a": ck["a"], "b": ck["b"],
                              "decided": None if ids or ck["verdict"] != "VALID" else "regressed"}
@@ -3341,6 +3364,35 @@ def doubted_in(a, labels: list[str]) -> set[str]:
     return out
 
 
+def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tuple[list[str], list[str]]:
+    """(the targets kept, the gates gone past) for a quality candidate. A
+    target whose key the judge doubted in the baseline check (held for repair:
+    the keep rule leaves it out of every rule) or that the judge check gave
+    mixed verdicts is usually not worth targeting. Each is dropped with a
+    warning, unless --target-ok names it and --why says why."""
+    ok = {q.strip() for q in (getattr(a, "target_ok", "") or "").split(",") if q.strip()}
+    mixed = set(judge_mixed_qids(a, st))
+    kept, gates = [], []
+    for q in targets:
+        why = ("doubted_target", "the judge doubted its key in the baseline check, so the keep rule holds it "
+               "for repair and does not count it as fixed") if q in doubted else (
+              ("mixed_target", "the judge check gave it mixed verdicts, so a failure there is usually the "
+               "rubric's") if q in mixed else None)
+        if why is None:
+            kept.append(q)
+        elif q in ok:
+            past_gate(a, why[0], f"{q}: {why[1]}.", f"leave {q} out of --target-ok")
+            kept.append(q)
+            gates.append(why[0])
+        else:
+            print(f"# {q} is left out of the targets: {why[1]}. Start the repair agent for it "
+                  f"(reference/repair-agent.md); or keep it with --target-ok {q} --why \"<the reason>\".",
+                  file=sys.stderr)
+    for q in sorted(ok - set(targets)):
+        print(f"# --target-ok {q}: not one of --targets, so it does nothing.", file=sys.stderr)
+    return kept, gates
+
+
 def cmd_candidate(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -3349,14 +3401,16 @@ def cmd_candidate(a) -> int:
         raise Refused(f"a candidate belongs to an improve task, not {task}.",
                       "R begin --task improve-quality (or improve-latency)")
     kind = "quality" if task == "improve-quality" else "latency"
+    gates: list[str] = []
     if kind == "quality":
         if not a.targets:
             raise Refused("a quality candidate names the questions it targets.", "--targets q1,q2")
         if not st.get("baseline_check"):
             raise Refused("there is no VALID baseline check.", "R measure, R measure, R check on the published model")
-        why = judge_check_refusal(a, st)
-        if why:
-            raise Refused(*why)
+        jc = judge_check_refusal(a, st)
+        if jc:
+            past_gate(a, *jc)
+            gates.append(jc[0])
     else:
         if not a.option:
             raise Refused("a latency candidate names the simulated option it writes.", "--option <option>")
@@ -3368,12 +3422,14 @@ def cmd_candidate(a) -> int:
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
-    if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
-        raise Refused("the confirm check of the kept edits has started, so this run tries no more candidates.",
-                      "finish it (R measure, R check, R decide), then the pull request; or R end")
     if len(st.cands()) >= a.max_tries:
         raise Refused(f"{len(st.cands())} candidates were already tried in this workflow run "
-                      f"(at most {a.max_tries}).", "R end, and report what the candidates showed")
+                      f"(at most {a.max_tries}).", "R end, and report what the candidates showed; or, with a "
+                      f'strong reason, --max-tries {len(st.cands()) + 1} --why "<the reason>"')
+    if len(st.cands()) >= MAX_TRIES:
+        past_gate(a, "max_tries", f"{len(st.cands())} candidates were already tried in this workflow run, "
+                  f"and the usual limit is {MAX_TRIES}.", "R end, and report what the candidates showed")
+        gates.append("max_tries")
     n = len(st.cands()) + 1
     cid = candidate_id(st.wf, n)
     targets = [t.strip() for t in (a.targets or "").split(",") if t.strip()]
@@ -3383,18 +3439,30 @@ def cmd_candidate(a) -> int:
             raise Refused(f"targets must be dev questions; {', '.join(not_dev)} is not.",
                           "name only dev questions in --targets")
         ck0 = st["checks"][str(st["baseline_check"])]
-        held = sorted(set(targets) & doubted_in(a, (st.get("base_labels") or ck0["a"] + ck0["b"])))
-        if held:
-            raise Refused(f"the judge doubted the key of {', '.join(held)} in the baseline check, so the keep "
-                          f"rule holds it for repair and it cannot count as fixed.",
-                          "leave it out of --targets; start the repair agent for it (reference/repair-agent.md)")
+        targets, flagged = flagged_targets(a, st, targets, doubted_in(a, st.get("base_labels") or ck0["a"] + ck0["b"]))
+        gates += flagged
+        if not targets:
+            raise Refused("every target was left out (see above), so the candidate targets nothing.",
+                          "name other dev questions in --targets; or keep a flagged one with --target-ok "
+                          '<qid> --why "<the reason>"')
+    if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
+        cf = st.get("confirm") or st.get("pending") or {}
+        print(f"# the confirm check of the kept edits (check {cf.get('check') or cf.get('n')}) has started. A new "
+              f"candidate changes what it confirms, so it runs again, on every question, after this candidate "
+              f"is decided" + (": the half-measured confirm check is abandoned." if not st.get("confirm") else "."),
+              file=sys.stderr)
+        if (st.get("pending") or {}).get("confirm"):
+            abandon_check(a, st, st["pending"])
+        st["confirm"] = None
     base_cand = st.get("base_candidate") if kind == "quality" else ""
     write(a.out, "candidate", cid, [{**base_row(st), "candidate_id": cid, "kind": kind, "n": n,
                                      "base_version": st.get("base_version"), "option_id": a.option or "",
                                      "simulation_id": (st.get("simulation_id") or "") if a.option else "",
                                      "base_candidate_id": base_cand or "",
                                      "title": clip("candidate", "title", a.title, one_line=True),
-                                     "summary": clip("candidate", "summary", a.what)}])
+                                     "summary": clip("candidate", "summary", a.what),
+                                     "gates": ",".join(g for g in CANDIDATE_GATES if g in gates),
+                                     "why": clip("candidate", "why", why_given(a)) if gates else None}])
     write(a.out, "candidate_target", cid, [{**base_row(st), "candidate_id": cid, "qid": q} for q in targets])
     event(a, st, cid, "open")
     if kind == "quality":
@@ -3415,7 +3483,8 @@ def cmd_candidate(a) -> int:
     st.cands()[str(n)] = {"id": cid, "kind": kind, "last": "open", "targets": targets,
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or ""}
-    notes(a, cid, f"# {a.title}\n\n{a.what or ''}")
+    notes(a, cid, f"# {a.title}\n\n{a.what or ''}" + (
+        f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else ""))
     st.save()
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
     return 0
@@ -3846,7 +3915,10 @@ def cmd_candidate_status(a) -> int:
         # its prediction) is published with no pull request of this run's.
         need = {"merged": ("pr_opened",), "published": ("merged", "pr_opened", "predicted", "kept")}[ev]
         if known.get("last") not in need:
-            raise Refused(f"{a.candidate} is {known.get('last')}; {ev} follows {need[0]}.", "record the step before it")
+            # Out of order, as far as this state knows: a step may have been
+            # taken where R did not see it. Recorded, with a warning.
+            print(f"# warning: {a.candidate} is {known.get('last')}, and {ev} usually follows {need[0]}. "
+                  f"Recorded anyway; record the step before it too if it happened.", file=sys.stderr)
         known["last"] = ev
         st.save()
     event(a, st, a.candidate, ev, target=target, version=a.version)
@@ -4333,7 +4405,8 @@ def cmd_judge_check(a) -> int:
     (`check_judge.py --from-run`), and store how often a verdict changed as a
     `judge_check` row. Once per set version, before the first quality
     candidate: `R candidate` refuses without it, and while more than
-    JUDGE_MIXED_MAX of the answers got mixed verdicts, since a failure the
+    JUDGE_MIXED_MAX of the answers got mixed verdicts, unless --why says why
+    to go ahead, since a failure the
     judge cannot agree on is the rubric's before it is the answerer's. After
     fixing those rubrics, --again judges the same run under them. The run is
     the last quality run this workflow run measured, unless --run names
@@ -4375,8 +4448,10 @@ def cmd_judge_check(a) -> int:
         print(f"# mixed verdicts: {', '.join(mixed)}. The judge disagrees with itself on these answers, "
               f"so a failure there is the rubric's before it is the answerer's.", file=sys.stderr)
     if judge_mixed_share(r) > JUDGE_MIXED_MAX:
-        print(f"# more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts: fix those rubrics "
-              f"(R repair --golden) before any candidate, then R judge-check --again.", file=sys.stderr)
+        print(f"# more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts: usually fix those rubrics "
+              f"(R repair --golden) before any candidate, then R judge-check --again. R candidate refuses "
+              f"until then, or goes ahead with --why and leaves the mixed questions out of its targets.",
+              file=sys.stderr)
     return 0
 
 
@@ -4393,10 +4468,8 @@ def judge_mixed_share(r: dict) -> float:
     return int(r.get("unstable") or 0) / n if n else 0.0
 
 
-def judge_check_refusal(a, st: State) -> tuple[str, str] | None:
-    """Why no quality candidate may start yet, from the judge check of the
-    baseline's set version: none was run, or it found too many mixed
-    verdicts. None when it may."""
+def judge_checks(a, st: State) -> list[dict]:
+    """The judge check rows of the baseline's set version, oldest first."""
     bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
     try:
         sha = json.loads((run_dir(a, (bck.get("a") or [""])[0]) / "run.json").read_text()).get("datasetSha")
@@ -4404,16 +4477,54 @@ def judge_check_refusal(a, st: State) -> tuple[str, str] | None:
         sha = None
     rows = [r for r in stored_rows(a, "judge_check")
             if r.get("target") == st.get("target") and (r.get("set_sha") or "") == (sha or "")]
+    # By time, then by the order the rows were stored.
+    return [r for _, r in sorted(enumerate(rows), key=lambda x: (str(x[1].get("at") or ""), x[0]))]
+
+
+def judge_mixed_qids(a, st: State) -> list[str]:
+    """The questions the newest judge check gave mixed verdicts, from its
+    report in the run folder. Empty when there is none, or the folder is gone:
+    the stored row holds counts only."""
+    rows = judge_checks(a, st)
     if not rows:
-        return ("this set version has no judge check: before blaming the answerer, judge every baseline "
-                "answer 3 times.", "R judge-check")
-    # The newest check: by time, then by the order the rows were stored.
-    last = max(enumerate(rows), key=lambda x: (str(x[1].get("at") or ""), x[0]))[1]
+        return []
+    try:
+        r = json.loads((run_dir(a, rows[-1].get("run_id") or "") / "judge_check.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return sorted({x["qid"] for x in r.get("rows") or [] if not x.get("stable", True) and x.get("qid")})
+
+
+def judge_check_refusal(a, st: State) -> tuple[str, str, str] | None:
+    """(gate, what was found, the fix) when the judge check says no quality
+    candidate should start yet: none was run, or it found too many mixed
+    verdicts. None when it may. The conductor may go past it with --why."""
+    rows = judge_checks(a, st)
+    if not rows:
+        return ("no_judge_check", "this set version has no judge check: before blaming the answerer, judge "
+                "every baseline answer 3 times.", "R judge-check")
+    last = rows[-1]
     if judge_mixed_share(last) > JUDGE_MIXED_MAX:
-        return (f"the judge check gave mixed verdicts on {last.get('unstable')} of {last.get('sampled')} answers, "
-                f"more than {JUDGE_MIXED_MAX:.0%}: those are rubric problems, not the model's.",
+        mixed = judge_mixed_qids(a, st)
+        return ("judge_mixed", f"the judge check gave mixed verdicts on {last.get('unstable')} of "
+                f"{last.get('sampled')} answers, more than {JUDGE_MIXED_MAX:.0%}: those are usually rubric "
+                f"problems, not the model's" + (f" ({', '.join(mixed)})" if mixed else "") + ".",
                 "fix their rubrics (R repair --golden, reference/repair-agent.md), then R judge-check --again")
     return None
+
+
+def why_given(a) -> str:
+    """The conductor's reason for going past a gate (`--why`), one line."""
+    return " ".join((getattr(a, "why", "") or "").split())
+
+
+def past_gate(a, gate: str, said: str, fix: str) -> None:
+    """Refuse without a reason; with one, print what the gate found and go on."""
+    if not why_given(a):
+        raise Refused(f"{said} Nothing is recorded.",
+                      f'{fix}; or, with a strong reason to go ahead, --why "<the reason>", stored on the row')
+    print(f"# going past a gate ({GATE_WORDS[gate]}): {said} Your reason is stored: {why_given(a)}",
+          file=sys.stderr)
 
 
 # The most keys `R repair` changes in one workflow run. A run that needs more
@@ -4487,13 +4598,17 @@ def cmd_repair(a) -> int:
         raise Refused(f"{a.qid} is already held for a person.", "nothing to do: list it in your reply")
     done = list(st.get("repaired") or [])
     counts = not (a.hold or a.retire)
+    gates: list[str] = []
     if counts and a.qid in done:
-        raise Refused(f"{a.qid} was already repaired in this workflow run.",
-                      "a second repair is a person's call: R review --reject, then repair in a new run")
+        past_gate(a, "repeat_repair", f"{a.qid} was already repaired in this workflow run.",
+                  "a second repair is usually a person's call: R review --reject, then repair in a new run")
+        gates.append("repeat_repair")
     n = max(len(done), int(st.get("repair_n", 0)))
     if counts and n >= MAX_REPAIRS:
-        raise Refused(f"this workflow run already repaired {MAX_REPAIRS} keys ({', '.join(done) or 'see its rows'}).",
-                      "hold the rest for a person: R repair --hold, with the evidence")
+        past_gate(a, "max_repairs", f"this workflow run already repaired {n} keys "
+                  f"({', '.join(done) or 'see its rows'}), and the usual limit is {MAX_REPAIRS}.",
+                  "hold the rest for a person: R repair --hold, with the evidence")
+        gates.append("max_repairs")
     new, record = dict(g0), None
     if a.golden:
         try:
@@ -4539,7 +4654,8 @@ def cmd_repair(a) -> int:
                else "key" if moved else "rubric")
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
-            **({"decidedBy": "agent"} if a.decide else {})}
+            **({"decidedBy": "agent"} if a.decide else {}),
+            **({"gates": gates, "why": why_given(a)} if gates else {})}
     target, at = st["target"], now()
     case = dict(old)
     rows_golden, rows_case = [], []
@@ -4571,7 +4687,7 @@ def cmd_repair(a) -> int:
     if rubric_moved:
         still_fails(a, path, cases, case)
     if counts:
-        done.append(a.qid)
+        done += [] if a.qid in done else [a.qid]
         st.update(repaired=done, repair_n=n + 1)
     if a.hold:
         st["held"] = sorted({*(st.get("held") or []), a.qid})
@@ -5264,7 +5380,14 @@ def parser() -> argparse.ArgumentParser:
     cd.add_argument("--option", default="", help="latency: the simulated option it writes")
     cd.add_argument("--title", required=True)
     cd.add_argument("--what", default="")
-    cd.add_argument("--max-tries", type=int, default=MAX_TRIES)
+    cd.add_argument("--max-tries", type=int, default=MAX_TRIES,
+                    help=f"past {MAX_TRIES} needs --why")
+    cd.add_argument("--target-ok", default="", metavar="QIDS",
+                    help="quality: keep these flagged targets (a doubted key, mixed verdicts); needs --why")
+    cd.add_argument("--why", default="",
+                    help="the reason to go past a gate R candidate would otherwise refuse (no judge check, "
+                         "too many mixed verdicts, more than 3 candidates, a flagged target); stored on the "
+                         "candidate row")
     cd.add_argument("--baseline-replay", default=None, metavar="LABEL",
                     help="latency: a baseline replay of the same model from an earlier workflow run "
                          "(refused only when the model content differs)")
@@ -5383,6 +5506,9 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("--record", type=pathlib.Path, default=None,
                     help="JSON: the derivation record verify_goldens.py wrote; needed when the value or query changes")
     rp.add_argument("--reason", required=True, help="one paragraph: the doubt, what you found, what changed")
+    rp.add_argument("--why", default="",
+                    help="the reason to go past a limit R repair would otherwise refuse (more than 2 repairs in "
+                         "a workflow run, or a second repair of one question); stored in the repair note")
     rp.add_argument("--reading", default=None,
                     help="a changed rubric: the labelled reading it now accepts")
     rp.add_argument("--still-wrong", default=None,

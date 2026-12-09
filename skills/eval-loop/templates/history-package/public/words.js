@@ -211,6 +211,10 @@ export const effectWithTokens = (c) => [effectText(c), tokenChangeText(c)].filte
 export const METRIC_WORDS = { p95_ms: 'slowest 5% of queries ', p50_ms: 'typical query ', total_ms: 'every query’s time added up ' }
 /** A stored boolean, which a query may return as text. */
 export const isTrue = (v) => v === true || v === 'true'
+
+// The gates R candidate went past (record.py's CANDIDATE_GATES), in words.
+export const GATE_WORDS = { no_judge_check: 'no judge check of this set version', judge_mixed: 'more than 10% of answers got mixed verdicts in the judge check', max_tries: 'more than 3 candidates in one run', doubted_target: 'a target whose key the judge doubted', mixed_target: 'a target the judge check gave mixed verdicts' }
+export const gateWords = (gates) => cap1(String(gates || '').split(',').filter(Boolean).map((g) => GATE_WORDS[g] || g).join('; ') || 'a gate')
 /**
  * What a measurement answered, in words: "Focus: the targets of a candidate, … (17 questions)", "Every question in
  * the set (40 questions); focus was asked for and fell back: the candidate names fewer than 3 targets".

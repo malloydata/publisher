@@ -2149,7 +2149,7 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
   }}
   view: candidate_row is {{
     group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
-      target_qids, status, summary,
+      target_qids, status, summary, gates, why,
       candidate_status.title, candidate_status.titled, candidate_status.n,
       candidate_status.undecided, candidate_status.stop_reason_label,
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,

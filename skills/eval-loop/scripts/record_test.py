@@ -280,11 +280,17 @@ class Base(unittest.TestCase):
         self.R("measure")
         return self.R("check")
 
-    def judged(self, unstable=0, sampled=10):
+    def judged(self, unstable=0, sampled=10, mixed=()):
         """A judge check of the set version, as R judge-check stores it, so a
-        quality candidate may start."""
-        record.write(self.out, "judge_check", f"jc{len(list(self.out.glob('*judge_check*')))}", [{
-            "workflow_run_id": "w", "target": TARGET, "run_id": "r", "set_sha": self.set_sha(),
+        quality candidate may start. `mixed` names the questions its report
+        (in the run folder) gave mixed verdicts."""
+        n = len(list(self.out.glob('*judge_check*')))
+        if mixed:
+            (self.work / "runs" / f"jc{n}").mkdir(parents=True, exist_ok=True)
+            (self.work / "runs" / f"jc{n}" / "judge_check.json").write_text(json.dumps(
+                {"rows": [{"qid": q, "stable": False} for q in mixed]}))
+        record.write(self.out, "judge_check", f"jc{n}", [{
+            "workflow_run_id": "w", "target": TARGET, "run_id": f"jc{n}", "set_sha": self.set_sha(),
             "at": record.now(), "judge_model": "sonnet", "repeat": 3, "sampled": sampled, "sure": sampled,
             "sure_changed": 0, "changed": unstable, "unstable": unstable}])
 
@@ -509,11 +515,27 @@ class ImproveQualityTest(Base):
         self.assertIn("not VALID", self.refused("decide"))
         self.assertIn("not a code", self.refused("end", "--reason", "it broke"))
         for _ in range(2):
-            self.R("reject", "--reason", "other", "--note", "why")
+            self.R("reject", "--reason", "other", "--note", "a private note")
             self.R("candidate", "--targets", "q1", "--title", "t")
         self.R("reject", "--reason", "other")
         self.assertIn("at most 3", self.refused("candidate", "--targets", "q1", "--title", "t"))
-        self.assertNotIn("why", "".join(f.read_text() for f in self.out.glob("opt_*.csv")))
+        self.assertNotIn("a private note", "".join(f.read_text() for f in self.out.glob("opt_*.csv")))
+
+    def test_a_fourth_candidate_needs_a_reason(self):
+        self.baseline()
+        for _ in range(3):
+            self.R("candidate", "--targets", "q1", "--title", "t")
+            self.R("reject", "--reason", "other")
+        said = self.refused("candidate", "--targets", "q1", "--title", "t", "--max-tries", "4")
+        self.assertIn("usual limit is 3", said)
+        self.assertNotIn("4", self.state()["candidates"])
+        why = "Candidate 3 fixed half the cluster; one more edit finishes the same default."
+        rc, _ = self.R("candidate", "--targets", "q1", "--title", "t", "--max-tries", "4", "--why", why)
+        self.assertEqual(rc, 0, self.err)
+        self.assertIn("going past a gate", self.err)
+        row = next(r for r in self.rows("opt_candidate__") if r["n"] == "4")
+        self.assertEqual((row["gates"], row["why"]), ("max_tries", why))
+        self.assertEqual({r["gates"] for r in self.rows("opt_candidate__") if r["n"] != "4"}, {""})
 
     def test_quality_candidate_needs_targets(self):
         self.baseline()
@@ -807,8 +829,21 @@ class RerunTest(Base):
                 return ["q1"]
         self.fake.doubted = Every()
         self.baseline()
-        self.assertIn("holds it for repair", self.refused("candidate", "--targets", "q1,q2", "--title", "t"))
-        self.R("candidate", "--targets", "q2", "--title", "t")
+        # Left out of the targets with a warning, by default.
+        self.assertEqual(self.R("candidate", "--targets", "q1,q2", "--title", "t")[0], 0)
+        self.assertIn("q1 is left out of the targets", self.err)
+        self.assertIn("holds it for repair", self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q2"])
+        self.R("reject", "--reason", "other")
+        self.assertIn("every target was left out", self.refused("candidate", "--targets", "q1", "--title", "t"))
+        # Kept as a target only with a reason, which is stored.
+        self.assertIn("--why", self.refused("candidate", "--targets", "q1", "--title", "t", "--target-ok", "q1"))
+        why = "The judge's doubt is the rubric's wording; the edit fixes the answer either way."
+        self.assertEqual(self.R("candidate", "--targets", "q1", "--title", "t", "--target-ok", "q1",
+                                "--why", why)[0], 0)
+        self.assertEqual(self.state()["candidates"]["2"]["targets"], ["q1"])
+        row = next(r for r in self.rows("opt_candidate__") if r["n"] == "2")
+        self.assertEqual((row["gates"], row["why"]), ("doubted_target", why))
 
     def test_targets_are_dev_questions(self):
         (self.set / "cases.jsonl").write_text("".join(
@@ -1052,7 +1087,6 @@ class SelectionTest(SelectionBase):
         call = self.runs()[-1]
         self.assertIsNone(self.only(call))
         self.assertEqual(call[call.index("--label") + 1], f"q-{wf}-3a-k")
-        self.assertIn("confirm", self.refused("candidate", "--targets", "s03,s04,s05", "--title", "t2"))
         self.R("measure"), self.R("check")
         row = self.measurement(f"q-{wf}-3a-k")
         self.assertEqual((row["role"], row["candidate_id"], row["draft"], row["selection"]),
@@ -1073,6 +1107,23 @@ class SelectionTest(SelectionBase):
         self.assertEqual(accept[accept.index("--targets") + 1], "s00,s01,s02")
         self.assertEqual(self.state()["confirm"]["decided"], "confirmed")
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
+
+    def test_a_candidate_after_the_confirm_check_started_runs_it_again(self):
+        wf = self.kept_on_focus()
+        self.R("measure")  # run a of the confirm check
+        self.assertEqual(self.R("candidate", "--targets", "s03,s04,s05", "--title", "t2")[0], 0, self.err)
+        self.assertIn("runs again, on every question", self.err)
+        st = self.state()
+        self.assertIsNone(st.get("pending"))
+        self.assertIsNone(st.get("confirm"))
+        self.assertEqual(st["candidates"]["2"]["last"], "open")
+        ck = {r["check_n"]: r for r in self.rows("opt_check__")}
+        self.assertEqual((ck["3"]["verdict"], ck["3"]["failed_test"]), ("INVALID", "abandoned"))
+        self.R("reject", "--reason", "other")
+        # Candidate 1 is still kept, so its confirm check is due again.
+        self.assertIn("confirm check", self.refused("pr", "--url", "https://x/pull/9"))
+        self.R("measure")
+        self.assertEqual(self.runs()[-1][self.runs()[-1].index("--label") + 1], f"q-{wf}-4a-k")
 
     def test_a_holdout_drop_at_the_confirm_check_rejects_every_kept_edit(self):
         wf = self.kept_on_focus()
@@ -1946,6 +1997,16 @@ class LatencyTest(Base):
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
                          {"data_moved"})
 
+    def test_candidate_status_out_of_order_warns_and_records(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        cid = self.state()["candidates"]["1"]["id"]
+        rc, _ = self.R("candidate-status", "--candidate", cid, "--merged", "--version", "2")
+        self.assertEqual(rc, 0)
+        self.assertIn("usually follows pr_opened", self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "merged")
+        self.assertIn((cid, "merged"), {(r["candidate_id"], r["event"]) for r in self.rows("opt_candidate_event__")})
+
     def test_candidate_status_outside_state_needs_target(self):
         self.assertIn("--target", self.refused("candidate-status", "--candidate", "x_2612011200_c1",
                                                "--merged", "--version", "1"))
@@ -2565,6 +2626,24 @@ class RepairTest(Base):
         self.assertIn("already repaired in this workflow run", self.refused(*self.repair("a", g)))
         self.R(*self.repair("b", g))
         self.assertIn("already repaired 2 keys", self.refused(*self.repair("c", g)))
+        self.assertEqual(len(self.rows("opt_golden__")), 2)  # nothing stored by a refusal
+
+    def test_past_either_limit_with_a_reason_stored_on_the_key(self):
+        g = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}
+        self.R(*self.repair("a", g))
+        self.R(*self.repair("b", g))
+        why = "Three rubrics share one wrong reading; the judge check stays over 10% until all are fixed."
+        self.assertEqual(self.R(*self.repair("c", g), "--why", why)[0], 0, self.err)
+        self.assertIn("going past a gate", self.err)
+        note = self.cases()["c"]["golden"]["repair"]
+        self.assertEqual((note["gates"], note["why"]), (["max_repairs"], why))
+        row = [r for r in self.rows("opt_golden__") if r["qid"] == "c"][-1]
+        self.assertEqual(json.loads(row["golden_json"])["repair"]["why"], why)
+        g2 = {"kind": "scalar", "value": {"n": 1}, "rubric": "newer"}
+        again = "The first repair widened the rubric to the wrong reading; this one names the labelled one."
+        self.assertEqual(self.R(*self.repair("a", g2), "--why", again)[0], 0, self.err)
+        self.assertEqual(self.cases()["a"]["golden"]["repair"]["gates"], ["repeat_repair", "max_repairs"])
+        self.assertEqual(self.state()["repaired"], ["a", "b", "c"])
 
     def test_a_repair_says_why(self):
         self.assertIn("says what was wrong", self.refused(*self.repair("a", {"value": {"n": 1}}, reason="fixed")))
@@ -4116,7 +4195,7 @@ class SchemaTest(unittest.TestCase):
                                 ("timing", "skipped"), ("timing_call", "error"), ("tool_call", "arguments"),
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
-                                ("decision", "explanation")},
+                                ("decision", "explanation"), ("candidate", "why")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
@@ -4506,6 +4585,52 @@ class JudgeCheckTest(Base):
         self.judged(unstable=1, sampled=10)       # after the rubric fix, judged again
         rc, _ = self.R("candidate", "--targets", "q1", "--title", "t")
         self.assertEqual(rc, 0, self.err)
+
+    def test_the_judge_check_gates_open_with_a_reason(self):
+        record.judge_check_refusal = self._jcr
+        self.baseline()
+        why = "No judge model is reachable today; the targets fail the same way on every try."
+        self.assertEqual(self.R("candidate", "--targets", "q1", "--title", "t", "--why", why)[0], 0, self.err)
+        self.assertIn("no judge check", self.err)
+        (row,) = self.rows("opt_candidate__")
+        self.assertEqual((row["gates"], row["why"]), ("no_judge_check", why))
+
+    def test_the_judge_check_and_the_repair_limit_never_lock_a_run(self):
+        """On 25 questions, 5 with mixed verdicts (20%), two repairs leave 3
+        (12%): still over the limit, with the repair limit reached. Before
+        --why, no candidate could ever open. Either gate now opens with a
+        reason, and the mixed questions are left out of the targets."""
+        qids = [f"q{i}" for i in range(25)]
+        self.fake.qids, self.fake.default = qids, {q: "match" for q in qids}
+        cases = [{"qid": q, "question": f"question {q}", "split": "dev", "goldenRevision": 1,
+                  "golden": {"kind": "scalar", "status": "verified", "value": {"n": 1}, "rubric": "old"}}
+                 for q in qids]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        record.judge_check_refusal = self._jcr
+        self.baseline()
+        self.judged(unstable=5, sampled=25, mixed=["q1", "q2", "q3", "q4", "q5"])
+        g = self.tmp / "g.json"
+        g.write_text(json.dumps({"kind": "scalar", "value": {"n": 1}, "rubric": "new"}))
+        repair = ["--golden", str(g), "--reason", RepairTest.REASON, "--reading", "net revenue, labelled",
+                  "--still-wrong", "none"]
+        for q in ("q1", "q2"):
+            self.assertEqual(self.R("repair", "--qid", q, *repair)[0], 0, self.err)
+        self.judged(unstable=3, sampled=25, mixed=["q3", "q4", "q5"])  # R judge-check --again
+        # The lock: each gate's own fix is the other gate.
+        self.assertIn("mixed verdicts on 3 of 25", self.refused("candidate", "--targets", "q3,q6", "--title", "t"))
+        self.assertIn("already repaired 2 keys", self.refused("repair", "--qid", "q3", *repair))
+        # Way out 1: a third repair, with a reason.
+        why = "Five rubrics share the same wrong reading; two repairs cannot bring the check under 10%."
+        self.assertEqual(self.R("repair", "--qid", "q3", *repair, "--why", why)[0], 0, self.err)
+        # Way out 2: the candidate, with a reason; the mixed targets are left out.
+        why = "The remaining mixed rubrics are held for a person; q6 fails the same way on every try."
+        rc, _ = self.R("candidate", "--targets", "q3,q6", "--title", "t", "--why", why)
+        self.assertEqual(rc, 0, self.err)
+        self.assertIn("q3, q4, q5", self.err)
+        self.assertIn("q3 is left out of the targets", self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q6"])
+        (row,) = self.rows("opt_candidate__")
+        self.assertEqual((row["gates"], row["why"]), ("judge_mixed", why))
 
     def test_once_per_set_version(self):
         self.checked = []
