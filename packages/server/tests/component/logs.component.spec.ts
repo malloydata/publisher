@@ -186,8 +186,12 @@ describe("logs store", () => {
             )
          ).rows;
       let rows: Record<string, unknown>[] = [];
+      // The query rows and the tool call's row are written as separate
+      // events, so wait for both: two query rows, and the MCP one joined.
       const landed = await pollUntil(
-         async () => (rows = await viaView()).length === 2,
+         async () =>
+            (rows = await viaView()).length === 2 &&
+            rows.some((r) => r.caller === MCP_CALLER && r.tool != null),
          20_000,
          250,
       );
