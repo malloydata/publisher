@@ -16151,6 +16151,13 @@ components:
               description: The aggregate function.
             operand:
               $ref: "#/components/schemas/ExtractColumnRef"
+        calculation:
+          type: object
+          description: Present when the column is a window calculation (a `calculate:` output), whose numeric result the describe refuses with a cast of the whole calculation.
+          properties:
+            fn:
+              type: string
+              description: The window function at the calculation's head (`lead`), when one is.
 
     ExtractColumnRef:
       type: object

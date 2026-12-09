@@ -91,6 +91,7 @@ function shape(v: unknown): ExtractDescribeColumn {
    const projection = origin(s.projection);
    const agg = s.aggregate as { fn?: unknown; operand?: unknown } | undefined;
    const operand = agg ? origin(agg.operand) : undefined;
+   const calculation = s.calculation as { fn?: unknown } | undefined;
    return {
       name: name(s.name, "a column's name"),
       ...(typeof s.code === "string" && s.code.length <= 10_000
@@ -99,6 +100,15 @@ function shape(v: unknown): ExtractDescribeColumn {
       ...(projection ? { projection } : {}),
       ...(agg && typeof agg.fn === "string" && /^[a-z_]{1,40}$/.test(agg.fn)
          ? { aggregate: { fn: agg.fn, ...(operand ? { operand } : {}) } }
+         : {}),
+      ...(calculation && typeof calculation === "object"
+         ? {
+              calculation:
+                 typeof calculation.fn === "string" &&
+                 /^[a-z_]{1,40}$/.test(calculation.fn)
+                    ? { fn: calculation.fn }
+                    : {},
+           }
          : {}),
    };
 }

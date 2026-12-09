@@ -49,6 +49,7 @@ import {
    decimalType,
    DUCKDB_MAX_PRECISION,
    notOneSelect,
+   type OriginCast,
    type OriginColumn,
    originColumn,
    type OriginType,
@@ -551,6 +552,17 @@ async function describeOperand(
    }
 }
 
+/**
+ * The cast a window calculation's numeric takes: of its result, the whole
+ * calculation, since Postgres drops a numeric's precision and scale through
+ * any window function (`lead` of a `numeric(20,6)` is a bare `numeric`).
+ */
+const WINDOW_RESULT_FIX: OriginCast = {
+   cast: '::"numeric(38,9)"',
+   changesValues: true,
+   note: "casts the calculation's result, the whole window expression, rounding to 9 decimal places at the origin; pick the scale the values need (a lead, lag, first_value or last_value of a numeric(p,s) takes its scale)",
+};
+
 /** Aggregates that keep the scale of the column they read. */
 const SCALE_KEEPING = new Set(["sum", "min", "max"]);
 
@@ -559,7 +571,9 @@ const SCALE_KEEPING = new Set(["sum", "min", "max"]);
  * `max` of a `numeric(p,s)` column is that column's `DECIMAL(p,s)`; `sum`
  * of one is `DECIMAL(38,s)` when p leaves headroom
  * ({@link SUM_MAX_PRECISION}), and `sum` of an integer column
- * `DECIMAL(38,0)`; anything else stays unconstrained, saying what it is.
+ * `DECIMAL(38,0)`; a window calculation's result stays unconstrained, with
+ * a cast of the calculation ({@link WINDOW_RESULT_FIX}); anything else stays
+ * unconstrained, saying what it is.
  */
 async function aggregateNumeric(
    session: PgDescribeSession,
@@ -569,6 +583,14 @@ async function aggregateNumeric(
    projected: boolean,
 ): Promise<OriginType> {
    if (type.kind !== "unconstrained") return type;
+   const calculation = shape?.calculation;
+   if (calculation) {
+      return {
+         ...type,
+         reason: `${calculation.fn ? `the window function ${calculation.fn}()'s result` : "a window calculation's result"}, which is a bare numeric whatever it reads,`,
+         fix: WINDOW_RESULT_FIX,
+      };
+   }
    const agg = shape?.aggregate;
    if (!agg) {
       return projected

@@ -45,6 +45,11 @@ export interface ExtractDescribeColumn {
       /** The column aggregated, when it is a plain column. */
       readonly operand?: ExtractColumnRef;
    };
+   /**
+    * The window calculation (a `calculate:` output) the output is, and the
+    * window function at its head (`lead`), when one is.
+    */
+   readonly calculation?: { readonly fn?: string };
 }
 
 interface IrNode {
@@ -57,6 +62,7 @@ interface IrNode {
 
 interface IrField {
    type?: unknown;
+   expressionType?: unknown;
    name?: unknown;
    as?: unknown;
    e?: unknown;
@@ -230,6 +236,22 @@ function codeAt(struct: IrField, path: readonly string[]): string | undefined {
    return undefined;
 }
 
+/** A `calculate:` output's window calculation, and the function at its head. */
+function calculationOf(
+   field: IrField,
+): ExtractDescribeColumn["calculation"] | undefined {
+   if (
+      typeof field.expressionType !== "string" ||
+      !field.expressionType.endsWith("_analytic")
+   ) {
+      return undefined;
+   }
+   const e = field.e as { node?: unknown; name?: unknown } | undefined;
+   return e?.node === "function_call" && typeof e.name === "string"
+      ? { fn: e.name }
+      : {};
+}
+
 interface Stage {
    queryFields?: unknown;
 }
@@ -267,6 +289,14 @@ function stageColumn(
    );
    if (!field || hops > MAX_HOPS) return { name };
    const ownCode = typeof field.code === "string" ? field.code : undefined;
+   const calculation = calculationOf(field);
+   if (calculation) {
+      return {
+         name,
+         ...(ownCode !== undefined ? { code: ownCode } : {}),
+         calculation,
+      };
+   }
    if (index === 0) {
       if (field.type === "fieldref") {
          const path = stringPath(field.path) ?? [];

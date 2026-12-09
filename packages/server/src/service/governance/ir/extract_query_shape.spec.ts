@@ -28,6 +28,10 @@ query: aggregates is orders -> {
 }
 query: staged is orders -> { group_by: account_id; aggregate: total } -> { select: total, t2 is total, t3 is total * 2 }
 query: over_sql is by_sql -> { aggregate: s is v.sum(); group_by: v }
+query: windowed is orders -> {
+  group_by: account_id, amt
+  calculate: next_amt is lead(amt) { order_by: amt }, doubled_next is lead(amt) * 2
+}
 `;
 
 let duckdb: DuckDBConnection;
@@ -115,6 +119,21 @@ describe("extractColumnShapes", () => {
       expect(s.t2.aggregate).toEqual({ fn: "sum", operand: amount });
       expect(s.t3.aggregate).toBeUndefined();
       expect(s.t3.projection).toBeUndefined();
+   });
+
+   it("reads a calculate: output as a window calculation, with the function at its head", async () => {
+      const s = await shapes("windowed");
+      expect(s.next_amt).toEqual({
+         name: "next_amt",
+         code: "lead(amt) { order_by: amt }",
+         calculation: { fn: "lead" },
+      });
+      expect(s.doubled_next).toEqual({
+         name: "doubled_next",
+         code: "lead(amt) * 2",
+         calculation: {},
+      });
+      expect(s.amt.calculation).toBeUndefined();
    });
 
    it("reads a SQL source's column as SQL", async () => {

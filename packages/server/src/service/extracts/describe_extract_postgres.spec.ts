@@ -110,6 +110,10 @@ query: wide_sums is pg.table('public.wide') -> {
 query: through_view is pg.table('public.orders_v') -> { select: ciname, plain, name }
 query: through_union is pg.sql("""SELECT ciname AS u FROM orders UNION ALL SELECT ciname FROM orders""") -> { select: u }
 query: padded_ci is orders -> { select: cicode }
+query: windowed is orders -> {
+  group_by: account_id, id, amt is amount::"numeric(20,6)"
+  calculate: next_amt is lead(amt) { partition_by: account_id; order_by: id asc }
+}
 query: through_sql is pg.sql("""SELECT name AS n, cname AS c, ciname || '' AS e FROM orders""") -> { select: n, c, e }
 `;
 
@@ -325,6 +329,22 @@ describe.skipIf(!POSTGRES_URL)(
          expect(x.message).toContain("a numeric computed by an expression");
          expect(x.fix[0].edits[0]).toMatchObject({
             expression: '(amt * 2)::"numeric(38,9)"'.replace("amt", "amount"),
+         });
+      });
+
+      it("refuses a window function's numeric, naming the calculation and casting its result", async () => {
+         const d = await describeQuery(reader, MODEL, "windowed");
+         expect(typesOf(d).amt).toBe("DECIMAL(20,6)");
+         const [next] = findingsAt(d, "next_amt");
+         expect(next.code).toBe("extract-numeric-unconstrained");
+         expect(next.message).toBe(
+            "windowed.next_amt is the window function lead()'s result, which is a bare numeric whatever it reads, on pg; no DECIMAL of a fixed scale is sure to hold it",
+         );
+         expect(next.fix[0].note).toContain("the whole window expression");
+         expect(next.fix[0].edits[0]).toMatchObject({
+            column: "next_amt",
+            expression:
+               '(lead(amt) { partition_by: account_id; order_by: id asc })::"numeric(38,9)"',
          });
       });
 
