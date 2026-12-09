@@ -29,8 +29,10 @@ Find the two paths first, and stop if either is missing:
 Rules that hold on every task:
 
 - Run the routine. Do not answer the set's questions yourself, do not open
-  `cases.jsonl` or anything under the set's `gold/`, and do not edit the set.
-  You are measuring the model, and the answer key is not yours to read.
+  `cases.jsonl` or anything under the set's `gold/`, and do not edit the set
+  by hand. You are measuring the model, and the answer key is not yours to
+  read. New questions from the logs come in only through `R sample-logs`,
+  with personal data dropped before they are committed.
 - The routine's last line is the path of its result file. Report from that
   file, not from the scrollback: the number, the exit code and the reason.
 - The exit code says whether the number can be used. 0: use it. 4: use it and
@@ -39,8 +41,8 @@ Rules that hold on every task:
 - When the set has a `test` split, quote that rate. It is the only one no edit
   was chosen on.
 - Never publish, push or merge. An accepted edit is left on a branch named
-  `eval/<label>`. Open a pull request from it if you can, and otherwise name
-  the branch in your report.
+  `eval/<label>`. Name the branch in your report: a person pushes it and
+  opens the pull request.
 - If a store for runs is configured, the routine shares the run itself. If
   your host has its own skill for saving eval runs, use it after the routine
   ends, and say where the run went.

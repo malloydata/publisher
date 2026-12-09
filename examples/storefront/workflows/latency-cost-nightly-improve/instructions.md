@@ -4,7 +4,7 @@ Follow your `latency-cost-optimizer` skill: it says how to find `<skills>` and `
 and the rules that hold on every task.
 
 Time the package's queries, then try one materialization on the source that
-costs most, and leave it as a pull request if it is a real speed-up.
+costs most, and leave it on a branch for a person if it is a real speed-up.
 
 1. The model's repository must have nothing uncommitted. Check with
    `git status --porcelain`. If it prints anything, report that and stop.
@@ -15,15 +15,16 @@ costs most, and leave it as a pull request if it is a real speed-up.
        python3 <skills>/eval-loop/scripts/eval.py routine --kind speed --mode improve --set <set> --serve
 
    After the replay and its diagnosis, it takes the finding whose source costs
-   most. One agent adds a `#@ persist` or a `#@ preaggregate`. The edit is
-   built as an experiment beside the main package and replayed twice.
+   most. One agent adds a `#(materialize)` on the source or a `#(rollup)` on
+   a measure, as the `malloy-materialization` skill says. The edit is built
+   as an experiment beside the main package and replayed twice.
 4. It is accepted only if both replays agree: no rows changed, nothing slower,
    and the total faster than the band. Read the result file's `improve`
    section for which.
-5. If it names a branch, open a pull request from it. Its body gives the total
-   time before and after and what the new table costs to build on each
-   refresh, both from the commit message the routine wrote. If you cannot open
-   one, name the branch.
+5. If it names a branch, name it in your report with the total time before
+   and after and what the new table costs to build on each refresh, both from
+   the commit message the routine wrote. Do not push it or open a pull
+   request: a person does that after reading your report.
 
 Report:
 
@@ -35,7 +36,7 @@ Report:
   whose queries already take a few milliseconds is the right answer, not a
   failure. Say there is nothing worth materializing.
 
-Do not merge the pull request. A persisted table costs a build on every
+Do not push, publish or merge. A stored table costs a build on every
 refresh, and whether that is worth it is the owner's call.
 
 Done when the result file exists, and an accepted edit is on a branch that a

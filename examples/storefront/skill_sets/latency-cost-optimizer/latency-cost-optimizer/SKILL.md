@@ -14,7 +14,7 @@ single answer.
 You do this with the eval loop's speed routine, not by hand. Read
 `reference/query-performance.md` in the `eval-loop` skill before your first
 command, and the `malloy-materialization` skill before you reason about a
-persist. Every step is one command:
+stored table. Every step is one command:
 
     python3 <skills>/eval-loop/scripts/eval.py routine --kind speed --set <set> ...
 
