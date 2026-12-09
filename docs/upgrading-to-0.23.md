@@ -16,20 +16,12 @@ values change, and the store gains a migration. This guide lists every change by
 Each row cites the pull request that made the change. The release notes on the
 [GitHub Release](https://github.com/malloydata/publisher/releases) carry the full note for each.
 
-## Status of this guide
+## What 0.23.0 includes
 
-Some of 0.23.0's changes are still open pull requests. Their rows are marked **Pending #N**, and
-describe the pull request as it stands; they may change before it merges. A row with no marker has
-merged to `main`.
-
-| Pull request | What it changes | Status |
-| --- | --- | --- |
-| #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394, #2399, #2401, #2402, #2403, #2404 | Annotation, extract, materialization and API changes below | Merged |
-| #2400 | One name, one casing and one status per API value: renames and deletions | **Pending** |
-
-When a pending pull request merges, drop its **Pending** markers here and move its row in the table
-above to Merged. Where #2400 renames a code a merged row cites, the row gives both: the code on
-`main` today, and the name #2400 gives it.
+Every change below has merged to `main` and ships in 0.23.0. Each row cites the pull request that
+made it: #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394,
+#2399, #2400, #2401, #2402, #2403 and #2404. Where #2400 renamed a code that an earlier pull request
+introduced, the guide gives the name 0.23.0 ships.
 
 ## 1. Package authors (models)
 
@@ -41,13 +33,13 @@ every load. The error names the file, the line and, where there is one, the exac
 | Written on 0.22.x | Code | Write instead | Example | PR |
 | --- | --- | --- | --- | --- |
 | `##(text)` or `#(text)`, line or block (`##\|(text) … \|##`) | `text-retired` | The same note spelled `(markdown)`, at the same level, where `#(markdown)` is read (the model, a source, a named query, a given). Anywhere else, such as on a field, remove the note. | `##(text) Revenue by region` → `##(markdown) Revenue by region` | #2380 |
-| `#(preaggregate)` (any case, glued, `##`) | `rollup-invalid`; `preaggregate-retired` with #2400 (pending) | `#(rollup)` with the same keys | `#(preaggregate) grain=["a"] name="s.t"` → `#(rollup) grain=["a"] name="s.t"` | #2381 |
-| `#@ preaggregate` (any case, nested `#@ preaggregate { … }` too) | `rollup-invalid`; `preaggregate-retired` with #2400 (pending) | `#(rollup)`, a comma grain becoming a list; `grain`, `name` and `freshness.*` carry over; `storage=` and keys `#(rollup)` lacks (`refresh=`) are left out and named | `#@ preaggregate grain="a, b"` → `#(rollup) grain=["a", "b"]` | #2381 |
-| `#@ preaggregate … name=@env.X` | `rollup-invalid`; `preaggregate-retired` with #2400 (pending) | `#(rollup)` with `name=` written by hand | `name=@env.TABLE` → `name="schema.table"` | #2381 |
-| `#@ -preaggregate` | `rollup-invalid`; `preaggregate-retired` with #2400 (pending) | Nothing: remove it, and the `#@ preaggregate` lines above it that it cleared | | #2381 |
-| A retired-spelling note that writes two grains (`#@ preaggregate { grain="a" } grain="b"`) | `rollup-invalid` | One `#(rollup)` line per grain | `#(rollup) grain=["a"]` and `#(rollup) grain=["b"]` | #2381 |
-| `namespace=` on `#(rollup)` (any case, beside any key) | `rollup-invalid`; `rollup-retired-key` with #2400 (pending) | `name="<namespace>.by_<grain>"`, as the message prints | `#(rollup) grain=["category"] namespace="analytics"` → `#(rollup) grain=["category"] name="analytics.by_category"` | #2381 |
-| An unknown key, or `namespace=`, on `#(rollup)` in a `.malloynb` cell (not read there before) | `rollup-unknown-key`, `rollup-invalid` | As in a `.malloy` file | | #2381 |
+| `#(preaggregate)` (any case, glued, `##`) | `preaggregate-retired` | `#(rollup)` with the same keys | `#(preaggregate) grain=["a"] name="s.t"` → `#(rollup) grain=["a"] name="s.t"` | #2381, #2400 |
+| `#@ preaggregate` (any case, nested `#@ preaggregate { … }` too) | `preaggregate-retired` | `#(rollup)`, a comma grain becoming a list; `grain`, `name` and `freshness.*` carry over; `storage=` and keys `#(rollup)` lacks (`refresh=`) are left out and named | `#@ preaggregate grain="a, b"` → `#(rollup) grain=["a", "b"]` | #2381, #2400 |
+| `#@ preaggregate … name=@env.X` | `preaggregate-retired` | `#(rollup)` with `name=` written by hand | `name=@env.TABLE` → `name="schema.table"` | #2381, #2400 |
+| `#@ -preaggregate` | `preaggregate-retired` | Nothing: remove it, and the `#@ preaggregate` lines above it that it cleared | | #2381, #2400 |
+| A retired-spelling note that writes two grains (`#@ preaggregate { grain="a" } grain="b"`) | `preaggregate-retired` | One `#(rollup)` line per grain | `#(rollup) grain=["a"]` and `#(rollup) grain=["b"]` | #2381, #2400 |
+| `namespace=` on `#(rollup)` (any case, beside any key) | `rollup-retired-key` | `name="<namespace>.by_<grain>"`, as the message prints | `#(rollup) grain=["category"] namespace="analytics"` → `#(rollup) grain=["category"] name="analytics.by_category"` | #2381, #2400 |
+| An unknown key, or `namespace=`, on `#(rollup)` in a `.malloynb` cell (not read there before) | `rollup-unknown-key`, `rollup-retired-key` | As in a `.malloy` file | | #2381, #2400 |
 | A key written under an `#(extract)` key that takes one value: under `into=`, `refresh=`, `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` or `freshness.max=` | `extract-unknown-key` | Remove the key the message names; it did nothing | `#(extract) into="lake.orders" refresh="incremental" watermark="updated_at" refresh.extra="x"` → drop `refresh.extra="x"` | #2389 |
 | A `query_metadata` value that is not a string (a number, `@true`, a date, a list), on any layer: `#(materialize)`, `#(extract)`, `## query_metadata`, `#@ query_metadata`, `publisher.json` `queryMetadata` | `query-metadata-invalid` | Quote the value exactly as written | `query_metadata.cost_center=42` → `query_metadata.cost_center="42"` | #2389 |
 | A `query_metadata` property name that is not plain (`cost-center`, `1abc`, nested `a.b`), on any layer | `query-metadata-invalid` | A plain name | `query_metadata.cost-center="x"` → `query_metadata.cost_center="x"` | #2389 |
@@ -92,7 +84,7 @@ These load on 0.23.0 with a warning. Move off them now.
 | `storage=` on a source | `storage-rewritten` | The `#(extract)` line the warning prints | "This will fail the load in a future release." | #2383 |
 | `#@ persist` with a Publisher key on a source (`name=`, `refresh=`, …) | `deprecated-persist-keys` | The `#(materialize)` line the warning prints | "This will fail the load in a future release." | #2383 |
 | `##(filters)` | `deprecated-filters` | Convert the notebook to a report, with a `given:` per filter ([givens.md](givens.md), [reports.md](reports.md)) | Deprecated; no release is named | #2380 |
-| `#(filter)` on a source | `deprecated-filter-annotation`, renamed `deprecated-filter` by #2400 (pending) (now also for a source a `.malloynb` declares) | A `given:` read in the source | Deprecated; no release is named | #2380, #2389 |
+| `#(filter)` on a source | `deprecated-filter` (was `deprecated-filter-annotation`; now also for a source a `.malloynb` declares) | A `given:` read in the source | Deprecated; no release is named | #2380, #2389, #2400 |
 
 **New warnings on keys** (#2380), none of which fails a load: a given's `#` tag with a key other than
 `label`, `description`, `control`, `range_min`, `range_max` or `suggest` warns
@@ -103,8 +95,8 @@ the model's `## dashboard` with a key other than `columns`, `dashboard-unknown-k
 ### Already failing since 0.19.1
 
 A reminder, not a 0.23.0 change: `#(index_values)`, in any form, has failed the load as
-`index-invalid` since 0.19.1. Write `#(index)` (#2312). #2400 (pending) renames its code
-`index-values-retired`.
+`index-invalid` since 0.19.1. Write `#(index)` (#2312). In 0.23.0 its code is
+`index-values-retired` (#2400).
 
 ## 2. API clients and hosts
 
@@ -166,8 +158,8 @@ lines keep a URL's scheme, host and path, so an operator can still see which obj
 
 | 0.22.x | 0.23.0 | PR |
 | --- | --- | --- |
-| `deprecated-preaggregate-annotation` (warning) | Not produced: the spelling fails as `rollup-invalid` | #2381 |
-| `deprecated-rollup-namespace` (warning) | Not produced: `namespace=` fails as `rollup-invalid` | #2381 |
+| `deprecated-preaggregate-annotation` (warning) | Not produced: the spelling fails as `preaggregate-retired` | #2381, #2400 |
+| `deprecated-rollup-namespace` (warning) | Not produced: `namespace=` fails as `rollup-retired-key` | #2381, #2400 |
 | `filter-annotation-invalid`, `filter-annotation-not-read` | Not produced: `filter-unknown-key`, `filter-invalid` (error severity for a malformed `required` or `implicit` note, whose source refuses every query), `filter-unparseable`. A block `#\|(filter) … \|#` now warns `filter-invalid` that it is not read | #2380 |
 | n/a | New: `text-retired` (fails the load), `deprecated-agent-hidden`, `agent-hidden-invalid`, `deprecated-filters`, `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | #2380 |
 | Entities `agentHidden: true` on a marked source (`GET …/entities`, v1) | `agentHidden: false` on every source, and deprecated; removed no earlier than 0.24.0. A host that stored the flag stops honouring it | #2402 |
@@ -176,13 +168,13 @@ lines keep a URL's scheme, host and path, so an operator can still see which obj
 | A refused persisted view's or query's `*-not-built` `subject`: its build source (`<source>__<view>__view`, `<query>__query`) | `<source> -> <view>`, or the query's name | #2373 |
 | n/a | New, glued `#(secure)x` and other near-miss governance spellings: `annotation-near-miss` (a warning; it never refuses) | #2392 |
 
-### API value renames and deletions (pending #2400)
+### API value renames and deletions (#2400)
 
 #2400 gives each value the API returns one name, one casing and one status. Its conventions: finding,
 warning and refusal codes are kebab-case; an error `reason` is UPPER_SNAKE; a response enum value is
 snake_case; a field is camelCase; a log `code` is lower_snake. Refused at load, awaiting a build and
 stored data missing answer 409; a 503 means "retry on another server" and always carries a `reason`
-(`/health/readiness`'s bare 503 is the one exception). Every row below is **Pending #2400**. A
+(`/health/readiness`'s bare 503 is the one exception). Every row below is #2400. A
 generated client regenerates from `api-doc.yaml`. Nothing changes in a model, a package or
 `publisher.json`, except the warning codes a load reports.
 
@@ -194,7 +186,8 @@ generated client regenerates from `api-doc.yaml`. Nothing changes in a model, a 
 | `MANIFEST_VERSION_MISSING`, `MANIFEST_VERSION_INVALID` | `PACKAGE_VERSION_MISSING`, `PACKAGE_VERSION_INVALID` |
 | `TABLE_OWNED_ELSEWHERE`, `TABLE_OWNERSHIP_UNVERIFIED` on a build: 400 | 409 |
 | `VERSION_NOT_LATEST`: 400 | 409 |
-| 503 with no reason (server busy, package admission, database busy, dry-run capacity, live-reload limit) | 503 `ADMISSION_REFUSED`, `Retry-After: 5` |
+| 503 with no reason (server busy, package admission, dry-run capacity, live-reload limit) | 503 `ADMISSION_REFUSED`, `Retry-After: 5` |
+| A package load stopped by a busy database: 503, no reason | 503 `CONNECTION_POOL_EXHAUSTED` when this server's sessions for the connection were all taken, otherwise `DATABASE_BUSY`; `Retry-After: 5` |
 | Connection pool exhausted: 502, no reason | 503 `CONNECTION_POOL_EXHAUSTED`, `Retry-After: 5`, the connection named in the message. Connection-scoped: retry on another server without setting this one aside |
 | Version registry unbound: 503, no reason | 409 `VERSION_REGISTRY_UNBOUND`: this server's environment state, so another server would not have it either |
 | `unbuiltReason: unbuilt` | `awaiting_build` |
@@ -210,6 +203,7 @@ generated client regenerates from `api-doc.yaml`. Nothing changes in a model, a 
 | --- | --- |
 | `MaterializationItem.state: built`; `counts.built` | `bound`; `counts.bound` |
 | `archiveStatus: archive \| unarchive` (PackageVersion, PackageServingState, `/status` entry, Package; PATCH body) | Boolean `archived`; PATCH takes `{"archived": true}` or `false`, and `{"archiveStatus": …}` answers 400 |
+| A PATCH that echoes a package response back | Ignores the reload receipt (`reloadMode`, `servedRevision`, `sourceContentSha`, `materializationSummary`) and the inline fields now off by default, as it ignores other read-only fields |
 | `SourceFailure.code` `table-owned-elsewhere`, `table-ownership-unverified`, `incremental-merge-key-null` | `table_owned_elsewhere`, `table_ownership_unverified`, `incremental_merge_key_null` |
 | `SourceFailure.code` `extract-precision-lost`, `extract-merge-key-invalid`, `extract-generation-unconfirmed`, `extract-build-conflict` | `code: extract_finding`, the old code in `extractFinding.code` (v1 `EXTRACT_FINDING`) |
 | Extract build failure `extract-merge-key-invalid` (a repeated key / a null key) | `extract-merge-key-not-unique` / `extract-merge-key-null`; the declaration case keeps `extract-merge-key-invalid` |
@@ -313,7 +307,7 @@ ledger and the downgrade window.
   the next mark. A row 0.22.x inserted reads `unknown`.
 - **Incremental marks from before 0.22.0** (#2373, #2390). A mark recorded before 0.22.0 has no
   twelve-hour margin, so the first refresh from it can miss late rows. If that refresh reports
-  `lateRows` (the `persist-incremental-late-rows` warning; `incremental-late-rows` with #2400),
+  `lateRows` (the `incremental-late-rows` warning, `persist-incremental-late-rows` before #2400),
   rebuild the source once.
 - **A `#(rollup)` that used `namespace=`** rebuilds once under its new name, and the old table is
   dropped once the new one serves (#2381).
@@ -324,17 +318,17 @@ ledger and the downgrade window.
 | --- | --- | --- |
 | `publisher_deprecated_usage_total` | Label `preaggregate_annotation` no longer produced | #2381 |
 | `publisher_materialization_plan_findings_total{code}` | New `code` `upstream_unread`: a source refused because a table it reads could not be read from its catalog | #2377 |
-| `publisher_materialization_plan_findings_total{code}` | `rollup_bases_copy_failed` → `rollup_base_copy_failed`; `extensions_not_over_parents` → `extension_not_over_parent` | **Pending #2400** |
-| `publisher_annotation_findings_total` | Label `outcome` (`invalid`, `not_built`) → `severity` (`error`, `warn`) | **Pending #2400** |
-| `publisher_extract_refusals_total` | New `reason="catalog_unreadable"` | **Pending #2400** |
-| Auto-load, drop-tables, rebind, package reload and install, LLM-call metrics | `outcome="failure"` → `outcome="failed"` | **Pending #2400** |
-| `publisher_served_copy_bind_total` (manifest) | `success`, `failure` → `bound`, `failed` | **Pending #2400** |
-| `malloy_package_load_duration` and siblings | Label `malloy_package_name` → `malloy.package` | **Pending #2400** |
-| `publisher_report_writes_total` | `reason="installed_from_location"` → `reason="versioned"` | **Pending #2400** |
-| `publisher_report_lint_findings_total` | `code="dashboard-lint"` → the finding's own code | **Pending #2400** |
-| `malloy_model_query_duration`, `malloy_model_query_scanned_bytes` | Labels `malloy.model.query.name` and `.source` removed (on the `publisher.query` span instead) | **Pending #2400** |
-| `publisher_query_route_total` | `reason="CROSS_CONNECTION"` removed | **Pending #2400** |
-| `publisher_authorize_row_level_rejected_total` | A gate too deep to check counts as `cause="source_line_gate_unchecked"`, not `source_line_gate_negated_membership`; a query on the old label alone misses those gates | **Pending #2400** |
+| `publisher_materialization_plan_findings_total{code}` | `rollup_bases_copy_failed` → `rollup_base_copy_failed`; `extensions_not_over_parents` → `extension_not_over_parent` | #2400 |
+| `publisher_annotation_findings_total` | Label `outcome` (`invalid`, `not_built`) → `severity` (`error`, `warn`) | #2400 |
+| `publisher_extract_refusals_total` | New `reason="catalog_unreadable"` | #2400 |
+| Auto-load, drop-tables, rebind, package reload and install, LLM-call metrics | `outcome="failure"` → `outcome="failed"` | #2400 |
+| `publisher_served_copy_bind_total` (manifest) | `success`, `failure` → `bound`, `failed` | #2400 |
+| `malloy_package_load_duration` and siblings | Label `malloy_package_name` → `malloy.package` | #2400 |
+| `publisher_report_writes_total` | `reason="installed_from_location"` → `reason="versioned"` | #2400 |
+| `publisher_report_lint_findings_total` | `code="dashboard-lint"` → the finding's own code | #2400 |
+| `malloy_model_query_duration`, `malloy_model_query_scanned_bytes` | Labels `malloy.model.query.name` and `.source` removed (on the `publisher.query` span instead) | #2400 |
+| `publisher_query_route_total` | `reason="CROSS_CONNECTION"` removed | #2400 |
+| `publisher_authorize_row_level_rejected_total` | A gate too deep to check counts as `cause="source_line_gate_unchecked"`, not `source_line_gate_negated_membership`; a query on the old label alone misses those gates | #2400 |
 
 A dashboard that reads a removed label shows nothing for it after the upgrade.
 
@@ -342,7 +336,7 @@ A dashboard that reads a removed label shows nothing for it after the upgrade.
 
 | Setting | Change | PR |
 | --- | --- | --- |
-| `packageInlineFields` (`PUBLISHER_PACKAGE_INLINE_FIELDS`) | Default `on` → `off`: package responses drop the deprecated inline fields, and a `/status` package entry is slim ([the field map](#package-responses-packageinlinefields-is-off)). Set it `on` to keep them for this release | **Pending #2400** |
+| `packageInlineFields` (`PUBLISHER_PACKAGE_INLINE_FIELDS`) | Default `on` → `off`: package responses drop the deprecated inline fields, and a `/status` package entry is slim ([the field map](#package-responses-packageinlinefields-is-off)). Set it `on` to keep them for this release | #2400 |
 
 ### Logs and other operator-facing changes
 
@@ -360,7 +354,7 @@ A dashboard that reads a removed label shows nothing for it after the upgrade.
   naming the limit past 100,000 rows (#2378).
 - Log codes: `duckdb_connection_unrecoverable` → `duckdb_instance_unrecoverable`; the store's
   `duckdb_instance_unrecoverable` → `store_unrecoverable`; the kept-table guards and plan findings are
-  lower_snake. The error kind `dashboard_not_found` → `report_not_found` (**Pending #2400**).
+  lower_snake. The error kind `dashboard_not_found` → `report_not_found` (#2400).
 
 ### Manifest binds and run commits
 
@@ -378,7 +372,7 @@ checks refuse leaves the package reported stale until a save passes them (#2404)
    and check each `query_metadata` value is quoted.
 2. **Run the consistency scan** from a checkout of 0.23.0 over your packages:
    `scripts/consistency-scan/run.sh <publisher-checkout> <packages-dir>`. It imports the server's own
-   annotation rules from that checkout, so it reports `rollup-invalid` for the preaggregate spellings
+   annotation rules from that checkout, so it reports `preaggregate-retired` for the preaggregate spellings
    ([README](../scripts/consistency-scan/README.md)). It does not compile models, so it is a guide,
    not the authority.
 3. **Dry-run each package's publish on a 0.23.0 server**, somewhere other than production:
