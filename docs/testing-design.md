@@ -22,7 +22,9 @@ SPDX-License-Identifier: MIT
 > [appendix](#appendix-consistency-across-dbt-extracts-and-testing), rows 1, 2 and 4 are decided,
 > and rows 3 and 5 to 8 stand as the verdicts given there. The practices taken from current test
 > frameworks ([2b](#2b-what-modern-test-frameworks-offer); T1, T1b and later phases) are decided as
-> direction; their key spellings stay sketches. Open question 12 is resolved.
+> direction; their key spellings stay sketches. Open question 12 is resolved, and open questions 18
+> (`cases=` is a list of tag objects with an `id`) and 19 (a test that reads the clock without
+> `now=` is `test-not-run`) are decided.
 > **Open:** the questions in [section 7](#7-open-questions-for-reviewers), each with a
 > recommendation. Feedback is most useful there.
 
@@ -420,8 +422,10 @@ query: avg_basket_nets_refunds is orders -> { aggregate: avg_basket is order_tot
   `fixtures`, `fixture_rows`, `now`, `timezone`, `skip` and `xfail`. A key written beside `cases`
   is the default for every case, and a case's own key replaces it. Each case is reported on its own
   as `<query>[<id>]`, so a CI annotation names the role that failed. A long list is written as a
-  `#|(test) … |#` block; its elements need commas between them (see the parse results below). The
-  exact shape is [open question 18](#7-open-questions-for-reviewers).
+  `#|(test) … |#` block; its elements need commas between them (see the parse results below), and
+  the `test-unparseable` message for a `cases=` note says so. Cases run and report in the order
+  written, and a repeated `id` is `test-invalid` ([open question 18](#7-open-questions-for-reviewers),
+  decided).
 - **Expected refusals.** `expect.refused="<outcome>"` passes only when the query is refused with
   that outcome, named as the [access record](access-record.md) names it: `denied_lock` (an
   `#(authorize)` lock refused the caller), `denied_filter` or `refused_surface`.
@@ -445,10 +449,13 @@ query: avg_basket_nets_refunds is orders -> { aggregate: avg_basket is order_tot
   DuckDB built-in, which is not a documented interface, so the runner needs a test that catches a
   DuckDB upgrade breaking it.
   - **The limit:** the macro pins only what Malloy writes as `LOCALTIMESTAMP`. A `now()` or a
-    `current_timestamp` written inside a `.sql()` source is not pinned. Such a test is reported,
-    never run silently unpinned ([open question 19](#7-open-questions-for-reviewers)), but finding
-    it means scanning hand-written SQL text, which can miss a call made through a view or a macro,
-    so the detection is best effort.
+    `current_timestamp` written inside a `.sql()` source is not pinned. Such a test is reported as
+    `test-not-run`, never run silently unpinned, but finding it means scanning hand-written SQL
+    text, which can miss a call made through a view or a macro, so the detection is best effort.
+  - **No `now=`:** a test whose compiled SQL reads Malloy's `now` (`LOCALTIMESTAMP`) and has no
+    `now=` on it, its case or its fixture set is reported as `test-not-run`, naming `now=` as the
+    fix, and is not run until one is set ([open question 19](#7-open-questions-for-reviewers),
+    decided).
   - **Zones:** a query's own `timezone:` statement wins over `timezone=`, as it does when the query
     is served; the key sets only the zone a query with no `timezone:` runs in.
 - **Tolerance.** `tolerance.abs=` and `tolerance.rel=` set how far a number may be from its
@@ -768,7 +775,7 @@ The rest land later:
 
 | Phase | Contents | Depends on | Breaks |
 |---|---|---|---|
-| **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now` and `timezone` checked too; the fixture connection and sets; unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` with per-case results; `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`; `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 1 to 4, 7, 9, 18 and 19; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
+| **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now` and `timezone` checked too; the fixture connection and sets; unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` as a list of tag objects, each with an `id`, run and reported in the order written (a repeated `id` is `test-invalid`; the `test-unparseable` message for a `cases=` note says list elements need commas); `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`, and a test that reads the clock without `now=` reported as `test-not-run` naming `now=` (Malloy's `now` found in the compiled SQL, a `.sql()` source's current-time call best effort); `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 1 to 4, 7 and 9; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
 | **T1b runner practices** | random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; golden-file review (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite of `expect.rows`); `fixture-set.json` table defaults, each set loaded once per run | T1's fixture connection and runner only: not the route's load checks, so not the hosted scan | nothing: runner behaviour, no load check |
 | **T2 data runs and surfacing** | `on="data"` through the serve path; the run identity; `test-runs` (v1) and MCP `run_tests`; `test-failed` and `test-not-run` as package warnings and on `get_context`; tests in the access record; the results channel for hosted deployments | T1; open questions 5, 6 and 8 | nothing: new warning codes only |
 | **T3 declared shapes** | shapes for sources, written `conn.virtual('h')::T`, so the binding injects each implementation per source; every binding (fixture table, warehouse relation) checked against its shape; fixtures checked against shapes; the offline compile check; the upstream contract at load; `#(column) type=` read | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing: `#(column) type=` goes from a load failure to read |
@@ -792,9 +799,9 @@ replaced by.
 
 ## 7. Open questions for reviewers
 
-Each question gives the options and a recommendation. Questions 1 to 4, 7, 9, 18 and 19 block T1
+Each question gives the options and a recommendation. Questions 1 to 4, 7 and 9 block T1
 (question 7 decides how check mode's `--check-tests` is built); questions 5, 6 and 8 block T2.
-Question 12 is resolved.
+Question 12 is resolved, and questions 18 and 19 are decided.
 
 1. **The threshold spelling.**
    - (a) dbt's `warn_if=">10"` and `error_if=">100"`: two levels on one test, but an expression
@@ -961,20 +968,20 @@ Question 12 is resolved.
     fails its tests, but hosted and standalone then diverge, and a host gate recreates the
     `publish.requireTests` that D1 dropped.
 
-18. **The shape of `cases=`.** Both forms parse on 0.0.442.
+18. **The shape of `cases=`** (decided). Both forms parse on 0.0.442.
     - (a) A list of tag objects, each with an `id`: `cases=[{ id="emea" givens.REGION="emea" … },
       { id="no_role" expect.refused="denied_lock" }]`.
     - (b) A map keyed by the case's id: `cases.emea { givens.REGION="emea" … }` (or
       `cases.emea.givens.REGION="emea"`).
 
-    **Recommend (a).** Cases run and report in the order written, as table tests and `parametrize`
+    **Decided: (a).** Cases run and report in the order written, as table tests and `parametrize`
     do, and a repeated `id` is visible to the reader, which reports it as `test-invalid`. Under (b)
     a repeated id merges silently, as repeated keys do today, and a typo in one key's id path makes
     a new case. The cost of (a): a list needs commas between its elements, and a block written one
     case per line without them does not parse (`Expected ',' or ']' in array`), so the
-    `test-unparseable` message for a `cases=` note should say so.
+    `test-unparseable` message for a `cases=` note says that list elements need commas.
 
-19. **A test that reads the clock without `now=`.** Only a run can see it, so it is a run
+19. **A test that reads the clock without `now=`** (decided). Only a run can see it, so it is a run
     result, never a load code.
     - (a) It reads the real clock, and its answer can change from day to day.
     - (b) Every fixture run pins one fixed default instant.
@@ -982,11 +989,11 @@ Question 12 is resolved.
       `now` (`LOCALTIMESTAMP`) in the compiled SQL and does not run the test until `now=` is set
       on it, its case or its fixture set.
 
-    **Recommend (c).** A default instant (b) hides the dependence and makes "last 7 days" mean an
+    **Decided: (c).** A default instant (b) hides the dependence and makes "last 7 days" mean an
     arbitrary week; (a) brings back the failures a frozen clock exists to remove. Malloy's own
     `now` is found reliably, because Malloy writes it. A current-time call inside a `.sql()`
-    source cannot be pinned even with `now=`; the runner reports it the same way when its scan of
-    the SQL text finds one, and the scan is best effort ([3.3](#33-writing-a-test)).
+    source cannot be pinned even with `now=`; the runner reports it the same way, as
+    `test-not-run`, when its scan of the SQL text finds one, and the scan is best effort ([3.3](#33-writing-a-test)).
 
 **Held, not for now:** where data-test schedules live (the package or the environment); "new data
 arrived" as the trigger for data tests; `freshness.max` on stored tables; `store_failures`; and
