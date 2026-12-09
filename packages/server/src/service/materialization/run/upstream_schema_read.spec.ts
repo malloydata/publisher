@@ -111,7 +111,7 @@ describe("R-13: reading the upstream tables' column types", () => {
          timeoutMs: 5_000,
          keepLastOnFailure: false,
       });
-      expect(during[key("t_flaky")]).toEqual({ unread: "read_failed" });
+      expect(during[key("t_flaky")]).toMatchObject({ unread: "read_failed" });
       // The last reading is still there for a caller that keeps it.
       expect(
          (await read(["t_flaky"], connection, true))[key("t_flaky")],
@@ -126,7 +126,7 @@ describe("R-13: reading the upstream tables' column types", () => {
       const connection = flaky(failing);
       expect(
          (await read(["t_cold"], connection, false))[key("t_cold")],
-      ).toEqual({ unread: "read_failed" });
+      ).toMatchObject({ unread: "read_failed" });
       // Not kept: the next load tries again.
       failing.on = false;
       expect(
@@ -183,7 +183,7 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
       expect(
          readings[upstreamTableKey({ connectionName: "gone", table: "t" })],
-      ).toEqual({ unread: "read_failed" });
+      ).toMatchObject({ unread: "read_failed" });
    });
 });
 
@@ -298,7 +298,7 @@ describe("R-13: what the catalog holds, read as a stable reading", () => {
          "proj.ds.events",
          new Error("catalog unavailable"),
       );
-      expect(reading).toEqual({ unread: "read_failed" });
+      expect(reading).toMatchObject({ unread: "read_failed" });
       expect(calls).toBeGreaterThan(1);
    });
 });
@@ -351,7 +351,7 @@ describe("R-13: the read's one budget", () => {
       expect(calls).toBe(2);
       expect(
          readings[upstreamTableKey({ connectionName: "w", table: "p.ds.t" })],
-      ).toEqual({ unread: "read_failed" });
+      ).toMatchObject({ unread: "read_failed" });
       // Bounded by the one budget, retries included (with slack for a loaded runner).
       expect(Date.now() - started).toBeLessThan(4_000);
    });

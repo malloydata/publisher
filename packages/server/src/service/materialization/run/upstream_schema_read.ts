@@ -116,8 +116,13 @@ export async function readUpstreamSchemas(args: {
    for (const table of args.tables) {
       const key = upstreamTableKey(table);
       if (!connections.get(table.connectionName)) {
-         out[key] = { unread: "read_failed" };
          const failure = connectionFailures.get(table.connectionName);
+         out[key] = {
+            unread: "read_failed",
+            ...(failure?.detail !== undefined
+               ? { detail: failure.detail }
+               : {}),
+         };
          if (failure) args.failures?.set(key, failure);
          continue;
       }
@@ -193,9 +198,15 @@ export async function readUpstreamSchemas(args: {
                : keepLast
                  ? "Upstream table's columns could not be read; the sources that read it are refused until a read succeeds"
                  : "Upstream table's columns could not be read; it reads as unread",
-            { connectionName: t.table.connectionName, reason },
+            {
+               connectionName: t.table.connectionName,
+               table: t.table.table,
+               reason,
+               ...(detail !== undefined ? { detail } : {}),
+            },
          );
          if (last) reading = last;
+         else if (detail !== undefined) reading = { ...reading, detail };
       }
       into[t.key] = reading;
    }

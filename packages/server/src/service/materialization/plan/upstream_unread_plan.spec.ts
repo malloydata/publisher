@@ -61,6 +61,16 @@ describe("R-13: a source whose upstream table has no reading", () => {
       expect(refusals[0].message).toContain('"t" on connection "duckdb"');
    });
 
+   it("F-61: names the catalog read's error in its refusal", async () => {
+      const detail =
+         "SQL access control error: Insufficient privileges to operate on schema 'ANALYTICS'";
+      const plan = await planWith({ unread: "read_failed", detail });
+      const [refusal] = (plan.annotationFindings ?? []).filter(
+         (f) => f.refused?.reason === "upstream_unread",
+      );
+      expect(refusal.message).toContain(`("t": ${detail})`);
+   });
+
    for (const unread of ["no_catalog", "not_found", "ambiguous"] as const)
       it(`is planned, at a stable address, for a ${unread} reading of what the catalog holds`, async () => {
          const first = await planWith({ unread });

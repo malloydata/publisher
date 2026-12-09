@@ -1432,12 +1432,24 @@ function informationSchemaBatch(
       table: t.parts[t.parts.length - 1],
       schema: t.parts.length > 1 ? t.parts[t.parts.length - 2] : undefined,
    }));
+   // Snowflake narrows an information_schema read only on a plain equality
+   // of its name columns: `lower(table_name)` scans every column of the
+   // database, which a large one times out on or refuses as too much data.
+   // Its parts are already folded as Snowflake folds a name, so the
+   // catalog's own spelling is matched exactly.
+   const exact = knownDialect === "snowflake";
+   const equals = (column: string, value: string) =>
+      exact
+         ? `${column} = ${lit(value)}`
+         : `lower(${column}) = lower(${lit(value)})`;
+   const same = (a: string, b: string) =>
+      exact ? a === b : a.toLowerCase() === b.toLowerCase();
    const condition = named
       .map(
          (t) =>
-            `(lower(table_name) = lower(${lit(t.table)})` +
+            `(${equals("table_name", t.table)}` +
             (t.schema !== undefined
-               ? ` AND lower(table_schema) = lower(${lit(t.schema)})`
+               ? ` AND ${equals("table_schema", t.schema)}`
                : unqualifiedSchemaFilter(knownDialect)) +
             ")",
       )
@@ -1454,11 +1466,9 @@ function informationSchemaBatch(
          for (const t of named) {
             const own = rows.filter(
                (r) =>
-                  String(field(r, "table_name")).toLowerCase() ===
-                     t.table.toLowerCase() &&
+                  same(String(field(r, "table_name")), t.table) &&
                   (t.schema === undefined ||
-                     String(field(r, "table_schema")).toLowerCase() ===
-                        t.schema.toLowerCase()),
+                     same(String(field(r, "table_schema")), t.schema)),
             );
             if (own.length === 0) continue;
             const tables = new Set(
