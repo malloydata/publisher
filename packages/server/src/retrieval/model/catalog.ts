@@ -22,7 +22,11 @@
 
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import { createHash } from "crypto";
-import { isIndexNote, marksAgentHidden } from "../../service/annotation_reader";
+import {
+   isIndexNote,
+   marksAgentHidden,
+   marksSecure,
+} from "../../service/annotation_reader";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
 import { splitSourceId } from "../../service/source_id";
@@ -1475,7 +1479,7 @@ const SCALAR_GIVEN_TYPES = new Set([
 ]);
 
 function isSecureGiven(g: SourceContextGiven): boolean {
-   return (g.annotations ?? []).some((a) => /secure/i.test(a));
+   return marksSecure(g.annotations ?? []);
 }
 
 /**

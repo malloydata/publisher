@@ -65,40 +65,36 @@ export function declaresRoute(
 }
 
 /**
- * Whether `text` is a line written with `#` and the sigil `sigil` (`"@"`
- * for `#@`) and, given `key`, opening with that key after them:
- * `sigilLineOpens(text, "@", "persist")` holds for `#@ persist name="t"`.
- * Read from the text, as Publisher's `#@` readers always have, so it holds
- * for a line the tag parser refuses, and for one Malloy routes nowhere or
- * elsewhere because the key is glued to the sigil (`#@persist`, malformed;
- * `#@-persist`, Malloy's route `@-`). `spaced` asks for whitespace between
- * the sigil and the key. A key written `-name` is the clearing line
- * (`#@ -persist`, `#@-persist`); written `- name`, a space may follow its
- * `-`. A key written after another (`#@ name="t" persist`) does not open
- * the line. Every reader that asks "is this a `#@ persist` (or
- * `#@ preaggregate`, `#@ -persist`) line" asks it here (the annotation
+ * Whether `text` is a note Malloy routes to the sigil route `sigil` (`"@"`
+ * for `#@`) and, given `key`, whose payload opens with that key:
+ * `sigilLineOpens(text, "@", "persist")` holds for `#@ persist name="t"`
+ * and for the block `#|@ persist … |#`. Routed as the compiler routes it, so
+ * a key glued to the sigil (`#@persist`, `#@-persist`) declares nothing, as
+ * it declares nothing to Malloy; the near-miss scan reports it. A model
+ * note (`##@`) is never a source's. A key written `-name` is the clearing
+ * line (`#@ -persist`); written `- name`, a space may follow its `-`. A key
+ * written after another (`#@ name="t" persist`) does not open the note:
+ * whether a route deletes a key wherever it is written is
+ * {@link routeDeletesKey}'s question. Every reader that asks "is this a
+ * `#@ persist` (or `#@ preaggregate`) note" asks it here (the annotation
  * ratchet, `layer_rules.spec.ts`).
  */
 export function sigilLineOpens(
    text: string,
    sigil: string,
    key?: string,
-   spaced = false,
 ): boolean {
-   const line = text.trimStart();
-   const prefix = `#${sigil}`;
-   if (!line.startsWith(prefix)) return false;
-   const rest = line.slice(prefix.length);
-   if (spaced && !/^\s/.test(rest)) return false;
-   return key === undefined || opensWith(rest, key);
+   const note = text.trimStart();
+   if (note.startsWith("##") || routeOfNote(note) !== sigil) return false;
+   return key === undefined || opensWith(payloadOfNote(note), key);
 }
 
 /**
- * Whether `text` is a line written with `#` and the sigil `sigil` that names
- * `word` as a word among its keys, anywhere after the sigil (`#@ name="t"
- * preaggregate`, `#@ {preaggregate}`), not only first ({@link
- * sigilLineOpens}). Read from the text, so it holds for a line the tag
- * parser refuses.
+ * Whether `text` is a note Malloy routes to the sigil route `sigil` that
+ * names `word` as a word among its keys, anywhere in its payload
+ * (`#@ name="t" preaggregate`, `#@ {preaggregate}`), not only first ({@link
+ * sigilLineOpens}). Read from the payload's text, so it holds for a payload
+ * the tag parser refuses.
  */
 export function sigilLineNames(
    text: string,
@@ -106,8 +102,55 @@ export function sigilLineNames(
    word: string,
 ): boolean {
    if (!sigilLineOpens(text, sigil)) return false;
-   const rest = text.trimStart().slice(`#${sigil}`.length);
-   return new RegExp(`^[^\\n]*[\\s{]${word}\\b`).test(rest);
+   const payload = payloadOfNote(text.trimStart());
+   return new RegExp(`(?:^|[\\s{])${word}\\b`).test(payload);
+}
+
+/**
+ * Whether the notes on `route` among `texts`, read together as one tag the
+ * way Malloy merges a route, delete `key`: `#@ -persist`, `#@ name="t"
+ * -persist` and the block `#|@ -persist |#` all do; the glued `#@-persist`,
+ * which Malloy routes nowhere, does not. Notes that do not parse delete
+ * nothing (the parse finding is reported elsewhere).
+ */
+export function routeDeletesKey(
+   texts: Iterable<string>,
+   route: string,
+   key: string,
+): boolean {
+   const payloads: string[] = [];
+   for (const text of texts) {
+      if (routeOfNote(text) === route) {
+         payloads.push(withoutBlockCloser(payloadOfNote(text)));
+      }
+   }
+   if (payloads.length === 0) return false;
+   const { tag, messages } = parseBounded([
+      `# ${key}`,
+      ...payloads.map((payload) => `# ${payload}`),
+   ]);
+   return tag !== undefined && messages.length === 0 && !tag.has(key);
+}
+
+/**
+ * A payload without a block note's closing `|#` (or `|##`), which a note read
+ * from source text keeps and a compiled note does not.
+ */
+function withoutBlockCloser(payload: string): string {
+   return payload.replace(/\|##?\s*$/, "");
+}
+
+/**
+ * Whether a given's notes mark it secure: any note Publisher reads on the
+ * `secure` route, the glued `#(secure)x` included. The one reader of the
+ * route, so the given's `secure` flag, the package's secure givens, the
+ * discovery lock, the access record and the report manifest cannot
+ * disagree, and a misspelt-but-read note fails closed (the near-miss scan
+ * warns about the glued form).
+ */
+export function marksSecure(texts: Iterable<string>): boolean {
+   for (const text of texts) if (isOnRoute(text, "secure")) return true;
+   return false;
 }
 
 /**

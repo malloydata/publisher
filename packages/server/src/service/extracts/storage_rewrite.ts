@@ -63,7 +63,11 @@ import {
 } from "../governance/ir/source_root";
 import { readRoute, storageOf } from "../materialization/plan/declaration";
 import { PLAIN_PROPERTY } from "../materialization/domain/query_metadata_group";
-import { declaresRoute, sigilLineOpens } from "../annotation_reader";
+import {
+   declaresRoute,
+   routeDeletesKey,
+   sigilLineOpens,
+} from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
 export interface StorageNote {
@@ -274,11 +278,9 @@ function annotationsOf(notes: StorageNote[]): Annotations {
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
 }
 
-/** Whether `note` belongs to `route` (`materialize`, or `@` for a `#@` line). */
+/** Whether `note` belongs to `route` (`materialize`, or `@` for a `#@` note). */
 function onRoute(note: StorageNote, route: string): boolean {
-   return route === "@"
-      ? sigilLineOpens(note.text, "@")
-      : declaresRoute([note], route);
+   return declaresRoute([note], route);
 }
 
 /** `route`'s tag over `notes`, or undefined when none is on it or it does not parse. */
@@ -1100,8 +1102,10 @@ export function rewriteStorage(
             `${file.modelPath}\u0000${def.name}`,
          );
          // A reader's `#@ -persist`: it reads the copy all the same.
-         const optOut = [...def.blockNotes, ...def.notes].some((n) =>
-            sigilLineOpens(n.text, "@", "-persist"),
+         const optOut = routeDeletesKey(
+            [...def.blockNotes, ...def.notes].map((n) => n.text),
+            "@",
+            "persist",
          );
          const over =
             def.head !== undefined

@@ -405,6 +405,19 @@ describe("annotationNearMisses", () => {
       }
    });
 
+   it("warns, and never refuses, on a glued #(secure), which is read as secure", () => {
+      for (const text of ["#(secure)x", "##(secure)x"]) {
+         const findings = scan(text);
+         expect(findings).toHaveLength(1);
+         expect(findings[0]).toMatchObject({
+            route: "secure",
+            code: ANNOTATION_NEAR_MISS_CODE,
+            outcome: "unservable",
+            rewrite: "put a space after `#(secure)`",
+         });
+      }
+   });
+
    it("reports nothing for render tags or another app's routes", () => {
       for (const text of [
          "# bar_chart",
