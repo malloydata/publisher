@@ -1,11 +1,15 @@
 """workload_from_logs.py: Publisher's debug log and other query rows become a replay workload."""
+import contextlib
+import io
 import json
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import workload_from_logs as wl  # noqa: E402
+import logs_store_test as recorded  # noqa: E402
 
 # Lines as Publisher 0.18.1 writes them at debug level, colour codes included.
 URL = "POST /api/v0/environments/bench/packages/perfshop/models/perfshop.malloy/query"
@@ -159,6 +163,33 @@ class Rows(unittest.TestCase):
             {"package": "p", "modelPath": "m.malloy", "query": "run: a -> b", "count": 2, "surface": "ai"})]
         got, _ = wl.workload(wl.from_rows(rows, "p"))
         self.assertEqual(sorted((g["surface"], g["count"]) for g in got), [("ai", 3), ("dashboard", 3)])
+
+
+class Store(unittest.TestCase):
+    """The same requests read from the debug log and from the logs store."""
+
+    def test_a_named_query_is_the_same_line_both_ways_and_ad_hoc_text_is_left_out(self):
+        log, log_skipped = wl.workload(wl.from_publisher_log(recorded.LIVE["log"], "storefront"))
+        with recorded.replay(self):
+            items = list(wl.from_store(recorded.BASE, "storefront"))
+        store, store_skipped = wl.workload(items)
+        named = [w for w in log if " -> {" not in w["query"]]
+        self.assertEqual(store, named)
+        self.assertEqual(len(store), 6)
+        self.assertEqual(store_skipped, {"ad-hoc query text is not in the logs store": 4,
+                                         "the query failed (bad_request)": 1})
+        self.assertEqual(log_skipped, {"the query failed": 1})
+        # The store times every run, so the window needs no --days.
+        self.assertTrue(all(it["at"] for it in items if "skip" not in it))
+
+    def test_a_server_without_the_store_says_to_use_the_log(self):
+        err = io.StringIO()
+        with mock.patch("urllib.request.urlopen", recorded.not_found), \
+                contextlib.redirect_stderr(err):
+            code = wl.main(["--package", "storefront", "--publisher", recorded.BASE])
+        self.assertEqual(code, 2)
+        self.assertIn("Fix: read its log instead, with --publisher-log <its log at debug level>",
+                      err.getvalue())
 
 
 if __name__ == "__main__":
