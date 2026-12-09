@@ -62,7 +62,7 @@ import {
    type Uncarried,
 } from "../governance/ir/source_root";
 import { readRoute, storageOf } from "../materialization/plan/declaration";
-import { PLAIN_PROPERTY } from "../query_metadata";
+import { PLAIN_PROPERTY } from "../materialization/domain/query_metadata_group";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */

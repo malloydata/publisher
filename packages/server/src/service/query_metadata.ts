@@ -29,7 +29,6 @@
  */
 
 import type { QueryMetadata } from "@malloydata/malloy";
-import type { Tag } from "@malloydata/malloy-tag";
 import * as crypto from "node:crypto";
 import { getQueryMetadataMode } from "../config";
 import { logger } from "../logger";
@@ -138,37 +137,6 @@ export function queryMetadataViolations(raw: unknown): string[] {
       }
    }
    return problems;
-}
-
-/** A property name a `query_metadata.<name>=` annotation key holds bare. */
-export const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/**
- * An annotation's `query_metadata` group as `#(materialize)` and `#(extract)`
- * read it: at least one property, each a plain name with a string value. Or
- * the problem, its message starting with the key it is about.
- */
-export function readQueryMetadataGroup(
-   group: Tag | undefined,
-): { queryMetadata: QueryMetadata } | { problem: string } {
-   const properties = [...(group?.entries() ?? [])];
-   if (properties.length === 0) {
-      return {
-         problem:
-            '`query_metadata` takes properties, as `query_metadata.<name>="…"`',
-      };
-   }
-   const queryMetadata: QueryMetadata = {};
-   for (const [property, value] of properties) {
-      const text = value.text();
-      if (!PLAIN_PROPERTY.test(property) || text === undefined) {
-         return {
-            problem: `\`query_metadata.${property}\` must be a plain name with a string value`,
-         };
-      }
-      queryMetadata[property] = text;
-   }
-   return { queryMetadata };
 }
 
 /**

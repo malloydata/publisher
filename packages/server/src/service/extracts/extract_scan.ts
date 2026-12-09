@@ -63,7 +63,8 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
-import { readQueryMetadataGroup, type QueryMetadata } from "../query_metadata";
+import type { QueryMetadata } from "../query_metadata";
+import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
 import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {

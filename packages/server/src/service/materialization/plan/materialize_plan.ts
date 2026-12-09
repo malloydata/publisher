@@ -116,7 +116,10 @@ import { capabilitiesOf, describeDialects } from "../domain/dialect";
 import { bigintKeySides } from "../domain/key_type_probe";
 import { dialectReadsCollations } from "../domain/column_contract";
 import { mergeKeyColumns, type RefusedReason } from "../domain/types";
-import { PLAIN_PROPERTY, readQueryMetadataGroup } from "../../query_metadata";
+import {
+   PLAIN_PROPERTY,
+   readQueryMetadataGroup,
+} from "../domain/query_metadata_group";
 import {
    rollingWindowTerms,
    leftOutTermReadElsewhere,
