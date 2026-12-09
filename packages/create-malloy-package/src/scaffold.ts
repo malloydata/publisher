@@ -42,14 +42,6 @@ import { renderTemplate, templatesDir } from "./templates";
  */
 export type Host = "claude-code" | "cursor" | "none";
 
-/** The agent files a --client none run leaves out, as the output names them. */
-export const AGENT_FILES_LEFT_OUT = [
-   ".mcp.json",
-   "AGENTS.md",
-   "CLAUDE.md",
-   ".claude/skills/",
-];
-
 /**
  * A `start` or `reset` script already in the workspace's package.json that this
  * tool found and did not adopt, with the reason it did not. The caller prints
@@ -111,6 +103,35 @@ export interface DeclinedScript {
 const INDEX_MODEL_NAME = "index.malloy";
 
 const MALLOY_AGENTS_FILE = "AGENTS.malloy.md";
+
+/**
+ * Every agent file this tool knows, as the output names them (a directory
+ * ends in `/`), and the one list the others are cut from.
+ * - `written`: a default run writes it, so a `--client none` run leaves it out.
+ * - `readAbove`: a session started in a folder below also loads it, so one in
+ *   a folder above is a second set beside this run's. An MCP config is not:
+ *   a session reads it only from the folder it started in.
+ */
+const AGENT_FILES: { name: string; written: boolean; readAbove: boolean }[] = [
+   { name: ".mcp.json", written: true, readAbove: false },
+   { name: ".cursor/mcp.json", written: false, readAbove: false },
+   { name: "AGENTS.md", written: true, readAbove: true },
+   { name: MALLOY_AGENTS_FILE, written: false, readAbove: false },
+   { name: "CLAUDE.md", written: true, readAbove: true },
+   { name: ".claude/skills/", written: true, readAbove: true },
+];
+
+/** The agent files a --client none run leaves out, as the output names them. */
+export const AGENT_FILES_LEFT_OUT = AGENT_FILES.filter((f) => f.written).map(
+   (f) => f.name,
+);
+
+/** Whether `name` (a directory when it ends in `/`) is in `dir`. */
+function agentFileIn(dir: string, name: string): boolean {
+   return name.endsWith("/")
+      ? isDirectory(path.join(dir, name))
+      : fs.existsSync(path.join(dir, name));
+}
 
 /**
  * The line every generated briefing carries, in AGENTS.md and in
@@ -271,8 +292,8 @@ export interface ScaffoldResult {
    mcpPasteBlock?: string;
    skillsInstalled: number;
    /**
-    * A directory above this one that already sets agents up (it has
-    * `.claude/skills/` or an `AGENTS.md`), with what was found there. Looked
+    * A directory above this one that already sets agents up (it has an
+    * `AGENTS.md`, a `CLAUDE.md` or `.claude/skills/`), with what was found there. Looked
     * for only when this run wrote agent files, because that is when a session
     * under that directory loads two sets. The run does not change course on it:
     * the caller warns, and `--client none` is how the user opts out.
@@ -290,7 +311,7 @@ export interface ScaffoldResult {
 export interface ParentAgentWorkspace {
    /** Absolute path of the nearest such directory. */
    dir: string;
-   /** What it holds: `.claude/skills/`, `AGENTS.md`, `CLAUDE.md`, `.mcp.json`. */
+   /** What it holds: `AGENTS.md`, `CLAUDE.md`, `.claude/skills/`. */
    found: string[];
 }
 
@@ -364,11 +385,14 @@ export const SERVER_VERSION = "0.18.7";
  * flag as unknown, warns, and boots as before, so the flag is safe on every pin.
  * `npm start -- --no-materialize-simulate` turns it off: the last flag wins.
  */
-function startCommandFor(envName: string): string {
+function startCommandFor(envName: string, host: Host): string {
    return (
       `npx -y @malloy-publisher/server@${SERVER_VERSION} --root . ` +
       `--config ./publisher.config.json --host ${BIND_HOST} ` +
-      `--watch-env ${envName} --materialize-simulate`
+      `--watch-env ${envName} --materialize-simulate` +
+      // A --client none workspace has no agent files, and the server would
+      // otherwise write a .mcp.json of its own outside a git repository.
+      (host === "none" ? " --no-mcp-config-file-enabled" : "")
    );
 }
 
@@ -380,8 +404,8 @@ function startCommandFor(envName: string): string {
  * with nothing in the log to say why. --init is deliberately not in `start`,
  * because it also clears runtime state on every boot.
  */
-function resetCommandFor(envName: string): string {
-   return `${startCommandFor(envName)} --init`;
+function resetCommandFor(envName: string, host: Host): string {
+   return `${startCommandFor(envName, host)} --init`;
 }
 
 /**
@@ -593,10 +617,10 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
       needsReset: false,
       hasStartScript: false,
       startScriptReadsDerivedFlags: true,
-      startCommand: startCommandFor(ENV_NAME),
+      startCommand: startCommandFor(ENV_NAME, options.host),
       hasResetScript: false,
       resetScriptReadsDerivedFlags: true,
-      resetCommand: resetCommandFor(ENV_NAME),
+      resetCommand: resetCommandFor(ENV_NAME, options.host),
       mcpConfigPath,
       mcpWired: false,
       mcpMerged: false,
@@ -650,64 +674,68 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
    if (options.host !== "none") {
       result.parentAgentWorkspace = findParentAgentWorkspace(options.cwd);
    } else {
-      result.agentFilesHere = AGENT_FILES_HERE.filter((file) =>
-         fs.existsSync(path.join(options.cwd, file)),
+      result.agentFilesHere = AGENT_FILES.map((f) => f.name).filter((name) =>
+         agentFileIn(options.cwd, name),
       );
    }
    return result;
 }
 
-/** The agent files a session started in a folder reads, as the output names them. */
-const AGENT_FILES_HERE = [
-   ".mcp.json",
-   ".cursor/mcp.json",
-   "AGENTS.md",
-   MALLOY_AGENTS_FILE,
-   "CLAUDE.md",
-   ".claude/skills/",
-];
-
 /**
- * The nearest directory above cwd that already sets agents up: it has
- * `.claude/skills/`, an `AGENTS.md`, a `CLAUDE.md` or a `.mcp.json`. The walk stops at the git root, which is
- * checked, or at the filesystem root. cwd itself is not checked, because this
- * run already handles its own AGENTS.md.
+ * The nearest directory above cwd that already sets agents up: it has an
+ * agent file a session below it also loads (`AGENTS.md`, `CLAUDE.md` or
+ * `.claude/skills/`). The walk stops at the git root, which is checked, or at
+ * the filesystem root. cwd itself is not checked, because this run already
+ * handles its own AGENTS.md.
  *
  * The home directory is never counted. `~/.claude/skills/` is where Claude Code
  * keeps a user's own skills, which every session loads wherever it starts, and
- * a user's own `CLAUDE.md` or `.mcp.json` there is the same, so reading any of
- * them as a project's agent setup would warn on nearly every run outside a
- * repository.
+ * a user's own `CLAUDE.md` there is the same, so reading either as a project's
+ * agent setup would warn on nearly every run outside a repository. Home is
+ * compared by real path, as the server's own home check is: cwd comes back
+ * fully resolved, so a symlinked HOME would otherwise never match.
  */
 export function findParentAgentWorkspace(
    cwd: string,
-   home: string = os.homedir(),
+   home: string | undefined = homeDirectory(),
 ): ParentAgentWorkspace | undefined {
    let dir = path.resolve(cwd);
-   const homeDir = path.resolve(home);
+   const homeDir = home === undefined ? undefined : realPath(home);
    while (!fs.existsSync(path.join(dir, ".git"))) {
       const parent = path.dirname(dir);
       if (parent === dir) {
          return undefined;
       }
       dir = parent;
-      if (dir === homeDir) {
+      if (homeDir !== undefined && realPath(dir) === homeDir) {
          continue;
       }
-      const found: string[] = [];
-      if (isDirectory(path.join(dir, ".claude", "skills"))) {
-         found.push(".claude/skills/");
-      }
-      for (const file of ["AGENTS.md", "CLAUDE.md", ".mcp.json"]) {
-         if (fs.existsSync(path.join(dir, file))) {
-            found.push(file);
-         }
-      }
+      const found = AGENT_FILES.filter(
+         (f) => f.readAbove && agentFileIn(dir, f.name),
+      ).map((f) => f.name);
       if (found.length > 0) {
          return { dir, found };
       }
    }
    return undefined;
+}
+
+/** The user's home directory, or undefined where there is none to read. */
+function homeDirectory(): string | undefined {
+   try {
+      return os.homedir();
+   } catch {
+      return undefined;
+   }
+}
+
+/** A path with every symlink resolved, or as given when it cannot be. */
+function realPath(target: string): string {
+   try {
+      return fs.realpathSync.native(target);
+   } catch {
+      return path.resolve(target);
+   }
 }
 
 function isDirectory(target: string): boolean {
@@ -984,8 +1012,8 @@ function wireWorkspace(
 
    // Every URL, the watch flag, and the agent instructions have to name the
    // environment the package actually landed in.
-   result.startCommand = startCommandFor(result.envName);
-   result.resetCommand = resetCommandFor(result.envName);
+   result.startCommand = startCommandFor(result.envName, options.host);
+   result.resetCommand = resetCommandFor(result.envName, options.host);
 
    writeWorkspacePackageJson(cwd, options, result);
 
@@ -1515,11 +1543,16 @@ const GENERATED_FLAGS: Record<
 };
 
 /**
- * Flags that take no value in a generated boot. Neither is required:
+ * Flags that take no value in a generated boot. None is required:
  * `--materialize-simulate` is absent from a workspace generated before it was
- * written, which is still a boot this tool wrote.
+ * written, which is still a boot this tool wrote, and
+ * `--no-mcp-config-file-enabled` is only in a `--client none` workspace's.
  */
-const GENERATED_BOOLEAN_FLAGS = new Set(["--init", "--materialize-simulate"]);
+const GENERATED_BOOLEAN_FLAGS = new Set([
+   "--init",
+   "--materialize-simulate",
+   "--no-mcp-config-file-enabled",
+]);
 
 /**
  * Spellings an earlier scaffolder wrote, read as the flag GENERATED_FLAGS names.

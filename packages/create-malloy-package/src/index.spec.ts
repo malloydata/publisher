@@ -223,6 +223,18 @@ describe("formatSuccess: the readiness check", () => {
          "curl -s http://localhost:4000/api/v0/environments",
       );
       expect(output).toContain("answers 404");
+      expect(output).toContain(
+         "npx @malloy-publisher/create-malloy-package@latest <name>   ",
+      );
+   });
+
+   test("a setup-only --client none run offers the add-package command with the same client", () => {
+      const output = formatSuccess(
+         scaffold({ name: undefined, cwd: tmp, host: "none", force: false }),
+      );
+      expect(output).toContain(
+         "npx @malloy-publisher/create-malloy-package@latest <name> --client none",
+      );
    });
 });
 
@@ -799,7 +811,7 @@ describe("formatSuccess: a folder above already sets up agents", () => {
       fs.writeFileSync(path.join(outer, "AGENTS.md"), "# outer\n");
       const output = formatSuccess(runHere({ cwd: work }));
       expect(output).toContain(
-         `! ${outer} already sets up agents (.claude/skills/, AGENTS.md).`,
+         `! ${outer} already sets up agents (AGENTS.md, .claude/skills/).`,
       );
       expect(output).toContain(
          "To write no agent files here, use --client none.",

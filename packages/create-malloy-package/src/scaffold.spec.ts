@@ -810,7 +810,7 @@ describe("findParentAgentWorkspace", () => {
       fs.writeFileSync(path.join(outer, "AGENTS.md"), "# outer\n");
       expect(findParentAgentWorkspace(work, home())).toEqual({
          dir: outer,
-         found: [".claude/skills/", "AGENTS.md"],
+         found: ["AGENTS.md", ".claude/skills/"],
       });
 
       fs.writeFileSync(path.join(outer, "a", "AGENTS.md"), "# nearer\n");
@@ -863,16 +863,11 @@ describe("findParentAgentWorkspace", () => {
       expect(findParentAgentWorkspace(work, home())).toBe(undefined);
    });
 
-   test("names a CLAUDE.md or .mcp.json above, each a setup a session loads", () => {
+   test("names a CLAUDE.md above, which a session below also loads", () => {
       const outer = path.join(tmp, "outer");
       const work = path.join(outer, "a", "work");
       fs.mkdirSync(work, { recursive: true });
-      fs.writeFileSync(path.join(outer, ".mcp.json"), "{}\n");
-      expect(findParentAgentWorkspace(work, home())).toEqual({
-         dir: outer,
-         found: [".mcp.json"],
-      });
-
+      fs.mkdirSync(path.join(tmp, ".git"));
       fs.writeFileSync(path.join(outer, "a", "CLAUDE.md"), "# nearer\n");
       expect(findParentAgentWorkspace(work, home())).toEqual({
          dir: path.join(outer, "a"),
@@ -880,13 +875,45 @@ describe("findParentAgentWorkspace", () => {
       });
    });
 
-   test("does not count a CLAUDE.md or .mcp.json in the home folder", () => {
+   test("does not count a .mcp.json above: a session reads one only where it starts", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(tmp, ".git"));
+      fs.writeFileSync(path.join(outer, ".mcp.json"), "{}\n");
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
+
+   test("does not count a CLAUDE.md in the home folder", () => {
       const work = path.join(home(), "projects", "work");
       fs.mkdirSync(work, { recursive: true });
       fs.writeFileSync(path.join(home(), "CLAUDE.md"), "# mine\n");
-      fs.writeFileSync(path.join(home(), ".mcp.json"), "{}\n");
       fs.mkdirSync(path.join(tmp, ".git"));
       expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
+
+   test("knows the home folder through a symlink to it", () => {
+      // HOME names a link; the folder walked up from is the real path.
+      const real = path.join(tmp, "real-home");
+      const work = path.join(real, "projects", "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(real, ".claude", "skills"), { recursive: true });
+      fs.writeFileSync(path.join(real, "CLAUDE.md"), "# mine\n");
+      fs.symlinkSync(real, home());
+      fs.mkdirSync(path.join(tmp, ".git"));
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
+
+   test("with no home folder, counts every folder above", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(tmp, ".git"));
+      fs.writeFileSync(path.join(outer, "CLAUDE.md"), "# outer\n");
+      expect(findParentAgentWorkspace(work, undefined)).toEqual({
+         dir: outer,
+         found: ["CLAUDE.md"],
+      });
    });
 });
 
@@ -1361,6 +1388,29 @@ describe("scaffold: reset script", () => {
       };
       expect(pkg.scripts.build).toBe("tsc");
       expect(pkg.scripts.reset).toContain("--init");
+   });
+
+   test("a --client none workspace boots without writing a .mcp.json of its own", () => {
+      run({ host: "none" });
+      const none = readJson("package.json") as {
+         scripts: { start: string; reset: string };
+      };
+      expect(none.scripts.start).toEndWith(" --no-mcp-config-file-enabled");
+      expect(none.scripts.reset).toEndWith(
+         " --no-mcp-config-file-enabled --init",
+      );
+      // A second run reads the scripts as its own, not someone else's.
+      const again = run({ host: "none", force: true });
+      expect(again.replaced.filter((e) => e.includes("script"))).toEqual([]);
+      expect(again.hasStartScript).toBe(true);
+   });
+
+   test("a default workspace leaves the server's .mcp.json writing on", () => {
+      run();
+      const scripts = (
+         readJson("package.json") as { scripts: { start: string } }
+      ).scripts;
+      expect(scripts.start).not.toContain("mcp-config-file");
    });
 
    test("re-running does not report our own reset script as overwritten", () => {

@@ -882,8 +882,11 @@ export function formatSuccess(result: ScaffoldResult): string {
       // environments [], the watch mode for it fails to start, and
       // /api/v0/environments/<env>/packages answers 404. Saying so here is the
       // difference between "empty" and "broken" for whoever runs it next.
+      // The same client as this run, or following it writes the agent files
+      // a --client none run left out.
+      const clientFlag = result.host === "none" ? " --client none" : "";
       lines.push(
-         `  ${log.cyan("npx @malloy-publisher/create-malloy-package@latest <name>")}   ${log.dim(
+         `  ${log.cyan(`npx @malloy-publisher/create-malloy-package@latest <name>${clientFlag}`)}   ${log.dim(
             "add a package; the server has nothing to serve without one",
          )}`,
       );
