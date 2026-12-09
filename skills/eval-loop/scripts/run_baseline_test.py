@@ -3144,33 +3144,38 @@ class Recovery(unittest.TestCase):
         self.assertFalse(f(9.0, 5.0, 10, 10))       # the last case is in: nothing to stop
 
     def test_answerers_still_running_when_the_cap_trips_are_kept_and_counted(self):
-        # Two workers. "fast" trips the cap while "slow" runs, and its worker
-        # takes "mid" at once. Both are held until the abort has cancelled
-        # "never", so "never" is the only case not started.
+        # Two workers. "fast" trips the cap while "slow" runs. The answerers
+        # still running are held until the abort has cancelled the queue, so
+        # none of them can start another case after it. Whether "fast"'s
+        # freed worker took "mid" before the abort is a race between threads
+        # (50 of 50 tries: 3.12 never took it, 3.14 always did); both are right,
+        # and a started "mid" is kept and paid for like "slow".
         import threading
-        tripped = threading.Event()
-        cap = rb.over_cost_cap
+        cancelled = threading.Event()
 
-        def over(*args):
-            hit = cap(*args)
-            if hit:
-                tripped.set()
-            return hit
+        class Pool(rb.futures.ThreadPoolExecutor):
+            def shutdown(self, *args, **kw):
+                if kw.get("cancel_futures"):
+                    super().shutdown(wait=False, cancel_futures=True)
+                    cancelled.set()
+                return super().shutdown(*args, **kw)
 
         def answer(case, a, art):
             if case["qid"] in ("slow", "mid"):
-                tripped.wait(5)
+                cancelled.wait(5)
                 return {"qid": case["qid"], "submitted": True, "cost_usd": 0.25}
             return {"qid": case["qid"], "submitted": True, "cost_usd": 1.0}
         a = argparse.Namespace(parallel=2, max_cost_usd=0.5)
         cases = [{"qid": q} for q in ("slow", "fast", "mid", "never")]
         with mock.patch.object(rb, "run_answerer", side_effect=answer), \
-                mock.patch.object(rb, "over_cost_cap", side_effect=over), \
+                mock.patch.object(rb.futures, "ThreadPoolExecutor", Pool), \
                 contextlib.redirect_stdout(io.StringIO()):
             attempts, aborted, why = rb.answer_all(cases, a, pathlib.Path("x"))
-        self.assertEqual((sorted(attempts), aborted, why),
-                         (["fast", "mid", "slow"], True, "max_cost"))
-        self.assertEqual(sum(t["cost_usd"] for t in attempts.values()), 1.5)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual((aborted, why), (True, "max_cost"))
+        self.assertIn(sorted(attempts), (["fast", "slow"], ["fast", "mid", "slow"]))
+        self.assertEqual(sum(t["cost_usd"] for t in attempts.values()),
+                         1.0 + 0.25 * (len(attempts) - 1))
 
     def test_what_may_be_left_out(self):
         f = rb.may_leave_out
