@@ -76,10 +76,29 @@ export interface PlannedExtract {
    sourceName?: string;
    /** A view target's view. */
    viewName?: string;
+   /**
+    * A named query target's source: the one its compiled query reads
+    * (`structRef`), as the query path names a `queryName` run's source.
+    * Never on the wire.
+    */
+   runTargetSource?: string;
    /** How a message names it: its query, or a view as `s.v`; absent, `queryName`. */
    label?: string;
    /** Package-relative path of the file that declares it. */
    modelPath: string;
+   /**
+    * The `## query_metadata` of the file that declares it, as a query
+    * against that file reads it (`Model.getDeclaredQueryMetadata`): its
+    * origin reads carry it over the package's. Never on the wire.
+    */
+   modelQueryMetadata?: Record<string, string>;
+   /**
+    * The `#@ query_metadata` of the source it reads (`sourceName`, else a
+    * named query's `runTargetSource`), as a query against that source
+    * reads it (`Model.getDeclaredSourceQueryMetadata`): over its file's.
+    * Never on the wire.
+    */
+   sourceQueryMetadata?: Record<string, string>;
    /** 0-based line of its declaration. */
    line: number;
    /** The storage destination over its connection's catalog, when one is configured. */
@@ -141,6 +160,12 @@ export interface PlannedExtract {
    exactCompare: string[];
    /** The retired `storage=` declaration it was generated from, when it was. */
    generatedFrom?: ExtractPlanWire["generatedFrom"];
+   /**
+    * A generated extract's `query_metadata`, from the declaration it was
+    * generated from: its origin reads carry it over the package's. Never on
+    * the wire.
+    */
+   queryMetadata?: Record<string, string>;
    /**
     * A generated extract's decision digest (extract_scan.ts), which its
     * build records in its generation's snapshot tag. Never on the wire.

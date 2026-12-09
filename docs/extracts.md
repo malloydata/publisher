@@ -658,11 +658,48 @@ its place. On a view or a named query `storage=` already fails the load, as
   `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse.
 - **Stored readers.** A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading. A chained `storage=` source is rewritten into an extract built from its
   upstream's copy, so it is not a stored reader.
-- **Freshness.** `freshness.window` carries over. `freshness.fallback` is ignored, with a warning,
-  and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy. A
-  `freshness.fallback` other than `live` or `stale_ok` (the retired `fail` included) is not
-  ignored: it fails the load on the declaration's route (`persist-invalid`, `materialize-invalid`)
-  before the rewrite.
+- **Every key is carried, or dropped with a warning.** The rewrite walks every path the
+  declaration's notes write, at any depth, `persist { … }` included, and carries only an
+  allow-list: the value of `refresh=`, `watermark=`, `merge_key=`, `lookback=`,
+  `freshness.window=` and `freshness.max=`, and each `name="value"` of `query_metadata`
+  (`storage=` and `name=` are read for `into=`, and `inline=` fails the load, below). Every other
+  path, a key the extract does not read, a sub-key under a carried key (`refresh.extra=`), or a
+  carried key with no value (a bare `lookback`), is dropped with a `storage-rewritten-key`
+  warning at the line of the note that writes it. A carried path written more than once (inside
+  `persist { … }` and beside it, or in two notes) fails the load (`extract-invalid`), naming each
+  line.
+- **Freshness.** `freshness.window` and `freshness.max` carry over. `freshness.fallback`, and any
+  other `freshness.*` key, is dropped with a `storage-rewritten-key` warning, and `#@ -persist` on
+  a reader is ignored, with a warning: the reader reads the copy. A `freshness.fallback` other than `live` or `stale_ok` (the
+  retired `fail` included) is not dropped: it fails the load on the declaration's route
+  (`persist-invalid`, `materialize-invalid`) before the rewrite.
+- **The keys it carries.** `refresh=`, `watermark=`, `merge_key=` and `lookback=` carry onto the
+  extract as written, but for a form the declaration's own route read with one meaning and
+  `#(extract)` writes otherwise, which is translated, with a `storage-rewritten-key` warning: a
+  `merge_key=` naming one column as a string (`merge_key="id"`, `merge_key=id`, or a name with space
+  around it, which the route trimmed) is carried as the one-item list `merge_key=["id"]`. A form
+  with more than one reading is never guessed: a `merge_key=` of more than one column (a list, or a
+  comma string) and a `lookback=` that is not one duration (`"2 days"`, `"48H"`) fail the load as
+  they would on `#(extract)`. Every `lookback=` a source's own route accepted (a whole number and one
+  unit) is one `#(extract)` accepts, so none is translated.
+- **Query metadata.** A declaration's `query_metadata` properties ride its extract's origin reads,
+  over its source's own `#@ query_metadata`, its file's `## query_metadata` and the package's
+  `queryMetadata` property by property
+  (the connection's enforced layer and the run's context still win: [query-metadata.md](query-metadata.md)).
+  They are carried beside the `#(extract)` note, never in it: `#(extract)` takes no
+  `query_metadata`, and a hand-written one fails the load (`extract-unknown-key`). The camelCase
+  `queryMetadata` is read as `query_metadata`, with a `storage-rewritten-key` warning; a declaration
+  that writes both fails the load (`extract-invalid`). What a bag of names and text cannot hold (a
+  value on `query_metadata` itself, a nested property, a list) is dropped with a
+  `storage-rewritten-key` warning.
+- **Naming the declaration.** A finding the extract's own rules raise on a rewritten declaration
+  (a key it refuses, a `merge_key=` of more than one column) names the declaration as its author
+  wrote it, `` `#@ persist storage="<dest>"` on <q> (<file>:<line>) `` or
+  `` `#(materialize) storage="<dest>"` on <q> (<file>:<line>) ``, and its load line cites the same
+  line: that of the note that writes the key the finding is about (of its `storage=` note when the
+  finding is about none), never the source's line, and never the `#(extract)` it was rewritten
+  to. A hand-written `#(extract)` keeps `#(extract) on <q>`, and
+  keeps failing the load for every one of these keys.
 - **Load lines and warnings.** Each finding the rewrite itself raises, as a load line
   `<file>:<line>: [<code>] <message>`, `<q>` the declaration's target and `<dest>` its `storage=`:
   - `extract-destination-unconfigured`, with no managed DuckLake connection over the destination's
@@ -710,7 +747,13 @@ its place. On a view or a named query `storage=` already fails the load, as
     storage= in both #(materialize) and #@ persist: keep one storage= declaration`; and for one note
     over a statement of several definitions: `<q>'s storage="<dest>" is retired, and its note
     covers <names>, defined in one statement: give each its own statement and note, or drop
-    storage=`.
+    storage=`; and for both `query_metadata` and `queryMetadata` on one declaration, at the line
+    of the note that writes `queryMetadata`: `<the declaration as written> on <q> (<file>:<line>):
+    it declares both query_metadata (line <n>) and queryMetadata (line <n>), so which labels its
+    extract's reads carry cannot be decided: keep query_metadata`; and for a carried path written
+    more than once, at its second line: `<the declaration as written> on <q> (<file>:<line>): it
+    declares <path> more than once (lines <n> and <n> (inside persist { })), so which one its
+    extract carries cannot be decided: keep one`.
   - `extract-collation-unacknowledged`, for an inferred-exact column an access gate or a
     given-reading `where:` reads, on the target or on a definition that reads it, which refuses
     the extract alone and is its `finding`'s message rather than a load line: `<q>'s access
@@ -735,14 +778,30 @@ its place. On a view or a named query `storage=` already fails the load, as
   origin, or its comparison could not be read, and the copy compares it exactly.`; `<columns>
   order(s) by code point in the copy, not by the origin's collation.`; per cast `<column> is cast to
   <type>: the origin gives it no fixed scale.`; per BigQuery table `<table> is read in project
-  <project>, the connection's default.`; then `freshness.fallback="<value>" is not applied: an
-  extract is never answered live.`, `queryMetadata= is not applied: an extract's build carries
-  none.` and, per reader, `#@ -persist on <reader> is not applied: <reader> reads the copy.` A
+  <project>, the connection's default.`; then `its query_metadata (<names>) rides its extract's
+  origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata,
+  or in a ## query_metadata line of its file where a server's extracts read one, when you write
+  that note.` (see [query-metadata.md](query-metadata.md) for which layers an extract reads) and, per reader, `#@ -persist on <reader> is not applied: <reader>
+  reads the copy.` A
   `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten is not an
   extract: its `storage=` is dropped, and it raises `` <file>:<line>: [storage-rewritten] a rollup on
   <source>: `storage="<dest>"` on a rollup is retired and is dropped: the rollup is built in its
   base's own warehouse. Remove it. This fails the load in the next release. `` Any other key on a `storage=` declaration is
-  carried onto `#(extract)` as written, so a key it does not read fails as `extract-unknown-key`.
+  dropped with a `storage-rewritten-key` warning (above).
+
+  Each key the rewrite translated or dropped is a `storage-rewritten-key` warning (severity
+  `warn`), at the line of the note that writes the key: `` <file>:<line>: [storage-rewritten-key]
+  <q>: on <the declaration as written>, <change>. `` where `<change>` is one of `merge_key=<as
+  written> is carried onto its extract as merge_key=["<name>"], the list form #(extract) takes:
+  write it so`; `freshness.fallback="<value>" is dropped: an extract is never answered live, so
+  remove it`; `freshness.<key>=<value> is dropped: an extract takes only freshness.window= and
+  freshness.max=, so remove it`; `queryMetadata is read as query_metadata, its spelling now, and
+  its labels ride its extract's origin reads: write query_metadata`; `<query_metadata as
+  written> is dropped: an extract's query metadata holds only name="value" properties, so write
+  it as one`; `<key> is dropped: it has no value, so give it one or remove it`; and, for every
+  other path, `<path as written> is dropped: an extract does not read it, so remove it`. A path
+  written inside `persist { … }` is shown as `persist.<path>`, and one with sub-keys but no value
+  as `<path> { … }`.
   A generated extract on an origin with no describer (every dialect but Postgres, BigQuery,
   Snowflake, DuckDB, SQL Server and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
 - **Upgrade.** An extract cannot adopt a `storage=` table, so on the release that brings the rewrite
@@ -1107,7 +1166,7 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | Field | | Meaning |
 |---|---|---|
 | `target`, the target's form (`queryName`, or `sourceName` and `viewName`, or `sourceName`), `modelPath`, `address` | required | as on `ExtractPlan` |
-| `state` | required | `bound`, `awaiting_build`, `refused` or `expired` (below). An open set: read an unknown value as "not serving" |
+| `state` | required | `bound`, `awaiting_build`, `refused`, `expired` or `catalog_unreadable` (below). An open set: read an unknown value as "not serving" |
 | `physicalTableName` / `tableName`, `destination` / `destinationName`, `generation`, `dataAsOf` (v1 also `tableId`) | while a generation is bound (`bound`, `expired`) | the table readers compile to here, its generation and its entry's `dataAsOf` |
 | `snapshot` | while a generation is bound | the DuckLake snapshot readers read it at, for every generation, full or incremental |
 | `manifestGeneration` | | the generation the bound manifest names for the target; absent when none does |
@@ -1121,6 +1180,7 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | `awaiting_build` | 409 `EXTRACT_AWAITING_BUILD`: a replica whose cached statuses were read under different bound entries (it reports `manifestGeneration` from its bound entries and the `problem` `the bound manifest names generation <n>, not yet verified on this replica`), no generation named, or the named one not found here (its snapshot missing, or not tagged with its address and generation) with none bound before, or the entry not accepted |
 | `refused` | 409 `EXTRACT_REFUSED`: refused at load by a finding. The file's other sources still serve. Only a finding from the origin's state (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it, and the next build fails without changing what serves; it is not a `refusedSources` entry. Any other finding refuses the extract whatever is bound |
 | `expired` | 409 `EXTRACT_EXPIRED`: the bound generation's `dataAsOf` is older than the declaration's `freshness.max`. It answers again once a newer generation binds |
+| `catalog_unreadable` | 503, to retry: the destination's catalog could not be read here (a metadata read failed) and no generation was served here before; `problem` names the error. What the catalog holds is not known, so it is never reported as unbuilt. A target that served a generation here before stays `bound` to it while the catalog cannot be read, with `problem` saying so |
 
 There is no separate "not bound on this replica" state or error: a lagging replica serves its
 previous table, one with none answers `EXTRACT_AWAITING_BUILD`, and the router retries once elsewhere.

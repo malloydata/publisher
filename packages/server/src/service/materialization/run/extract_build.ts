@@ -29,6 +29,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import { layerDeclaredQueryMetadata } from "./run_plan";
 import {
    connectionMetadataLayers,
    type BuildQueryMetadata,
@@ -422,10 +423,15 @@ async function describedAtBuild(
 }
 
 /**
- * The query metadata `order`'s origin reads carry: the origin connection's
- * default and enforced layers, the package's declared bag and the run's
- * context naming the extract. Fails open, as a stored build's does: a
- * dropped property is logged, never a failed build.
+ * The query metadata `order`'s origin reads carry, layered as a query
+ * against its source is (model.ts, `resolveQueryMetadata`): the origin
+ * connection's default, then the declared bag (the package's, under its
+ * file's `## query_metadata`, under its source's `#@ query_metadata`,
+ * under a generated extract's own `query_metadata`, each winning property
+ * by property), then the connection's enforced layer, then the run's
+ * context naming the extract.
+ * Fails open, as a stored build's does: a dropped property is logged,
+ * never a failed build.
  */
 function originQueryMetadata(
    order: ExtractBuildOrder,
@@ -441,7 +447,12 @@ function originQueryMetadata(
    const resolved = mergeQueryMetadata({
       connection: layers.default,
       enforced: layers.enforced,
-      model: meta.packageMaterialization?.queryMetadata ?? null,
+      model: layerDeclaredQueryMetadata(
+         meta.packageMaterialization?.queryMetadata,
+         planned.modelQueryMetadata,
+         planned.sourceQueryMetadata,
+         planned.queryMetadata,
+      ),
       context: { ...meta.context, source: planned.queryName },
    });
    if (resolved.drops.length > 0) {

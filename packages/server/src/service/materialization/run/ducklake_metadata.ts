@@ -112,20 +112,34 @@ export function tableIdSql(
 }
 
 /**
- * The id of the live table `schema`.`table` of DuckLake catalog `catalog`,
- * or undefined when the catalog holds no such table. Throws when the
- * metadata cannot be read: a caller fails closed.
+ * The ids of the live tables among `tables` of DuckLake catalog `catalog`'s
+ * schema `schema`, by name: one statement, whatever their number. A table
+ * the catalog does not hold is absent. Throws when the metadata cannot be
+ * read: a caller fails closed.
  */
-export async function liveTableId(
+export async function liveTableIds(
    rows: CatalogRows,
    catalog: string,
    metadataSchema: string | undefined,
    schema: string,
-   table: string,
+   tables: readonly string[],
    dialect: string,
-): Promise<number | undefined> {
+): Promise<Map<string, number>> {
+   const ids = new Map<string, number>();
+   if (tables.length === 0) return ids;
    const m = await metadataReader(rows, catalog, metadataSchema, dialect);
-   const [row] = await m.run(tableIdSql(m, schema, table));
-   const id = Number(row?.table_id);
-   return row && Number.isSafeInteger(id) ? id : undefined;
+   // One row, the tables as two lists (a runner may cap the rows).
+   const [row] = await m.run(
+      "SELECT array_agg(t.table_id ORDER BY t.table_id) AS ids, array_agg(t.table_name ORDER BY t.table_id) AS names " +
+         `FROM ${m.ref("ducklake_table")} t JOIN ${m.ref("ducklake_schema")} s ON s.schema_id = t.schema_id ` +
+         `WHERE s.schema_name = ${m.lit(schema)} AND t.table_name IN (${tables.map((t) => m.lit(t)).join(", ")}) ` +
+         "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL",
+   );
+   const found = Array.isArray(row?.ids) ? (row.ids as unknown[]) : [];
+   const names = Array.isArray(row?.names) ? (row.names as unknown[]) : [];
+   found.forEach((value, i) => {
+      const id = Number(value);
+      if (Number.isSafeInteger(id)) ids.set(String(names[i]), id);
+   });
+   return ids;
 }
