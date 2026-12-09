@@ -34,7 +34,6 @@ import {
    payloadsOnRoute,
    publisherRouteOf,
    PUBLISHER_ROUTES,
-   readRouteTag,
    tagPayloadKeys,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -43,7 +42,7 @@ import {
    freshnessKeyProblem,
 } from "./materialization/domain/freshness";
 import { REFRESH_MODES } from "./materialization/domain/incremental";
-import { parseBounded } from "./motly";
+import { parseBounded, parseRouteTag } from "./motly";
 
 const INDEX_INVALID_CODE = "index-invalid";
 const INDEX_UNPARSEABLE_CODE = "index-unparseable";
@@ -367,10 +366,11 @@ const FIELD_NOTE: DocumentLocation = {
 };
 
 /**
- * The policy a field's annotation lines declare on `#(index)`, read through
- * the registry's route reader (`readRouteTag`), the same parse the load's
- * index checks make. A note that fails those checks fails the load, so a
- * loaded field's note reads cleanly.
+ * The policy a field's annotation lines declare on `#(index)`, parsed by
+ * `parseRouteTag` on the `index` route, the parse `readRouteTag` makes for
+ * the load's checks. A note that fails those checks ({@link
+ * indexNoteFindings}) fails the load, so a loaded field's note reads cleanly
+ * and its findings need no second report here.
  */
 export function indexPolicyOf(
    lines: readonly string[],
@@ -380,7 +380,7 @@ export function indexPolicyOf(
    const annotations = new Annotations({
       notes: notes.map((text) => ({ text, at: FIELD_NOTE })),
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
-   const { tag } = readRouteTag(annotations, "index");
+   const { tag } = parseRouteTag(annotations, "index");
    const refresh = tag.text("refresh");
    const window = tag.text("freshness", "window");
    const fallback = tag.text("freshness", "fallback");
