@@ -85,10 +85,11 @@
                         "dimension",
                         "measure",
                         "view",
+                        "query",
                         "dimensional_value",
                         "join"
                       ],
-                      "description": "What to look for. `dimension`/`measure`/`view` match fields and the response groups them by source; `source` matches or lists sources by what they hold (at most one `source` target per call); `join` matches a declared relationship; `dimensional_value` matches one literal value against the values stored in `#(index)` dimensions."
+                      "description": "What to look for. `dimension`/`measure`/`view` match fields and the response groups them by source (`view` includes named queries; `query` matches named queries alone); `source` matches or lists sources by what they hold (at most one `source` target per call); `join` matches a declared relationship; `dimensional_value` matches one literal value against the values stored in `#(index)` dimensions."
                     },
                     "search_text": {
                       "anyOf": [

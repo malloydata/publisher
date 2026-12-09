@@ -3057,6 +3057,67 @@ describe("get_context converged request shape", () => {
       ).toEqual(["customers", "orders"]);
    });
 
+   it("a query target lists named queries alone", async () => {
+      const withQuery = () =>
+         captureConverged({
+            getEnvironment: async () =>
+               envWith(async () => ({
+                  listModels: async () => [{ path: "m.malloy" }],
+                  getModel: () => ({
+                     ...convergedModel,
+                     getSourceInfos: () => [
+                        {
+                           ...convergedModel.getSourceInfos()[0],
+                           schema: {
+                              fields: [
+                                 ...convergedModel.getSourceInfos()[0].schema
+                                    .fields,
+                                 {
+                                    kind: "view",
+                                    name: "revenue_by_category",
+                                    annotations: [
+                                       "#(doc) Revenue broken down by category.",
+                                    ],
+                                 },
+                              ],
+                           },
+                        },
+                        convergedModel.getSourceInfos()[1],
+                     ],
+                     getQueries: () => [
+                        {
+                           name: "revenue_rollup",
+                           sourceName: "orders",
+                           annotations: ["#(doc) Revenue rolled up."],
+                        },
+                     ],
+                  }),
+               })),
+         });
+      // Ranking a query target is engine.spec.ts's; this is the listing.
+      const queries = rankedEntities(
+         parse(
+            await withQuery()({
+               search_targets: [{ target_type: "query" }],
+               scopes: scope,
+            }),
+         ),
+      );
+      expect(queries.map((e) => `${e.entity_type}:${e.name}`)).toEqual([
+         "query:revenue_rollup",
+      ]);
+      // A view target keeps covering both.
+      const views = rankedEntities(
+         parse(
+            await withQuery()({
+               search_targets: [{ target_type: "view" }],
+               scopes: scope,
+            }),
+         ),
+      ).map((e) => e.name);
+      expect(views.sort()).toEqual(["revenue_by_category", "revenue_rollup"]);
+   });
+
    it("narrows to one source when the scope names it", async () => {
       const payload = parse(
          await handler()({
