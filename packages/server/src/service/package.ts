@@ -415,6 +415,12 @@ interface KeptModel {
 export const MODEL_RECOMPILE_FAILED = "model-recompile-failed";
 
 /**
+ * The package's warning code for a build plan a run found moved that could
+ * not be derived again ({@link Package.replanWhereDefinitionChanged}).
+ */
+export const PLAN_REDERIVE_FAILED = "materialization-plan-rederive-failed";
+
+/**
  * What {@link Package.withdrawChangedUpstreams} took out of serving: the
  * sources whose upstream changed, with the tables that changed, and the
  * sources whose upstream could not be read, with the tables it could not
@@ -791,6 +797,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | undefined;
    /** The {@link replanWhereDefinitionChanged} re-derivation in flight. */
    private definitionReplan: Promise<boolean> | undefined;
+   /**
+    * The last {@link replanWhereDefinitionChanged} that failed: the plan it
+    * left in force, the sources the run found moved, and why. Warned of
+    * while that plan serves; a derivation that succeeds replaces the plan,
+    * which ends the warning.
+    */
+   private definitionReplanFailure:
+      | { plan: BuildPlan | null; sources: string[]; error: string }
+      | undefined;
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
    private reportWarnings: ApiPackageWarning[] = [];
@@ -2944,6 +2959,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...this.workflows.warnings,
          ...this.mz.warnings(this.annotationNearMissWarnings()),
+         ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
          ...deprecatedFormatWarnings(this.models),
@@ -3109,6 +3125,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       );
       const moved = dispatched.filter((address) => planned.has(address));
       if (moved.length === 0) return Promise.resolve(false);
+      const sources = [
+         ...new Set(
+            Object.values(this.mz.plan.servingPlan()?.sources ?? {})
+               .filter((source) => moved.includes(source.sourceEntityId))
+               .map((source) => source.name),
+         ),
+      ].sort();
       const context = {
          environmentName: this.environmentName,
          packageName: this.packageName,
@@ -3128,6 +3151,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...(options.isStale ? { isStale: options.isStale } : {}),
       })
          .then((derived) => {
+            this.definitionReplanFailure = derived
+               ? undefined
+               : {
+                    plan: this.mz.plan.servingPlan(),
+                    sources,
+                    error: callerVisibleText(
+                       redactSecrets(
+                          this.mz.plan.lastDerivationError() ??
+                             "the package's files are not the model it serves",
+                       ),
+                       this.packagePath,
+                    ),
+                 };
             if (!derived) {
                logger.warn(
                   "Could not re-derive the build plan after a run found sources compiling to other addresses; the plan in force keeps serving, and runs dispatched from it fail definition_changed until a reload",
@@ -3141,6 +3177,31 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
       this.definitionReplan = replan;
       return replan;
+   }
+
+   /**
+    * The `materialization-plan-rederive-failed` warning while the plan a
+    * failed {@link replanWhereDefinitionChanged} left in force serves.
+    */
+   private definitionReplanWarnings(): ApiPackageWarning[] {
+      const failure = this.definitionReplanFailure;
+      if (!failure || failure.plan !== this.mz.plan.servingPlan()) return [];
+      return [
+         {
+            code: PLAN_REDERIVE_FAILED,
+            ...(failure.sources.length === 1
+               ? { subject: failure.sources[0] }
+               : {}),
+            message:
+               `A run found ${failure.sources.join(", ")} compiling to another ` +
+               `address than the build plan names (what it reads changed at ` +
+               `its origin), and the plan could not be derived again: ` +
+               `${failure.error}. The plan in force keeps serving, so runs ` +
+               `dispatched from it fail definition_changed until a reload, or ` +
+               `a later such run, derives it.`,
+            severity: "warn",
+         },
+      ];
    }
 
    /**

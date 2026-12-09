@@ -270,12 +270,17 @@ describe("a failed re-derivation after a moved address", () => {
    let run: Materialization;
    let afterRun: string;
    let warn: ReturnType<typeof spyOn<typeof logger, "warn">>;
+   let refresh: Package["refreshBuildPlan"];
+   const rederiveFailed = () =>
+      (f.pkg.getPackageMetadata().warnings ?? []).filter(
+         (w) => w.code === "materialization-plan-rederive-failed",
+      );
 
    beforeAll(async () => {
       warn = spyOn(logger, "warn");
       f = await fixture();
       // The upstream cannot be read by the time the plan is derived again.
-      const refresh = f.pkg.refreshBuildPlan.bind(f.pkg);
+      refresh = f.pkg.refreshBuildPlan.bind(f.pkg);
       f.pkg.refreshBuildPlan = async (options) => {
          await f.warehouse.runSQL("DROP TABLE t");
          return refresh(options);
@@ -309,5 +314,23 @@ describe("a failed re-derivation after a moved address", () => {
             ),
          ),
       ).toBe(true);
+   });
+
+   it("warns on the package, naming the source and why", () => {
+      const [warning, ...rest] = rederiveFailed();
+      expect(rest).toEqual([]);
+      expect(warning).toMatchObject({ subject: "c_mat", severity: "warn" });
+      expect(warning.message).toContain("could not be derived again");
+      expect(warning.message).toMatch(/\bt\b/);
+   });
+
+   it("clears the warning once a re-derivation succeeds", async () => {
+      await f.warehouse.runSQL(
+         "CREATE TABLE t AS SELECT cat, amt::DOUBLE AS amt FROM (VALUES ('a', 1), ('b', 5)) AS x(cat, amt)",
+      );
+      f.pkg.refreshBuildPlan = refresh;
+      expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(true);
+      expect(rederiveFailed()).toEqual([]);
+      expect(await f.plannedAddress()).not.toBe(f.loaded);
    });
 });

@@ -1045,7 +1045,9 @@ builds nothing and fails `definition_changed` under the dispatched address, neve
 one; not `retryable` until the host reads the plan again and dispatches the address it names.
 Before such a run settles, Publisher derives the package's build plan again, refetching the schemas
 of the tables it reads as a reload does, so the next read of the plan names the new address. A
-derivation that fails (the upstream cannot be read now, say) keeps the plan in force and is logged.
+derivation that fails (the upstream cannot be read now, say) keeps the plan in force, and the package
+carries a `materialization-plan-rederive-failed` warning naming the sources and why, until a
+derivation succeeds.
 
 A standalone run of named sources (`sourceNames`) also takes in every persisted upstream they read,
 through the plan's edges. It carries each upstream whose table it can serve and rebuilds the rest:
