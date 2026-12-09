@@ -111,7 +111,7 @@ run begins.
    `measurements -> latency_trend`, `workflows -> work_by_kind`,
    `attention -> needs_person`, `workflows -> run_row`, `workflows -> run_total`,
    `candidates -> candidate_row`, `candidates -> status_counts`, `questions -> by_question`,
-   `options -> by_option`, `set_events -> by_day`, `set_measured -> by_run`,
+   `options -> by_option`, `query_pairs -> by_query`, `set_events -> by_day`, `set_measured -> by_run`,
    `candidate_evidence -> story`, `recently_asked -> by_check`,
    `log_samples -> by_window`, `timings -> latest_replay`, `timings -> traffic_by_source`,
    `timings -> traffic_by_query`, `needs -> totals`, `needs -> by_source`,

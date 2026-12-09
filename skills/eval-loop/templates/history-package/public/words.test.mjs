@@ -382,3 +382,29 @@ test('the pages are Overview, Quality and Latency, and the old addresses still o
   // One word for a local run.
   assert.doesNotMatch(app, /'Local'/)
 })
+
+test('a confirm says which baseline it is compared with', async () => {
+  const { baselineLine } = await import('./words.js')
+  assert.equal(baselineLine('same_run'), 'Compared with the baseline replayed on the same server, in the same run.')
+  assert.equal(baselineLine('beside'), baselineLine('same_run'))
+  assert.match(baselineLine(null), /^Compared with the earlier baseline, from another server session\./)
+})
+
+test('a refused confirm names each query that failed or changed, and nothing else', async () => {
+  const { refusalLines } = await import('./words.js')
+  const err = 'HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\""}'
+  assert.deepEqual(refusalLines([
+    { query_text: 'run: observations -> {\n  group_by: a }', candidate_error: err, base_ms: 40 },
+    { query_text: 'run: sites -> x', base_ms: 30, candidate_ms: 10, same_rows: false },
+    { query_text: 'run: ok -> y', base_ms: 30, candidate_ms: 10, same_rows: true },
+    { query_text: 'run: both -> z', candidate_error: err, base_error: err },
+  ]), [
+    '“run: observations -> { group_by: a }” ran on the base and failed with the new tables: Access denied for source "observations"',
+    '“run: sites -> x” returned different rows with the new tables.',
+  ])
+})
+
+test('an error cut short mid-JSON still reads as its message', () => {
+  assert.equal(errorText('HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": a where: it inh'),
+    'Access denied for source "observations": a where: it inh…')
+})

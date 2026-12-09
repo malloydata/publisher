@@ -35,7 +35,7 @@ import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, que
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, changeMark, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
-  bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell } from './words.js'
+  bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -107,6 +107,7 @@ const Q = {
   hostBuildUnits: (id) => one('host_build_units', 'by_build', 'run_id', id),
   queryPairs: (id) => one('query_pairs', 'by_query', 'query_id', id),
   candidatePairs: (id) => one('query_pairs', 'by_query', 'candidate_id', id),
+  allPairs: all('query_pairs', 'by_query'),
   forecastMeasured: (id) => one('forecast_measured', 'by_query', 'candidate_id', id),
   domains: all('domain_results', 'by_domain'),
   domainOptions: all('domain_results', 'by_option'),
@@ -570,15 +571,17 @@ function latencyPage() {
         },
       }),
       block({
-        kicker: 'Each change: forecast and measured', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates, Q.options],
+        kicker: 'Each change: forecast and measured', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates, Q.options, Q.allPairs],
         what: 'Each set of tables an improve-latency run wrote. Forecast is what the simulator predicted for the whole workload. Measured is a replay once a person published the tables. Open a change for how the forecast was made and the other sets of tables it was chosen over.',
         headline: ([cands]) => { const n = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id).length; return n ? `${plural(n, 'set', 'sets')} of tables tried.` : 'No set of tables tried yet.' },
-        draw: ([cands, opts], body) => {
+        draw: ([cands, opts, pairs], body) => {
           const mine = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id)
+          // A refused change names the queries it was refused for, from its latest confirm replay.
+          const refused = (c) => (c.status === 'answers_changed' ? refusalLines(arr(pairs).filter((p) => p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))) : [])
           if (!mine.length) return put(body, state('No change has been tried yet. An improve-latency run simulates sets of tables, then proposes one.'))
           const forecast = (c) => { const o = tablesOf(opts, c); return o ? forecastWords(o) : c.effect_kind === 'predicted' ? effectText(c) : '' }
-          const measured = (c) => (c.effect_kind === 'measured' ? effectText(c) : c.status === 'predicted' ? 'Not yet: a person publishes it first' : '')
-          put(body, plainTable(mine, [{ label: 'Change', cell: (c) => c.title || c.candidate_id }, { label: 'Status', cell: (c) => status(c.status, candidateStatus(c)) }, { label: 'Forecast', cell: forecast }, { label: 'Measured', cell: measured }], { open: (c) => ['candidate', c.candidate_id] }))
+          const measured = (c) => (c.effect_kind === 'measured' ? `${cap(effectText(c))}. ${baselineLine(c.baseline_basis)}` : c.status === 'predicted' ? 'Not yet: a person publishes it first' : '')
+          put(body, plainTable(mine, [{ label: 'Change', cell: (c) => c.title || c.candidate_id }, { label: 'Status', cell: (c) => [status(c.status, candidateStatus(c)), ...refused(c).map((x) => h('p', { class: 'text text--prose', text: `Refused for this query: ${x}` }))] }, { label: 'Forecast', cell: forecast }, { label: 'Measured', cell: measured }], { open: (c) => ['candidate', c.candidate_id] }))
         },
       }),
       queryTimes(LATEST),
@@ -876,7 +879,7 @@ function candidateWhy(c, st) {
   if (c.status === 'inconclusive') return 'Inconclusive: its targets passed more often with it, but had fewer tries than the keep rule needs.'
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
-  if (c.status === 'answers_changed') return 'Refused: the replay of the published version returned different rows for a query, on the same data. A faster wrong answer is never kept.'
+  if (c.status === 'answers_changed') return 'Refused: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
   if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest confirm replay settled nothing, so it is neither confirmed nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
   // Any other end (void, say) is said in the model's words, never as kept.
@@ -904,7 +907,7 @@ function candidatePage(s) {
     head({ crumbs: () => { const wf = names.candidate.get(id)?.workflow_run_id; return [['candidates', null, 'Candidates'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => candidateName(id) }),
     blocks(
       block({
-        kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id)],
+        kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id), Q.candidatePairs(id)],
         what: 'The candidate’s story in one line, then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with 3 tries a side (5 for a single target). The keep rule decides on every dev question: a question is gained when it passes more of its tries with the candidate, lost when fewer, and net is gained minus lost. A candidate is kept when net is above 0 and no holdout question that always passed fails with it. Every lost question is listed. A lot of movement (lost at least as many as net), a lost question that passed every try before, a lost question tagged critical, or undoing an earlier kept edit asks the conductor to explain the trade, and that explanation is shown here. Why it ended as it did is written from that evidence, not from the name of the rule.',
         headline: (rs) => {
           const c = row(rs)
@@ -919,7 +922,11 @@ function candidatePage(s) {
           const targets = String(c.target_qids || '').split(',').filter(Boolean)
           const opt = tablesOf(rs[2], c)
           const st = candidateStory(id, rs[3])
+          // Only the latest confirm's queries explain a refusal; an older confirm may have been fixed since.
+          const refused = c.status === 'answers_changed' ? refusalLines(arr(rs[4]).filter((p) => !c.confirm_run_id || p.candidate_run_id === c.confirm_run_id)) : []
           put(body,
+            refused.length ? part(refused.length === 1 ? 'The query it was refused for' : `The ${refused.length} queries it was refused for`, h('ul', { class: 'story' }, refused.map((x) => h('li', { text: x })))) : null,
+            c.kind === 'latency' && c.effect_kind === 'measured' ? part('Compared with', h('p', { class: 'text text--prose', text: baselineLine(c.baseline_basis) })) : null,
             st.score && st.score.explanation ? part('The conductor’s explanation of the trade', h('p', { class: 'text text--prose', text: st.score.explanation })) : null,
             st.lost.length ? part(st.lost.length === 1 ? 'The question it lost' : `The ${st.lost.length} questions it lost`, h('ul', { class: 'story' }, st.lost.map((r) => h('li', {}, link('question', r.qid, r.question || r.qid), `: failed ${r.base_failed} of ${r.base_attempts} tries before, ${r.candidate_failed} of ${r.candidate_attempts} with this candidate.`, r.flip ? [' It undoes ', link('candidate', r.flip, candidateName(r.flip)), '.'] : '')))) : null,
             st.regressions.length ? part(st.regressions.length === 1 ? 'The question that regressed' : `The ${st.regressions.length} questions that regressed`, h('ul', { class: 'story' }, st.regressions.map((r) => h('li', {}, link('question', r.qid, r.question || r.qid), `: passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} tries before, failed ${r.candidate_failed} of ${r.candidate_attempts} with this candidate. `,
@@ -946,7 +953,7 @@ function candidatePage(s) {
       }),
       tableBlock({
         kicker: 'Each query, before and with it', queries: () => [Q.candidatePairs(id), Q.names], hideEmpty: true, open: { entity: 'query', key: 'query_id' },
-        what: 'A latency candidate, query by query: each confirm replay against the base replayed beside it on the same host (else the candidate’s own baseline). The time is the typical (median) of the timed repeats, and its noise band runs from the fastest to the slowest. A change whose two bands overlap is within the noise. Rows changed means the two sides returned different rows: the data moved between them, or the edit changed an answer. What answered it is the tier of the table that answered the candidate’s last timed call; none means the database, live. Most time lost first, counted as often as the workload runs each query.',
+        what: 'A latency candidate, query by query: each confirm replay against the base replayed on the same server (beside it, or in the same run), else the candidate’s earlier baseline. The time is the typical (median) of the timed repeats, and its noise band runs from the fastest to the slowest. A change whose two bands overlap is within the noise. Rows changed means the two sides returned different rows: the data moved between them, or the edit changed an answer. What answered it is the tier of the table that answered the candidate’s last timed call; none means the database, live. Most time lost first, counted as often as the workload runs each query.',
         rows: ([rows]) => rows.map((p) => ({ ...p, replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? (p.candidate_error ? `Failed: ${errorText(p.candidate_error)}` : p.base_error ? `The base failed: ${errorText(p.base_error)}` : ''),
           bands: [secsRange(p.base_min_ms, p.base_max_ms), secsRange(p.candidate_min_ms, p.candidate_max_ms)].map((x) => x ?? '–').join(' → '), rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed',
           answered: p.candidate_tier ? `${p.candidate_tier}${p.candidate_measured_on === 'live' ? ', timed live' : ''}` : 'The database, live', passedOver: passedOver(p.candidate_skipped) })),

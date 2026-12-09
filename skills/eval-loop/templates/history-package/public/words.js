@@ -251,9 +251,33 @@ export function errorText(error) {
     try {
       const m = JSON.parse(text.slice(at)).message
       if (m) return String(m)
-    } catch { /* not JSON: fall through */ }
+    } catch {
+      // A stored error is often cut short, so its JSON never closes: take the message as far as it goes.
+      const cut = /"message"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(text.slice(at))
+      if (cut) return `${cut[1].replace(/\\(.)/g, (_, ch) => ch).slice(0, 300)}…`
+    }
   }
   return text.split('\n')[0].slice(0, 200)
+}
+/**
+ * Which baseline a confirm replay is compared with, in one line. `basis` is the model's `baseline_basis`: 'beside'
+ * (replayed beside the confirm) or 'same_run' (replayed in the same workflow run) are on the same server; anything
+ * else is the candidate's earlier baseline, from another server session.
+ */
+export const baselineLine = (basis) => (basis === 'beside' || basis === 'same_run'
+  ? 'Compared with the baseline replayed on the same server, in the same run.'
+  : 'Compared with the earlier baseline, from another server session. Part of the difference may be the server, not the change.')
+/**
+ * Why a confirm replay refused a change, one line per query: a query that ran on the base and failed with the new
+ * tables, or returned different rows. `pairs` are candidate_pairs rows. Empty when no query explains it.
+ */
+export function refusalLines(pairs) {
+  const text = (p) => `“${String(p.query_text || p.query_id || '').replace(/\s+/g, ' ').trim()}”`
+  return (pairs || []).flatMap((p) => {
+    if (p.candidate_error && !p.base_error) return [`${text(p)} ran on the base and failed with the new tables: ${errorText(p.candidate_error)}`]
+    if (p.base_ms != null && p.candidate_ms != null && (p.same_rows === false || p.same_rows === 'false')) return [`${text(p)} returned different rows with the new tables.`]
+    return []
+  })
 }
 /** Where a question came from, without a file path or a commit: "The logs, Nov 30 to Dec 3" or "Written with the package". */
 export function sourceWords(source) {
