@@ -2080,12 +2080,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ? refusalFindings(outcome, findingContext)
          : new Map<string, LoadFinding[]>();
       if (tolerant) {
-         const absent = packageRefusal(outcome.models, findingContext);
-         if (absent)
-            throw new LoadRefusedError([
-               absent,
-               ...[...refusals.values()].flat(),
-            ]);
+         settlePackageRefusal(
+            refusals,
+            packageRefusal(outcome.models, findingContext),
+         );
       }
       const modelPolicy = new PackageModelPolicy();
       let models: Map<string, Model>;
@@ -2374,10 +2372,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          detectedAt: new Date().toISOString(),
       };
       const refusals = refusalFindings(outcome, context);
-      const absent = packageRefusal(outcome.models, context);
-      if (absent) {
-         throw new LoadRefusedError([absent, ...[...refusals.values()].flat()]);
-      }
+      settlePackageRefusal(refusals, packageRefusal(outcome.models, context));
       return refusals;
    }
 
@@ -6472,4 +6467,28 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.applyQueryBoundaryToModels();
       this.applySiblingModelResolverToModels();
    }
+}
+
+/**
+ * A version refused whole: for its curation (a refused `index.malloy`) or
+ * its own text, it does not load (`LoadRefusedError`, the version parked);
+ * for drift alone it stays loaded as degraded, serving nothing, its
+ * `package`-scope finding first among its findings, so a re-check can bring
+ * it back (the hosted service's decision D-B3).
+ */
+function settlePackageRefusal(
+   refusals: Map<string, LoadFinding[]>,
+   refusal: LoadFinding | undefined,
+): void {
+   if (!refusal) return;
+   if (
+      refusal.code === "load-curation-refused" ||
+      refusal.cause === "model_text"
+   ) {
+      throw new LoadRefusedError([refusal, ...[...refusals.values()].flat()]);
+   }
+   const rest = [...refusals.entries()];
+   refusals.clear();
+   refusals.set("", [refusal]);
+   for (const [modelPath, findings] of rest) refusals.set(modelPath, findings);
 }

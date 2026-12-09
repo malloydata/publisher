@@ -14,6 +14,7 @@ import * as fs from "fs";
 import * as path from "path";
 import {
    internalErrorToHttpError,
+   LoadRefusedError,
    ModelCompilationError,
    RefusedPartError,
 } from "../errors";
@@ -160,44 +161,73 @@ describe("a published version whose data changes under it", () => {
       expect(await env.getPackage(parsePackageName(PKG), true)).toBe(loaded);
    });
 
-   it("leaves a version with nothing servable absent, named on loadErrors with its finding", async () => {
+   it("keeps a version refused whole for drift loaded, degraded and serving nothing", async () => {
       const { loaded } = await publish(source("1.0.0", WITH_REGION));
       rewriteVersionData(loaded, "x\n1\n");
-      await expect(
-         env.getVersionService()!.recheck(PKG, "1.0.0"),
-      ).rejects.toThrow("every model in it is refused");
-      const [problem] = packageLoadProblems("testEnv", env);
-      expect(problem).toMatchObject({ package: PKG, versionId: "1.0.0" });
-      expect(problem.findings?.map((f) => f.code)).toEqual([
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(rechecked.getLoadFindings().map((f) => f.code)).toEqual([
          "load-nothing-servable",
          "load-compile-failed",
          "load-compile-failed",
       ]);
+      expect(packageLoadProblems("testEnv", env)).toEqual([]);
+      expect(env.getDegradedCopies()[0]).toMatchObject({
+         packageName: PKG,
+         versionId: "1.0.0",
+      });
+      // Restored, a re-check brings it back.
+      rewriteVersionData(rechecked, WITH_REGION);
+      const healed = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(healed.getLoadFindings()).toEqual([]);
    });
 });
 
-describe("a refused version that is not latest", () => {
-   it("never reads as absent on loadErrors while latest serves", async () => {
-      const { loaded: old } = await publish(source("1.0.0", WITH_REGION));
-      await publish(source("2.0.0", WITH_REGION));
-      rewriteVersionData(old, "x\n1\n");
-      await expect(
-         env.getVersionService()!.recheck(PKG, "1.0.0"),
-      ).rejects.toThrow("every model in it is refused");
+describe("versions refused whole for their curation, on a server holding several", () => {
+   const CURATED = {
+      "index.malloy": 'import "model.malloy"\nexport { orders }\n',
+   };
+
+   it("lists each under degraded by its version, and reads the package as absent only when none serves", async () => {
+      const { loaded: one } = await publish(
+         source("1.0.0", WITH_REGION, MODEL, CURATED),
+      );
+      const { loaded: two } = await publish(
+         source("2.0.0", WITH_REGION, MODEL, CURATED),
+      );
+      const versions = env.getVersionService()!;
+      rewriteVersionData(one, WITHOUT_REGION);
+      await expect(versions.recheck(PKG, "1.0.0")).rejects.toBeInstanceOf(
+         LoadRefusedError,
+      );
+      // 2.0.0 serves: listed as degraded by its version, never absent.
       expect(packageLoadProblems("testEnv", env)).toEqual([]);
-      // Listed as degraded, by its version, never as the package absent.
-      const [entry] = env.getDegradedCopies();
-      expect(entry).toMatchObject({ packageName: PKG, versionId: "1.0.0" });
-      expect(entry.findings[0].code).toBe("load-nothing-servable");
-      // Deleted, it leaves degraded at once.
-      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
-      expect(env.getDegradedCopies()).toEqual([]);
+      expect(env.getDegradedCopies().map((c) => c.versionId)).toEqual([
+         "1.0.0",
+      ]);
+      expect(env.getDegradedCopies()[0].findings[0].code).toBe(
+         "load-curation-refused",
+      );
+
+      rewriteVersionData(two, WITHOUT_REGION);
+      await expect(versions.recheck(PKG, "2.0.0")).rejects.toBeInstanceOf(
+         LoadRefusedError,
+      );
+      // Nothing serves now: absent, and both listed by version.
+      expect(packageLoadProblems("testEnv", env)).toEqual([
+         expect.objectContaining({ package: PKG, versionId: "2.0.0" }),
+      ]);
       expect(
-         await count(
-            await env.getPackage(parsePackageName(PKG), false),
-            "names",
-         ),
-      ).toBe(2);
+         env
+            .getDegradedCopies()
+            .map((c) => c.versionId)
+            .sort(),
+      ).toEqual(["1.0.0", "2.0.0"]);
+
+      // Deleted, a version leaves degraded at once.
+      await versions.deleteVersion(PKG, "1.0.0");
+      expect(env.getDegradedCopies().map((c) => c.versionId)).toEqual([
+         "2.0.0",
+      ]);
    });
 });
 

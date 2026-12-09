@@ -79,6 +79,8 @@ export interface VersionHost<P> {
           * broken parts (docs/schema-drift.md).
           */
          strict?: boolean;
+         /** The load of a publish: what it refuses never compiled here. */
+         publishing?: boolean;
       },
    ): Promise<P>;
    /**
@@ -760,6 +762,7 @@ export class VersionService<P = unknown> {
                {
                   ...(options.refreshSchemas ? { refreshSchemas: true } : {}),
                   strict: options.strict ?? settings.get("strictPublish"),
+                  publishing: true,
                },
             );
             const refusal = options.validate?.(loaded);
@@ -1634,7 +1637,12 @@ export class VersionService<P = unknown> {
     * absent, as a load does; any other failure keeps the cached copy.
     * Returns the copy that serves.
     */
-   async recheck(packageName: string, versionId: string): Promise<P> {
+   async recheck(
+      packageName: string,
+      versionId: string,
+      /** Load it strictly: any finding fails the re-check and keeps the cached copy. */
+      options: { strict?: boolean } = {},
+   ): Promise<P> {
       return this.withVersionWrite(packageName, versionId, async () => {
          const host = this.requireHost();
          const store = this.requireStore();
@@ -1650,7 +1658,10 @@ export class VersionService<P = unknown> {
                packageName,
                store.versionPath(packageName, row.dirName),
                row,
-               { refreshSchemas: true },
+               {
+                  refreshSchemas: true,
+                  ...(options.strict ? { strict: true } : {}),
+               },
             );
          } catch (error) {
             if (error instanceof LoadRefusedError) {

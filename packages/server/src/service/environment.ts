@@ -3471,7 +3471,7 @@ export class Environment {
                      version,
                      options?.refreshSchemas === true,
                      options?.strict === true,
-                     options?.strict !== undefined,
+                     options?.publishing === true,
                   ),
                ).catch(async (error: unknown) => {
                   await this.noteLoadRefusal(
@@ -3558,6 +3558,10 @@ export class Environment {
                this.refusedVersions.delete(
                   `${packageName}@${loaded.getVersionId()}`,
                );
+               // A version serves again: the package is no longer absent.
+               if (this.loadRefusals.has(packageName)) {
+                  this.clearPackageLoadFailure(packageName);
+               }
                this.transition(packageName, { type: "versionServing" });
                void this.settleSharedBindings(packageName, loaded);
                // The package's load failure, and the retrieval index (keyed
@@ -4313,6 +4317,12 @@ export class Environment {
          allowAdmission?: boolean;
          versionId?: VersionRef;
          refreshSchemas?: boolean;
+         /**
+          * A reload of a version re-checks it this strictly: `true` fails on
+          * any finding and keeps the copy serving, `false` refuses only what
+          * drifted. Absent, only a version with refused parts is re-checked.
+          */
+         strict?: boolean;
       } = {},
    ): Promise<Package> {
       // The sink-side check (path_safety.ts); the brand says it already ran.
@@ -4332,14 +4342,18 @@ export class Environment {
                packageName,
                requested,
             );
+            // A reload re-checks a version with refused parts, and any
+            // version when the caller says how strictly.
             if (
                versioned &&
                reload &&
-               versioned.loaded.getLoadFindings().length > 0
+               (options.strict !== undefined ||
+                  versioned.loaded.getLoadFindings().length > 0)
             ) {
                return this.versionService.recheck(
                   packageName,
                   versioned.version.versionId,
+                  { strict: options.strict === true },
                );
             }
             if (versioned) return versioned.loaded;
@@ -6782,11 +6796,9 @@ export class Environment {
 
    /**
     * A version refused whole (its tolerant load left nothing it may serve)
-    * is absent. When it is the package's `latest` (what a request naming no
-    * version reaches), `/status` names the package under `loadErrors` with
-    * its findings, which reads as absent; any other version refused whole
-    * is listed under `degraded` by its `versionId`, so the package never
-    * reads as absent while `latest` serves.
+    * is absent, and listed under `/status` `degraded` by its `versionId`.
+    * Only when no version of the package serves here does `/status` also
+    * name the package under `loadErrors`, which reads as absent.
     */
    private async noteLoadRefusal(
       packageName: string,
@@ -6794,18 +6806,18 @@ export class Environment {
       error: unknown,
    ): Promise<void> {
       if (!(error instanceof LoadRefusedError)) return;
-      const latest = await this.versionService
-         ?.latestOf(packageName)
-         .catch(() => undefined);
-      if (latest !== versionId) {
-         // Absent, but latest serves: listed as degraded, by its version.
-         this.refusedVersions.set(`${packageName}@${versionId}`, {
-            packageName,
-            versionId,
-            findings: error.findings,
-         });
-         return;
-      }
+      // Every refused version is listed under `degraded`, by its version.
+      this.refusedVersions.set(`${packageName}@${versionId}`, {
+         packageName,
+         versionId,
+         findings: error.findings,
+      });
+      // The package reads as absent only when no other version of it serves
+      // here (the refused one may still be cached while its re-check fails).
+      const serving = (
+         this.versionService?.cache.loadedVersionsOf(packageName) ?? []
+      ).filter((v) => v !== versionId);
+      if (serving.length > 0) return;
       this.loadRefusals.set(packageName, {
          versionId,
          findings: error.findings,

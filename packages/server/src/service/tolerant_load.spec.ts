@@ -270,24 +270,18 @@ describe("model-file refusal", () => {
       }
    });
 
-   it("leaves a package with nothing servable absent (load-nothing-servable)", async () => {
-      const error = await load({
+   it("keeps a package refused whole for drift loaded, degraded and serving nothing (load-nothing-servable)", async () => {
+      const pkg = await load({
          "a.malloy": 'import "nowhere.malloy"\n',
-      }).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(LoadRefusedError);
-      const answer = internalErrorToHttpError(error as Error, { log: false });
-      expect(answer.status).toBe(404);
-      // A query route's body: the package's own finding, as a caller reads
-      // it; every finding, with its detail, stays on the error for /status.
-      expect(summary(answer.json.findings ?? [])).toEqual([
-         "package load-nothing-servable ",
-      ]);
-      expect(answer.json.findings?.[0].location).toBeUndefined();
-      expect(answer.json.findings?.[0]).not.toHaveProperty("detail");
-      expect(summary((error as LoadRefusedError).findings)).toEqual([
+      });
+      expect(summary(pkg.getLoadFindings())).toEqual([
          "package load-nothing-servable ",
          "model load-compile-failed a.malloy",
       ]);
+      expect(pkg.getLoadFindings()[0].location).toBeUndefined();
+      expect((await refusal(count(pkg, "a.malloy", "x"))).json.reason).toBe(
+         "MODEL_UNAVAILABLE",
+      );
    });
 });
 
