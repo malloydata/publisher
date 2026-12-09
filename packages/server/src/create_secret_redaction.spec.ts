@@ -27,6 +27,18 @@ describe("a credential statement's option values", () => {
          "ATTACH 'dbname=lake host=h' AS pg (TYPE postgres, PASSWORD 'p''w0rd')",
          "ATTACH 'dbname=lake host=h' AS pg (TYPE postgres, PASSWORD '***')",
       ],
+      [
+         "CREATE SECRET s (TYPE s3, KEY_ID'AKIA', SECRET'wJal')",
+         "CREATE SECRET s (TYPE s3, KEY_ID'***', SECRET'***')",
+      ],
+      [
+         "CREATE SECRET s (TYPE s3, SECRET E'ab\\'TAIL', REGION 'us')",
+         "CREATE SECRET s (TYPE s3, SECRET '***', REGION 'us')",
+      ],
+      [
+         "ATTACH 'x' AS pg (TYPE postgres, PASSWORD e'p\\\\w')",
+         "ATTACH 'x' AS pg (TYPE postgres, PASSWORD '***')",
+      ],
    ];
 
    for (const [text, masked] of CASES) {

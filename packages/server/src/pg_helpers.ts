@@ -271,11 +271,13 @@ const CREDENTIAL_STATEMENT =
    /\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:PERSISTENT|TEMPORARY|TEMP)\s+)?SECRET|ATTACH)\b/i;
 
 /**
- * A credential option of such a statement and its quoted value, either
- * quote style, a doubled quote inside it included.
+ * A credential option of such a statement and its quoted value: either
+ * quote style, a doubled quote inside it included, written with or without
+ * a space after the option (`SECRET'x'`), or an escape string (`E'a\'b'`),
+ * whose backslash escapes the quote after it.
  */
 const CREDENTIAL_OPTION =
-   /\b(KEY_ID|SECRET|SESSION_TOKEN|TOKEN|PASSWORD|ACCOUNT_KEY|CONNECTION_STRING|CLIENT_SECRET|ACCESS_TOKEN|SERVICE_ACCOUNT_KEY)(\s+)(?:'(?:''|[^'])*'|"(?:""|[^"])*")/gi;
+   /\b(KEY_ID|SECRET|SESSION_TOKEN|TOKEN|PASSWORD|ACCOUNT_KEY|CONNECTION_STRING|CLIENT_SECRET|ACCESS_TOKEN|SERVICE_ACCOUNT_KEY)(\s*)(?:[Ee]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*")/gi;
 
 /**
  * `s` with each credential option's value masked, from the first
