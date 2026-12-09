@@ -610,7 +610,7 @@ def package_version(base: str, environment: str, package: str) -> dict[str, Any]
         v = get_json(base, f"{pkg_path}/versions/{urllib.parse.quote(vid)}")
         out["contentHash"] = v.get("contentHash")
         out["latest"] = bool(v.get("latest", out["latest"]))
-        out["archived"] = v.get("archiveStatus") == "archive"
+        out["archived"] = v.get("archived") is True
     except Exception:                                   # noqa: BLE001
         pass
     return out

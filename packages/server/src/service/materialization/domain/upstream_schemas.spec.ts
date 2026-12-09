@@ -13,10 +13,12 @@ import {
    Runtime,
 } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
+import type { UnreadReason } from "./types";
 import {
    columnOriginsOf,
    upstreamTableKey,
    upstreamTypesOf,
+   upstreamSchemaFold,
 } from "./upstream_schemas";
 
 const ROOT = "file:///origins/";
@@ -134,7 +136,7 @@ describe("upstreamTypesOf", () => {
       });
       const origins = new Map([["amt", origin("amt")]]);
       expect(
-         upstreamTypesOf(origins, { [key]: { unread: "read_failed" } }),
+         upstreamTypesOf(origins, { [key]: { unread: "timed_out" } }),
       ).toBeUndefined();
       expect(
          upstreamTypesOf(origins, {
@@ -142,5 +144,33 @@ describe("upstreamTypesOf", () => {
          }),
       ).toBeUndefined();
       expect(upstreamTypesOf(origins, undefined)).toBeUndefined();
+   });
+});
+
+describe("upstreamSchemaFold of an unread table", () => {
+   const table = { connectionName: "db", table: "t" };
+   const fold = (unread: UnreadReason) =>
+      upstreamSchemaFold(
+         [table],
+         { [upstreamTableKey(table)]: { unread } },
+         "",
+      );
+
+   it("folds the same text an address has always folded, so no address moves", () => {
+      expect(fold("unparseable")).toBe('[["db","t","no_catalog"]]');
+      expect(fold("not_found")).toBe('[["db","t","not_found"]]');
+      expect(fold("ambiguous")).toBe('[["db","t","ambiguous"]]');
+   });
+
+   it("folds every failed read as one text, whatever failed", () => {
+      const failed = [
+         "connection_failed",
+         "timed_out",
+         "catalog_query_failed",
+         "not_read",
+      ] as const;
+      for (const reason of failed) {
+         expect(fold(reason)).toBe('[["db","t","read_failed"]]');
+      }
    });
 });

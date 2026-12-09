@@ -265,16 +265,18 @@ describe("published versions across a restart", () => {
       return id;
    }
 
-   async function versions(name: string): Promise<[string, boolean, string][]> {
+   async function versions(
+      name: string,
+   ): Promise<[string, boolean, boolean][]> {
       const res = await fetch(`${pkgApi(name)}/versions`);
       expect(res.status).toBe(200);
       return (
          (await res.json()) as {
             id: string;
             latest: boolean;
-            archiveStatus: string;
+            archived: boolean;
          }[]
-      ).map((v) => [v.id, v.latest, v.archiveStatus]);
+      ).map((v) => [v.id, v.latest, v.archived]);
    }
 
    beforeAll(async () => {
@@ -326,7 +328,7 @@ describe("published versions across a restart", () => {
       const archived = await fetch(`${pkgApi("kept")}/versions/1.2.0`, {
          method: "PATCH",
          headers: json,
-         body: JSON.stringify({ archiveStatus: "archive" }),
+         body: JSON.stringify({ archived: true }),
       });
       expect(archived.status).toBe(200);
       // The PUT refuses a manifest location with nothing at it as the
@@ -338,7 +340,7 @@ describe("published versions across a restart", () => {
       });
       expect(bound.status).toBe(400);
       expect(((await bound.json()) as { reason?: string }).reason).toBe(
-         "MANIFEST_NOT_FOUND",
+         "MANIFEST_UNAVAILABLE",
       );
 
       expect(await publish("owned", "1.0.0", 1, "version")).toEqual({
@@ -367,9 +369,9 @@ describe("published versions across a restart", () => {
 
    it("keeps every version, latest where it was moved, and an archived version archived", async () => {
       expect(await versions("kept")).toEqual([
-         ["1.2.0", false, "archive"],
-         ["1.1.0", true, "unarchive"],
-         ["1.0.0", false, "unarchive"],
+         ["1.2.0", false, true],
+         ["1.1.0", true, false],
+         ["1.0.0", false, false],
       ]);
       expect(await n("kept")).toBe(8);
       expect(await n("kept", "1.0.0")).toBe(7);
@@ -394,25 +396,29 @@ describe("published versions across a restart", () => {
       expect(row.manifestLocation).toBe(manifestUri);
       const bound = (await (
          await fetch(`${pkgApi("kept")}?versionId=1.0.0`)
-      ).json()) as {
-         manifestLocation?: string;
-         manifestBindingStatus?: string;
-      };
+      ).json()) as { manifestLocation?: string };
       expect(bound.manifestLocation).toBe(manifestUri);
+      const bindingOf = async (versionId: string) => {
+         const res = await fetch(
+            `${pkgApi("kept")}/status?versionId=${versionId}`,
+         );
+         expect(res.status).toBe(200);
+         return ((await res.json()) as { manifestBindingStatus?: string })
+            .manifestBindingStatus;
+      };
       // It tried its own manifest, which cannot be fetched here.
-      expect(bound.manifestBindingStatus).toBe("bind_failed");
+      expect(await bindingOf("1.0.0")).toBe("bind_failed");
       const res = await fetch(`${pkgApi("kept")}?versionId=1.1.0`);
       expect(res.status).toBe(200);
       const other = (await res.json()) as {
          versionId?: string;
          manifestLocation?: string | null;
-         manifestBindingStatus?: string;
       };
       expect(other.versionId).toBe("1.1.0");
       expect(other.manifestLocation ?? null).toBeNull();
       // The binding in memory, not only the row: a restart that bound the
       // manifest onto every loaded version would leave the row right.
-      expect(other.manifestBindingStatus).toBe("unbound");
+      expect(await bindingOf("1.1.0")).toBe("unbound");
    });
 
    it("lists each version's materialization runs, which kept their version", async () => {

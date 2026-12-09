@@ -8,7 +8,9 @@
  * contract is that the load's own compile answers it, on the response body.
  * It follows the models it describes through a reload in place and a
  * reinstall, is absent while any file fails to compile, and a PATCH body
- * cannot set it.
+ * cannot set it. The field is a deprecated inline one, on a package
+ * response only while PUBLISHER_PACKAGE_INLINE_FIELDS is on, so this suite
+ * turns it on.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -18,6 +20,7 @@ import * as path from "path";
 import { startRestE2E } from "../../harness/rest_e2e";
 import { bootMainServer } from "../../harness/main_server";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
+import { installVariables } from "../../../src/test_helpers/settings_env";
 
 const ENV_NAME = "secure-givens-env";
 
@@ -118,7 +121,12 @@ describe("secureGivens on the package responses", () => {
       return (await res.json()) as Record<string, unknown>;
    }
 
+   let restoreInline: (() => void) | undefined;
+
    beforeAll(async () => {
+      restoreInline = installVariables({
+         PUBLISHER_PACKAGE_INLINE_FIELDS: "on",
+      });
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "secure-givens-"));
       env = await startRestE2E();
       baseUrl = env.baseUrl;
@@ -139,6 +147,7 @@ describe("secureGivens on the package responses", () => {
          method: "DELETE",
       }).catch(() => undefined);
       await env?.stop();
+      restoreInline?.();
       fs.rmSync(tempDir, { recursive: true, force: true });
    });
 

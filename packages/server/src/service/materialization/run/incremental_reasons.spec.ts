@@ -341,7 +341,7 @@ describe("incremental refresh fallback reasons", () => {
             true,
          ]);
          expect((failed as MergeKeyNullError).code).toBe(
-            "incremental-merge-key-null",
+            "incremental_merge_key_null",
          );
          expect((failed as Error).message).toBe(
             'daily\'s merge_key="id" is null in its delta: a merge needs a key that is non-null and unique within each delta, so the delta was not written. Filter the rows with a NULL key out of the source, or merge on a key that is never null',
@@ -396,7 +396,7 @@ describe("incremental refresh fallback reasons", () => {
          .find(
             (c) =>
                (c.args[1] as { code?: string })?.code ===
-               "persist-incremental-merge-key-not-unique",
+               "incremental-merge-key-not-unique",
          );
       expect(logged?.args[1]).toMatchObject({
          sourceName: "daily",

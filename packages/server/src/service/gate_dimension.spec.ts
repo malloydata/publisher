@@ -6,6 +6,7 @@
 // cannot resolve) and the negated-membership detector.
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
+import { GATE_LOAD_WARNING_CODES } from "./model_load_checks";
 import {
    containsNegatedMembership,
    expandRefSummaryGivenIds,
@@ -143,12 +144,31 @@ describe("validateSourceLineGateGivenUsage", () => {
       );
       expect(warnings).toEqual([
          expect.stringContaining(
-            "source_line_gate_negated_membership: The #(authorize) gate on " +
+            "source_line_gate_unchecked: The #(authorize) gate on " +
                'source "orders" is too deep to check',
          ),
       ]);
       // It found no negation, so it never says it found one.
       expect(warnings[0]).not.toContain("negates a membership test;");
+   });
+
+   it("warns that a gate negating a membership test turns an empty given into match-all", () => {
+      const warnings: string[] = [];
+      validateSourceLineGateGivenUsage(
+         "orders",
+         "authorize",
+         struct([]),
+         { givenUsage: [{ id: "ROLE" }] },
+         { node: "not", e: { node: "()", e: { node: "inGiven", not: false } } },
+         { givens: {} } as unknown as ModelDef,
+         (cause, detail) => warnings.push(`${cause}: ${detail}`),
+      );
+      expect(warnings).toEqual([
+         expect.stringContaining(
+            "source_line_gate_negated_membership: The #(authorize) gate on " +
+               'source "orders" negates a membership test',
+         ),
+      ]);
    });
 
    it("does not call a deny-all `false` lock a gate that forgot its given", () => {
@@ -182,5 +202,17 @@ describe("validateSourceLineGateGivenUsage", () => {
          (cause) => warnings.push(cause),
       );
       expect(warnings).toEqual(["source_line_gate_no_given_reference"]);
+   });
+});
+
+describe("the gate load warning codes", () => {
+   it("give a gate too deep to check its own code, apart from a negated one", () => {
+      expect(GATE_LOAD_WARNING_CODES).toEqual({
+         entry_point_unexpressible: "row-level-gate-unexpressible",
+         source_line_gate_no_given_reference: "row-level-gate-reads-no-given",
+         source_line_gate_negated_membership:
+            "row-level-gate-negated-membership",
+         source_line_gate_unchecked: "row-level-gate-unchecked",
+      });
    });
 });

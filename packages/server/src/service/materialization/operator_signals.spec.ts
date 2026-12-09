@@ -101,7 +101,7 @@ describe("materialization.reclaim.finished", () => {
          await withReclaimReport(
             "version_archived",
             { packageName: "pkg", versionId: "1.0.0" },
-            async () => recordDropTables("failure", "database", "reclaim"),
+            async () => recordDropTables("failed", "database", "reclaim"),
          );
          const messages = [...info.mock.calls, ...warn.mock.calls].map(
             ([message]) => message as unknown,

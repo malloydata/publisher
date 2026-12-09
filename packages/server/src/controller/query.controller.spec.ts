@@ -63,7 +63,7 @@ function controllerWith({
       rowLimit: 10,
       rowLimitSource: "server_default",
       queryCorrelationId: "corr-1",
-      servedFrom: "storage",
+      servedFrom: "database",
       executionTimeMs: 12,
       queryCostBytes: 345,
    });
@@ -200,7 +200,7 @@ describe("QueryController.getQuery", () => {
          queryRowLimit: 10,
          queryRowLimitSource: "server_default",
          queryCorrelationId: "corr-1",
-         servedFrom: "storage",
+         servedFrom: "database",
          executionTimeMs: 12,
          queryCostBytes: 345,
       });

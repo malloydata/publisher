@@ -81,7 +81,7 @@
   },
   "loadWarnings": [
     {
-      "code": "persist-incremental-no-merge-key",
+      "code": "incremental-no-merge-key",
       "message": "is refresh=\"incremental\" with no merge_key=, so each refresh REPLACES the watermark range it just computed. Two consequences worth checking: (a) a row that is later restated with an ADVANCED watermark value appears twice rather than replacing its predecessor, since the older row sits below the new range — declare merge_key= with the row's identity dimensions if that happens; (b) if the destination table is not partitioned or clustered on \"order_date\", the range DELETE may re-read the whole table on every run.",
       "model": "persist_incremental_test.malloy",
       "severity": "warn",

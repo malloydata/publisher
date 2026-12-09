@@ -53,9 +53,6 @@ const publishedOn = (iso: string): string => {
         });
 };
 
-const isArchived = (version: PackageVersion) =>
-   version.archiveStatus === "archive";
-
 /** What archiving or deleting a version drops, said in both dialogs. */
 const TABLES_DROPPED =
    "Tables built for this version alone (under scope: version) are dropped.";
@@ -74,8 +71,8 @@ export function versionRefusals(
    versions: PackageVersion[],
 ): { archive?: string; delete?: string } {
    const lastInService =
-      !isArchived(version) &&
-      versions.filter((other) => !isArchived(other)).length <= 1;
+      !version.archived &&
+      versions.filter((other) => !other.archived).length <= 1;
    const onlyVersion = versions.length <= 1;
    return {
       archive: version.latest
@@ -188,7 +185,7 @@ export function VersionSwitch({
       const latestAfter = now.find((version) => version.latest)?.id;
       const next =
          latestAfter ??
-         now.find((version) => version.id !== gone && !isArchived(version))?.id;
+         now.find((version) => version.id !== gone && !version.archived)?.id;
       if (next === undefined) return;
       if (onReplaceVersion) {
          onReplaceVersion(next === latestAfter ? undefined : next);
@@ -214,29 +211,23 @@ export function VersionSwitch({
    });
 
    const changeArchive = useMutation({
-      mutationFn: ({
-         id,
-         archiveStatus,
-      }: {
-         id: string;
-         archiveStatus: "archive" | "unarchive";
-      }) =>
+      mutationFn: ({ id, archived }: { id: string; archived: boolean }) =>
          apiClients.versions.updatePackageVersion(
             environmentName,
             packageName,
             id,
-            { archiveStatus },
+            { archived },
          ),
-      onSuccess: async (_response, { id, archiveStatus }) => {
+      onSuccess: async (_response, { id, archived }) => {
          setArchiving(null);
-         if (archiveStatus === "archive" && id === shown) {
+         if (archived && id === shown) {
             await leaveVersion(id);
          }
          await refresh();
       },
-      onError: (error, { id, archiveStatus }) => {
+      onError: (error, { id, archived }) => {
          // An archive is confirmed in a dialog, which shows its refusal.
-         if (archiveStatus === "unarchive") {
+         if (!archived) {
             setFailure(`Couldn't unarchive v${id}: ${errorDetail(error)}`);
          }
          void refresh();
@@ -282,7 +273,7 @@ export function VersionSwitch({
       : {};
    const allRefused =
       actionsFor !== null &&
-      !isArchived(actionsFor.version) &&
+      !actionsFor.version.archived &&
       actionsFor.version.latest &&
       refusals.archive !== undefined &&
       refusals.delete !== undefined;
@@ -413,7 +404,7 @@ export function VersionSwitch({
          >
             {versions.map((version) => {
                const active = version.id === shown;
-               const archived = isArchived(version);
+               const archived = version.archived;
                const details = [
                   archived ? "Archived" : undefined,
                   publishedOn(version.createdAt),
@@ -535,7 +526,7 @@ export function VersionSwitch({
                },
             }}
          >
-            {actionsFor && isArchived(actionsFor.version)
+            {actionsFor && actionsFor.version.archived
                ? [
                     <MenuItem
                        key="unarchive"
@@ -544,7 +535,7 @@ export function VersionSwitch({
                           closeActions();
                           changeArchive.mutate({
                              id,
-                             archiveStatus: "unarchive",
+                             archived: false,
                           });
                        }}
                     >
@@ -675,7 +666,7 @@ export function VersionSwitch({
                         archiving &&
                         changeArchive.mutate({
                            id: archiving.id,
-                           archiveStatus: "archive",
+                           archived: true,
                         })
                      }
                   >
