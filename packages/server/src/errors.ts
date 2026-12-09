@@ -435,8 +435,12 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * wrapper's text was never vetted. FATAL/PANIC is skipped: it ends the
  * session and is never raised by the caller's SELECT.
  *
- * Postgres only: other drivers carry SQLSTATE elsewhere (Snowflake's
+ * Postgres by SQLSTATE; other drivers carry it elsewhere (Snowflake's
  * `sqlState`, whose 42S02 also means "not authorized") or lose it (MySQL).
+ * BigQuery by its job error's `reason`: `invalidQuery` is a statement it
+ * could not parse or resolve (a syntax error, a reserved word as an alias,
+ * an unknown name), answered 400 with its message; every other reason
+ * (access, a missing table, quota) keeps its status.
  */
 export function statementRejection(
    error: unknown,
@@ -447,6 +451,9 @@ export function statementRejection(
          severity?: unknown;
       };
       if (severity === "FATAL" || severity === "PANIC") return undefined;
+      if (isBigQueryInvalidQuery(current)) {
+         return new InvalidArgumentError(current.message);
+      }
       if (typeof code !== "string" || !POSTGRES_STATEMENT_SQLSTATES.has(code)) {
          continue;
       }
@@ -457,6 +464,20 @@ export function statementRejection(
          : new InvalidArgumentError(message);
    }
    return undefined;
+}
+
+/** Whether `error` is BigQuery's rejection of the statement itself. */
+function isBigQueryInvalidQuery(error: Error): boolean {
+   const errors = (error as Error & { errors?: unknown }).errors;
+   return (
+      Array.isArray(errors) &&
+      errors.some(
+         (e) =>
+            typeof e === "object" &&
+            e !== null &&
+            (e as { reason?: unknown }).reason === "invalidQuery",
+      )
+   );
 }
 
 /**
@@ -3078,7 +3099,7 @@ const CONNECTION = {
    status: 502,
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
-   // Postgres, see statementRejection), because ConnectionError does not
+   // Postgres and BigQuery, see statementRejection), because ConnectionError does not
    // distinguish a rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
