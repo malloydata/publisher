@@ -7732,8 +7732,10 @@ components:
             rather than an access rule keyed on the caller;
             `row-level-gate-negated-membership`: a source-line gate that
             negates a membership test, which an empty given turns into
-            match-all, or that is too deep to check for one (its message
-            then says it is too deep to check, not that it negates one)
+            match-all (a second check: the gate grammar already refuses
+            negation at load, so no accepted gate produces it today);
+            `row-level-gate-unchecked`: a source-line gate nested too
+            deeply for that check to finish, so it was not made
             (`model` the
             entry point's file, `subject` the entry point; `warn`; the
             model still loads).
@@ -7784,6 +7786,11 @@ components:
             with a stricter gate, which the join does not carry (one per
             join, or one for a walk cut short at the join bound; always
             a `warn`, never a load refusal; see docs/authorize.md).
+            `gate-field-through-join-no-freshness`: a stored table read
+            past a row-level gate whose field reads through a join the
+            table stores, with no freshness window that falls back to
+            live, so a change in the joined source reaches the gate only
+            at the next rebuild (`warn`; see docs/row-level-access.md).
             `storage-column-type-mismatch` is retained, no longer
             produced.
             `database-column-type-mismatch` is retained, no longer
