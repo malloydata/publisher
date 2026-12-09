@@ -44,7 +44,8 @@ Each page below is that address plus the part after `#`.
 |---|---|---|
 | fw-baseline | baseline check: measurements `q-261209072412_6222e8-1a` and `-1b` | `#/run/261209072412_6222e8` |
 | fw-improve | candidate check `-2a`, `-2b`, then reruns `-c1r1c1..3` (candidate) and `-c1r1b1..3` (base) | `#/candidate/261209072412_6222e8_c1` |
-| fw-latency | live replay `l-261209092146_b6a14e-1`, the improve-latency run that proposed tables, and the confirm replay over the built tables | `#/run/261209092146_b6a14e`, `#/candidate/261209092236_adcc6e_c1`, `#/run/261209160521_4cdd25`, `#/latency` |
+| fw-latency | live replay `l-261209092146_b6a14e-1`, the improve-latency run that proposed tables, and the confirm replay over the built tables, refused on 0.22.1 | `#/run/261209092146_b6a14e`, `#/candidate/261209092236_adcc6e_c1`, `#/run/261209160521_4cdd25`, `#/latency` |
+| fw-latency-confirmed | the same tables plus one import, built and confirmed on released 0.22.2 | `#/run/261209190903_915bf2`, `#/candidate/261209190903_915bf2_c1` |
 | avg-feeders | the question the model's README leaves in as a known gap | `#/question/feederwatch-avg-feeders-2023` |
 | void run | the first attempt, voided by the key audit (below) | `#/run/261209065848_68f517` |
 
@@ -58,7 +59,8 @@ already in `../quality/`.
   The model may have gained views since, so later numbers can differ.
 - The set: `../quality` at the same commit, sealed for the run. Holdout and test keys were moved
   to a separate folder the conductor never opened.
-- Publisher 0.22.1 through npx, on the ports in `../quality/eval.toml`. Data: the May 2024
+- Publisher 0.22.1 through npx, on the ports in `../quality/eval.toml`. The confirmed latency run
+  (section 3) used released 0.22.2, with the model server on spare ports 4911 and 4912. Data: the May 2024
   files, seasons 2020-21 to 2023-24, as local Parquet in DuckDB.
 - Retrieval was semantic: an embedding key was set. Without one, `get_context` ranks lexically
   and some answers may differ.
@@ -184,9 +186,9 @@ cannot be built here. Workflow run `261209160521_4cdd25` (`#/run/261209160521_4c
 403 on the candidate. The rollup's served query re-reads the `where: VALID = 1` that
 `observations` inherits from `observations_base`. Publisher 0.22.1 could not find where that
 `where:` is declared from `index.malloy`, so it denied the query instead of answering it live.
-This is a Publisher bug, not a fault in the edit. The fix is on an unmerged branch (commit
-b32c5c3a7), and no release has it. Same answers is a hard rule, so the record says
-`answers_changed`. The other 17 queries returned the same rows.
+This is a Publisher bug, not a fault in the edit. Its fix is in review as Publisher PR #2388.
+Same answers is a hard rule, so the record says `answers_changed`. The other 17 queries
+returned the same rows. The next run, below, avoids the 403 on a released Publisher.
 
 **Against the forecast:**
 
@@ -201,7 +203,41 @@ b32c5c3a7), and no release has it. Same answers is a hard rule, so the record sa
 - The dry run said both tables would serve. It does not run the workload over a built table,
   so it could not see the 403.
 
-Two notes on the record. The confirm is compared, in the app, with the overnight baseline; the
+### Confirmed on released 0.22.2, with the base file imported
+
+Workflow run `261209190903_915bf2` (`#/run/261209190903_915bf2`), no model spend. The candidate
+is the same two tables plus one line in the model's `index.malloy`:
+
+```malloy
+import "observations_base.malloy"
+```
+
+The import is what avoids the 403. With it, Publisher can find where `observations_base`
+declares the `where:` that `observations` inherits, so the rollup's query is answered from the
+rollup. The import is not exported: the package still lists only `observations`, `checklists`,
+`species` and `sites`, in one model file. No Publisher fix is needed for it.
+
+1. The simulator ran again from the overnight replay, now with the read times measured last
+   time. It chose the same tables. The dry run said both would serve.
+2. Publisher 0.22.2 built both: 2,476 ms.
+3. The confirm replay: 18 queries, 0 errors, every query's rows unchanged. The `checklists`
+   copy answered 3 queries and the rollup 1, including "species richness by state, 2023"
+   (219 ms overnight, 7 ms here).
+4. The base model was replayed right after, on the same server, all 18 live.
+
+Each query counted as often as it ran:
+
+| | Base, replayed beside | Candidate |
+|---|---|---|
+| p50 | 98 ms | 11 ms |
+| p95 | 1,849 ms | 400 ms |
+| Over 1 second | 11.5% | 0% |
+| Each query once | 3,781 ms | 1,344 ms |
+
+The app compares this change with that base replay, so its numbers are like for like. The
+change is `confirmed`: a person can now publish it.
+
+Two notes on the first confirm's record. It is compared, in the app, with the overnight baseline; the
 side-by-side base replay is its own measurement in the same run. The run's last step reads
 stopped, `key_audit_failed`: `R end` ran before the conducting agent's transcript held its mark.
 The audit, run on that transcript afterwards, found 0 reads of a held-out key.
@@ -209,8 +245,9 @@ The audit, run on that transcript afterwards, found 0 reads of a held-out key.
 ## 4. The history app
 
 `history_model.py` wrote the app into the history package, and wrote it again after the confirm replay. That rebuild counts an answer Publisher reports as `database` or `extract` as one from a stored table. Before it, the app counted only `storage`, so it showed no confirm from a current server. Every view the workflow lists
-ran on the working copy. On this committed copy, loaded into a plain 0.22.1 server as above,
-nine of them were run again and all answered. The page itself was not opened in a browser for
+ran on the working copy. It was rebuilt again after the confirmed latency run, and now opens on that run.
+Every view the workflow lists then ran on this committed copy, loaded into a plain 0.22.1
+server as above, and all answered. The page itself was not opened in a browser for
 this recording.
 
 ## What it cost

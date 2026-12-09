@@ -180,7 +180,7 @@ switcher. Look at: the Console's package page, your app, the board.
 
 ## Lab 2: switch to the pre-built example
 
-Say "Switch to the example." The agent loads two packages into your running Publisher, beside
+Say "Switch to the example." (or "Check it with an agent." or "Make it fast.": either switches first). The agent loads two packages into your running Publisher, beside
 yours, with no restart:
 
 - `feederwatch-reference`: the finished example model, `examples/feederwatch`, and its own

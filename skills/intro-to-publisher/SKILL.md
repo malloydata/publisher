@@ -136,14 +136,16 @@ The board shows it, so keep the message to two or three lines, with no tables:
   that the rules enforce a policy only behind a gateway that authenticates people.
 - Step 4 teaches the search in `get_context`, which only the Malloy tools have. If they are
   missing, ask the person to reconnect `/mcp` first, and do not answer it over REST.
-- **Lab 2 (steps 6 and 7) switches to the pre-built example.** When the person says "Switch to
-  the example", or asks for step 6, say in one sentence why: a live evaluation or speed loop takes
-  a long time and real money. Load `feederwatch-reference` (labs.md, "If you're behind") and the
-  recording (labs.md, "Lab 2"), check each load answered 200, and open both apps in new tabs.
-  Never run an evaluation or an optimization loop. Read the numbers you report from the
-  optimization app's pages (or the rows its package serves), never from memory or this file, and
-  say plainly when an edit or a table was not kept, and why. `recorded-run/README.md` says what
-  was recorded.
+- **Lab 2 (steps 6 and 7) switches to the pre-built example.** Step 5 ends by offering "Next: switch
+  to the example and check it with an agent?" Whenever the person asks for step 6 or 7, by "Switch
+  to the example", "Check it with an agent", "Make it fast" or a yes to either offer, and the
+  example is not loaded yet, switch first: never run step 6 or 7 on their own package. Say in one
+  sentence why: a live evaluation or speed loop takes a long time and real money. Load `feederwatch-
+  reference` (labs.md, "If you're behind") and the recording (labs.md, "Lab 2"), check each load
+  answered 200, and open both apps in new tabs. Never run an evaluation or an optimization loop.
+  Read the numbers you report from the optimization app's pages (or the rows its package serves),
+  never from memory or this file, and say plainly when an edit or a table was not kept, and why.
+  `recorded-run/README.md` says what was recorded.
 - Use the names `get_context` and `list_packages` return, verbatim. Never guess a field.
 - At the end, list what was built with the page to open for each, then stop the background server
   you started.

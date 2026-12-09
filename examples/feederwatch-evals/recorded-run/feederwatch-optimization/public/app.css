@@ -147,3 +147,4 @@
 .glossary dt { color: var(--ink); font-weight: 500; }
 .glossary dd { margin: 0; color: var(--body); line-height: 1.5; }
 @media (max-width: 560px) { .glossary div { grid-template-columns: 1fr; } .timeline li { grid-template-columns: 1fr; } .timeline__status { text-align: left; } }
+.asked--caveat { border-left-color: var(--accent); }
