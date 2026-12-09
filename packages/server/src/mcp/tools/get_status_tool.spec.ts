@@ -82,6 +82,34 @@ describe("get_status", () => {
       expect(JSON.stringify(payload)).not.toContain("secret-conn");
    });
 
+   it("carries degraded, the versions serving with refused parts", async () => {
+      const degraded = [
+         {
+            environment: "local",
+            package: "sales",
+            versionId: "1.0.0",
+            message:
+               "1 part of sales 1.0.0 is refused: source orders (orders.malloy)",
+            codes: ["load-table-missing"],
+            findings: [{ id: "0123456789abcdef", code: "load-table-missing" }],
+         },
+      ];
+      const handler = captureHandler({
+         getStatus: async () =>
+            ({
+               timestamp: 1,
+               initialized: true,
+               frozenConfig: false,
+               operationalState: "serving",
+               environments: [{ name: "local", packages: [{ name: "sales" }] }],
+               degraded,
+            }) as never,
+      });
+      const payload = parse(await handler());
+      expect(payload.degraded).toEqual(degraded);
+      expect("loadErrors" in payload).toBe(false);
+   });
+
    it("omits loadErrors when the status has none", async () => {
       const handler = captureHandler({
          getStatus: async () =>
@@ -97,6 +125,7 @@ describe("get_status", () => {
       expect("loadErrors" in payload).toBe(false);
       expect("emptyReason" in payload).toBe(false);
       expect("unrecoverable" in payload).toBe(false);
+      expect("degraded" in payload).toBe(false);
    });
 
    it("passes unrecoverable through, since a connection held down reads as serving", async () => {

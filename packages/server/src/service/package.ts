@@ -126,7 +126,7 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
-import type { LoadFinding } from "./load_findings";
+import { loadFindingId, type LoadFinding } from "./load_findings";
 import {
    confirmUnreadableTables,
    packageRefusal,
@@ -750,6 +750,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private renderTagWarnings: ApiPackageWarning[] = [];
    /** What the load that built this copy refused ({@link getLoadFindings}). */
    private loadFindings: LoadFinding[] = [];
+   /** When this copy was built, the `detectedAt` of its extracts' findings. */
+   private readonly loadedAt = new Date().toISOString();
    /** The column record its version was published with, which its loads compare. */
    private columnRecord: ColumnRecord | undefined;
    /**
@@ -2288,7 +2290,67 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * (docs/schema-drift.md). Empty when it refused nothing.
     */
    public getLoadFindings(): LoadFinding[] {
-      return this.loadFindings;
+      const extracts = this.refusedExtractFindings();
+      return extracts.length > 0
+         ? [...this.loadFindings, ...extracts]
+         : this.loadFindings;
+   }
+
+   /**
+    * Each refused extract's finding, as a `scope: extract` load finding, so a
+    * host reads one list (docs/schema-drift.md, "Mapping to the other
+    * shapes"). Its refusal is the extract's own rule; this only reports it.
+    */
+   private refusedExtractFindings(): LoadFinding[] {
+      const versionId = this.getVersionId();
+      return (this.extractStatusesNow() ?? []).flatMap((status) => {
+         const found = status.finding;
+         if (status.state !== "refused" || !found) return [];
+         const location = {
+            ...(found.location.file !== undefined
+               ? { file: found.location.file }
+               : {}),
+            ...(found.location.line !== undefined
+               ? { line: found.location.line }
+               : {}),
+            ...(found.location.sourceName !== undefined
+               ? { sourceName: found.location.sourceName }
+               : {}),
+            ...(found.location.queryName !== undefined
+               ? { queryName: found.location.queryName }
+               : {}),
+            ...(found.location.viewName !== undefined
+               ? { viewName: found.location.viewName }
+               : {}),
+            target: status.target,
+            ...(found.location.column !== undefined
+               ? { column: found.location.column }
+               : {}),
+         };
+         return [
+            {
+               id: loadFindingId({
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId,
+                  scope: "extract",
+                  code: found.code,
+                  subject: status.target,
+                  location,
+               }),
+               scope: "extract" as const,
+               cause: found.cause ?? "model_text",
+               code: found.code,
+               severity: "error" as const,
+               message: found.message,
+               why: found.why,
+               ...(found.fix.length > 0 ? { fix: found.fix } : {}),
+               location,
+               phase: "load" as const,
+               detectedAt: this.loadedAt,
+            },
+         ];
+      });
    }
 
    /**
@@ -3027,7 +3089,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (warnings.length > 0) {
          metadata.exploresWarnings = warnings;
       }
-      if (this.loadFindings.length > 0) metadata.findings = this.loadFindings;
+      const findings = this.getLoadFindings();
+      if (findings.length > 0) metadata.findings = findings;
       // Every advisory finding shares one warnings array. Each must ride the
       // API because the load tolerates it, so otherwise only the log says so.
       const allWarnings = [

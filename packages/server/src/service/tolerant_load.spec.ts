@@ -422,6 +422,51 @@ describe("findings", () => {
       expect(second[0].detectedAt).toBeDefined();
    });
 
+   it("include each refused extract's finding as a scope: extract finding, its id keyed by target", async () => {
+      const pkg = await load({ "a.malloy": `source: ok is ${T}\n` });
+      const spy = spyOn(pkg, "extractStatusesNow").mockReturnValue([
+         {
+            target: "credible.orders",
+            queryName: "orders_extract",
+            modelPath: "a.malloy",
+            address: "x",
+            state: "refused",
+            finding: {
+               code: "extract-origin-unreachable",
+               scope: "extract",
+               cause: "connection",
+               severity: "error",
+               location: {
+                  file: "a.malloy",
+                  line: 3,
+                  queryName: "orders_extract",
+               },
+               message: "the origin could not be reached",
+               why: "it answers once the origin does",
+               fix: [],
+            },
+         } as never,
+      ]);
+      try {
+         const [extract] = pkg.getLoadFindings();
+         expect(extract).toMatchObject({
+            scope: "extract",
+            cause: "connection",
+            code: "extract-origin-unreachable",
+            location: {
+               file: "a.malloy",
+               line: 3,
+               queryName: "orders_extract",
+               target: "credible.orders",
+            },
+         });
+         expect(extract).not.toHaveProperty("fix");
+         expect(extract.id).toMatch(/^[0-9a-f]{16}$/);
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
    it("ride the package resource with their detail", async () => {
       const pkg = await load({
          "a.malloy": `source: orders is ${T} extend { dimension: d is nope }\nsource: ok is ${T}\n`,

@@ -27,12 +27,12 @@ A JSON object with:
 - environments: each environment's packages, each with a status of {serving, loading} (both while a reload serves). A package loading for the first time is not listed (REST: includeLoading=true).
 - environments[].materialization: per materializing package, { package, mode, counts by state, notServed }.
 - emptyReason (only when no config was found at startup or the --config path was missing): why, and the path checked; the server still reports serving.
-- initError (only when startup failed): why. The server stays "initializing" and never serves; usually an unwritable server root (publisher.db) or an unset \${VAR} in the config's environments. A load failure is under loadErrors instead.
-- degraded (only present when a package loaded with refused parts): entries of {environment, package, versionId?, message, codes, findings}. The package IS serving; only the parts its findings name answer 409 (MODEL_UNAVAILABLE, SOURCE_UNAVAILABLE) because the database no longer holds what they read. reload_package re-checks them.
-- loadErrors (only present when something failed): entries of {environment, package?, versionId?, message, findings?, stale?, transient?}. WITHOUT stale: the package (or whole environment, when package is absent) did not load and is missing from environments, a failed package add included. WITH stale: true: the package IS serving, but not from its current state; the message says why (often a reload that failed to compile: fix the file and reload_package). transient: true: the database refused (or a DuckDB instance is being replaced, or a DuckLake catalog is lost), not a model fault.
+- initError (only when startup failed): why; the server stays "initializing" and never serves; often an unwritable server root.
+- degraded (only when a package loaded with refused parts): {environment, package, versionId?, message, codes, findings}. It serves; only its findings' parts answer 409.
+- loadErrors (only present when something failed): entries of {environment, package?, versionId?, message, findings?, stale?, transient?}. WITHOUT stale: the package (or whole environment, when package is absent) did not load and is missing from environments, a failed package add included. WITH stale: true: the package IS serving, but not from its current state; the message says why (often a reload that failed to compile: fix the file and reload_package). transient: true: the database refused, not a model fault.
 - unrecoverable (only when something is down): {environment, kind: "connection" | "destination" | "package", name, versionId?} entries that answer 503 CONNECTION_UNRECOVERABLE until a restart. Do not retry; ask the user to restart a local server.
 
-No loadErrors key means everything configured loaded and nothing is stale; no unrecoverable key means nothing is held down.`;
+No loadErrors key: everything configured loaded and nothing is stale; no unrecoverable key: nothing is held down.`;
 
 type StatusPackage = NonNullable<
    components["schemas"]["ServerStatusEnvironment"]["packages"]

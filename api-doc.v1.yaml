@@ -1722,7 +1722,9 @@ paths:
           description: "An extract the query reads cannot answer. `reason`:
             `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
             `EXTRACT_REFUSED`: the extract was refused when the version loaded.
-            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
+            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`.
+            `MODEL_UNAVAILABLE`, `SOURCE_UNAVAILABLE`: the model, or a source or named query the query reaches, was
+            refused when the version loaded (`details` is its finding)."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
@@ -6021,6 +6023,8 @@ components:
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
             `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`: `ExtractUnavailableDetails`.
+            `MODEL_UNAVAILABLE`, `SOURCE_UNAVAILABLE`: `Problem`, the refusing finding with its extension members
+            (`id`, `scope`, `cause`, `phase`, `detectedAt`, `why`, `fix`), never its operator-only detail.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
       readOnly: true
@@ -6047,7 +6051,11 @@ components:
         target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
         out. In v1 no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
         sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer it. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
-        MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED."
+        MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED.
+        MODEL_UNAVAILABLE and SOURCE_UNAVAILABLE (each 409) mean a query reached a part of a version that loaded, refused
+        when it loaded because its database no longer holds what it reads: its model file, or a source or named query it
+        enters, joins or reads. `details` is the refusing finding as a `Problem`. The same query succeeds once the cause
+        is fixed and the version reloads; a router does not rerun it elsewhere."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6061,6 +6069,8 @@ components:
         - EXTRACT_SQL_REFUSED
         - EXTRACT_TARGET_REFUSED
         - EXTRACT_DESCRIBE_ORIGIN_REFUSED
+        - MODEL_UNAVAILABLE
+        - SOURCE_UNAVAILABLE
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY
@@ -6798,6 +6808,17 @@ components:
         unflagged ones and asks about the rest.
       required: [code, severity, location, message, why, fix]
       properties:
+        scope:
+          type: string
+          enum: [extract]
+          description: Always `extract`, the scope a `LoadFinding` would give it.
+        cause:
+          type: string
+          enum: [model_text, origin, connection]
+          description: >-
+            As `LoadFinding.cause`: `connection` when the origin could not be
+            reached, `origin` when it answered without what the query reads
+            or changed under a published version, `model_text` otherwise.
         code:
           $ref: "#/components/schemas/ExtractFindingCode"
         severity:
@@ -8447,6 +8468,39 @@ components:
         replacement:
           type: string
           description: A suggested fix, the text that replaces `range`. Absent when the problem has no mechanical fix.
+        id:
+          type: string
+          description: "On a load finding (`MODEL_UNAVAILABLE`, `SOURCE_UNAVAILABLE` details): its stable id, the same across
+            loads, restarts and replicas. Absent on every other problem."
+        scope:
+          type: string
+          description: On a load finding, what is refused (`package`, `model`, `source`, `extract`); an open set.
+        cause:
+          type: string
+          enum: [model_text, origin, connection]
+          description: On a load finding, why it is refused.
+        phase:
+          type: string
+          enum: [load, query]
+          description: On a load finding, whether a load or a query's check found it.
+        detectedAt:
+          type: string
+          format: date-time
+          description: On a load finding, when this server process found it.
+        why:
+          type: string
+          description: On a load finding, why it is refused and what fixes it.
+        fix:
+          type: array
+          description: On a load finding, the alternative fixes, first preferred, when there is an edit to offer.
+          items:
+            type: object
+        target:
+          type: string
+          description: On an extract's load finding, its target (`<connection>.<name>`).
+        column:
+          type: string
+          description: On an extract's load finding, the output column of its target it is about.
       readOnly: true
 
     PublisherConnection:

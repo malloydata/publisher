@@ -1348,6 +1348,15 @@ export class ExtractBoundConnection implements Connection {
                : undefined;
          const finding = (found: ExtractRefusal) => ({
             code: found.code as components["schemas"]["ExtractFindingCode"],
+            // The scope and cause a load finding would give it
+            // (docs/schema-drift.md, section 2).
+            scope: "extract" as const,
+            cause:
+               found.code === "extract-origin-unreachable"
+                  ? ("connection" as const)
+                  : found.code === "extract-origin-incompatible"
+                    ? ("origin" as const)
+                    : ("model_text" as const),
             severity: "error" as const,
             location: {
                file: declaration.modelPath,

@@ -410,7 +410,16 @@ describe("the extracts contract", () => {
 
       it(`${name}: findings, fixes and edits have their pinned shapes`, () => {
          expect(keys(schemas.ExtractFinding)).toEqual(
-            sorted(["code", "severity", "location", "message", "why", "fix"]),
+            sorted([
+               "code",
+               "scope",
+               "cause",
+               "severity",
+               "location",
+               "message",
+               "why",
+               "fix",
+            ]),
          );
          expect(
             keys(schemas.ExtractFinding.properties?.location ?? {}),

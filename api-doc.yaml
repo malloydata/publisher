@@ -1979,6 +1979,17 @@ paths:
             nothing. See "Dry run" above.
           schema:
             type: boolean
+        - name: strict
+          in: query
+          required: false
+          description: >-
+            Whether a new version's load is strict, any finding (a model that does
+            not compile) rejecting it with every finding in the response's
+            `findings` (true), or tolerant, publishing it with those parts refused
+            (false). Absent, the `strictPublish` setting decides (on by default).
+            A version already published is answered as it is loaded.
+          schema:
+            type: boolean
       requestBody:
         required: true
         content:
@@ -16014,7 +16025,8 @@ components:
         physical table, a connection's host or a source curation hides.
         `detail` is operator-only: a 409 body and `get_context` carry the
         finding without it.
-      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      required:
+        [id, scope, cause, code, severity, message, why, phase, detectedAt]
       properties:
         id:
           type: string
