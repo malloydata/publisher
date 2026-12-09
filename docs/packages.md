@@ -366,6 +366,16 @@ with the line and the spelling it meant:
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
+- `entities-…` (warnings): an `#(index)` or a required `#(filter)` an index cannot honor. The
+  field is left out of `GET …/entities`, and a host that indexes may refuse the publish.
+
+  | Code | Means |
+  |---|---|
+  | `entities-parameterized-source` | An `#(index)` dimension on a source with a required parameter, whose values an indexer cannot enumerate. |
+  | `entities-multiple-required-filters` | An `#(index)` dimension partitioned by more than one required `#(filter)`; an index supports one. |
+  | `entities-required-filter-missing-dimension` | A required `#(filter)` names a dimension the source does not have. |
+  | `entities-required-filter-non-public-dimension` | A required `#(filter)` names a dimension that is not public. |
+  | `entities-unknown` | An index finding of a kind this server does not classify. |
 
 Near misses of other routes are warnings, not refusals: a route that only looks like one of these
 may belong to another application, and a publish still succeeds. Materialization routes and gates

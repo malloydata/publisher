@@ -7866,10 +7866,12 @@ components:
             `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
             `entities-required-filter-missing-dimension`,
-            `entities-required-filter-non-public-dimension`): an
+            `entities-required-filter-non-public-dimension`, and
+            `entities-unknown` for an index finding of a kind this server
+            does not classify): an
             `#(index)` or required `#(filter)` an index cannot honor, left
             out of `GET …/entities` (`model` its file; `warn`). The per-file
-            report findings (`notebook-…`, `report-…`) and the report
+            report findings (`report-…`, docs/reports.md) and the report
             curation findings (`report-on-surface`,
             `index-is-not-a-report`). The message wording may change; the
             code does not.
