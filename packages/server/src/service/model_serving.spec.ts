@@ -119,6 +119,9 @@ function host(
       withoutPreaggregateEntries: (m: BuildManifest | undefined) => m,
       assertFilterGivens: () => {},
       resolveQueryMetadata: () => undefined,
+      // A version no load refused any part of.
+      refusedReached: async () => undefined,
+      refusedTableRead: () => undefined,
       ...overrides,
    } as unknown as ModelServingHost;
    return {
