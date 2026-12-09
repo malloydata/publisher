@@ -4,12 +4,12 @@
 # Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
 # Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
 #
-# Who gets a review: CodeRabbit reviews a pull request that carries the
-# `coderabbit-review` label, and nothing else. The `CodeRabbit review label` workflow
-# (.github/workflows/coderabbit-review-label.yml) adds it to a pull request whose author
-# has write, maintain or admin access to this repository. Anyone else's pull request is
-# reviewed only when someone who can add labels (triage access or higher) adds it, which
-# is also how a maintainer asks for a review.
+# Who gets a review: CodeRabbit reviews a pull request on its own once, when it is ready,
+# and only if it carries the `coderabbit-review` label. The `CodeRabbit review label`
+# workflow (.github/workflows/coderabbit-review-label.yml) adds the label to a pull request
+# whose author has write, maintain or admin access to this repository; anyone else's gets
+# it only from someone with triage access or higher. Later pushes are not reviewed on their
+# own: comment `@coderabbitai review` (new commits) or `@coderabbitai full review`.
 
 language: en-US
 
@@ -31,15 +31,14 @@ reviews:
     enabled: false
   fail_commit_status: false
 
-  # A labelled, non-draft pull request into the default branch is reviewed, and again on
-  # each push. A draft is reviewed once it is marked ready.
+  # A labelled, non-draft pull request into the default branch is reviewed once, when it
+  # opens or is marked ready. A push after that is not reviewed until someone asks.
   auto_review:
     enabled: true
     labels:
       - coderabbit-review
     drafts: false
-    auto_incremental_review: true
-    auto_pause_after_reviewed_commits: 0 # never pause; the default pauses after 5
+    auto_incremental_review: false
 
   # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
   # the whole review with "Consumption pre-merge execution is not available yet". The
@@ -141,13 +140,13 @@ reviews:
     languagetool:
       enabled: false
 
-# Only malloydata organization members can talk to CodeRabbit in a comment, so an
-# outsider cannot start a review. Publisher's maintainers are repository collaborators
-# rather than organization members, so they ask for a review with the
-# `coderabbit-review` label instead. It replies only when tagged.
+# Anyone can ask for a review or talk to CodeRabbit in a comment: publisher's maintainers
+# are repository collaborators rather than malloydata organization members, and CodeRabbit
+# can only allow organization members or everyone. It replies only when tagged. Only the
+# label above decides which pull requests are reviewed without being asked.
 chat:
   art: false
-  allow_non_org_members: false
+  allow_non_org_members: true
   auto_reply: false
 
 knowledge_base:
