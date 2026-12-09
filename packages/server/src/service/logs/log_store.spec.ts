@@ -177,6 +177,19 @@ describe("logs store", () => {
       expect(redactErrorLiterals("name = 'o''brien'")).toBe("name = ?");
    });
 
+   it("keeps a Malloy position and redacts every other number and quoted string", () => {
+      expect(
+         redactErrorLiterals(
+            "line 1:30 'nope' is not defined; line 2:4 tenant_id = 42",
+         ),
+      ).toBe("line 1:30 ? is not defined; line 2:4 tenant_id = ?");
+      expect(
+         redactErrorLiterals(
+            "Could not cast literal \"west\" to INT64 at [3:7]; 'line 9:9'",
+         ),
+      ).toBe("Could not cast literal ? to INT64 at [?:?]; ?");
+   });
+
    it("holds rows until the store opens, then writes them first", async () => {
       emit("publisher.tool_call", {
          "publisher.tool_call.tool": "get_status",

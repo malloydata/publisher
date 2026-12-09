@@ -233,15 +233,26 @@ export async function setUpLogsEnvironment(
    const connection = await environment.getMalloyConnection(LOGS_CONNECTION);
    const sink = await LocalSink.open(connection as unknown as SqlRunner);
    await logStoreExporter().attach(sink);
-   startRetention(sink);
+   const retention = startRetention(sink);
+   // Never cleared once set, so the name stays reserved for this boot even
+   // if the setup below throws. Freeing it would let a POST create a `logs`
+   // environment that the next boot skips (it sets this one up instead).
    builtinServing = true;
-   for (const pkg of BUILTIN_PACKAGES) {
-      await mountBuiltinPackage(store, environment, environmentPath, pkg);
+   try {
+      for (const pkg of BUILTIN_PACKAGES) {
+         await mountBuiltinPackage(store, environment, environmentPath, pkg);
+      }
+      // Loads and records the registered packages. Not addPackageToDatabase:
+      // that looks the environment up through the store, which waits for the
+      // very initialization this runs inside.
+      await store.addEnvironmentToDatabase(environment, { syncPath: "boot" });
+   } catch (error) {
+      // The caller unloads the environment and closes its connection, so
+      // stop writing to it. Later rows are held, up to MAX_HELD_ROWS.
+      logStoreExporter().detach();
+      retention.stop();
+      throw error;
    }
-   // Loads and records the registered packages. Not addPackageToDatabase:
-   // that looks the environment up through the store, which waits for the
-   // very initialization this runs inside.
-   await store.addEnvironmentToDatabase(environment, { syncPath: "boot" });
 }
 
 async function mountBuiltinPackage(

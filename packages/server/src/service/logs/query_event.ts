@@ -36,13 +36,18 @@ export interface QueryRecord {
 /**
  * An error's text with every quoted string and number replaced by `?`, so a
  * literal the driver quoted back (a secure given's value in a row filter)
- * is not kept.
+ * is not kept. Both quote styles go: BigQuery quotes a value with double
+ * quotes. A Malloy position (`line 1:30`) outside a quoted string is kept:
+ * it says where the error is, not what a value was.
  */
 export function redactErrorLiterals(text: string): string {
    return text
       .replace(/'(?:[^']|'')*'/g, "?")
       .replace(/"(?:[^"\\]|\\.)*"/g, "?")
-      .replace(/\b\d+(?:\.\d+)?\b/g, "?");
+      .replace(
+         /(\bline \d+:\d+\b)|\b\d+(?:\.\d+)?\b/g,
+         (_match, position: string | undefined) => position ?? "?",
+      );
 }
 
 /**

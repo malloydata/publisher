@@ -57,7 +57,7 @@ source: tool_calls is logs.table('server.tool_call') extend {
   }
 }
 
-#(doc) The queries this server answered, one row per access record, without #(secure) given values. A query an MCP tool ran joins its tool call by `span_id`.
+#(doc) The queries this server answered, one row per access record, without #(secure) given values. A query an MCP tool ran joins its tool call by `span_id`. The views leave out queries against this `logs` environment itself; the source keeps them.
 source: queries is logs.table('server.query') extend {
   primary_key: event_id
   rename: source_name is `source`
@@ -93,6 +93,7 @@ source: queries is logs.table('server.query') extend {
 
   #(doc) Queries and latency by source, slowest mean first
   view: latency_by_source is {
+    where: environment != 'logs'
     group_by: environment, `package`, source_name
     aggregate: query_count, mean_duration_ms, max_duration_ms, failed_count
     order_by: mean_duration_ms desc
@@ -101,6 +102,7 @@ source: queries is logs.table('server.query') extend {
   #(doc) Queries and latency by day
   # line_chart
   view: by_day is {
+    where: environment != 'logs'
     group_by: query_day
     aggregate: query_count, mean_duration_ms
     order_by: query_day
@@ -108,6 +110,7 @@ source: queries is logs.table('server.query') extend {
 
   #(doc) Query shapes (the same question asked any way) by total time spent, the first place to look for a table worth materializing
   view: slowest_shapes is {
+    where: environment != 'logs'
     where: shape_key is not null
     group_by: source_name, shape_key
     aggregate:
@@ -121,6 +124,7 @@ source: queries is logs.table('server.query') extend {
 
   #(doc) How answers were served: live, or from a stored table
   view: served_from_mix is {
+    where: environment != 'logs'
     group_by: answered_from
     aggregate: query_count, mean_duration_ms
     order_by: query_count desc
@@ -128,6 +132,7 @@ source: queries is logs.table('server.query') extend {
 
   #(doc) Queries that did not answer ok, by outcome and error
   view: errors is {
+    where: environment != 'logs'
     where: outcome != 'ok'
     group_by: outcome, status, source_name, error
     aggregate: query_count
@@ -136,6 +141,7 @@ source: queries is logs.table('server.query') extend {
 
   #(doc) The 50 most recent queries, newest first
   view: recent is {
+    where: environment != 'logs'
     select: recorded_at, environment, `package`, model_path, source_name, query_name, outcome, duration_ms, row_count, caller
     order_by: recorded_at desc
     limit: 50

@@ -42,27 +42,41 @@ type ToolHandler<Shape extends z.ZodRawShape> = (
 export const MAX_STORED_ARGUMENT_CHARS = 16_000;
 
 /**
+ * The argument keys whose values are given or filter values, at any depth:
+ * `report_api` nests them under `body`, and `get_context` spells the filters
+ * `filter_params`.
+ */
+const VALUE_BEARING_KEYS = new Set(["givens", "filterParams", "filter_params"]);
+
+/** `value` with each entry's value replaced by `?`, its names kept; anything but an object becomes `?`. */
+function redactedValues(value: unknown): unknown {
+   if (value === undefined || value === null) return value;
+   return typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).map((key) => [key, "?"]))
+      : "?";
+}
+
+/** `value` with every value-bearing key's values redacted, wherever it is. */
+function withValuesRedacted(value: unknown): unknown {
+   if (Array.isArray(value)) return value.map(withValuesRedacted);
+   if (!value || typeof value !== "object") return value;
+   return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+         key,
+         VALUE_BEARING_KEYS.has(key)
+            ? redactedValues(entry)
+            : withValuesRedacted(entry),
+      ]),
+   );
+}
+
+/**
  * The arguments as the logs store keeps them: given and filter values
- * replaced by `?`, names kept, as the access record keeps no given value.
+ * replaced by `?` wherever they sit, names kept, as the access record keeps
+ * no given value.
  */
 export function storedArguments(params: unknown): string {
-   const redactValues = (value: unknown) =>
-      value && typeof value === "object" && !Array.isArray(value)
-         ? Object.fromEntries(Object.keys(value).map((key) => [key, "?"]))
-         : value;
-   const kept =
-      params && typeof params === "object" && !Array.isArray(params)
-         ? {
-              ...params,
-              ...("givens" in params
-                 ? { givens: redactValues(params.givens) }
-                 : {}),
-              ...("filterParams" in params
-                 ? { filterParams: redactValues(params.filterParams) }
-                 : {}),
-           }
-         : params;
-   return JSON.stringify(kept ?? null);
+   return JSON.stringify(withValuesRedacted(params) ?? null);
 }
 
 /** The characters of a result's text content. */
