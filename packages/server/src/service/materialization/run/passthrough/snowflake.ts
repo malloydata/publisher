@@ -39,6 +39,7 @@ import {
    snowflakeCostSQL,
    snowflakeSetQueryTagStatement,
 } from "../warehouse_sql";
+import { runSQLBounded } from "../../../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -192,7 +193,10 @@ async function alignSnowflakeSession(
    for (const check of snowflakeSessionCheckSQL(handle)) {
       let held: string | null = null;
       try {
-         held = settingValueOf(await session.runSQL(check.sql), check.name);
+         held = settingValueOf(
+            await runSQLBounded(session, check.sql),
+            check.name,
+         );
       } catch (error) {
          throw new Error(
             `The Snowflake build session's ${check.name} could not be read back, so the build cannot be sure its buckets match live's: ${error instanceof Error ? error.message : String(error)}`,
@@ -277,7 +281,8 @@ export async function snowflakeReadCostAfterBuild(
    const tag = snowflakeQueryTagValue(queryMetadata);
    if (tag === undefined) return null;
    try {
-      const costResult = await session.runSQL(
+      const costResult = await runSQLBounded(
+         session,
          passthroughSnowflake(snowflakeCostSQL(tag, database), handle),
       );
       const candidates = resultRows(costResult);
