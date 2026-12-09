@@ -28,7 +28,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { redactDriverText } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import {
    type UpstreamSchemaReading,
@@ -109,7 +109,7 @@ export async function readUpstreamSchemas(args: {
          connections.set(name, undefined);
          connectionFailures.set(name, {
             transient: isTransientDatabaseError(err),
-            detail: redactDriverText(
+            detail: redactSecrets(
                err instanceof Error ? err.message : String(err),
             ),
          });

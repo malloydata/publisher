@@ -313,7 +313,7 @@ import {
    isTransientDatabaseError,
    refuseTransientlyUnread,
 } from "../transient_database_errors";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
    callerVisibleText,
@@ -3909,7 +3909,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  names,
                  hold: hold || (had && this.keptUnread.hold),
                  ...(error !== undefined
-                    ? { lastError: redactPgSecrets(error) }
+                    ? { lastError: redactSecrets(error) }
                     : {}),
                  since:
                     (had && this.keptUnread.since) || new Date().toISOString(),
