@@ -3194,14 +3194,18 @@ class RetrievalSplitTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
         base = {"target": TARGET, "workflow_run_id": "w1"}
         m = lambda rid, role, at, side="a": {**base, "run_id": rid, "kind": "quality", "role": role,  # noqa: E731
-                                              "check_n": 1, "side": side, "started_at": at}
+                                              "check_n": 1, "side": side, "started_at": at,
+                                              "content_hash": "h1", "set_sha": "s1"}
         a = lambda rid, q, outcome, state="", recall=None, req="", got="": {  # noqa: E731
             **base, "run_id": rid, "qid": q, "attempt": 0, "outcome": outcome, "retrieval": state,
             "retrieval_recall": recall, "entities_required": req, "entities_delivered": got}
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(self.d, "measurement", "m", [m("r_a", "", "2026-12-01T00:00:00"),
                                                       m("r_b", "", "2026-12-02T00:00:00", "b"),
-                                                      {**m("r_c", "candidate", "2026-12-03T00:00:00"), "check_n": 2}])
+                                                      {**m("r_c", "candidate", "2026-12-03T00:00:00"), "check_n": 2},
+                                                      # The newest try, aborted part way: it never trends.
+                                                      {**m("r_d", "", "2026-12-04T00:00:00"), "check_n": 3,
+                                                       "status": "aborted"}])
             record.write(self.d, "answer", "a", [
                 a("r_a", "q1", "pass", "complete", 1.0), a("r_a", "q2", "fail", "complete", 1.0),
                 a("r_a", "q3", "pass", "short", 0.5), a("r_a", "q4", "near", "short", 0.0),
@@ -3211,7 +3215,8 @@ class RetrievalSplitTest(unittest.TestCase):
                 a("r_a", "q9", "pass"),
                 # Written before outcomes were stored: not scored, as the pass rate reads it.
                 a("r_a", "q10", "", "complete", 1.0),
-                a("r_b", "q1", "pass", "complete", 1.0), a("r_c", "q1", "fail", "short", 0.0)])
+                a("r_b", "q1", "pass", "complete", 1.0), a("r_c", "q1", "fail", "short", 0.0),
+                a("r_d", "q1", "fail", "short", 0.0)])
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.d.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
         self.src = history_model.sources(parts, TARGET)
@@ -3246,6 +3251,15 @@ class RetrievalSplitTest(unittest.TestCase):
         self.assertEqual(flags(rows["r_b"]), ("true", "true"))
         # A candidate's draft is never the model in use.
         self.assertEqual(flags(rows["r_c"]), ("false", "false"))
+        # Nor is a run that did not complete, though its own page still shows it.
+        self.assertEqual(flags(rows["r_d"]), ("false", "false"))
+        self.assertEqual([r["run_id"] for r in self.sql("retrieval_points", "run_id", "where in_use order by started_at")],
+                         ["r_a", "r_b"])
+
+    def test_an_aborted_run_does_not_make_a_question_unstable(self):
+        # q1 passed in both complete runs and failed in the aborted one.
+        got = {r["qid"]: (r["runs"], r["stability"]) for r in self.sql("question_stability", "qid, runs, stability")}
+        self.assertEqual(got["q1"], (2, "stable_pass"))
 
 
 class TwoTargetTest(unittest.TestCase):

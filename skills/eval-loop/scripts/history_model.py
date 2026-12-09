@@ -690,6 +690,14 @@ def unedited(col: str) -> str:
     return f"coalesce({col}, '') in ('baseline', '')"
 
 
+def complete(col: str) -> str:
+    """A measurement that ran to the end (run.json's `status`). An incomplete
+    or aborted run is stored, and its own page shows it, but it never joins a
+    trend: its answers are a part of the set. A row written before the status
+    was stored reads as complete, as run_index reads it."""
+    return f"coalesce(nullif({col}, ''), 'complete') = 'complete'"
+
+
 # The measured noise of each set: every VALID check of the model as it is
 # (`unedited`: the model against itself, an A/A check), with the set and
 # model its runs measured.
@@ -711,12 +719,12 @@ SCORED = "outcome in ('pass', 'fail', 'near')"
 # Each question's stability over every run of the model people use now: the
 # model (content hash, else version) and set version of the latest baseline
 # or plain measurement, and every such measurement of that same model and
-# set. `stable_pass` passed every scored try, `stable_fail` failed every one,
+# set. Only runs that completed (`complete`). `stable_pass` passed every scored try, `stable_fail` failed every one,
 # `unstable` did both; `held` has no scored try or a key the judge doubted.
 # 100% means every question is a stable pass.
 QUESTION_STABILITY = """with m as (
       select run_id, target, coalesce(nullif(content_hash, ''), base_version) as model_key, set_sha, started_at
-      from ({measurement}) where kind = 'quality' and {unedited}),
+      from ({measurement}) where kind = 'quality' and {unedited} and {complete}),
     -- each target's own latest model and set: two targets are never compared
     latest as (select target, model_key, set_sha from m
                qualify row_number() over (partition by target order by started_at desc nulls last, run_id desc) = 1),
@@ -793,7 +801,8 @@ ANSWER_RETRIEVAL = """select x.*,
 # `entity_share` is the headline: entities search found out of the entities
 # the checked answers needed, pooled (`entities_found` / `entities_needed`).
 # `in_use`: a try of a model people use, over the whole set (never a
-# candidate's draft, a rerun of chosen questions, or focus questions); only
+# candidate's draft, a rerun of chosen questions, focus questions, or a run
+# that did not complete); only
 # those make the trend. `is_latest`: a target's newest such try. `run_id` is its
 # first part, the page a link opens.
 RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_share,
@@ -806,7 +815,8 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
             max(m.side) as side, min(m.run_id) as run_id, count(distinct m.run_id) as parts,
             min(m.started_at) as started_at, min(m.label) as label, max(m.role) as role,
             max(m.candidate_id) as candidate_id, max(m.base_version) as base_version,
-            bool_and(coalesce(m.role, '') <> 'candidate' and m.rerun is null and m.selection = 'all') as in_use,
+            bool_and(coalesce(m.role, '') <> 'candidate' and m.rerun is null and m.selection = 'all' and {complete})
+              as in_use,
             count(*) as answers,
             count(*) filter (where a.outcome = 'pass') as passed,
             count(*) filter (where a.{scored}) as scored,
@@ -2666,7 +2676,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          key_label=label("q.key_status", KEY_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
-    part("question_stability", QUESTION_STABILITY, "measurement answer case", unedited=unedited("role"))
+    part("question_stability", QUESTION_STABILITY, "measurement answer case", unedited=unedited("role"),
+         complete=complete("status"))
     part("set_noise", SET_NOISE, "check check_run measurement", unedited_c=unedited("c.role"))
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
@@ -2692,7 +2703,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("answer_detail", ANSWER_DETAIL, "answer_retrieval case flip measurement_labelled",
          cause_label=label("f.cause", FLIP_LABEL))
     part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval", not_scored=NOT_SCORED,
-         not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT))
+         not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT), complete=complete("m.status"))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",
          test_words=words_sql("k.failed_test", TEST_LABEL))
     part("flip_labelled", FLIP_LABELLED, "flip", cause_label=label("f.cause", FLIP_LABEL))
