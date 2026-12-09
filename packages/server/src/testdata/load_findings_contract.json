@@ -7,7 +7,7 @@
         "cause": "origin",
         "code": "load-compile-failed",
         "severity": "error",
-        "message": "source orders in orders.malloy reads discount, which its table no longer has",
+        "message": "source orders reads a column its table no longer has",
         "why": "What it reads changed after this version was published (a column dropped or renamed, a type changed). Restore it, or publish a version that does not read it. The next reload re-checks it, and it answers again once it compiles.",
         "location": {
           "file": "orders.malloy",
@@ -32,7 +32,7 @@
         "cause": "origin",
         "code": "load-dependency-refused",
         "severity": "error",
-        "message": "source regional in orders.malloy is refused: its base reads a definition that is refused",
+        "message": "source regional is refused: its base reads a definition that is refused",
         "why": "A part that reads a refused part is refused with it. It answers again once what it reads does.",
         "location": {
           "file": "orders.malloy",
@@ -70,7 +70,7 @@
         "cause": "origin",
         "code": "load-compile-failed",
         "severity": "error",
-        "message": "source orders in orders.malloy reads discount, which its table no longer has",
+        "message": "source orders reads a column its table no longer has",
         "why": "What it reads changed after this version was published (a column dropped or renamed, a type changed). Restore it, or publish a version that does not read it. The next reload re-checks it, and it answers again once it compiles.",
         "location": {
           "file": "orders.malloy",
@@ -95,7 +95,7 @@
         "cause": "origin",
         "code": "load-dependency-refused",
         "severity": "error",
-        "message": "source regional in orders.malloy is refused: its base reads a definition that is refused",
+        "message": "source regional is refused: its base reads a definition that is refused",
         "why": "A part that reads a refused part is refused with it. It answers again once what it reads does.",
         "location": {
           "file": "orders.malloy",

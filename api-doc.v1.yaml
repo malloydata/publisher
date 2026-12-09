@@ -9158,7 +9158,20 @@ components:
         - ADDRESS_UNRESOLVED
         - EXTRACT_FINDING
         - EXTRACT_READER_STORED
-      description: "Why the eligibility check refused a persisted source at compile time. A run's build-time refusals add their
+        - load-compile-failed
+        - load-table-missing
+        - load-table-unreadable
+        - load-connection-unavailable
+        - load-import-refused
+        - load-dependency-refused
+        - load-type-changed
+        - load-gate-compare-changed
+        - load-refusal-unbounded
+      description: "Why the eligibility check refused a persisted source at compile time. A `load-*` code (`load-table-missing`,
+        `load-type-changed`, `load-gate-compare-changed` and the other source- and model-scope codes of a load finding)
+        means the declaration's source, or its model file, was refused when the version loaded; the reason is that
+        finding's code. It stays listed so a host never reads it as removed and retires its table; nothing builds it,
+        and it is planned again once a load serves the source. A run's build-time refusals add their
         own codes on `SourceFailure.reason`. `EXTRACT_FINDING` is
         an extract refused by a load finding, which the entry's `extractFinding` carries. `EXTRACT_READER_STORED` is a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`, `#@ preaggregate`) that builds on, derives from or joins a definition reading an extract's target, whose table an extract's refresh would not rebuild: only that source is refused, never the version's load; the version also gets a `warn` problem with the same message, under the stored source's own mechanism's code (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built` or `persist-not-built`), and a query on the source runs over the extract's copy, never the origin."
 

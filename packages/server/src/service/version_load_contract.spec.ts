@@ -548,7 +548,7 @@ describe("a placement's columnRecord", () => {
       expect(codes(again)).toEqual(["load-type-changed"]);
    });
 
-   it("never runs a key: a malformed key, or one naming a table the version does not read, is refused and nothing is stored", async () => {
+   it("never runs a key: a malformed key is refused (400) and nothing is stored", async () => {
       const record = await accepted();
       const [table] = Object.keys(record.types);
       const columns = record.types[table];
@@ -557,9 +557,6 @@ describe("a placement's columnRecord", () => {
          "x'); DROP TABLE versions; --",
          "no connection",
          ":sql:SELECT 1",
-         "duckdb:sql:CREATE TABLE pwned AS SELECT 1 AS c",
-         "warehouse:sql:SELECT pg_sleep(30) AS c",
-         "duckdb:data/other.csv",
       ]) {
          for (const field of ["types", "collations"] as const) {
             const error = await place(env, source(root, STRINGS), {
@@ -579,6 +576,64 @@ describe("a placement's columnRecord", () => {
       expect(
          (await env.getVersionService()!.listVersions(PKG)).versions,
       ).toEqual([]);
+   });
+
+   it("ignores a well-formed key for a table the version does not read, with column-record-unused, never a 400", async () => {
+      const record = await accepted();
+      const [table] = Object.keys(record.types);
+      const columns = record.types[table];
+      for (const key of [
+         "duckdb:sql:CREATE TABLE pwned AS SELECT 1 AS c",
+         "warehouse:sql:SELECT pg_sleep(30) AS c",
+         "duckdb:'data/stale.csv'",
+      ]) {
+         const { env, root } = await newEnvironment();
+         const placed = await place(env, source(root, STRINGS), {
+            columnRecord: {
+               types: { ...record.types, [key]: columns },
+               collations: { [key]: { c: null } },
+            },
+         });
+         const unused = placed
+            .getLoadFindings()
+            .filter((f) => f.code === "column-record-unused");
+         expect(unused.map((f) => [f.severity, f.detail?.connection])).toEqual([
+            ["warn", key.split(":")[0]],
+         ]);
+         expect(unused[0].message).not.toContain(key.split(":")[1]);
+         const stored = await storedRecord(env);
+         expect(Object.keys(stored.types)).toEqual([table]);
+         expect(stored.collations).toBeUndefined();
+      }
+   });
+
+   it("places back a record a publish with a dependency refusal produced, with no 400 and no warning", async () => {
+      const files = {
+         "model.malloy": [
+            "source: orders is duckdb.table('data/t.csv') extend {",
+            "  dimension: r is region",
+            "}",
+            "source: gone is duckdb.table('data/gone.csv')",
+            "source: over_gone is gone extend {}",
+            "",
+         ].join("\n"),
+      };
+      const first = await newEnvironment();
+      const { loaded } = await publish(
+         first.env,
+         source(first.root, STRINGS, files),
+         false,
+      );
+      expect(codes(loaded)).toContain("load-dependency-refused");
+      const record = await loaded.getColumnRecord();
+      const { env, root } = await newEnvironment();
+      const placed = await place(env, source(root, STRINGS, files), {
+         columnRecord: { types: record.types },
+      });
+      expect(codes(placed).sort()).toEqual([
+         "load-dependency-refused",
+         "load-table-missing",
+      ]);
    });
 
    it("refuses a record that does not read, and one sent with no location", async () => {

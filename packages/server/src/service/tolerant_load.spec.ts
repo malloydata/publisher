@@ -120,8 +120,9 @@ describe("a tolerant load refuses only what no longer compiles", () => {
             at: { line: 1, character: 18 },
          },
       });
+      // Model names only: never the column, its table or the file.
       expect(orders.message).toBe(
-         "source orders in a.malloy reads discount, which its table no longer has",
+         "source orders reads a column its table no longer has",
       );
       expect(dep.detail).toMatchObject({ dependsOn: "orders", via: "extend" });
       expect(joiner.detail).toMatchObject({ dependsOn: "orders", via: "join" });
@@ -648,6 +649,21 @@ describe("a stored source whose definition no longer compiles", () => {
       expect(await count(pkg, "m.malloy", "kept")).toBe(2);
       const planned = JSON.stringify(pkg.getBuildPlan());
       expect(planned).not.toContain("gone_summary");
+      // The plan a host reads lists it refused, never absent, so the host
+      // does not read it as removed and retire its table.
+      const served = pkg.getServedBuildPlan();
+      const refused = Object.values(served.refusedSources ?? {}).find(
+         (r) => r.name === "gone",
+      );
+      expect(refused).toMatchObject({
+         origin: "materialize",
+         reason: "load-table-missing",
+         modelPath: "m.malloy",
+         tier: "database",
+      });
+      expect(refused?.sourceID).toMatch(/^gone@file:/);
+      expect(Object.keys(served.sources)).not.toContain(refused?.sourceID);
+      expect(refused?.message).not.toContain("gone.csv");
    });
 });
 

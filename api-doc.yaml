@@ -13520,6 +13520,15 @@ components:
               extract_reader_stored,
               column_name_case_collision,
               managed_build_destination_ambiguous,
+              load-compile-failed,
+              load-table-missing,
+              load-table-unreadable,
+              load-connection-unavailable,
+              load-import-refused,
+              load-dependency-refused,
+              load-type-changed,
+              load-gate-compare-changed,
+              load-refusal-unbounded,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
@@ -13542,6 +13551,16 @@ components:
             connection's data path. `message` names the destinations. Only
             that source is refused, never the run; it answers live until the
             configuration leaves one destination over the catalog.
+
+
+            A `load-*` code (`load-table-missing`, `load-type-changed`,
+            `load-gate-compare-changed` and the other source- and model-scope
+            codes of `LoadFinding.code`): the declaration's source, or its
+            model file, was refused when the version loaded
+            (docs/schema-drift.md), and the reason is that finding's code. It
+            stays listed so a host never reads it as removed and retires its
+            table; nothing builds it, and it is listed again, or planned,
+            once a load serves the source.
 
 
             `extract_finding`: an extract (`#(extract) into=`) refused by a load

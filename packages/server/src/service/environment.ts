@@ -8,6 +8,7 @@ import {
    recordConflicts,
    treeCarriesColumnRecord,
    unknownTables,
+   withoutTables,
    type ColumnRecord,
 } from "./column_record";
 import { degradedMessage } from "./load_findings";
@@ -3644,12 +3645,31 @@ export class Environment {
                ? [`${f.detail.connection}:${f.detail.table}`]
                : [],
          );
-      const unknown = placed ? unknownTables(placed, read, refusedTables) : [];
-      if (unknown.length > 0) {
-         await refuse(
-            new BadRequestError(
-               `\`columnRecord\` names ${unknown.length} table${unknown.length === 1 ? "" : "s"} version ${version.versionId} of ${packageName} does not read. Send the record its accepting publish returned, unchanged.`,
-            ),
+      // A well-formed key for a table the version does not read is ignored,
+      // with a warning: a record this server produced never answers 400.
+      // While a refused part's tables cannot all be named (a dependency or
+      // import refusal), such a key may be that part's, and is kept.
+      const uncertain = loaded
+         .getRefusalFindings()
+         .some((f) => f.scope === "model" || !f.detail?.table);
+      const unknown = placed
+         ? unknownTables(placed, read, [
+              ...refusedTables,
+              ...Object.keys(stored?.types ?? {}),
+              ...Object.keys(stored?.collations ?? {}),
+           ])
+         : [];
+      const unused = uncertain ? [] : unknown;
+      if (unused.length > 0) {
+         loaded.noteUnusedRecordTables(unused);
+         logger.warn(
+            "A placement's column record names tables the version does not read; they are ignored (column-record-unused)",
+            {
+               code: "column-record-unused",
+               packageName,
+               versionId: version.versionId,
+               tables: unused,
+            },
          );
       }
       // A record once accepted never changes: a placement's that disagrees
@@ -3685,10 +3705,9 @@ export class Environment {
          error.findings = refused;
          await refuse(error);
       }
-      const baseline = completeBaseline(
-         compared,
-         read,
-         publishing && strict && !placed,
+      const baseline = withoutTables(
+         completeBaseline(compared, read, publishing && strict && !placed),
+         unused,
       );
       const firstLoad = baseline.firstLoad ?? [];
       loaded.noteBaselineFromFirstLoad(firstLoad);

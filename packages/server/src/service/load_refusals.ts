@@ -47,15 +47,19 @@ const VIA_PHRASE: Record<NonNullable<WireRefusedPart["via"]>, string> = {
    gate: "its gate",
 };
 
-/** The message and why for one refused part, in model names only. */
+/**
+ * The message and why for one refused part, naming only the part as the
+ * model declares it: never a table, a column, a connection or the file,
+ * which `location` and the operator's `detail` carry. A gate's compared
+ * column in a message would tell any viewer what the gate compares.
+ */
 function wording(
    part: WireRefusedPart,
-   file: string,
    name: string | undefined,
    cause: LoadFindingCause,
 ): { message: string; why: string } {
    const what =
-      part.scope === "model" ? file : `${partName(part, name)} in ${file}`;
+      part.scope === "model" ? "This model file" : partName(part, name);
    const reload =
       "The next reload re-checks it, and it answers again once it compiles.";
    switch (part.code) {
@@ -92,12 +96,12 @@ function wording(
          };
       case "load-type-changed":
          return {
-            message: `${what} reads ${part.tableColumn ?? "a column"}, whose type changed since this version was published`,
+            message: `${what} reads a column whose type changed since this version was published`,
             why: `The published model's filters, measures and answers are typed by the old type. Restore the column's type, or publish a version written for it. ${reload}`,
          };
       case "load-gate-compare-changed":
          return {
-            message: `${what} is refused: its gate compares ${part.tableColumn ?? "a column"}, whose type or collation changed since this version was published`,
+            message: `${what} is refused: its gate compares a column whose type or collation changed since this version was published`,
             why: `A gate that compares another type, or by another collation, may match what it did not when it was published, so the source is never served without its gate meaning what was published. Restore the column, or publish a version written for it. ${reload}`,
          };
       case "load-refusal-unbounded":
@@ -115,7 +119,7 @@ function wording(
          return {
             message:
                part.tableColumn !== undefined
-                  ? `${what} reads ${part.tableColumn}, which its table no longer has`
+                  ? `${what} reads a column its table no longer has`
                   : `${what} no longer compiles`,
             why: `What it reads changed after this version was published (a column dropped or renamed, a type changed). Restore it, or publish a version that does not read it. ${reload}`,
          };
@@ -166,7 +170,7 @@ function partFindings(
                       : { sourceName: name }),
               };
       const subject = name ?? modelPath;
-      const { message, why } = wording(part, modelPath, name, cause);
+      const { message, why } = wording(part, name, cause);
       return {
          id: loadFindingId({
             environment: context.environment,

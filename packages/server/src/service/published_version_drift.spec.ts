@@ -320,7 +320,7 @@ describe("a column whose type changes under a published version", () => {
          detail: { tableColumn: "region", connection: "duckdb" },
       });
       expect(rechecked.getLoadFindings()[0].message).toContain(
-         "reads region, whose type changed since this version was published",
+         "source orders reads a column whose type changed since this version was published",
       );
       expect(await count(rechecked, "names")).toBe(2);
       await expect(count(rechecked, "orders")).rejects.toBeInstanceOf(

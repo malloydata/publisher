@@ -656,14 +656,35 @@ export function completeBaseline(
    };
 }
 
+/** `record` without `tables`, in its types, collations and `firstLoad`. */
+export function withoutTables(
+   record: ColumnRecord,
+   tables: readonly string[],
+): ColumnRecord {
+   if (tables.length === 0) return record;
+   const drop = new Set(tables);
+   const keep = <T>(map: Record<string, T>) =>
+      Object.fromEntries(Object.entries(map).filter(([t]) => !drop.has(t)));
+   const collations = record.collations ? keep(record.collations) : undefined;
+   const firstLoad = record.firstLoad?.filter((t) => !drop.has(t));
+   return {
+      types: keep(record.types),
+      ...(collations && Object.keys(collations).length > 0
+         ? { collations }
+         : {}),
+      ...(firstLoad && firstLoad.length > 0 ? { firstLoad } : {}),
+   };
+}
+
 /**
- * The tables a placement's record names that the compiled version does not
- * read: refused (400), since a key is only ever looked up, never run.
+ * The tables a placement's record names that the version does not declare
+ * (`known`: what it read, and what its refused parts read): ignored with a
+ * warning (`column-record-unused`), never run.
  */
 export function unknownTables(
    placed: ColumnRecord,
    read: ColumnRecord,
-   /** Tables the load refused what read (`connection:table`), so not in `read`. */
+   /** Tables known otherwise (`connection:table`): what a refused part read, the stored record's. */
    refusedTables: Iterable<string> = [],
 ): string[] {
    const known = recordTables(read);

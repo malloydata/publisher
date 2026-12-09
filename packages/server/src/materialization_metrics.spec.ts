@@ -1028,6 +1028,8 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "gate-field-through-join-no-freshness": PLAN_WARNING,
    "column-record-ignored":
       "a version's tree carrying publisher.columns.json, never an annotation",
+   "column-record-unused":
+      "a placement's column record naming a table the version does not read, never an annotation",
    "column-record-conflict":
       "a placement's column record disagreeing with the accepted one, never an annotation",
 };

@@ -126,6 +126,7 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
+import { refusedStoredDeclarations } from "./refused_declarations";
 import { loadFindingId, type LoadFinding } from "./load_findings";
 import {
    confirmUnreadableTables,
@@ -2186,6 +2187,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.columnRecord = columnRecord;
       pkg.collationChanged = collationChanged ?? [];
       pkg.installRefusals(refusals, outcome);
+      pkg.refusedDeclarations = await Package.refusedDeclarationsOf(
+         packagePath,
+         refusals,
+      );
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.persistNameProblems = nameProblems;
@@ -2330,6 +2335,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const extracts = this.refusedExtractFindings();
       const baseline = [
          ...this.recordConflicts,
+         ...this.unusedRecordTables.map((t) => this.unusedRecordFinding(t)),
          ...this.firstLoadTables.map((table) => this.baselineFinding(table)),
       ];
       return extracts.length > 0 || baseline.length > 0
@@ -2372,6 +2378,40 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public noteBaselineFromFirstLoad(tables: readonly string[]): void {
       this.firstLoadTables = [...tables];
+   }
+
+   /** The tables a placement's record named that this version does not read. */
+   private unusedRecordTables: string[] = [];
+
+   /** Report the tables a placement's record named that are ignored (`column-record-unused`). */
+   public noteUnusedRecordTables(tables: readonly string[]): void {
+      this.unusedRecordTables = [...tables];
+   }
+
+   private unusedRecordFinding(table: string): LoadFinding {
+      const code = "column-record-unused";
+      const [connection, ...rest] = table.split(":");
+      return {
+         id: loadFindingId({
+            environment: this.environmentName,
+            package: this.packageName,
+            versionId: this.getVersionId(),
+            scope: "package",
+            code,
+            subject: table,
+            connection,
+         }),
+         scope: "package",
+         cause: "origin",
+         code,
+         severity: "warn",
+         message:
+            "The column record this placement sent names a table this version does not read; that entry is ignored.",
+         why: "The record holds an entry the version's models do not declare, such as one from another version. Nothing reads it, so nothing is compared or stored for it. Send the record this version's accepting publish returned.",
+         phase: "load",
+         detectedAt: this.loadedAt,
+         detail: { connection, table: rest.join(":") },
+      };
    }
 
    /** The `column-record-conflict` findings this copy's placement reported. */
@@ -2779,7 +2819,50 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      return this.mz.getServedBuildPlan();
+      const plan = this.mz.getServedBuildPlan();
+      if (Object.keys(this.refusedDeclarations).length === 0) return plan;
+      // A declaration the load refused with its source stays listed, so a
+      // host never reads it as removed and retires its table. Served only:
+      // nothing builds from these.
+      return {
+         ...plan,
+         refusedSources: {
+            ...this.refusedDeclarations,
+            ...(plan.refusedSources ?? {}),
+         },
+      };
+   }
+
+   /** The stored-table declarations the load refused with their source, by sourceID. */
+   private refusedDeclarations: Record<
+      string,
+      NonNullable<BuildPlan["refusedSources"]>[string]
+   > = {};
+
+   private static async refusedDeclarationsOf(
+      packagePath: string,
+      refusals: ReadonlyMap<string, LoadFinding[]>,
+   ): Promise<
+      Record<string, NonNullable<BuildPlan["refusedSources"]>[string]>
+   > {
+      const out: Record<
+         string,
+         NonNullable<BuildPlan["refusedSources"]>[string]
+      > = {};
+      for (const [modelPath, findings] of refusals) {
+         if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
+         let text: string;
+         try {
+            text = await fs.readFile(path.join(packagePath, modelPath), "utf8");
+         } catch {
+            continue;
+         }
+         Object.assign(
+            out,
+            refusedStoredDeclarations(packagePath, modelPath, text, findings),
+         );
+      }
+      return out;
    }
 
    /**
@@ -4939,8 +5022,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const discoveryStarted = performance.now();
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
+      const refusedDeclarations = await Package.refusedDeclarationsOf(
+         this.packagePath,
+         refusals,
+      );
       this.models = nextModels;
       this.installRefusals(refusals, outcome);
+      this.refusedDeclarations = refusedDeclarations;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
       this.modelPolicy = nextModelPolicy;
