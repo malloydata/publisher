@@ -110,10 +110,11 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Node 24.** Check `node --version` and `duckdb --version`. If Node is older, find a Node 24
   a version manager already has (`ls ~/.nvm/versions/node`, `mise where node@24`) and put its
   `bin` first on PATH in the commands you run. Install nothing without asking.
-- **Personal skills.** List `~/.claude/skills/`. A personal skill with the same name as one in
-  this repo's `.claude/skills/` (any `malloy-*`, `eval-*` or `intro-to-publisher`) replaces the
-  repo's, and an old copy can name tools this server does not have. If any exist, name them and
-  ask the person to move them aside before going on. Never move or delete them yourself.
+- **Personal skills.** Check the host's personal (user-level) skills folder. A personal skill
+  with the same name as one this repository ships (any `malloy-*`, `eval-*` or
+  `intro-to-publisher`) replaces the repository's, and an old copy can name tools this server does
+  not have. If any exist, name them and ask the person to move them aside before going on. Never
+  move or delete them yourself.
 - **Data and package.** Skip what is already done: the data, if
   `examples/feederwatch/data/observations.parquet` exists; the scaffold, if
   `examples/intro-to-publisher/work/feederwatch/` exists. Say which you skipped.
