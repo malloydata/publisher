@@ -12,7 +12,7 @@ import {
 import { randomBytes } from "crypto";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { logger } from "../../logger";
-import { redactPgSecrets } from "../../pg_helpers";
+import { redactSecrets } from "../../redaction";
 import { escapeSQL, installAndLoadExtension } from "../duckdb_session_setup";
 import { openProxy, type ProxyEndpoint } from "../proxy";
 import { quoteIdentifier } from "../quoting";
@@ -209,7 +209,7 @@ async function federatePostgres(
          });
       }
       logger.info(
-         `Federating Postgres source '${config.name}' for passthrough${endpoint ? " through its SSH proxy" : ""}: ${redactPgSecrets(attachString)}`,
+         `Federating Postgres source '${config.name}' for passthrough${endpoint ? " through its SSH proxy" : ""}: ${redactSecrets(attachString, "operator")}`,
       );
       // A plain ATTACH under a fresh alias (federatedSourceAlias): it can
       // replace nothing already attached, the destination least of all.
