@@ -48,8 +48,12 @@ function menuAt(btn, fill) {
     rows[(i + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]?.focus()
   })
 }
-const row = (label, hint, checked, onclick, { box = false, disabled = false } = {}) =>
-  h('button', { type: 'button', class: 'menu__row', role: box ? 'menuitemcheckbox' : 'menuitemradio', 'aria-checked': String(!!checked), disabled: disabled || null, onclick },
+/** One menu row: a mark (a tick or a box), the label, a hint. `next` is a row that opens another menu: no mark, and an
+ *  arrow after the hint, its own columns. */
+const row = (label, hint, checked, onclick, { box = false, disabled = false, next = false } = {}) => next
+  ? h('button', { type: 'button', class: 'menu__row menu__row--next', role: 'menuitem', 'aria-haspopup': 'menu', disabled: disabled || null, onclick },
+    h('span', { class: 'menu__label', text: label }), h('span', { class: 'menu__hint', text: hint || '' }), h('span', { class: 'menu__chev', 'aria-hidden': 'true' }))
+  : h('button', { type: 'button', class: 'menu__row', role: box ? 'menuitemcheckbox' : 'menuitemradio', 'aria-checked': String(!!checked), disabled: disabled || null, onclick },
     h('span', { class: box ? 'menu__box' : 'menu__check', 'aria-hidden': 'true' }), h('span', { class: 'menu__label', text: label }), h('span', { class: 'menu__hint', text: hint || '' }))
 
 function periodMenu(menu, s) {
@@ -99,9 +103,7 @@ function filterMenu(menu, s) {
   const paint = () => list.replaceChildren(...fields.filter((f) => f.label.toLowerCase().includes(q.value.toLowerCase())).map((f) => {
     const n = (S.known[f.key] || []).length
     const on = (s.filters[f.key] || []).length
-    const b = row(f.label, on ? `${on} picked` : `${n >= 500 ? '500+' : n.toLocaleString()} value${n === 1 ? '' : 's'}`, false, () => valuesMenu(menu, s, f))
-    b.querySelector('.menu__check').classList.add('menu__chev')
-    return b
+    return row(f.label, on ? `${on} picked` : `${n >= 500 ? '500+' : n.toLocaleString()} value${n === 1 ? '' : 's'}`, false, () => valuesMenu(menu, s, f), { next: true })
   }))
   q.oninput = paint
   paint()
