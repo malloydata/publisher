@@ -47,12 +47,17 @@ describe("the markRule contract", () => {
       expect(v0.LedgerEntry.required).not.toContain("markRule");
    });
 
-   it("v0: an extract generation's rule is only the recorded rules", () => {
-      const field = v0.ExtractManifestFields.properties?.markRule;
-      expect([...(field?.enum ?? [])].sort()).toEqual(RECORDED);
-   });
+   for (const [name, schemas] of [
+      ["v0", v0],
+      ["v1", v1],
+   ] as const) {
+      it(`${name}: an extract generation's rule is only the recorded rules`, () => {
+         const field = schemas.ExtractManifestFields.properties?.markRule;
+         expect([...(field?.enum ?? [])].sort()).toEqual(RECORDED);
+      });
+   }
 
-   it("v1: one MarkRule, on the boundary and on an extract generation", () => {
+   it("v1: one MarkRule on the boundary", () => {
       expect([...(v1.MarkRule.enum ?? [])].sort()).toEqual(
          [...RECORDED, "unknown"].sort(),
       );
@@ -60,8 +65,5 @@ describe("the markRule contract", () => {
          "#/components/schemas/MarkRule",
       );
       expect(v1.IncrementalBoundary.required).not.toContain("markRule");
-      expect(v1.ExtractManifestFields.properties?.markRule?.$ref).toBe(
-         "#/components/schemas/MarkRule",
-      );
    });
 });
