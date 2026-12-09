@@ -1324,8 +1324,10 @@ finding, `<file>:<line>: [extract-collation-order] <message>: <why>` with a 1-ba
 `ExtractFindingCode`, and an `ExtractFinding`'s `severity` is always `error`.
 
 **Line numbers.** Structured line fields are 0-based (LSP, as in Malloy, `/compile`,
-`compile_model` and v1 `Range`): `ExtractFinding.location.line` is one. Rendered `<file>:<line>:`
-text, a load line or a warning line, is 1-based. Either way the line is the target's declaration
+`compile_model` and v1 `Range`): `ExtractFinding.location.line` is one. The one exception is
+`ExtractDeclarationFinding.line` (`extractFindings` on a declaration refusal), which is 1-based, as
+the `<file>:<line>:` line it is listed beside. Rendered `<file>:<line>:` text, a load line or a
+warning line, is 1-based. Either way the line is the target's declaration
 (the query, view or source), not its `#(extract)` annotation's.
 
 Postgres `sum`, `min` and `max` over `numeric(p,s)` keep scale `s` with no cast; any other
