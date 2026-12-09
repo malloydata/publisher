@@ -143,10 +143,12 @@ function pump() {
 }
 /** The givens every query sends: the config's `givens`, an object or a function returning one. A gated source reads
  *  them; the kit's own filters stay literals. Answers are cached per givens, so a page that changes them draws again
- *  rather than reusing another caller's rows. */
+ *  rather than reusing another caller's rows. A copy, taken once per query: the cache key and the request both read
+ *  it, so a page that changes its givens object while the query waits its turn cannot file one caller's rows under
+ *  another's key. */
 function givensNow() {
   const g = typeof config?.givens === 'function' ? config.givens() : config?.givens
-  return g && Object.keys(g).length ? g : null
+  return g && Object.keys(g).length ? JSON.parse(JSON.stringify(g)) : null
 }
 const answerKey = (q, givens = givensNow()) => (givens ? `${JSON.stringify(givens)}\n${q}` : q)
 /** What Publisher said about the answer to `q` under the givens now: { servedFrom, ms, path }, or undefined. */
