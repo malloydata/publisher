@@ -229,22 +229,22 @@ describe("compactQueryPath", () => {
                   kind: "materialized",
                   outcome: "skipped",
                   reason: "NOT_SERVED",
-                  code: "destination_missing",
+                  code: "connection_cannot_hold_table",
                },
             ],
             warnings: [
                {
-                  code: "destination_missing",
+                  code: "connection_cannot_hold_table",
                   tableId: "t1",
-                  message: "Its storage= destination is not configured here.",
+                  message: "This table's connection cannot hold a table.",
                },
             ],
          }),
       );
       expect(compact.firstSkip).toEqual({
          reason: "NOT_SERVED",
-         code: "destination_missing",
-         message: "Its storage= destination is not configured here.",
+         code: "connection_cannot_hold_table",
+         message: "This table's connection cannot hold a table.",
       });
    });
 

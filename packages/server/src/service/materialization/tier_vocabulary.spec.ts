@@ -4,9 +4,7 @@
 /**
  * One word per place, on every wire field and metric label: a table in the
  * source's own connection is `database`, and an extract's table, in a managed
- * DuckLake catalog, is `extract`, wherever a tier is produced. `colocated`,
- * the word releases before this one produced, stays an accepted value of
- * `ServeVerdict.tier`, and is deleted from `RefusedSource.tier`.
+ * DuckLake catalog, is `extract`, wherever a tier is produced.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -56,10 +54,11 @@ describe("the tier vocabulary", () => {
       expect(enumOf("RefusedSource", "tier")).toEqual(["database", "extract"]);
    });
 
-   it("documents colocated as retained on ServeVerdict.tier", () => {
+   it("documents database alone on ServeVerdict.tier", () => {
       const start = API_DOC.indexOf("\n    ServeVerdict:\n");
       const block = API_DOC.slice(start, start + 4000);
-      expect(block).toMatch(/`database`[\s\S]*`colocated` is\s+retained/);
+      expect(block).toMatch(/`database`/);
+      expect(block).not.toContain("colocated");
    });
 });
 

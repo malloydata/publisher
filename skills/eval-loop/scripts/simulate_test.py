@@ -577,12 +577,12 @@ class Simulation(unittest.TestCase):
                        {"fact": "buildCost", "value": "8.5e6 bytes", "basis": "predicted"},
                        {"fact": "freshness", "value": "host build times", "basis": "not_knowable_locally"}]},
             {"name": "s", "sourceID": "s@m.malloy", "state": "not_buildable", "serves": "live",
-             "reason": "destination_missing", "message": "no destination named lake"}]})
+             "reason": "connection_cannot_hold_table", "message": "its connection cannot hold a table"}]})
         self.assertEqual((tables[0]["rows"], tables[0]["rows_basis"], tables[0]["rows_band"]),
                          (1204.0, "predicted", [None, 1500.0]))
         self.assertEqual(tables[0]["build_bytes"], 8.5e6)
         self.assertEqual((tables[1]["verdict"], tables[1]["verdict_message"]),
-                         ("refused", "no destination named lake"))
+                         ("refused", "its connection cannot hold a table"))
 
     def served(self, qid, kind, source="order_items"):
         return {"qid": qid, "median_ms": 30, "source": source,

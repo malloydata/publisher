@@ -950,8 +950,6 @@ function verdictWarningMessage(reason: string): string {
          return "A warehouse table this table was built from could not be read, so whether it changed is not known; its queries are answered live until a read of it succeeds.";
       case "contract_missing":
          return "This table carries no column contract, so its queries are answered live until a build rebuilds it in full.";
-      case "types_unrecorded":
-         return "This table's build recorded no column types, so a change since the build cannot be ruled out; its queries are answered live until it is rebuilt.";
       default:
          return "This table carries a publish warning and serves live; the package's warnings say why.";
    }

@@ -5958,9 +5958,8 @@ components:
             once built) or `builtAt` (when that table was built). Under
             simulated materialization also `storedTypes`, `collation`,
             `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
-            `sameCatalog`, `managed`, `buildCost` and `reuse`. `stringsCompare`
-            is retained, no longer produced. An open string: a client must skip a fact it
-            does not know.
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open string:
+            a client must skip a fact it does not know.
         value:
           type: string
         basis:
@@ -6054,8 +6053,7 @@ components:
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
             `reason` (`connection_cannot_hold_table`,
-            `materialization_off` or `upstream_unread`; `destination_missing`
-            is retained, no longer produced), so it is answered
+            `materialization_off` or `upstream_unread`), so it is answered
             live until that changes.
             `refused`: it is valid and the plan or the bind does not build or
             serve it here, for `reason`. `failed`: this server's last build of
@@ -6220,9 +6218,7 @@ components:
           type: string
           description: >-
             Where its table lives: `database` (the source's own connection's
-            database), always. `colocated` is retained, no longer produced:
-            releases before this one said it for `database`, so a client
-            should accept both.
+            database), always.
         verdict:
           type: string
           description: >-
@@ -6236,9 +6232,7 @@ components:
             `extract_reader_stored`), which has no table of its own and whose
             queries are answered from the extract's copy, never live; it
             carries no `reason` and no `fixes` (releases before 0.23.0 said
-            `live` with `reason` `refused`). `not_built` is retained, no
-            longer produced: releases before this one said it for
-            `awaiting_build`.
+            `live` with `reason` `refused`).
         reason:
           type: string
           description: >-
@@ -6247,12 +6241,9 @@ components:
             reads it), `row_level_gate` (every query through it carries an
             `#(authorize)` or `#(access_filter)` gate its table cannot keep
             yet), `stale` (its table is past its freshness
-            window, and its fallback does not serve stale), `shadowed` and
-            `destination_missing` (retained, no longer produced),
+            window, and its fallback does not serve stale),
             `connection_cannot_hold_table` (database, on a connection whose
-            type creates no tables), `types_unrecorded` (retained, no longer
-            produced: an entry with no recorded types reads
-            `contract_missing` now), `materialization_off` (a
+            type creates no tables), `materialization_off` (a
             `#(materialize)` source, which only the served copy reads, in a
             package none of whose model files has a served copy: every one
             is a notebook or a report), `served_copy` (a source the served copy
@@ -6331,18 +6322,6 @@ components:
             while a served copy has yet to compile. Read from the same compile
             of record as the `served-copy-not-served` warnings, never by
             running a query.
-        servedCopyPending:
-          type: boolean
-          deprecated: true
-          description: >-
-            Retained, no longer produced. A bind compiles each model's served
-            copy over the new tables before they are swapped in. A freshness
-            window that lapses changes the tables a query reads with no bind:
-            from that edge, each query compiles its own copy without the
-            lapsed table, the package recompiles each served copy at the edge,
-            and until that compile lands a verdict leaves the lapsed table
-            out by its recorded window, judged against the clock. A verdict
-            is therefore never pending, and this field is never present.
         message:
           type: string
           description: What the verdict means for this source, in a sentence.
@@ -6376,13 +6355,6 @@ components:
             extension of a re-rooted source, left as written, which reads that
             source's table by name, a plan-refused one with `readsThrough`
             included). An open string.
-        views:
-          type: array
-          description: >-
-            Retained, no longer produced: each named view on a stored source,
-            and whether it compiles against a compile-only served copy.
-          items:
-            $ref: "#/components/schemas/ViewServeVerdict"
         readsThrough:
           $ref: "#/components/schemas/ReadsThrough"
           description: >-
@@ -6467,20 +6439,6 @@ components:
             reason at all, a Publisher defect; also `servePathReason`'s
             value for that case). Never empty. An open set: treat an
             unknown value as `not_rerooted`.
-    ViewServeVerdict:
-      type: object
-      required: [view, verdict]
-      properties:
-        view:
-          type: string
-          description: The named view.
-        verdict:
-          type: string
-          description: "`serves` or `live`."
-        detail:
-          type: string
-          description: For a `live` view, the compile error that sends it live.
-
     PackageServingState:
       type: object
       description: |
@@ -10245,7 +10203,7 @@ components:
             live warehouse, is that leg's `READ_FAILED` in the path report.
 
             `database` — served from a materialized table in the source's own
-            database (`colocated` in releases before this one): a database `#@ persist` table Malloy substituted, a
+            database: a database `#@ persist` table Malloy substituted, a
             database `#(materialize)` table the served copy read, or a
             database rollup or persisted view.
 
@@ -10398,9 +10356,8 @@ components:
             model file of the package has a served copy), `served_copy` (only the served copy reads
             it, and the served copy does not re-root it), `incompatible` (the
             table no longer matches the column contract its build recorded) or
-            `contract_missing` (its build recorded no usable contract);
-            `shadowed` and `destination_missing` are retained, no longer
-            produced. An open set: treat a code you do not
+            `contract_missing` (its build recorded no usable contract). An
+            open set: treat a code you do not
             know as a warning like any other.
         tableId:
           type: string
@@ -13705,17 +13662,6 @@ components:
           description:
             The source's build SQL (with the build manifest applied for upstream
             rewrites).
-        partition:
-          type: array
-          deprecated: true
-          items:
-            type: string
-          description: >-
-            Retired and no longer produced: always absent. It reported a
-            source's `#@ persist partition=` columns; `partition=` is now a
-            retired key, refused at publish, and every stored table is written
-            unpartitioned. Kept so generated clients that read it still
-            compile.
         strippedTerms:
           type: array
           items:
@@ -14542,11 +14488,6 @@ components:
         physicalTableName:
           type: string
           description: The upstream table's logical (unquoted) name, as its entry holds it.
-        storageDestinationName:
-          type: string
-          description: >-
-            Retained, no longer produced: every upstream table a build reads
-            lives in its source's own warehouse.
         builtAt:
           type: string
           format: date-time
@@ -14815,8 +14756,9 @@ components:
         storageDestinationName:
           type: string
           description: >-
-            Retained, no longer produced: a stored table builds only in its
-            source's own connection, `connectionName`.
+            For an extract's failure: the storage destination its generation
+            was headed for. Absent on every other failure, whose table is in
+            `connectionName`.
         refusalReason:
           type: string
           description: >-
@@ -14846,8 +14788,6 @@ components:
             derives its plan again at once, and the next build either builds
             the source over the upstream's table as it is or the plan refuses
             it (`upstream_table_unusable`); the source is `retryable`.
-            `upstream_contract_insufficient` and `upstream_contract_unread`
-            are retained, no longer produced.
             `definition_changed` (an instruction matched to its source by
             `sourceID` whose definition no longer compiles to the
             `sourceEntityId` it was dispatched for: what it reads changed at
@@ -14903,14 +14843,6 @@ components:
             not `retryable`, and never rebuilt in full: filter NULL keys out
             of the source, or merge on a key that is never null). An open
             set; absent for a failure that has none.
-        staleUpstreams:
-          type: array
-          items:
-            type: string
-          description: >-
-            Retained, no longer produced: the stored upstreams to rebuild
-            behind `upstream_contract_insufficient` or
-            `upstream_contract_unread`.
         refused:
           type: boolean
           description: >-
@@ -15077,8 +15009,9 @@ components:
         storageDestinationName:
           type: string
           description: >-
-            Retained, no longer produced: the storage destination an earlier
-            release's storage build recorded. An entry that names one is not
+            Input only: Publisher never writes it. An entry a host stored from
+            an older release may name the storage destination its storage
+            build recorded; such an entry is not
             bound (its source answers live until it is built in its own
             connection), and its table is reclaimed there. Never on an
             extract's entry, which names its place in `destination`.
