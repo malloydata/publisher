@@ -27,16 +27,17 @@ reviews:
   high_level_summary: true
   high_level_summary_in_walkthrough: true
   high_level_summary_instructions: >-
-    First line: "No blockers. Ship it." when there is no Must fix (blocking) comment, then
-    the number of nits and follow-ups; "Needs changes before merge" with the number of
-    blocking comments; or "Needs a closer look" naming the question the review could not
-    answer. Then short bullets: what the pull request does, in two sentences; the count of
-    each label and how many are pre-existing; the run modes and public surfaces it
-    touches; whether it is breaking, with its `!` title and deprecation path;
-    decisions that are hard to undo; anything done notably well; and, when the
-    `@malloydata/*` version changes, a short "Malloy upgrade" list of what changed between
-    the two versions that could affect packages. List checks to run only
-    when the review could not do one itself. No file-by-file restatement of the diff.
+    The summary is written from the change itself, before the review's inline comments
+    exist, so it neither counts nor quotes them. First line: "No blockers. Ship it." when
+    nothing in the change breaks, loses data, leaks or misleads if it ships; "Needs
+    changes before merge", naming what, when something does; or "Needs a closer look",
+    naming the question the change raises and where to look. Then short bullets: what the
+    pull request does, in two sentences; the run modes and public surfaces it touches;
+    whether it is breaking, with its `!` title and deprecation path; decisions that are
+    hard to undo; anything done notably well; and, when the `@malloydata/*` version
+    changes, a short "Malloy upgrade" list of what changed between the two versions that
+    could affect packages. List a check to run only when the change needs one that CI
+    does not already run. No file-by-file restatement of the diff.
 
   in_progress_fortune: false
   poem: false
