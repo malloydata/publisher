@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import type { LoadFinding } from "./load_findings";
-import { readCarriedColumnRecord } from "./column_record";
+import {
+   CARRIED_COLUMN_RECORD,
+   readCarriedColumnRecord,
+} from "./column_record";
 import { settings } from "../settings";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
@@ -3482,20 +3485,26 @@ export class Environment {
                   );
                   throw error;
                }),
-            // A publish stores what it read, which its response carries: a
-            // record carried in the tree it publishes (left there from an
-            // earlier version, say) is never its baseline.
+            // A publish stores what it read, which its response carries,
+            // and writes it into the version's own tree, replacing any record
+            // the published tree carried (left there from an earlier version,
+            // say): every later load of the version reads exactly that.
             columnRecordOf: async (loaded) => {
                if (await readCarriedColumnRecord(loaded.getPackagePath())) {
                   logger.warn(
-                     "A published tree carries a column record; the publish stores what it read instead",
+                     "A published tree carried a column record; the publish replaced it with what it read",
                      {
                         packageName: loaded.getPackageName(),
                         versionId: loaded.getVersionId(),
                      },
                   );
                }
-               return JSON.stringify(await loaded.getColumnRecord());
+               const record = JSON.stringify(await loaded.getColumnRecord());
+               await fs.promises.writeFile(
+                  path.join(loaded.getPackagePath(), CARRIED_COLUMN_RECORD),
+                  record,
+               );
+               return record;
             },
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),

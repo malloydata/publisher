@@ -306,6 +306,22 @@ describe("a publish's stored baseline", () => {
       const row = await env.getVersionService()!.getVersion(PKG, "1.0.0");
       expect(JSON.parse(row.columnRecord!)).toEqual(response);
       expect(response).not.toEqual(stale);
+      // The version's tree carries what the publish read, not the stale file.
+      expect(
+         JSON.parse(
+            fs.readFileSync(
+               path.join(loaded.getPackagePath(), CARRIED_COLUMN_RECORD),
+               "utf8",
+            ),
+         ),
+      ).toEqual(response);
+      // So a drift after the publish is judged against what it read: the
+      // stale record (region a number) would have hidden this change.
+      drift(loaded, NUMBERS);
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(rechecked.getLoadFindings().map((f) => f.code)).toEqual([
+         "load-type-changed",
+      ]);
    });
 });
 
