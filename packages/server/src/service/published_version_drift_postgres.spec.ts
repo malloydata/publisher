@@ -22,7 +22,7 @@ import { randomBytes } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { Client } from "pg";
-import { LoadRefusedError, RefusedPartError } from "../errors";
+import { RefusedPartError } from "../errors";
 import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import {
@@ -416,18 +416,16 @@ describe.skipIf(!POSTGRES_URL)(
          ).toEqual([["model", "load-gate-compare-changed"]]);
       });
 
-      it("credentials made invalid: the parts on that connection are refused as load-connection-unavailable", async () => {
+      it("credentials made invalid: the parts on that connection are refused as load-connection-unavailable, the version kept degraded", async () => {
          await published();
          await admin.query(
             `ALTER ROLE ${ROLE} PASSWORD 'not-the-one-${PASSWORD}'`,
          );
-         const error = await recheck().catch((e: unknown) => e);
-         expect(error).toBeInstanceOf(LoadRefusedError);
-         const findings = (error as LoadRefusedError).findings;
+         const pkg = await recheck();
+         const findings = pkg.getLoadFindings();
          expect(findings[0].code).toBe("load-nothing-servable");
          expect(
             findings
-               .slice(1)
                .filter((f) => f.code === "load-connection-unavailable")
                .map((f) => [f.cause, f.location?.sourceName])
                .sort(),

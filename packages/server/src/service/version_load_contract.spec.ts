@@ -266,8 +266,9 @@ describe("the baseline travels with the version", () => {
       // The accepted publish, on one server: its response carries the record.
       const first = await newEnvironment();
       const accepted = await publish(first.env, source(first.root, STRINGS));
-      const record = accepted.loaded.getPackageMetadata().columnRecord;
-      expect(record).toBeDefined();
+      // The publish route returns it as `columnRecord`.
+      const record = await accepted.loaded.getColumnRecord();
+      expect(Object.keys(record.types).length).toBe(1);
 
       // A placement on a fresh server after the column changed type, with the
       // record a host copied into the version's tree.

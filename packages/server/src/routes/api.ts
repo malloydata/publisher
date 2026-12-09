@@ -606,7 +606,11 @@ function registerPackageRoutes(
             parseEnvironmentName(req.params.environmentName),
             false,
          );
-         return environment.describePackage(added);
+         const described = await environment.describePackage(added);
+         // A published version's baseline, for a host to carry with it.
+         return added.getVersionId() !== undefined
+            ? { ...described, columnRecord: await added.getColumnRecord() }
+            : described;
       }),
    );
    // A package's published versions, their lifecycle and its `latest`.
