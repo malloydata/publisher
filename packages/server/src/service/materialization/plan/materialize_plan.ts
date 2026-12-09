@@ -2806,6 +2806,9 @@ function chainExtensionTables(
       declarationOf(map.node(sourceID)?.def as SourceDefLike);
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
+      // A `#@ persist` source stores its own output, built from the
+      // warehouse as its table always was: never over a parent's table.
+      if (plan.persistSynonym) continue;
       const chain = map.refinementChain(plan.sourceID);
       let parent: StoredParent | undefined;
       let unbuiltParent: { name: string; why: string } | undefined;
@@ -3175,7 +3178,8 @@ export function crossFileEntries(
       declaresMaterialize(map, contents, sourceID);
    const out: ReturnType<typeof crossFileEntries> = [];
    for (const plan of plans) {
-      if (plan.buildsOver) continue;
+      // A `#@ persist` source is built from the warehouse, never over a parent.
+      if (plan.buildsOver || plan.persistSynonym) continue;
       const own = declarationOfID(plan.sourceID);
       if (!own) continue;
       const chain = map.refinementChain(plan.sourceID);

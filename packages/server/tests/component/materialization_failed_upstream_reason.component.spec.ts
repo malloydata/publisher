@@ -45,7 +45,7 @@ const FILES = {
       `source: base is duckdb.sql("SELECT 'a' AS who")`,
       "#@ persist",
       "source: good is base -> { group_by: who }",
-      "#@ persist",
+      "#(materialize)",
       "source: bad_down is bad extend { dimension: who2 is who }",
       "",
    ].join("\n"),
@@ -123,9 +123,8 @@ describe("a persisted source over an upstream that failed to build", () => {
       expect(byName.get("bad")).toContain(BOOM);
 
       const reason = byName.get("bad_down") ?? "";
-      // `bad_down` extends `bad`, a `#@ persist` source read as
-      // `#(materialize)`, so it builds over `bad`'s table, which this run
-      // could not write.
+      // `bad_down`, a `#(materialize)` extension of the `#@ persist` source
+      // `bad`, builds over `bad`'s table, which this run could not write.
       expect(reason).toContain("upstream 'bad' failed in this run:");
       expect(reason).toContain(BOOM);
       expect(reason).not.toContain("not found in manifest");

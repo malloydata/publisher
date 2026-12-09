@@ -16,14 +16,12 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "named@<hammer>/onx/onx.malloy": [
-            "z_daily@<hammer>/onx/onx.malloy"
-          ],
+          "named@<hammer>/onx/onx.malloy": [],
           "z_daily@<hammer>/onx/onx.malloy": []
         },
         "order": [
-          "z_daily@<hammer>/onx/onx.malloy",
-          "named@<hammer>/onx/onx.malloy"
+          "named@<hammer>/onx/onx.malloy",
+          "z_daily@<hammer>/onx/onx.malloy"
         ]
       }
     ],
@@ -34,39 +32,6 @@
     "materializePlans": {
       "named@<hammer>/onx/onx.malloy": {
         "buildSourceName": "named__mat",
-        "buildsOver": {
-          "declaration": {
-            "range": {
-              "end": {
-                "character": 1,
-                "line": 8
-              },
-              "start": {
-                "character": 8,
-                "line": 5
-              }
-            },
-            "url": "<hammer>/onx/onx.malloy"
-          },
-          "mode": {},
-          "path": [
-            {
-              "range": {
-                "end": {
-                  "character": 1,
-                  "line": 17
-                },
-                "start": {
-                  "character": 8,
-                  "line": 15
-                }
-              },
-              "url": "<hammer>/onx/onx.malloy"
-            }
-          ],
-          "sourceID": "z_daily@<hammer>/onx/onx.malloy",
-          "sourceName": "z_daily"
-        },
         "columns": [
           {
             "column": "order_date",
@@ -92,6 +57,10 @@
           },
           {
             "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "doubled",
             "type": "DOUBLE"
           }
         ],
@@ -156,13 +125,11 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "z_daily@<hammer>/onx/onx.malloy"
+              "sourceID": "named@<hammer>/onx/onx.malloy"
             },
             {
-              "dependsOn": [
-                "z_daily@<hammer>/onx/onx.malloy"
-              ],
-              "sourceID": "named@<hammer>/onx/onx.malloy"
+              "dependsOn": [],
+              "sourceID": "z_daily@<hammer>/onx/onx.malloy"
             }
           ]
         ]
@@ -201,9 +168,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9db925b4790d9730b59ef0df1155f7b09dede6c6ccc104775287308c18cb7470",
+        "sourceEntityId": "ef97927677a2ebbc7880fb96a8bd76de728a4f8a8ec784108fc1c9c6110089c8",
         "sourceID": "named@<hammer>/onx/onx.malloy",
-        "sql": "sha256:ee1da4b12c6bf104"
+        "sql": "sha256:9ca61fd8221c755a"
       },
       "z_daily@<hammer>/onx/onx.malloy": {
         "annotationFields": {

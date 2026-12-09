@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/xpn/xpn.malloy": [],
-          "daily_with_avg@<hammer>/xpn/xpn.malloy": [
-            "daily@<hammer>/xpn/xpn.malloy"
-          ]
+          "daily_with_avg@<hammer>/xpn/xpn.malloy": []
         },
         "order": [
           "daily@<hammer>/xpn/xpn.malloy",
@@ -85,39 +83,6 @@
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
         "buildSourceName": "daily_with_avg__mat",
-        "buildsOver": {
-          "declaration": {
-            "range": {
-              "end": {
-                "character": 1,
-                "line": 10
-              },
-              "start": {
-                "character": 8,
-                "line": 5
-              }
-            },
-            "url": "<hammer>/xpn/xpn.malloy"
-          },
-          "mode": {},
-          "path": [
-            {
-              "range": {
-                "end": {
-                  "character": 1,
-                  "line": 15
-                },
-                "start": {
-                  "character": 8,
-                  "line": 13
-                }
-              },
-              "url": "<hammer>/xpn/xpn.malloy"
-            }
-          ],
-          "sourceID": "daily@<hammer>/xpn/xpn.malloy",
-          "sourceName": "daily"
-        },
         "columns": [
           {
             "column": "order_date",
@@ -153,6 +118,10 @@
           {
             "name": "num_orders",
             "type": "BIGINT"
+          },
+          {
+            "name": "avg_order_value",
+            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -186,9 +155,7 @@
               "sourceID": "daily@<hammer>/xpn/xpn.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/xpn/xpn.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy"
             }
           ]
@@ -232,7 +199,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "bd29f84b198b7058b58a1cbef4774d845588da858e70d57921ee712eb72c23a4",
+        "sourceEntityId": "bbd710d6e522f2ecb13f6cc756060a32752660ce8839ed176ebbd7b0729c51c7",
         "sourceID": "daily@<hammer>/xpn/xpn.malloy",
         "sql": "sha256:41531151ec7cdf8b"
       },
@@ -269,9 +236,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "63db49bfb4887bf6f7c7d52cbe87b26a4101dc2bfbc8923de64782fefbc87825",
+        "sourceEntityId": "a488ac5a2b6eb1a61248c5c7a8343146ebecc0ddf02bd092ae29fd8203ba5e21",
         "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:48e059398c10cea4"
+        "sql": "sha256:41531151ec7cdf8b"
       }
     }
   }

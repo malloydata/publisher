@@ -289,6 +289,27 @@ source: orders is ${ROWS} extend {
       expect(
          entry(plan, "orders", "region_label").readsSourceEntityIds,
       ).toEqual([idOf(plan, "accounts")]);
+      // Today's compile keeps the join with the given unset, so A1 records
+      // it too. Were it simplified away, the struct walk (A2) still lists
+      // it: a reach computed with nothing recorded finds the same table.
+      const [dimension] = loaded!.pkg["indexedDimensions"];
+      expect(dimension.recorded).toEqual({
+         buildIds: [idOf(plan, "accounts")],
+      });
+      const [walked] = indexReaches(
+         [{ ...dimension, recorded: { buildIds: [] } }],
+         {
+            modelDefOf: (p) => loaded!.pkg.getModel(p)?.getModelDef(),
+            plan: loaded!.pkg.getBuildPlan(),
+            compilerKeys: planState().compilerKeys,
+            connectionDigests: planState().connectionDigests,
+            declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
+            storesNothing: false,
+         },
+      );
+      expect(walked.reach).toMatchObject({
+         bound: [{ sourceID: expect.stringMatching(/^accounts@/) }],
+      });
    });
 
    it("is null for a compose() source on the reach, inside a join included", async () => {
@@ -334,7 +355,7 @@ source: scoped_live is scoped extend {
       ).toBeNull();
    });
 
-   it("lists the table of a #@ persist source an extension reads, whose own build ID Malloy records", async () => {
+   it("records, at load, the build ID the plan files each table under", async () => {
       const plan = await load(`${FLAG}
 #@ persist name="orders_t"
 source: orders is ${ROWS} -> { select: * }
@@ -344,9 +365,8 @@ source: orders_live is orders extend {
    dimension: region_label is concat('r-', region)
 }
 `);
-      expect(
-         entry(plan, "orders_live", "region_label").readsSourceEntityIds,
-      ).toEqual([idOf(plan, "orders")]);
+      const recorded = loaded!.pkg["indexedDimensions"].map((d) => d.recorded);
+      expect(recorded).toEqual([{ buildIds: [idOf(plan, "orders")] }]);
    });
 
    it("is [] for an index that reads no planned table", async () => {
@@ -370,7 +390,7 @@ source: orders_live is orders extend {
       });
    });
 
-   it("is null when a lookup Malloy records cannot be told from a #@ persist source's, its connection's digest unknown", async () => {
+   it("is null when a persisted struct's connection has no digest the plan addressed by", async () => {
       const plan = await load(`${FLAG}
 #@ persist name="orders_t"
 source: orders is ${ROWS} -> { select: * }
@@ -390,7 +410,7 @@ source: orders_live is orders extend {
          declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
          storesNothing: false,
       });
-      expect(reach.reach).toEqual({ unknown: "unmatched" });
+      expect(reach.reach).toEqual({ unknown: "digest_missing" });
    });
 });
 
@@ -567,13 +587,8 @@ source: orders is orders_base extend {
                ...(givens && { givens }),
             });
             for (const id of asked) {
+               expect(listed.has(byBuildId.get(id) ?? id)).toBe(true);
                checked++;
-               // A lookup no planned table is filed under reads none: Malloy
-               // asks for a `#@ persist` source's own build ID, and that
-               // source is read as `#(materialize)`, listed by its edges.
-               const planned = byBuildId.get(id);
-               if (planned !== undefined)
-                  expect(listed.has(planned)).toBe(true);
             }
          }
       }

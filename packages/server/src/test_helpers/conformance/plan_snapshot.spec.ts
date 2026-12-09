@@ -73,7 +73,9 @@ describe("planSnapshot", () => {
                "source: orders is duckdb.table('orders.csv')",
                '#@ persist name="ps_rollup"',
                "source: rollup is orders -> { group_by: region; aggregate: total is amount.sum() }",
-               '#@ persist name="ps_by_region"',
+               // A `#(materialize)` extension builds over its `#@ persist`
+               // parent's table.
+               '#(materialize) name="ps_by_region"',
                "source: by_region is rollup extend { where: region = 'west' }",
                "",
             ].join("\n"),

@@ -105,17 +105,7 @@ export interface IndexUpstreamsEntry {
  * and sends it to the main thread with the load (`RootReaches`, plan/index_upstreams.ts).
  */
 export type RootReach =
-   | {
-        buildIds: string[];
-        reachable: string[];
-        /**
-         * The build IDs Malloy files the `#@ persist` sources beneath it
-         * under. Such a source is read as `#(materialize)`, whose table the
-         * declared reach lists, so a lookup Malloy records under one of
-         * these, which no plan entry is filed under, reads no table.
-         */
-        synonymBuildIds?: string[];
-     }
+   | { buildIds: string[]; reachable: string[] }
    | { unknown: IndexUpstreamsUnknown };
 
 /**

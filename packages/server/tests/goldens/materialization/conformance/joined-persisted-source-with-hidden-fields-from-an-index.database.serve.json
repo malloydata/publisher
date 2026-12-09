@@ -159,7 +159,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "customer_dim",
-            "tableId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59"
+            "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e"
           }
         ],
         "notConsidered": [],
@@ -179,7 +179,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59",
+          "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
           "tableSql": "sha256:6fef02adabb80b29",
           "tier": "database",
           "via": "served_copy"

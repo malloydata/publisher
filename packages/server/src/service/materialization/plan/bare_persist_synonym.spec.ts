@@ -503,6 +503,109 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
    }
 });
 
+/**
+ * The same, for each source of a chain: a `#@ persist` source over another,
+ * an extension with its own `name=`, a filtered chain, and a query-shaped
+ * source that hides a column. Each is built from the warehouse, as its
+ * table always was, never over its parent's table. Addresses as above.
+ */
+describe("every #@ persist source of a chain keeps its table's address", () => {
+   const packages = planPackages();
+   const RAW = `##! experimental { persistence access_modifiers }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, true AS d, true AS o")
+`;
+   const SHAPES: [string, string, [string, string][]][] = [
+      [
+         "a #@ persist extension of a #@ persist source, and its base",
+         `#@ persist name="daily_tbl"
+source: daily is raw -> { group_by: a; aggregate: t is b.sum(), n is count() }
+#@ persist name="daily_with_avg_tbl"
+source: daily_with_avg is daily extend { dimension: avg_t is t / n }
+`,
+         [
+            [
+               "daily",
+               "85ee31eec9b321a0d3a57f70345176ab77fe49e7f7a2f0200b47289a9d261480",
+            ],
+            [
+               "daily_with_avg",
+               "72b4e8028a98f142b5e34eab7847d17da017e4c32d8c6f13d3198b6344622ea4",
+            ],
+         ],
+      ],
+      [
+         "a filtered chain, base and child",
+         `#@ persist name="fch_deals_tbl"
+source: deals is raw extend { where: not d }
+#@ persist name="fch_open_tbl"
+source: pipeline_now is deals extend { where: o }
+`,
+         [
+            [
+               "deals",
+               "d4262d4104c7e2acfbac380169fdbbc7cf65c10c266c55654c8ddaf3c063593f",
+            ],
+            [
+               "pipeline_now",
+               "810c4767886d9b67d9dacf212eb33b751fb6d23988fc8df222fa8c8802713eb4",
+            ],
+         ],
+      ],
+      [
+         "an extension's own name= over an inherited #@ persist",
+         `#@ persist
+source: z_daily is raw -> { group_by: a; aggregate: total is b.sum() }
+source: a_daily is z_daily extend { dimension: big is total > 100 }
+#@ name="onx_named"
+source: named is z_daily extend { dimension: doubled is total * 2 }
+`,
+         [
+            [
+               "named",
+               "b57ffb72985dfe5782bbacec0dae1926ed9bd1829ecc37968c33716391225607",
+            ],
+            [
+               "z_daily",
+               "ebe669108c439f710bc195afa43e18ead92f5fc33f51a3a2d175a49497624876",
+            ],
+         ],
+      ],
+      [
+         "a query-shaped source with a rename and an internal column, and a chained child",
+         `#@ persist name="customers_hidden"
+source: customers_hidden is raw -> { select: a, b, d } extend {
+  rename: spend is b
+} include { internal: d; public: * }
+#@ persist name="west_spend"
+source: west_spend is customers_hidden extend {
+  measure: west_total is spend.sum() { where: d }
+} -> { group_by: a; aggregate: west_total }
+`,
+         [
+            [
+               "customers_hidden",
+               "6d4a58d348d87271857cbd901bfd4d86a64a58cbdcda4b3b8eaf6f173effb853",
+            ],
+            [
+               "west_spend",
+               "fb060b7eaca392e3358fd5dafe6d8c04f3e31dac32ad7f082c42ce27f31efd0f",
+            ],
+         ],
+      ],
+   ];
+   for (const [label, model, addresses] of SHAPES) {
+      it(label, async () => {
+         const { c } = await packages.plan({ "m.malloy": RAW + model });
+         const plan = derivePackagePlan(c, null).plan;
+         expect(
+            Object.values(plan?.sources ?? {})
+               .map((s) => [s.name, s.sourceEntityId])
+               .sort(),
+         ).toEqual(addresses);
+      });
+   }
+});
+
 describe("an extension's own #@ line under a #@ persist base", () => {
    const packages = planPackages();
    const RAW = `##! experimental { persistence }

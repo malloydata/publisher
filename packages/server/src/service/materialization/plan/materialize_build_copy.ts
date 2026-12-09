@@ -35,11 +35,8 @@ import {
 } from "./materialize_read_time";
 import { identifier, stringLiteral } from "../../malloy_text";
 import type { TermUse } from "../domain/read_time_terms";
-import {
-   givenReadTerms,
-   storesOwnOutput,
-   type SourceDefLike,
-} from "./build_file_generator";
+import { storesOwnOutput } from "../domain/identity_build";
+import { givenReadTerms, type SourceDefLike } from "./build_file_generator";
 import { leftOutWindowTerms } from "./rolling_window";
 import { pairRerootBase, pairRerootJoins } from "../text/pair_reroot";
 import { dropJoinDefinition } from "../text/inlined_join_text";

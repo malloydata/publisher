@@ -896,11 +896,10 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          const stale = await preview(DAILY_QUERY);
          expect(stale).toBeDefined();
          expect(stale).not.toContain("built_daily_sentinel");
-         // `#@ persist` on a source is `#(materialize)`'s synonym, whose
-         // preview is the source's own SQL, never a table's.
+         // Not over-corrected: a table within its window is still previewed.
          expect(
             await preview("run: by_region -> { group_by: region }"),
-         ).not.toContain("built_by_region");
+         ).toContain("built_by_region");
       }, 60_000);
    }
 });

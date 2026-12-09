@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "deals@<hammer>/fch/fch.malloy": [],
-          "pipeline_now@<hammer>/fch/fch.malloy": [
-            "deals@<hammer>/fch/fch.malloy"
-          ]
+          "pipeline_now@<hammer>/fch/fch.malloy": []
         },
         "order": [
           "deals@<hammer>/fch/fch.malloy",
@@ -94,39 +92,6 @@
       },
       "pipeline_now@<hammer>/fch/fch.malloy": {
         "buildSourceName": "pipeline_now__mat",
-        "buildsOver": {
-          "declaration": {
-            "range": {
-              "end": {
-                "character": 1,
-                "line": 7
-              },
-              "start": {
-                "character": 8,
-                "line": 5
-              }
-            },
-            "url": "<hammer>/fch/fch.malloy"
-          },
-          "mode": {},
-          "path": [
-            {
-              "range": {
-                "end": {
-                  "character": 1,
-                  "line": 12
-                },
-                "start": {
-                  "character": 8,
-                  "line": 10
-                }
-              },
-              "url": "<hammer>/fch/fch.malloy"
-            }
-          ],
-          "sourceID": "deals@<hammer>/fch/fch.malloy",
-          "sourceName": "deals"
-        },
         "columns": [
           {
             "column": "deal_id",
@@ -204,9 +169,7 @@
               "sourceID": "deals@<hammer>/fch/fch.malloy"
             },
             {
-              "dependsOn": [
-                "deals@<hammer>/fch/fch.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "pipeline_now@<hammer>/fch/fch.malloy"
             }
           ]
@@ -248,7 +211,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586",
+        "sourceEntityId": "236df6a74f584bdafe1071b6d0692bc163b8b7624800d74054b385d11d24afad",
         "sourceID": "deals@<hammer>/fch/fch.malloy",
         "sql": "sha256:becc8d0f65a9021d"
       },
@@ -283,9 +246,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "17d3f8715ee17e79b4366a5e7459f91897c5b83b84481a40a2f96f97f5858c2b",
+        "sourceEntityId": "3cf1e97a12cdd2c16a7efae6a0df2f0dd4aba0fdf914b73e31a0ac03ed725260",
         "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
-        "sql": "sha256:41ec3331e603fbbb"
+        "sql": "sha256:becc8d0f65a9021d"
       }
     }
   }

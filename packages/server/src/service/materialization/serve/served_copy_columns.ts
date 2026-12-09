@@ -23,6 +23,7 @@ import {
 import { annotationValue } from "../../malloy_text";
 import type { Binding } from "../domain/binding";
 import type { MaterializePlan } from "../domain/table_plans";
+import { storesOwnOutput } from "../domain/identity_build";
 import { givenReadingFilterTerms } from "../plan/persist_dynamic_terms";
 import {
    bigIntegerReads,
@@ -651,8 +652,26 @@ export function persistColumnsOf(
       ]),
    );
    const leftOut = new Set(typePlan.leftOut.map((m) => m.column));
-   columnsLeftOut = [...leftOut];
    const storedTypeOf = new Map(narrowed.map((c) => [c.name, c.type]));
+   // A list or record the warehouse holds in a type that does not read back
+   // as live's shape (a BigQuery list held as JSON): left out, named with the
+   // type the table holds, as for a `#(materialize)` table.
+   const nativeOf = nativeTypeLookup(binding.nativeSchema);
+   for (const c of narrowed) {
+      const native = nativeOf(c.name);
+      if (
+         native !== undefined &&
+         !nativeReadsAsLive(
+            native,
+            (def as { dialect?: unknown }).dialect,
+            fieldsByName.get(c.name),
+         )
+      ) {
+         leftOut.add(c.name);
+         storedTypeOf.set(c.name, native);
+      }
+   }
+   columnsLeftOut = [...leftOut];
    for (const name of leftOut) {
       subject.leftOutWhy.set(
          name,
@@ -1123,3 +1142,83 @@ export type AuthorReroot = Reroot & {
     */
    leftOutWhy?: ReadonlyMap<string, string>;
 };
+
+/**
+ * Whether a re-root keeps its source's own `extend` run whole, as a v1 table
+ * was: no plan, or a `#@ persist` source's identity build, whose table holds
+ * its own query output or root rows. Such a plan's binding is read as that
+ * table holds it ({@link storedOutputSchema}).
+ */
+export function asWrittenBinding(
+   boundAs: Binding,
+   plan: MaterializePlan | undefined,
+   def: unknown,
+): { asWritten: boolean; binding: Binding } {
+   if (!plan) return { asWritten: true, binding: boundAs };
+   if (!storesOwnOutput(plan)) return { asWritten: false, binding: boundAs };
+   return {
+      asWritten: true,
+      binding: { ...boundAs, schema: storedOutputSchema(boundAs.schema, def) },
+   };
+}
+
+/**
+ * A build source's `schema`, as the identity build of a `#@ persist` source
+ * stores it: each output column under its own name (`name`, where a
+ * `rename:` reads it `as` another), and none its `extend` computes.
+ */
+function storedOutputSchema(
+   schema: Binding["schema"],
+   def: unknown,
+): Binding["schema"] {
+   const fields = ((def as { fields?: unknown[] }).fields ?? []) as {
+      name?: unknown;
+      as?: unknown;
+   }[];
+   // A stored list or record column reads as a join, and is an output too.
+   const output = new Set([
+      ...queryOutputNames(fields),
+      ...fields.flatMap((f) => {
+         const { name, e, type } = f as {
+            name?: unknown;
+            e?: unknown;
+            type?: unknown;
+         };
+         return typeof name === "string" &&
+            e === undefined &&
+            (type === "array" || type === "record")
+            ? [name]
+            : [];
+      }),
+   ]);
+   const ownName = new Map(
+      fields.flatMap((f) =>
+         typeof f.as === "string" && typeof f.name === "string"
+            ? [[f.as, f.name] as const]
+            : [],
+      ),
+   );
+   return schema.flatMap((c) => {
+      const name = ownName.get(c.name) ?? c.name;
+      return output.has(name) ? [{ ...c, name }] : [];
+   });
+}
+
+export function queryOutputNames(
+   fields: readonly unknown[] | undefined,
+): string[] {
+   return (fields ?? []).flatMap((f) => {
+      const { name, e, join, type } = (f ?? {}) as {
+         name?: unknown;
+         e?: unknown;
+         join?: unknown;
+         type?: unknown;
+      };
+      return typeof name === "string" &&
+         e === undefined &&
+         join === undefined &&
+         type !== "turtle"
+         ? [name]
+         : [];
+   });
+}

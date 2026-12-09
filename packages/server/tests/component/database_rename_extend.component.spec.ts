@@ -228,46 +228,36 @@ describe("P2-45: a rename: in a trailing extend builds and serves from the table
       }
    });
 
-   // A `rename:` in a stored source's trailing `extend` stores the column
-   // under its renamed name, so the served copy cannot re-root the source
-   // (`served_copy_not_served`), and it and the file's other stored sources
-   // answer live: correct rows, never from their tables. A `#(materialize)`
-   // gap that `#@ persist` sources share since they are read as it.
-   it.todo(
-      "builds every table, the columns under the names the SELECT outputs",
-      async () => {
-         const run = await build();
-         expect([run.status, run.error]).toEqual(["MANIFEST_FILE_READY", null]);
-         const entries = Object.values(
-            (
-               run.manifest as {
-                  entries: Record<
-                     string,
-                     {
-                        sourceName: string;
-                        schema?: { name: string; type: string }[];
-                     }
-                  >;
-               }
-            ).entries,
-         );
-         const daily = entries.find((e) => e.sourceName === "daily")!;
-         // Under the names the SELECT outputs, as the warehouse types them.
-         expect(
-            [...(daily.schema ?? [])].sort((a, b) =>
-               a.name.localeCompare(b.name),
-            ),
-         ).toEqual([
-            { name: "d", type: "TIMESTAMP" },
-            { name: "n", type: "BIGINT" },
-            { name: "sub", type: "VARCHAR" },
-            { name: "total", type: "BIGINT" },
-         ]);
-      },
-   );
+   it("builds every table, the columns under the names the SELECT outputs", async () => {
+      const run = await build();
+      expect([run.status, run.error]).toEqual(["MANIFEST_FILE_READY", null]);
+      const entries = Object.values(
+         (
+            run.manifest as {
+               entries: Record<
+                  string,
+                  {
+                     sourceName: string;
+                     schema?: { name: string; type: string }[];
+                  }
+               >;
+            }
+         ).entries,
+      );
+      const daily = entries.find((e) => e.sourceName === "daily")!;
+      // Under the names the SELECT outputs, as the warehouse types them.
+      expect(
+         [...(daily.schema ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+      ).toEqual([
+         { name: "d", type: "TIMESTAMP" },
+         { name: "n", type: "BIGINT" },
+         { name: "sub", type: "VARCHAR" },
+         { name: "total", type: "BIGINT" },
+      ]);
+   });
 
    for (const c of CASES) {
-      it.todo(c.name, async () => {
+      it(c.name, async () => {
          const answer = await ask(c.malloy);
          expect(answer.rows).toEqual(live[c.name]);
          for (const row of answer.rows) {

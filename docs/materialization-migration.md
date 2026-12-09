@@ -50,18 +50,18 @@ the source itself, so its table keeps its content address: a bound table keeps s
 incremental source does not seed again. Moving the line to `#(materialize)` rebuilds the source once,
 since `#(materialize)` also stores the `extend` block's dimensions.
 
-**What can now be answered live that was served from its table:** a stored source whose trailing
-`extend` writes `rename:`, and the other stored sources in its file. Their rows are live's
-([#2397](https://github.com/malloydata/publisher/issues/2397)).
+**Nothing is answered live that was served from its table.** A stored source whose trailing
+`extend` writes `rename:` is served from its table, as before.
 
 **What now loads or builds that did not:**
 
 - **A table-shaped source** (a filtered pass-through, a table with added fields, an inline join):
   it failed the load as `persist-not-materializable` and now builds, as `#(materialize)` stores a
   source as written. `persist-not-materializable` is no longer produced.
-- **A source over another `#@ persist` source with a given-reading `where:` of its own, or one that
-  needs its hidden fields:** a build copy no longer declares the upstream a second time, so the term
-  is left out of the build and applied at read, as over a `#(materialize)` upstream.
+- **A `#(materialize)` source over a `#@ persist` source with a given-reading `where:` of its own,
+  or one that needs its hidden fields:** a build copy no longer declares the upstream a second time,
+  so the term is left out of the build and applied at read, as over a `#(materialize)` upstream. A
+  `#@ persist` source over another is its own build from the warehouse, as before.
 - **A rollup on an extension of a stored source that declares its own gate** is planned over the
   base's table with its gate applied at read, as over a `#(materialize)` base.
 

@@ -2,11 +2,11 @@
 
 // ==== <pkg>/m.malloy
 ##! experimental { persistence access_modifiers }
-##! experimental { virtual_source access_modifiers }
+##! experimental { virtual_source }
 type: rehidden__served is {
    id::number,
    segment::string,
-   region_raw::string
+   home_region::string
 }
 type: dropped__served is {
    id::number,
@@ -27,10 +27,11 @@ source: dropped is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62d
 }
 
 #@ persist name="rehidden"
-source: rehidden is duckdb.virtual('1b13fe4ddce7cf5710757591f52c3bd0dda8664ab18db4913f86212b1e1c7f67')::rehidden__served extend {
-  rename:
+source: rehidden is duckdb.virtual('d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e')::rehidden__served extend {
+  rename: region_raw is home_region
+} include { internal: region_raw; public: * } extend {
+  private rename:
     id__stored is id
-} include { public: *; private: id__stored; internal: region_raw } extend {
   dimension:
     id is id__stored::"BIGINT"
   measure: n is count()

@@ -5,29 +5,21 @@
 -- ==== source customers_hidden
 -- sourceID: customers_hidden@<pkg>/chained_hidden.malloy
 -- connection: duckdb
--- sourceEntityId: eff691955fecf888733daa95b379446342a3e989d82016366f13b1337a1b3f35
--- compiler key: eff691955fecf888733daa95b379446342a3e989d82016366f13b1337a1b3f35 (the sourceEntityId)
+-- sourceEntityId: e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064
+-- compiler key: e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."id" as "id",
-     base."segment" as "segment",
-     base."home_region" as "home_region",
-     base."amount" as "amount"
-  FROM (
-    SELECT * FROM (VALUES
-      (1, 'a', 'west', 10.0),
-      (2, 'b', 'east', 5.0),
-      (3, 'a', 'west', 7.0)
-    ) AS t(id, segment, home_region, amount)
-  ) as base
-)
 SELECT 
    base."id" as "id",
    base."segment" as "segment",
    base."home_region" as "home_region",
-   base."amount" as "spend"
-FROM __stage0 as base
+   base."amount" as "amount"
+FROM (
+  SELECT * FROM (VALUES
+    (1, 'a', 'west', 10.0),
+    (2, 'b', 'east', 5.0),
+    (3, 'a', 'west', 7.0)
+  ) AS t(id, segment, home_region, amount)
+) as base
 
 -- ==== source west_spend
 -- sourceID: west_spend@<pkg>/chained_hidden.malloy
@@ -125,13 +117,7 @@ import { customers_hidden__mat__base is customers_hidden } from 'chained_hidden.
 import { west_spend__mat__base is west_spend } from 'chained_hidden.malloy'
 
 #@ persist name="customers_hidden"
-source: customers_hidden__mat is customers_hidden__mat__base -> {
-  select:
-    id,
-    segment,
-    home_region,
-    spend
-}
+source: customers_hidden__mat is customers_hidden__mat__base
 
 #@ persist name="west_spend"
 source: west_spend__mat is west_spend__mat__base

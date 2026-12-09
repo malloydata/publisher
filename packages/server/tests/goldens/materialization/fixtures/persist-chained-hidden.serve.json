@@ -64,7 +64,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "customers_hidden",
-            "tableId": "eff691955fecf888733daa95b379446342a3e989d82016366f13b1337a1b3f35"
+            "tableId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064"
           }
         ],
         "notConsidered": [
@@ -89,7 +89,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "eff691955fecf888733daa95b379446342a3e989d82016366f13b1337a1b3f35",
+          "tableId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064",
           "tableSql": "sha256:9eb1585e74295f6b",
           "tier": "database",
           "via": "served_copy"

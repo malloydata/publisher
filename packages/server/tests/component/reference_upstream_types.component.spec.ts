@@ -41,8 +41,8 @@ import { writePackageFiles } from "../../src/test_helpers/temp_package";
 const ENV = "e1";
 const PKG = "pkg";
 
-// `#@ persist` on a source is `#(materialize)`'s synonym: `b`, an extension
-// with its own line, builds over `a`'s table.
+// `b`, a `#(materialize)` extension of the `#@ persist` source `a`, builds
+// over `a`'s table.
 const MODEL = `##! experimental { persistence }
 source: raw is warehouse.sql("""
   SELECT * FROM (VALUES
@@ -54,7 +54,7 @@ source: raw is warehouse.sql("""
 #@ persist name="rt_a"
 source: a is raw -> { select: cat, amt }
 
-#@ persist name="rt_b"
+#(materialize) name="rt_b"
 source: b is a extend { dimension: big is amt > 5 }
 `;
 

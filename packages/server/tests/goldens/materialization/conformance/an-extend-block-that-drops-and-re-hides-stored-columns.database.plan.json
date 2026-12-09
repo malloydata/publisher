@@ -136,6 +136,14 @@
           {
             "name": "region_raw",
             "type": "VARCHAR"
+          },
+          {
+            "name": "n",
+            "type": "BIGINT"
+          },
+          {
+            "name": "west_n",
+            "type": "BIGINT"
           }
         ],
         "zoneFreeRows": true
@@ -253,9 +261,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "1b13fe4ddce7cf5710757591f52c3bd0dda8664ab18db4913f86212b1e1c7f67",
+        "sourceEntityId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
         "sourceID": "rehidden@<pkg>/m.malloy",
-        "sql": "sha256:d98c8dbe9e3b3837"
+        "sql": "sha256:8a0625f7f9864927"
       }
     }
   }

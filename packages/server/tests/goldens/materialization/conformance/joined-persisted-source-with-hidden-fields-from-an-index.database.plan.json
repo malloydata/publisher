@@ -98,6 +98,14 @@
           {
             "name": "home_region",
             "type": "VARCHAR"
+          },
+          {
+            "name": "west_rows",
+            "type": "BIGINT"
+          },
+          {
+            "name": "west_n",
+            "type": "BIGINT"
           }
         ],
         "zoneFreeRows": true
@@ -241,9 +249,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59",
+        "sourceEntityId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
         "sourceID": "customer_dim@<pkg>/dims.malloy",
-        "sql": "sha256:06d209c15bc097df"
+        "sql": "sha256:8a0625f7f9864927"
       },
       "order_facts@<pkg>/facts.malloy": {
         "annotationFields": {

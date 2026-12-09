@@ -3,7 +3,7 @@
 // ==== <pkg>/chained_hidden.malloy
 ##! experimental { persistence access_modifiers }
 
-##! experimental { virtual_source access_modifiers }
+##! experimental { virtual_source }
 type: west_spend__served is {
    segment::string,
    west_total::number
@@ -12,7 +12,7 @@ type: customers_hidden__served is {
    id::number,
    segment::string,
    home_region::string,
-   spend::number
+   amount::number
 }
 
 source: raw_customers is duckdb.sql("""
@@ -26,7 +26,9 @@ source: raw_customers is duckdb.sql("""
 // A stored parent with a hidden column and a renamed one: its table holds
 // both, under the names its query gives them, in its own warehouse.
 #@ persist name="customers_hidden"
-source: customers_hidden is duckdb.virtual('eff691955fecf888733daa95b379446342a3e989d82016366f13b1337a1b3f35')::customers_hidden__served include { public: *; internal: home_region }
+source: customers_hidden is duckdb.virtual('e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064')::customers_hidden__served extend {
+  rename: spend is amount
+} include { internal: home_region; public: * }
 
 // A chained child over the parent's table that reads the hidden and the
 // renamed column through the parent's own text.

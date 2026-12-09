@@ -345,10 +345,7 @@ const CASES: ShapeCase[] = [
       name: "v1 #@ persist, an extension with its own #@ persist over a parent that writes the term",
       model: "v1.malloy",
       source: "vs_child",
-      // `#@ persist` is `#(materialize)`'s synonym: an extension table over
-      // a parent whose term is read at read is refused as its
-      // `#(materialize)` form is.
-      path: { kind: "refused_source", reason: "upstream_table_unusable" },
+      path: { kind: "refused_source", reason: "inherited_where_with_given" },
       fromTable: true,
    },
    {
