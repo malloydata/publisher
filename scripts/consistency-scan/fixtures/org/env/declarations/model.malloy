@@ -26,3 +26,9 @@ source: s7 is raw extend {
 #(materialize) storage="lake"
 #(materialize) -storage
 source: s8 is raw extend { dimension: z is 1 }
+source: s9 is raw extend {
+  #(rollup) grain=["x"] freshness.fallback="fail"
+  measure:
+    #(rollup) grain=["y"] freshness.fallback="live"
+    m is count()
+}

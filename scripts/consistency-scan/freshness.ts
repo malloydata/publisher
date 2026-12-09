@@ -96,37 +96,43 @@ function scanMalloy(path: string, text: string, out: Finding[]): void {
     const routes = model ? { "": "model file ##" } : FRESHNESS_ROUTES;
     for (const [route, label] of Object.entries(routes)) {
       if (notebook && route !== "index") continue;
-      const onRoute = declaration.filter(
+      const notesOnRoute = declaration.filter(
         (n) => reader.routeOfNote(n.text) === route,
       );
-      if (onRoute.length === 0) continue;
-      const tag = routeTag(onRoute, route);
-      const paths = model
-        ? [["freshness"], ["materialization", "freshness"]]
-        : [["freshness"]];
-      for (const p of paths) {
-        const group = tag?.tag(...p);
-        if (!group || !refused(group)) continue;
-        // The key the server refuses first, as freshnessValueProblem reads them.
-        const key = (failOnly ? ["fallback"] : ["window", "fallback"]).find(
-          (k) =>
-            group.has(k) &&
-            freshness.freshnessKeyProblem(k, group.text(k)) !== undefined,
-        );
-        const note = noteSetting(
-          onRoute,
-          route,
-          key === undefined ? p : [...p, key],
-        );
-        out.push({
-          path,
-          line: note.line,
-          where:
-            route === "@" && tag?.has("preaggregate")
-              ? "#@ preaggregate"
-              : label,
-          text: note.text.replace(/\s+/g, " ").trim().slice(0, 200),
-        });
+      // Each `#(rollup)` note is its own rollup, read alone; a declaration's
+      // other notes on a route merge.
+      const readings =
+        route === "rollup" ? notesOnRoute.map((n) => [n]) : [notesOnRoute];
+      for (const onRoute of readings) {
+        if (onRoute.length === 0) continue;
+        const tag = routeTag(onRoute, route);
+        const paths = model
+          ? [["freshness"], ["materialization", "freshness"]]
+          : [["freshness"]];
+        for (const p of paths) {
+          const group = tag?.tag(...p);
+          if (!group || !refused(group)) continue;
+          // The key the server refuses first, as freshnessValueProblem reads them.
+          const key = (failOnly ? ["fallback"] : ["window", "fallback"]).find(
+            (k) =>
+              group.has(k) &&
+              freshness.freshnessKeyProblem(k, group.text(k)) !== undefined,
+          );
+          const note = noteSetting(
+            onRoute,
+            route,
+            key === undefined ? p : [...p, key],
+          );
+          out.push({
+            path,
+            line: note.line,
+            where:
+              route === "@" && tag?.has("preaggregate")
+                ? "#@ preaggregate"
+                : label,
+            text: note.text.replace(/\s+/g, " ").trim().slice(0, 200),
+          });
+        }
       }
     }
   }
