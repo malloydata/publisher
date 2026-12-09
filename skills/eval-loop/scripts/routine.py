@@ -198,9 +198,12 @@ def improve_blocked(imp: dict[str, Any] | None) -> bool:
     """An edit was tried and none reached the acceptance check: something
     stopped it (the answer key's check, a doubted key, a leaked answer) that
     a person has to settle, so the routine exits 4, not 0. An agent that
-    looked and made no edit (`noEdit`) is a correct no-op, not a block."""
+    looked and made no edit (`noEdit`) is a correct no-op, not a block. A
+    night whose every edit was inconclusive is blocked too: the check could
+    not decide, and the same cause comes back every night until fixed."""
     stopped = [e for e in (imp or {}).get("edits") or [] if not e.get("noEdit")]
-    return bool(stopped and not imp.get("measured") and not imp.get("accepted"))
+    decided = [e for e in stopped if e.get("outcome") in ("accepted", "rejected")]
+    return bool(stopped and not decided)
 
 
 def improve_outcome(imp: dict[str, Any]) -> str:

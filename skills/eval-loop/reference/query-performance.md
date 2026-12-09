@@ -31,6 +31,12 @@ run, so it costs server time only. Per query it records:
 - a hash of the rows, which ignores row order and float noise past 12
   significant digits.
 
+The servers the harness starts return up to 100,000 rows to a query with no
+`limit:`, where a production server stops at 1,000, so the rows can be
+checked whole. Such a query is timed fetching every row: its time is not
+production's, and a replay made before this limit compares as slower. Compare
+replays made by the same harness.
+
 `--from` can also name an earlier query replay, which re-runs exactly that
 replay's queries. Use that for every later replay, so two replays time the same
 work even after the answer run has been superseded: fresh answers word their

@@ -494,16 +494,17 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
                             "golden": {"kind": "scalar", "status": "verified", "value": {"n": 731942}}}
         r = self.improve("  #(doc) Orders were about 732K last year")
         line = "#(doc) Orders were about 732K last year"
-        self.assertEqual(r["goldenLeak"], [{**improve.HELD_OUT_LEAK, "found": "732K", "line": line}])
+        self.assertEqual(r["goldenLeak"], [{**improve.HELD_OUT_LEAK, "line": line}])
         stored = (self.root / "run" / "artifacts" / "clusters" / "r:c1" / "result.json").read_text()
         # Nothing from the held-out record: not its qid, not its key's value.
         for secret in ("h1", "731942", "731,942"):
             self.assertNotIn(secret, json.dumps(r["goldenLeak"]))
             self.assertNotIn(secret, stored)
-        # The edit's own figure is named, so the conductor knows what to take out.
+        # The edit's line is quoted, but not which figure in it matched.
+        self.assertIsNone(r["goldenLeak"][0]["found"])
         self.assertEqual(improve.leak_said(r["goldenLeak"][0]),
-                         f"an edit states a held-out answer: take out the figure '732K' the edit adds, "
-                         f"in the line {line!r}")
+                         f"an edit states a held-out answer in the line {line!r}: take the figures in "
+                         f"that line out")
         # --leak-ok cannot pass it: there is no qid to name.
         with contextlib.redirect_stdout(io.StringIO()):
             improve.record_overrides(r, argparse.Namespace(leak_ok={"h1"}, repeat_ok=set(), why="x"),

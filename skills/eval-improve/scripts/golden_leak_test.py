@@ -57,8 +57,9 @@ class Values(unittest.TestCase):
         # and a small decimal states only a value with a fractional part.
         self.assertEqual(gl.check(diff("  #(doc) Orders of $25.00 or more ship free."),
                                   {"q": [{"orders": 25}]}), [])
-        self.assertEqual(gl._sig("25.00"), 2)
-        self.assertEqual(gl._sig("48.20"), 3)
+        # Trailing zeros still count, so a figure written to the cent is not loosened.
+        self.assertEqual([h["qid"] for h in gl.check(diff("  #(doc) it is 4.80"), {"q": [{"x": 4.8}]})], ["q"])
+        self.assertEqual([h["qid"] for h in gl.check(diff("  #(doc) about 25.00%"), {"q": [{"x": 0.25}]})], ["q"])
         # Written to the cent and with a fraction, it is still found.
         self.assertEqual([h["qid"] for h in gl.check(diff("  #(doc) it costs $48.20"),
                                                      {"q": [{"price": 48.2}]})], ["q"])

@@ -69,7 +69,7 @@ def run_row(run: pathlib.Path) -> dict[str, Any]:
 # slower, even when compare timed it (a source whose data moved is timed, and
 # undecided).
 NOT_A_TIME = ("rows_changed", "broke", "fixed", "query_changed", "unstable", "rows_unverifiable",
-              "data_moved", "not_timed")
+              "data_moved", "not_timed", "rows_capped_untouched")
 
 
 def stored_compare(base: pathlib.Path, run: pathlib.Path) -> dict[str, Any] | None:

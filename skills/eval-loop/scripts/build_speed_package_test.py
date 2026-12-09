@@ -108,5 +108,12 @@ class Build(unittest.TestCase):
         self.assertIn("mix query replays and answer runs", str(e.exception))
 
 
+class NotATime(unittest.TestCase):
+    def test_a_cut_result_on_an_untouched_source_is_not_a_time(self):
+        # compare lists it without timing it; the package must not call it within_band.
+        self.assertIn("rows_capped_untouched", bsp.NOT_A_TIME)
+
+
 if __name__ == "__main__":
     unittest.main()
+

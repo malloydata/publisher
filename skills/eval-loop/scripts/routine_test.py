@@ -388,7 +388,13 @@ class Secondary(unittest.TestCase):
 class ImproveBlocked(unittest.TestCase):
     def test_an_edit_stopped_before_measuring_needs_a_person(self):
         self.assertTrue(routine.improve_blocked({"edits": [{"why": "key check failed"}], "measured": 0}))
-        self.assertFalse(routine.improve_blocked({"edits": [{}], "measured": 1}))
+        self.assertFalse(routine.improve_blocked({"edits": [{"outcome": "rejected"}], "measured": 1}))
+        # Every edit inconclusive: the check could not decide, so a person looks.
+        self.assertTrue(routine.improve_blocked(
+            {"edits": [{"outcome": "inconclusive", "why": "the acceptance check could not check"}],
+             "measured": 1, "accepted": 0}))
+        self.assertFalse(routine.improve_blocked(
+            {"edits": [{"outcome": "inconclusive"}, {"outcome": "rejected"}], "measured": 2}))
         self.assertFalse(routine.improve_blocked({"edits": []}))
         self.assertFalse(routine.improve_blocked(None))
         # The agent looked and declined: a correct no-op, not a page.

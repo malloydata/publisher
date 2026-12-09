@@ -83,10 +83,9 @@ _SMALL_DECIMAL = re.compile(r"(?<![\w.,])(\d{1,2}\.\d{2,})(\s?%)?(?![\w])")
 
 
 def _sig(tok: str) -> int:
-    """Significant digits as written, trailing zeros after the point left
-    out: "25.00" is 25, two digits, and "48.20" is three."""
-    if "." in tok:
-        tok = tok.rstrip("0").rstrip(".")
+    """Significant digits as written, trailing zeros included: "4.80" is
+    three. "$25.00" still does not match a count of 25, because a small
+    decimal is matched only against a value with a fractional part."""
     return len(re.sub(r"\D", "", tok).lstrip("0"))
 
 

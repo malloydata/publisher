@@ -648,17 +648,18 @@ HELD_OUT_LEAK = {"qid": None, "heldOut": True, "kind": "value", "found": None, "
 def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[str, Any]]:
     """The leaks as the conductor may see them. A hit on a holdout or test
     case names neither the case nor anything from its record: not its key, not
-    its value, not its golden query. It may quote the EDIT's own text, the
-    figure and the line the conductor wrote, so the conductor knows which
-    number to take out. One entry per figure in the edit, `heldOut`, which
-    --leak-ok cannot pass: the edit has to drop the figure."""
+    its value, not its golden query. It quotes the EDIT's line, not which
+    figure in it matched: naming the figure would let one improve call test
+    several candidate numbers against the held-out keys at once. One entry per
+    line, `heldOut`, which --leak-ok cannot pass: the edit drops the line's
+    figures or rewrites it."""
     out = [x for x in leak if x.get("qid") not in held_out]
     seen = []
     for x in leak:
         if x.get("qid") not in held_out:
             continue
         # A pasted query's text is the held-out record's, so it is not quoted.
-        edit = ({"found": x.get("found"), "line": x.get("line")} if x.get("kind") == "value"
+        edit = ({"line": x.get("line")} if x.get("kind") == "value"
                 else {"kind": x.get("kind")})
         entry = {**HELD_OUT_LEAK, **edit}
         if entry not in seen:
@@ -668,11 +669,11 @@ def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[st
 
 def leak_said(x: dict[str, Any]) -> str:
     """One leak in words, never a held-out case's qid or anything from its
-    record. A held-out hit quotes the edit's own figure and line."""
+    record. A held-out hit quotes the edit's own line, not the figure."""
     if x.get("heldOut"):
-        if x.get("found"):
-            return (f"an edit states a held-out answer: take out the figure {x['found']!r} the edit "
-                    f"adds, in the line {x.get('line')!r}")
+        if x.get("line"):
+            return (f"an edit states a held-out answer in the line {x['line']!r}: take the figures "
+                    f"in that line out")
         if x.get("kind") == "query":
             return "an edit pastes a held-out case's golden query"
         return "an edit states a held-out answer"
