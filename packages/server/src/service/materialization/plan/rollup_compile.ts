@@ -68,6 +68,7 @@ import {
    generateRollupBuildFile,
    packageRelativeSourceID,
    ROLLUP_COMPANION_SUFFIX,
+   liftsHiddenFields,
    readsBuildCopy,
    rollupBuildCopyName,
    rollupBuildCopyText,
@@ -272,11 +273,7 @@ function rollupBuildCopies(
       const made =
          text === undefined
             ? { reason: "its file could not be read" }
-            : rollupBuildCopyText(
-                 text,
-                 first,
-                 of.some((p) => (p.privateGrain ?? []).length > 0),
-              );
+            : rollupBuildCopyText(text, first, of.some(liftsHiddenFields));
       if ("copy" in made) {
          const name = rollupBuildCopyName(
             path.basename(modelFile),
@@ -319,7 +316,8 @@ function rollupBuildCopies(
  *  - a base read through a build copy ({@link readsBuildCopy}): a
  *    given-reading term the base re-applies at read (`reads_given` on the
  *    base's rows, refused as `inherited_where_with_given`) or a private
- *    grain dimension (`hidden_field`), which the base's table cannot serve
+ *    grain dimension or field a partial reads (`hidden_field`), which the
+ *    base's table cannot serve
  *    a rollup grouped from it exactly.
  *
  * A rollup over a base no persisted source is under is not a downstream,
@@ -345,10 +343,14 @@ function strictRollupRefusals(
             `cannot be grouped from exactly, and a rollup is never built by ` +
             `recomputing its base from raw`;
          reason = "inherited_where_with_given";
-      } else if ((plan.privateGrain ?? []).length > 0) {
+      } else if (liftsHiddenFields(plan)) {
+         const grain = plan.privateGrain ?? [];
+         const reads = plan.privatePartialReads ?? [];
          why =
-            `its grain reads ${plan.privateGrain!.map((g) => `'${g}'`).join(", ")}, ` +
-            `which its upstream '${upstreams[0].name}' keeps private, so ` +
+            (grain.length > 0
+               ? `its grain reads ${grain.map((g) => `'${g}'`).join(", ")}`
+               : `its measures read ${reads.map((g) => `'${g}'`).join(", ")}`) +
+            `, which its upstream '${upstreams[0].name}' keeps private, so ` +
             `its table cannot be grouped from exactly, and a rollup is never ` +
             `built by recomputing its base from raw`;
          reason = "hidden_field";
@@ -409,6 +411,17 @@ export async function tryCompileRollupCompanion(args: {
    let refused: RollupRefusal[] = [];
    // Named once planned; until then a failure cannot name them.
    let plannedNames: string[] | undefined;
+   // Each planned rollup's base, the source its warning names.
+   const bases = new Map<string, string>();
+   const withBases = (omitted: Omission[]): Omission[] =>
+      omitted.map((entry) => {
+         const name =
+            "sourceID" in entry
+               ? splitSourceID(entry.sourceID)?.name
+               : undefined;
+         const base = name === undefined ? undefined : bases.get(name);
+         return base === undefined ? entry : { ...entry, subject: base };
+      });
    try {
       const planned = planModelRollups(
          SourceMap.of(args.modelDef),
@@ -420,6 +433,9 @@ export async function tryCompileRollupCompanion(args: {
       );
       refused = planned.refused;
       plannedNames = planned.plans.map((p) => p.rollupSourceName);
+      for (const p of planned.plans) {
+         bases.set(p.rollupSourceName, p.baseSourceName);
+      }
       if (planned.plans.length === 0) return { refused };
       const url = rollupCompanionURL(args.packagePath, args.modelPath);
       const files = GeneratedFiles.over(args.getRuntime);
@@ -462,10 +478,12 @@ export async function tryCompileRollupCompanion(args: {
                kind: "rollup_blanking",
                error: "a `#@` line of the author's files could not be set aside",
             },
-            omitted: companionOmissions("rollup_blanking", {
-               file: companionHref,
-               names: plannedNames,
-            }),
+            omitted: withBases(
+               companionOmissions("rollup_blanking", {
+                  file: companionHref,
+                  names: plannedNames,
+               }),
+            ),
          };
       }
       overlay.set(url.href, text);
@@ -511,10 +529,12 @@ export async function tryCompileRollupCompanion(args: {
       return {
          refused,
          failure: companionFailure("rollup", error),
-         omitted: companionOmissions("rollup", {
-            file: companionHref,
-            names: plannedNames,
-         }),
+         omitted: withBases(
+            companionOmissions("rollup", {
+               file: companionHref,
+               names: plannedNames,
+            }),
+         ),
       };
    }
 }

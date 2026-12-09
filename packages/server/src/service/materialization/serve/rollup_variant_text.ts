@@ -89,6 +89,14 @@ export function storedRollupDeclaration(
 }`;
 }
 
+/**
+ * The base's own declaration, imported into a base variant's compile under
+ * this name when its build reads the base through `include { public: * }`.
+ */
+export function authorAlias(plan: RollupVariantPlan): string {
+   return `${plan.rollupSourceName}__author`;
+}
+
 /** The author's source, imported for a join branch under this name. */
 export function parentAlias(plan: RollupVariantPlan): string {
    return `${plan.rollupSourceName}__parent`;

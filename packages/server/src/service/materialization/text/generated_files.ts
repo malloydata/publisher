@@ -237,6 +237,24 @@ export interface CompanionFailure {
    error: unknown;
 }
 
+/**
+ * The compiler's own reason a companion failed: the first line of the first
+ * problem Malloy reported, or undefined when `error` carries none. Never the
+ * error's own text, which a driver or a planner may have filled with SQL or
+ * a value; a Malloy problem names the generated text's fields.
+ */
+export function companionProblemOf(error: unknown): string | undefined {
+   const problems = (error as { problems?: unknown } | null)?.problems;
+   if (!Array.isArray(problems)) return undefined;
+   for (const problem of problems) {
+      const message = (problem as { message?: unknown } | null)?.message;
+      if (typeof message !== "string") continue;
+      const line = message.split("\n")[0]?.trim();
+      if (line) return line;
+   }
+   return undefined;
+}
+
 /** {@link CompanionFailure} of `error`. */
 export function companionFailure(
    kind: CompanionKind,

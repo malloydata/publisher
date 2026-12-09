@@ -996,6 +996,7 @@ export class PackageMaterialization {
          ...this.annotationFindingWarnings(),
          ...nearMisses,
          ...this.persistRefusalWarnings(),
+         ...this.companionFailureWarnings(),
          ...this.asOfBuildWarnings(),
          // One verdict pass: unreachable, and the deployment facts.
          ...this.verdictWarnings(),
@@ -1094,6 +1095,24 @@ export class PackageMaterialization {
          this.plan.persistedViews,
          only,
       );
+   }
+
+   /**
+    * See package_warnings.ts, `companionFailureWarnings`: each message
+    * caller-visible, since a compiler's reason can quote a path.
+    */
+   private companionFailureWarnings(): ApiPackageWarning[] {
+      const packagePath = this.owner.packagePath();
+      return warnings
+         .companionFailureWarnings(
+            this.plan.buildPlan,
+            this.plan.omissionDetails,
+            packagePath,
+         )
+         .map((w) => ({
+            ...w,
+            message: callerVisibleText(w.message, packagePath),
+         }));
    }
 
    /** See package_warnings.ts, `asOfBuildWarnings`. */

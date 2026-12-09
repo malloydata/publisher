@@ -1009,6 +1009,8 @@ const RUN_CHECK = "an incremental build's check, found by a run";
 const BOUND = "a warning on what is bound, found by a build or a bind";
 const PLAN_WARNING =
    "a planner's package warning, listed beside the findings, not one of them";
+const PLAN_OMISSION =
+   "a source a failed companion left out of the plan, warned of from the plan's omissions (the plan-findings metric counts the failure)";
 
 /**
  * The codes a producer writes that the annotation-findings metric never
@@ -1032,6 +1034,7 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   "materialization-companion-failed": PLAN_OMISSION,
 };
 
 /**

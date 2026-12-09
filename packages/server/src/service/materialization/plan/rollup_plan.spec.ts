@@ -14,6 +14,7 @@ import {
 import {
    emitMeasureExpr,
    generateRollupBuildFile,
+   liftsHiddenFields,
    rollupBuildCopyText,
 } from "../text/read_text";
 import type { RollupVariantPlan } from "../domain/table_plans";
@@ -949,6 +950,109 @@ source: orders is ${ROWS} extend {
          "hidden_field",
          "hidden_field",
       ]);
+   });
+
+   it("lifts a column `include { internal: * }` hides that a public measure's partial reads, so its build compiles (b-hidden)", async () => {
+      const files = {
+         "orders.malloy": `##! experimental { access_modifiers }
+source: orders is ${ROWS} include { internal: * } extend {
+  dimension: cat is category
+  #(rollup) grain=["cat"]
+  measure: total is amount.sum()
+}`,
+      };
+      const { plans, refused } = await plan(files);
+      expect(refused).toEqual([]);
+      expect(
+         plans.map((p) => [
+            p.internalGrain,
+            p.internalPartialReads,
+            p.privatePartialReads,
+         ]),
+      ).toEqual([[[], ["amount"], undefined]]);
+      const text = generateRollupBuildFile(plans, "orders.malloy") ?? "";
+      expect(text).toContain("orders__rollup_base include { public: * } -> {");
+      expect(text).toContain(
+         "##! experimental { access_modifiers persistence }",
+      );
+      // The oracle is the compiler: the companion compiles beside the
+      // author's file, its partial reading the hidden column.
+      await mz.compile({ "orders.malloy.preaggregate.malloy": text, ...files });
+   });
+
+   for (const [label, declaration, column] of [
+      [
+         "a private dimension the base declares",
+         `source: orders is ${ROWS} extend {
+  private dimension: secret_amount is amount
+  #(rollup) grain=["category"]
+  measure: total is secret_amount.sum()
+}`,
+         "secret_amount",
+      ],
+      [
+         "a column the base's own `include` makes private",
+         `source: orders is ${ROWS} include {
+  private: amount
+  public: *
+} extend {
+  #(rollup) grain=["category"]
+  measure: total is amount.sum()
+}`,
+         "amount",
+      ],
+   ] as const) {
+      it(`reads ${label} through the base's build copy when a public measure's partial reads it (b-hidden)`, async () => {
+         const files = {
+            "orders.malloy": `##! experimental { access_modifiers }\n${declaration}`,
+         };
+         const { plans, refused } = await plan(files);
+         expect(refused).toEqual([]);
+         expect(
+            plans.map((p) => [p.privatePartialReads, p.internalPartialReads]),
+         ).toEqual([[[column], undefined]]);
+         const text = generateRollupBuildFile(plans, "orders.malloy") ?? "";
+         expect(text).toContain(
+            'from "orders.malloy.orders.rollup-build.malloy"',
+         );
+         const copy = rollupBuildCopyText(
+            files["orders.malloy"],
+            plans[0] as RollupVariantPlan,
+            liftsHiddenFields(plans[0] as RollupVariantPlan),
+         );
+         expect("copy" in copy).toBe(true);
+         // The oracle is the compiler: the companion compiles over the copy.
+         await mz.compile({
+            "orders.malloy.preaggregate.malloy": text,
+            "orders.malloy.orders.rollup-build.malloy":
+               "copy" in copy ? copy.copy : "",
+            ...files,
+         });
+      });
+   }
+
+   it("refuses a public measure whose partial reads a field private on a source in another file (b-hidden)", async () => {
+      const { plans, refused } = await plan(
+         {
+            "orders.malloy": `##! experimental { access_modifiers }
+import "base.malloy"
+source: orders is base include {
+  public:
+    #(rollup) grain=["region"]
+    total
+  public: *
+}`,
+            "base.malloy": `##! experimental { access_modifiers }
+source: base is ${ROWS} extend {
+  private dimension: secret_amount is amount
+  measure: total is secret_amount.sum()
+}`,
+         },
+         "orders.malloy",
+      );
+      expect(plans).toEqual([]);
+      expect(refused.map((r) => why(r))).toEqual(["hidden_field"]);
+      expect(refused[0]?.message).toContain("`secret_amount`");
    });
 
    it("leaves out a rollup whose gate field reads through a join, even in the grain", async () => {

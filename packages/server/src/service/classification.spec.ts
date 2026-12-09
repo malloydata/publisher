@@ -180,9 +180,11 @@ source: regions is people -> {
    });
 
    it("reads a class an output declares over the one it inherits as its own, not as a second note", () => {
-      const output = readCompiledSourceClassifications(md.contents.regions).get(
-         "state_code",
-      );
+      const output = readCompiledSourceClassifications(
+         md.contents.regions as Parameters<
+            typeof readCompiledSourceClassifications
+         >[0],
+      ).get("state_code");
       expect(output).toMatchObject({
          declared: ["phi.region"],
          classifications: ["phi.region"],

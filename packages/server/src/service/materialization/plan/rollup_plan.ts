@@ -392,6 +392,47 @@ function privateLifts(
    return at < 0 ? undefined : facts.ancestors.slice(0, at + 1);
 }
 
+/**
+ * The hidden fields of the base that `leaves`, a measure's partials, read,
+ * by modifier, each named once and sorted. The build reads each partial
+ * from outside the base, where an `internal` or `private` field is out of
+ * reach until the build lifts it, as it lifts a hidden grain dimension. A
+ * path is judged by its head (a column, a dimension or a join): a field of a
+ * joined source is that source's to hide. `other`: a modifier Publisher does
+ * not know, which no lift reaches (fails closed).
+ */
+function hiddenReadsOf(
+   leaves: readonly AggregateLeaf[],
+   byName: ReadonlyMap<string, FieldLike>,
+): { internal: string[]; private: string[]; other: string[] } {
+   const out = {
+      internal: new Set<string>(),
+      private: new Set<string>(),
+      other: new Set<string>(),
+   };
+   for (const leaf of leaves) {
+      for (const path of [leaf.joinPath, ...leaf.reads]) {
+         const head = path[0];
+         if (head === undefined) continue;
+         const f = byName.get(head);
+         if (!isHidden(f)) continue;
+         const modifier = f?.accessModifier;
+         (modifier === "internal"
+            ? out.internal
+            : modifier === "private"
+              ? out.private
+              : out.other
+         ).add(head);
+      }
+   }
+   const sorted = (names: Set<string>) => [...names].sort(byCodepoint);
+   return {
+      internal: sorted(out.internal),
+      private: sorted(out.private),
+      other: sorted(out.other),
+   };
+}
+
 /** Every compiled source of `map`, once per map: what the on-the-measure reader looks among. */
 const scopes = new WeakMap<SourceMap, unknown[]>();
 function scopeOf(map: SourceMap): unknown[] {
@@ -1444,6 +1485,25 @@ function rollupMeasureOf(
          measure: decl.measure,
       };
    }
+   // A public measure may read a hidden field: the build lifts an
+   // `internal` one, and its build copy a `private` one its statement, or a
+   // source it extends in its file, declares (as for a hidden grain
+   // dimension). One the copy cannot reach is never read by a build.
+   const hidden = hiddenReadsOf(d.leaves, byName);
+   const unlifted =
+      hidden.other[0] ??
+      hidden.private.find(
+         (n) => privateLifts(byName.get(n) as FieldLike, facts) === undefined,
+      );
+   if (unlifted !== undefined) {
+      return unservable(
+         "hidden_field",
+         decl,
+         hidden.other.includes(unlifted)
+            ? `it reads \`${unlifted}\`, which the source hides, and a rollup's build cannot read it`
+            : `it reads \`${unlifted}\`, private on a source it extends, declared in another file, which a rollup's build copy cannot lift`,
+      );
+   }
    // A join-level aggregate merges only when each joined row falls in
    // one group, which the join's key in the grain guarantees.
    let joinProblem: string | undefined;
@@ -1536,10 +1596,17 @@ function rollupPlanOf(
    const privateGrain = decl.grain.filter(
       (g) => byName.get(g)?.accessModifier === "private",
    );
+   // The hidden fields the partials read, which the build lifts as it lifts
+   // a hidden grain dimension (rollupMeasureOf refused any it cannot).
+   const reads = hiddenReadsOf(
+      sorted.flatMap((m) => m.partials.map((p) => p.leaf)),
+      byName,
+   );
    // The statements of the sources it extends that its build copy lifts too,
-   // for a private grain dimension one of them declares (in file order).
+   // for a private grain dimension, or a private field a partial reads, one
+   // of them declares (in file order).
    const inherited = new Map<string, TermUse>();
-   for (const g of privateGrain) {
+   for (const g of [...privateGrain, ...reads.private]) {
       for (const at of privateLifts(byName.get(g) as FieldLike, facts) ?? []) {
          inherited.set(
             `${at.range.start.line}:${at.range.start.character}`,
@@ -1578,11 +1645,18 @@ function rollupPlanOf(
          (g) => byName.get(g)?.accessModifier === "internal",
       ),
       ...(privateGrain.length > 0 ? { privateGrain } : {}),
+      ...(reads.internal.length > 0
+         ? { internalPartialReads: reads.internal }
+         : {}),
+      ...(reads.private.length > 0
+         ? { privatePartialReads: reads.private }
+         : {}),
       ...(liftedAncestors.length > 0 ? { liftedAncestors } : {}),
       ...("terms" in facts.given && facts.given.terms.length > 0
          ? { readTimeTerms: facts.given.terms }
          : {}),
       ...((privateGrain.length > 0 ||
+         reads.private.length > 0 ||
          ("terms" in facts.given && facts.given.terms.length > 0)) &&
       facts.declaration
          ? { declaration: facts.declaration }

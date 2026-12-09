@@ -7703,6 +7703,15 @@ components:
             `reroot_not_compiled`, `classification_not_kept`,
             `sql_embed_bare`; an open
             set) (`subject` the source; `warn`).
+            `materialization-companion-failed`: a source the build plan
+            left out because its generated companion did not plan or
+            compile (each `BuildPlan.omittedSources` or `omittedFiles`
+            entry whose code ends `_companion_failed`, the code its
+            `reason`), so it is not built and answers live. The message
+            names the source and, when Malloy reported one, the
+            compiler's own reason, never any other error text. A
+            Publisher bug (`subject` the source a query names, a
+            rollup's base; `model` its model; `warn`).
             `model-recompile-failed`: a model file that compiled before
             did not compile when the package bound new tables, although
             neither its text nor that of any file it imports changed
@@ -13315,7 +13324,8 @@ components:
         code for the failure. Carries names and a code only: never the
         failure's message, which could quote the source's SQL or a value.
         The failure itself is logged at the Publisher, with the model it
-        was planned from.
+        was planned from, and an entry whose code ends `_companion_failed`
+        is also a `materialization-companion-failed` package warning.
       required: [sourceID, reason]
       properties:
         sourceID:

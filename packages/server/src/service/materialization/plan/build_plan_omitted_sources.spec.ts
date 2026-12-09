@@ -33,6 +33,11 @@ import {
 } from "./build_plan";
 import { planAddresses, plannedSources } from "./addressing";
 import { finalizeOmissions, omittedFromFile } from "../domain/omitted_sources";
+import { ROLLUP_COMPANION_SUFFIX } from "../text/read_text";
+import {
+   PackageMaterialization,
+   type PackageMaterializationOwner,
+} from "../package_materialization";
 import type { TablePlan } from "../domain/table_plans";
 import {
    fakeSource,
@@ -77,11 +82,13 @@ function reader(overlay: ReadonlyMap<string, string>): URLReader {
  * works, but the files it reads with no overlay cannot be read, so a `#@`
  * line of the author's file cannot be set aside. `"overlay"`: the author's
  * files read, and only a compile with generated text in it fails.
+ * `"garbled"`: every generated rollup companion has a line appended that
+ * does not compile, so Malloy itself reports the failure.
  */
 async function plan(
    text: string,
    env: Record<string, string>,
-   companionsFail: boolean | "unreadable" | "overlay",
+   companionsFail: boolean | "unreadable" | "overlay" | "garbled",
 ): Promise<{
    parts: BuildPlanParts;
    /** The package directory, spelled as a file URL's path. */
@@ -128,9 +135,20 @@ async function plan(
                   "generated companion did not compile: SELECT 'secret-value'",
                );
             }
+            const garbled =
+               companionsFail === "garbled"
+                  ? new Map(
+                       [...overlay].map(([url, text]) => [
+                          url,
+                          url.endsWith(ROLLUP_COMPANION_SUFFIX)
+                             ? `${text}\nsource: garbled is no_such_source\n`
+                             : text,
+                       ]),
+                    )
+                  : overlay;
             return {
                runtime: new Runtime({
-                  urlReader: reader(overlay),
+                  urlReader: reader(garbled),
                   connections,
                }),
                importBaseURL: base,
@@ -157,6 +175,42 @@ function wirePlan(parts: BuildPlanParts) {
       null,
    ).plan;
 }
+
+/** The package plan a load would keep from `parts`. */
+function packagePlan(parts: BuildPlanParts) {
+   return derivePackagePlan(
+      finishBuildPlan(parts, {
+         connectionDigests: { duckdb: "digest" },
+         connections: new Map(),
+         versionScoped: false,
+         keepIncrementalUnbuildable: true,
+      }),
+      null,
+   );
+}
+
+/** The companion-failure warnings a package holding `parts`' plan lists. */
+function companionWarnings(parts: BuildPlanParts, dir: string) {
+   const derived = packagePlan(parts);
+   const materialization = new PackageMaterialization({
+      models: () => new Map(),
+      packageName: () => "pkg",
+      packagePath: () => dir,
+   } as unknown as PackageMaterializationOwner);
+   materialization.plan.buildPlan = derived.plan;
+   materialization.plan.omissionDetails = derived.omissionDetails ?? {};
+   return materialization
+      .warnings([])
+      .filter((w) => w.code === "materialization-companion-failed");
+}
+
+const V2_ROLLUP = `source: orders is duckdb.sql("""
+  SELECT * FROM (VALUES (10, 'A'), (20, 'B')) AS t(amount, category)
+""") extend {
+  #(rollup) grain=["category"]
+  measure: total is amount.sum()
+}
+`;
 
 const V1_ROLLUP = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
@@ -324,6 +378,72 @@ source: plain is duckdb.sql("select 1 as a") extend {
             reason: "persisted_view_companion_failed",
          })),
       );
+   });
+});
+
+describe("a companion that fails is a package warning, not a log line only", () => {
+   it("names the source a query names and the compiler's own reason", async () => {
+      const bad = await plan(V2_ROLLUP, {}, "garbled");
+      const omitted = packagePlan(bad.parts).plan?.omittedSources ?? [];
+      expect(omitted.map((o) => o.reason)).toEqual(["rollup_companion_failed"]);
+      const warnings = companionWarnings(bad.parts, bad.dir);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({
+         model: "m.malloy",
+         subject: "orders",
+         code: "materialization-companion-failed",
+         reason: "rollup_companion_failed",
+         severity: "warn",
+      });
+      const message = warnings[0]?.message ?? "";
+      expect(message).toContain(omitted[0]?.sourceID.split("@")[0] as string);
+      expect(message).toContain("no_such_source");
+      // Never the server's paths.
+      expect(message).not.toContain(bad.dir);
+   });
+
+   it("warns of every *_companion_failed omission, with no thrown error's own text", async () => {
+      // Each companion kind failing on a plain Error, whose message quotes a
+      // value: the warning names each source left out, never that text.
+      const cases = [
+         [V1_ROLLUP, "rollup_companion_failed"],
+         [
+            `#(materialize) name="plain_t"
+source: plain is duckdb.sql("select 1 as a") extend {
+  measure: n is count()
+}
+`,
+            "materialize_companion_failed",
+         ],
+         [
+            `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
+  measure: n is count()
+  #(materialize) name="ops_by_carrier"
+  view: by_carrier is { group_by: carrier; aggregate: n }
+}
+`,
+            "persisted_view_companion_failed",
+         ],
+         [
+            `source: base is duckdb.sql("select 1 as a, 'x' as b")
+#@ persist
+source: p is base extend { measure: n is count() } -> { group_by: a, b; aggregate: n }
+`,
+            "persist_companion_failed",
+         ],
+      ] as const;
+      for (const [text, reason] of cases) {
+         const bad = await plan(text, {}, true);
+         const omitted = packagePlan(bad.parts).plan?.omittedSources ?? [];
+         expect(omitted.map((o) => o.reason)).toEqual([reason]);
+         const warnings = companionWarnings(bad.parts, bad.dir);
+         expect(warnings.map((w) => w.reason)).toEqual([reason]);
+         expect(warnings[0]?.message).toContain(
+            omitted[0]?.sourceID.split("@")[0] as string,
+         );
+         expect(warnings[0]?.message).not.toContain("secret-value");
+         expect(warnings[0]?.message).not.toContain(bad.dir);
+      }
    });
 });
 

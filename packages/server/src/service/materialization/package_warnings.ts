@@ -40,8 +40,14 @@ import type { UnprovenGeneration } from "./run/incremental_upstream";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
+   splitSourceID,
    type MaterializePlan,
 } from "./domain/table_plans";
+import {
+   COMPANION_FAILED_REASONS,
+   type OmissionDetail,
+} from "./domain/omitted_sources";
+import { packageRelativeSourceID } from "./text/read_text";
 import type {
    BuildPlan,
    FreshnessManifest,
@@ -589,6 +595,90 @@ export function persistRefusalWarnings(
       if (subject) warning.subject = subject;
       return [warning];
    });
+}
+
+/** The code on the warning for a source a failed companion left out of the plan. */
+export const COMPANION_FAILED_CODE = "materialization-companion-failed";
+
+/** What a companion-failure warning calls a source of each omission code. */
+const COMPANION_SOURCE_KIND: Readonly<Record<string, string>> = {
+   rollup_companion_failed: "#(rollup) rollup",
+   rollup_companion_blanking_failed: "#(rollup) rollup",
+   materialize_companion_failed: "#(materialize) source",
+   persisted_view_companion_failed: "persisted view or query",
+   persist_companion_failed: "#@ persist source",
+};
+
+/**
+ * One `materialization-companion-failed` warning per source (or file) the
+ * plan left out because its generated companion did not plan or compile
+ * (`plan.omittedSources` and `plan.omittedFiles`, each `*_companion_failed`
+ * code): it is not built, its queries are answered live, and the message
+ * names it and the compiler's own reason, where Malloy gave one
+ * ({@link OmissionDetail}). `subject` the source a query names (a rollup's
+ * base), `reason` the omission's code. Every one is a Publisher bug: the
+ * companion's text is generated. Paths in `sourceID`s are made
+ * package-relative against `packagePath`; the caller makes the message
+ * caller-visible.
+ */
+export function companionFailureWarnings(
+   plan: BuildPlan | null,
+   details: Readonly<Record<string, OmissionDetail>>,
+   packagePath: string,
+): ApiPackageWarning[] {
+   const relative = (fileURL: string): string => {
+      const at = packageRelativeSourceID(packagePath, `x@${fileURL}`);
+      // A companion is written beside its model (`m.malloy.preaggregate.malloy`).
+      return at.slice(2).replace(/(\.malloy)\..*$/, "$1");
+   };
+   const warn = (
+      key: string,
+      reason: string,
+      name: string | undefined,
+      fileURL: string,
+   ): ApiPackageWarning => {
+      const detail = details[key] ?? {};
+      const model = detail.modelPath ?? relative(fileURL);
+      const kind = COMPANION_SOURCE_KIND[reason] ?? "source";
+      const what =
+         name !== undefined
+            ? `The ${kind} \`${name}\``
+            : `Every ${kind} \`${model}\` declares`;
+      const why =
+         reason === "rollup_companion_blanking_failed"
+            ? "a `#@` line of the model's files could not be set aside for its build"
+            : `its generated build did not compile${detail.problem ? `: ${detail.problem}` : ""}`;
+      const subject = detail.subject ?? name;
+      return {
+         model,
+         ...(subject !== undefined ? { subject } : {}),
+         code: COMPANION_FAILED_CODE,
+         reason,
+         severity: "warn",
+         message:
+            `${what} is left out of the build plan, so ${name !== undefined ? "it is" : "they are"} not built ` +
+            `and ${name !== undefined ? "its" : "their"} queries are answered live: ${why}. ` +
+            "This is a Publisher bug; please report it.",
+      };
+   };
+   const out: ApiPackageWarning[] = [];
+   for (const entry of plan?.omittedSources ?? []) {
+      if (!COMPANION_FAILED_REASONS.has(entry.reason)) continue;
+      const at = splitSourceID(entry.sourceID);
+      out.push(
+         warn(
+            entry.sourceID,
+            entry.reason,
+            at?.name,
+            at?.url ?? entry.sourceID,
+         ),
+      );
+   }
+   for (const entry of plan?.omittedFiles ?? []) {
+      if (!COMPANION_FAILED_REASONS.has(entry.reason)) continue;
+      out.push(warn(entry.file, entry.reason, undefined, entry.file));
+   }
+   return out;
 }
 
 /**

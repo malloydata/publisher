@@ -100,6 +100,7 @@ import { isAuthorizeAttributedToEntryPoint } from "./materialization_eligibility
 
 import {
    companionOmissions,
+   companionProblemOf,
    GeneratedFiles,
    type CompanionFailure,
    type SynthesizedRuntimeFactory,
@@ -276,6 +277,7 @@ import {
 } from "./plan_layers";
 import {
    finalizeOmissions,
+   omissionDetailsOf,
    omittedByID,
    type Omission,
    type OmittedSourceReason,
@@ -582,7 +584,18 @@ function addCompanionOutcome(
    failed?: { failure: CompanionFailure | undefined; modelPath: string },
 ): void {
    for (const finding of findings) addAnnotationFinding(parts, finding);
-   parts.omittedSources.push(...(omitted ?? []));
+   // What each omission's package warning names: the model, and the
+   // compiler's reason when Malloy reported one.
+   const problem = failed?.failure
+      ? companionProblemOf(failed.failure.error)
+      : undefined;
+   parts.omittedSources.push(
+      ...(omitted ?? []).map((entry) => ({
+         ...entry,
+         ...(failed ? { modelPath: failed.modelPath } : {}),
+         ...(problem !== undefined ? { problem } : {}),
+      })),
+   );
    if (failed?.failure)
       reportCompanionFailure(failed.failure, failed.modelPath);
 }
@@ -1573,9 +1586,16 @@ async function collectPersistLeg(
          compiled = await GeneratedFiles.over(args.getRuntime).compile(
             new URL(file.href),
          );
-      } catch {
+      } catch (error) {
+         const problem = companionProblemOf(error);
          parts.omittedSources.push(
-            ...omittedByID(file.sourceIDs, "persist_companion_failed"),
+            ...omittedByID(file.sourceIDs, "persist_companion_failed").map(
+               (entry) => ({
+                  ...entry,
+                  modelPath,
+                  ...(problem !== undefined ? { problem } : {}),
+               }),
+            ),
          );
          continue;
       }
@@ -1950,7 +1970,9 @@ async function planPersistFile(
       const author = persistSourceOf(file.model, s.sourceID);
       if (!author) {
          parts.omittedSources.push(
-            ...omittedByID([s.sourceID], "persist_companion_failed"),
+            ...omittedByID([s.sourceID], "persist_companion_failed").map(
+               (entry) => ({ ...entry, modelPath: file.modelPath }),
+            ),
          );
          continue;
       }
@@ -1977,7 +1999,9 @@ async function planPersistFile(
    });
    if (omitted.size > 0) {
       parts.omittedSources.push(
-         ...omittedByID(omitted.keys(), "persist_companion_failed"),
+         ...omittedByID(omitted.keys(), "persist_companion_failed").map(
+            (entry) => ({ ...entry, modelPath: file.modelPath }),
+         ),
       );
       reportPlanDiagnostic(
          "warn",
@@ -3108,8 +3132,12 @@ export function derivePackagePlan(
    );
    const asOfBuild = asOfBuildOf(refusedPlan, compiled.tables);
    const plan = withAsOfBuild(refusedPlan, asOfBuild);
+   const omissionDetails = plan
+      ? omissionDetailsOf(compiled.omittedSources, plan)
+      : {};
    return {
       plan,
+      ...(Object.keys(omissionDetails).length > 0 ? { omissionDetails } : {}),
       tables: tablePlanDataOf(compiled.tables),
       builds: compiled.builds,
       connectionDigests: compiled.connectionDigests,

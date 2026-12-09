@@ -17,6 +17,10 @@
  *   error and no rows; where live answers (a caller's `extend` may read an
  *   `internal` field), the served run answers live's rows. A hidden measure
  *   is never built: refused (`hidden_field`).
+ * - **A public measure over a hidden field.** A column `include { internal:
+ *   * }` hides, or a private dimension of the base's own statement, read by
+ *   a public measure's partial: the build lifts it (`include { public: * }`,
+ *   or the base's build copy), and the rollup answers equal to live.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -81,6 +85,38 @@ source: own_hidden is duckdb.table('orders_raw') extend {
   ${pre(["int_cat", "region"])}
   measure: t2 is amount.sum()
 }
+
+// The curated style: every column internal, a public measure over one.
+source: curated is duckdb.table('orders_raw') include { internal: * } extend {
+  dimension: reg is region
+  ${pre(["reg"])}
+  measure: curated_total is amount.sum()
+}
+
+// The curated style with a row filter: its build reads the base through an
+// inline \`include { public: * }\`, whose inherited \`where:\` is proven
+// against the base's own declaration.
+source: curated_where is duckdb.table('orders_raw') include { internal: * } extend {
+  where: amount > 6
+  dimension: reg is region
+  ${pre(["reg"])}
+  measure: cw_total is amount.sum()
+}
+
+// An internal grain dimension over a base with a row filter: the same lift.
+source: internal_grain_where is duckdb.table('orders_raw') extend {
+  where: amount > 6
+  internal dimension: tenant is category
+  ${pre(["region", "tenant"])}
+  measure: igw_total is amount.sum()
+}
+
+// A public measure over a private dimension of its own statement.
+source: private_read is duckdb.table('orders_raw') extend {
+  private dimension: secret_amount is amount
+  ${pre(["region"])}
+  measure: private_total is secret_amount.sum()
+}
 `,
       "elsewhere.malloy": `##! experimental { access_modifiers }
 source: foreign_base is duckdb.table('orders_raw') extend {
@@ -107,6 +143,10 @@ const REACHES = [
    "run: inherits_private extend { dimension: x is hidden_cat } -> { group_by: x; aggregate: total }",
    "run: inherits_twice -> { group_by: hidden_cat; aggregate: top }",
    "run: inherits_twice include { public: * } -> { group_by: hidden_cat; aggregate: top }",
+   "run: curated -> { group_by: region; aggregate: curated_total }",
+   "run: curated -> { group_by: reg; aggregate: x is amount.sum() }",
+   "run: curated extend { measure: x is amount.sum() } -> { group_by: reg; aggregate: x }",
+   "run: private_read -> { group_by: region; aggregate: x is secret_amount.sum() }",
 ];
 
 type Outcome = { rows: Row[]; by?: string } | { error: string };
@@ -155,6 +195,38 @@ describe("R4: a rollup's hidden fields (b-hidden)", () => {
             name: source,
             malloy: `run: ${source} -> { group_by: region; aggregate: ${measure} }`,
             truthSql,
+         });
+         expect(run.servedBy?.kind).toBe("rollup");
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(rowDifference(run.truth ?? [], run.served)).toBeUndefined();
+      });
+   }
+
+   for (const [source, group, measure] of [
+      ["curated", "reg", "curated_total"],
+      ["private_read", "region", "private_total"],
+   ] as const) {
+      it(`builds ${source}'s rollup, whose measure reads a hidden field, and answers from it, equal to live`, async () => {
+         const run = await fixture.run({
+            name: source,
+            malloy: `run: ${source} -> { group_by: ${group}; aggregate: ${measure} }`,
+            truthSql: `SELECT region AS ${group}, CAST(SUM(amount) AS DOUBLE) AS ${measure} FROM orders_raw GROUP BY 1`,
+         });
+         expect(run.servedBy?.kind).toBe("rollup");
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(rowDifference(run.truth ?? [], run.served)).toBeUndefined();
+      });
+   }
+
+   for (const [source, group, measure] of [
+      ["curated_where", "reg", "cw_total"],
+      ["internal_grain_where", "region", "igw_total"],
+   ] as const) {
+      it(`answers ${source}, whose build lifts an internal field of a base with a where:, from its rollup, equal to live`, async () => {
+         const run = await fixture.run({
+            name: source,
+            malloy: `run: ${source} -> { group_by: ${group}; aggregate: ${measure} }`,
+            truthSql: `SELECT region AS ${group}, CAST(SUM(amount) AS DOUBLE) AS ${measure} FROM orders_raw WHERE amount > 6 GROUP BY 1`,
          });
          expect(run.servedBy?.kind).toBe("rollup");
          expect(rowDifference(run.live, run.served)).toBeUndefined();

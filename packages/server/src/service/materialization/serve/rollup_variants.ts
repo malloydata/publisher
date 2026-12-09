@@ -148,6 +148,8 @@ import { compiledTextsOf } from "../../../utils";
 import {
    generateRollupBuildFile,
    packageRelativeSourceID,
+   liftsHiddenFields,
+   liftsInternalFields,
    readsBuildCopy,
    rollupBuildCopyName,
    rollupBuildCopyText,
@@ -214,6 +216,7 @@ import {
    writtenGatesOf,
 } from "./rollup_gates";
 import {
+   authorAlias,
    databaseRollupSource,
    flagLine,
    grainColumns,
@@ -1734,7 +1737,7 @@ export class RollupVariantServe {
                (await authorFiles.readIfAny(baseURL.href)) ??
                "",
             plan,
-            (plan.privateGrain ?? []).length > 0,
+            liftsHiddenFields(plan),
          );
          if (!("copy" in made)) return { error: made.reason };
          overlay.set(
@@ -1902,6 +1905,10 @@ ${gateText}${overRollup}`;
          copySuffix: ROLLUP_AUTHOR_COPY_SUFFIX,
          queryModelURL: ctx.queryModelURL,
          flags: flagLine(modelDef),
+         // Seen from the query model, where the governor looks for it.
+         ...(liftsInternalFields(plan)
+            ? { alsoExported: [authorAlias(plan)] }
+            : {}),
          declare: async ({
             gates,
             sourceName,
@@ -1933,6 +1940,24 @@ ${gateText}${overRollup}`;
                servedName,
                added.text,
             );
+            let baseFile: string | undefined;
+            try {
+               baseFile = base ? fileURLToPath(base.url) : undefined;
+            } catch {
+               baseFile = undefined;
+            }
+            const overlaid =
+               baseFile !== undefined &&
+               overlayKey(pathToFileURL(baseFile)) === overlayKey(declaringURL);
+            // A build source that lifts the base's internal fields reads
+            // it through an inline `include { public: * }`, which carries no
+            // sourceID, so the governor proves an inherited `where:` on it
+            // against the base's own declaration: that declaration is
+            // imported into this compile too, under authorAlias.
+            const author =
+               liftsInternalFields(plan) && baseFile
+                  ? `import { ${identifier(authorAlias(plan))} is ${identifier(plan.baseDeclaredName)} } from ${doubleQuotedString(overlaid ? copyName : (relativeImport(declaringURL, pathToFileURL(baseFile).href) ?? ""))}\n`
+                  : "";
             if (table.binding && ctx.reads) {
                const stored = storedRollupDeclaration(
                   read.plan,
@@ -1942,20 +1967,12 @@ ${gateText}${overRollup}`;
                   modelDef,
                   read.dropped,
                );
-               return `${stored}
+               return `${author}${stored}
 ${gates}${over}`;
             }
             // Database: the build source from the base's companion, so the
             // build manifest substitutes its table.
-            let baseFile: string | undefined;
-            try {
-               baseFile = base ? fileURLToPath(base.url) : undefined;
-            } catch {
-               baseFile = undefined;
-            }
             if (!companion || !baseFile) return { error: "no companion" };
-            const overlaid =
-               overlayKey(pathToFileURL(baseFile)) === overlayKey(declaringURL);
             const importPath = overlaid ? copyName : path.basename(baseFile);
             const text = generateRollupBuildFile([plan], importPath);
             if (!text) return { error: "no companion" };
@@ -1966,7 +1983,7 @@ ${gates}${over}`;
                const made = rollupBuildCopyText(
                   (await authorText(pathToFileURL(baseFile))) ?? "",
                   plan,
-                  (plan.privateGrain ?? []).length > 0,
+                  liftsHiddenFields(plan),
                );
                if (!("copy" in made)) return { error: made.reason };
                addFile(
@@ -1979,7 +1996,7 @@ ${gates}${over}`;
                   made.copy,
                );
             }
-            return `${databaseRollupSource(read.plan, modelDef, servedName, relativeImport(declaringURL, companion.href), read.dropped)}
+            return `${author}${databaseRollupSource(read.plan, modelDef, servedName, relativeImport(declaringURL, companion.href), read.dropped)}
 ${gates}${over}`;
          },
       });
@@ -2070,7 +2087,7 @@ async function databaseRollupInOverlay(
       const made = rollupBuildCopyText(
          (await authorText(pathToFileURL(baseFile))) ?? "",
          plan,
-         (plan.privateGrain ?? []).length > 0,
+         liftsHiddenFields(plan),
       );
       if (!("copy" in made)) return { error: made.reason };
       addFile(
