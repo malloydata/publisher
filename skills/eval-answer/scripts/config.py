@@ -97,10 +97,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # How a query replay times queries (eval-loop's query_replay.py), and the
     # speed objective a simulation scores options against (simulate.py).
     # `budget_ms` marks a query slow; unset, a replay only reports times.
-    # `objective` is what to lower: `latency` (the default: the share of
-    # queries over `slow_query_ms`, then the p95, then the p50, each query
-    # counted as often as it runs), `weighted_ms` (each query's time by how
-    # often it ran) or `p95_ms`. The `max_*` keys are limits an option must
+    # `objective` is what to aim for: `targets` (the default: the cheapest
+    # option that meets every domain's freshness and tail targets,
+    # domains.py), `latency` (the share of queries over `slow_query_ms`,
+    # then the p95, then the p50, each query counted as often as it runs),
+    # `weighted_ms` (each query's time by how often it ran) or `p95_ms`. The `max_*` keys are limits an option must
     # meet; the `usd_*` keys are prices, which turn build time and bytes into
     # money; `table_read_ms` is the time assumed for a query a small table
     # answers before one is built and measured.

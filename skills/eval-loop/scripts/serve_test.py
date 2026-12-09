@@ -306,23 +306,33 @@ class ServerCmd(unittest.TestCase):
             with self.subTest(seed=seed):
                 cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811,
                                        4040, seed=seed)
-                self.assertEqual(cmd[cmd.index("--server_root") + 1], "/root")
+                self.assertEqual(cmd[cmd.index("--root") + 1], "/root")
                 self.assertEqual(cmd[cmd.index("--port") + 1], "4811")
-                self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4040")
+                self.assertEqual(cmd[cmd.index("--mcp-port") + 1], "4040")
 
     def test_without_a_clone_the_pinned_release_runs_through_npx(self):
         cmd = serve.server_cmd(serve.npx_launch("0.12.5"), pathlib.Path("/root"),
                                4811, 4040, seed=False)
         self.assertEqual(cmd[:3], ["npx", "-y", "@malloy-publisher/server@0.12.5"])
-        self.assertIn("--no-mcp-config", cmd)
+        self.assertIn("--no-mcp-config-file-enabled", cmd)
         self.assertEqual(serve.npx_launch(None)[2], "@malloy-publisher/server@latest")
+
+    def test_a_release_before_the_derived_names_gets_the_names_it_reads(self):
+        self.assertFalse(serve.derived_names("0.12.2"))
+        self.assertTrue(serve.derived_names("0.12.3"))
+        self.assertTrue(serve.derived_names(None))
+        cmd = serve.server_cmd(serve.npx_launch("0.11.0"), pathlib.Path("/root"), 4811, 4040,
+                               seed=False, derived=False)
+        self.assertIn("--no-mcp-config", cmd)
+        self.assertEqual(cmd[cmd.index("--server_root") + 1], "/root")
+        self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4040")
 
     def test_a_second_server_gets_its_own_mcp_port(self):
         # Two Publishers on one machine (the model under test and the truth
         # server) collide on the default MCP port otherwise.
         cmd = serve.server_cmd(SERVER, pathlib.Path("/r2"), 4812, 4102,
                                seed=False)
-        self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4102")
+        self.assertEqual(cmd[cmd.index("--mcp-port") + 1], "4102")
 
 
 def a_set(toml: str, truth_package: bool = True) -> pathlib.Path:
@@ -559,7 +569,8 @@ class Roles(unittest.TestCase):
                         "--server-root", str(root), "--publisher-dir", str(pub),
                         "--wait", "1", "--no-warm-retrieval",
                         "--watch-env", "evals"])
-        self.assertEqual(seen.get("PUBLISHER_WATCH"), "evals")
+        self.assertEqual(seen.get("PUBLISHER_WATCH_ENVIRONMENTS"), "evals")
+        self.assertEqual(seen.get("PUBLISHER_ROOT"), str(root.resolve()))
 
 
 

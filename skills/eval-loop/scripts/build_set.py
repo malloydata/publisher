@@ -27,8 +27,8 @@ question group (judge-sample's grouping of identical questions):
    the rest. Tagged `failure` and `failure:<code>`, and `mixed` when mixed.
 2. **Controls**: groups judged right every time, as many as the failures and
    at least `--min-controls`, round-robin across the source each answer
-   queried. Tagged `control`. An edit that breaks one is refused by
-   `accept`, like any case that passed before.
+   queried. Tagged `control`. An edit that breaks one fails `accept`'s
+   regression rule and is rejected, like any case that passed before.
 
 A follow-up (judging recorded `depends_on`) carries its earlier questions as
 `context.priorQuestions`, and the run answers them first in the same session.

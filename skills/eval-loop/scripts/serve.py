@@ -197,7 +197,7 @@ def watch_note(watch_env: str | None, seed: bool) -> str | None:
 
     An environment is mounted in place only when it is first loaded from the
     config, so on a preserved root a package already published stays a
-    version: the flag sets PUBLISHER_WATCH and changes nothing an edit
+    version: the flag sets PUBLISHER_WATCH_ENVIRONMENTS and changes nothing an edit
     reaches.
     """
     if not watch_env or seed:
@@ -385,26 +385,41 @@ def lexical_line(index: dict | None) -> str:
             "discoverability findings")
 
 
+# The release whose settings registry derived every flag and variable name
+# from its key (--root, --mcp-port, PUBLISHER_ROOT, PUBLISHER_WATCH_ENVIRONMENTS).
+# Every release reads the older names too, with a deprecation warning, so an
+# older pinned release is started with those.
+DERIVED_NAMES_FROM = (0, 12, 3)
+
+
+def derived_names(version: str | None) -> bool:
+    """Whether the server started takes the derived names: a clone, the
+    latest release, or a pinned release from DERIVED_NAMES_FROM on."""
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", version or "")
+    return not m or tuple(int(x) for x in m.groups()) >= DERIVED_NAMES_FROM
+
+
 def server_cmd(server: pathlib.Path | list[str], root: pathlib.Path, port: int,
-               mcp_port: int, seed: bool) -> list[str]:
+               mcp_port: int, seed: bool, derived: bool = True) -> list[str]:
     """The argv for one Publisher, with `--init` only when seeding.
 
     `server` is a clone's dist/server.mjs, run with node, or an argv that
     starts one (the npx form `npx_launch` builds).
     """
     launch = ["node", str(server)] if isinstance(server, pathlib.Path) else list(server)
-    cmd = [*launch, "--server_root", str(root),
-           "--port", str(port), "--mcp_port", str(mcp_port)]
+    cmd = [*launch, "--root" if derived else "--server_root", str(root),
+           "--port", str(port), "--mcp-port" if derived else "--mcp_port", str(mcp_port)]
     return [*cmd, "--init"] if seed else cmd
 
 
 def npx_launch(version: str | None) -> list[str]:
     """The published server through npx, for a machine with no built clone.
 
-    `--no-mcp-config`: the server would otherwise write a .mcp.json into its
-    working directory, the server root, which no session reads.
+    No .mcp.json: the server would otherwise write one into its working
+    directory, the server root, which no session reads.
     """
-    return ["npx", "-y", f"{NPX_PACKAGE}@{version or 'latest'}", "--no-mcp-config"]
+    return ["npx", "-y", f"{NPX_PACKAGE}@{version or 'latest'}",
+            "--no-mcp-config-file-enabled" if derived_names(version) else "--no-mcp-config"]
 
 
 def truth_inside_model(cfg: config.Config) -> str | None:
@@ -587,7 +602,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-proxy", action="store_true")
     ap.add_argument("--trace-retrieval", action="store_true")
     ap.add_argument("--watch-env", metavar="ENV",
-                    help="serve ENV in watch mode (PUBLISHER_WATCH): its local "
+                    help="serve ENV in watch mode (PUBLISHER_WATCH_ENVIRONMENTS): its local "
                          "packages are mounted in place, so an edit is read on "
                          "reload, which eval-improve needs. Without it each "
                          "package is a published version, which no edit "
@@ -680,12 +695,14 @@ def main(argv: list[str] | None = None) -> int:
         # twice over, once from here and once from inside itself.
         a.publisher_dir = a.publisher_dir.resolve()
         server: pathlib.Path | list[str] = a.publisher_dir / "dist" / "server.mjs"
+        derived = True
         if not server.exists():
             raise SystemExit(f"{server} not found; build Publisher first")
         cwd = a.publisher_dir
     elif cfg is not None:
         version = cfg.get("paths", "publisher_version")
         server = npx_launch(version)
+        derived = derived_names(version)
         cwd = a.server_root.resolve()
         print(f"no built Publisher clone: running {NPX_PACKAGE}@{version or 'latest'}"
               + ("" if version else f". Pin it with [paths] publisher_version in "
@@ -711,7 +728,7 @@ def main(argv: list[str] | None = None) -> int:
     root.mkdir(parents=True, exist_ok=True)
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
-    env = {**os.environ, "SERVER_ROOT": str(root)}
+    env = {**os.environ, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root)}
     if cfg is not None and a.role == "model" and cfg.get("model", "versioning") is not None:
         # Unset leaves the server's default (on, from 0.13).
         env["PUBLISHER_PACKAGE_VERSIONING"] = "on" if cfg.versioned() else "off"
@@ -720,7 +737,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.trace_retrieval:
         env["PUBLISHER_MCP_TRACE"] = "retrieval"
     if a.watch_env:
-        env["PUBLISHER_WATCH"] = a.watch_env
+        env["PUBLISHER_WATCH_ENVIRONMENTS" if derived else "PUBLISHER_WATCH"] = a.watch_env
     seed, why = init_decision(root, a.reinit, changed)
     print(why)
     stale_watch = watch_note(a.watch_env, seed)
@@ -729,7 +746,7 @@ def main(argv: list[str] | None = None) -> int:
     note = retrieval_note(env) if a.role != "truth" else None
     if note:
         print(note)
-    cmd = server_cmd(server, root, a.port, a.mcp_port, seed)
+    cmd = server_cmd(server, root, a.port, a.mcp_port, seed, derived)
     logfile = root / "publisher.log"
     log_start = logfile.stat().st_size if logfile.exists() else 0   # this start's lines follow
     log = logfile.open("a")
