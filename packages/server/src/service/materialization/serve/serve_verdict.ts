@@ -138,7 +138,10 @@ export interface NotServedIn {
     * Every `served-copy-not-served` reason for the source in that model (on
     * the source, or on the model's whole copy), most actionable first, then
     * `inherited_gate` whenever a row-level gate the copy cannot graft
-    * declines its queries here (they are answered live). With neither,
+    * declines its queries here (they are answered live). A source the copy
+    * re-roots but declines every query on for a source on its chain lists
+    * that source's reason (`classification_not_kept`), or `opted_out` for one
+    * that opts out of persist. With none of those,
     * `through_base` alone (a refinement left as written by design, read through the
     * re-rooted source it refines) or `not_rerooted` alone (no reason at all:
     * a Publisher defect).

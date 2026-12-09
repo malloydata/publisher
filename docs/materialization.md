@@ -1174,6 +1174,10 @@ imports it) but does not read its table, with `reasons`:
   re-roots the source, or reads it through a re-rooted base, but cannot graft a row-level gate
   (`#(access_filter)`) declared on a source the re-root replaces: its queries are declined and answered live, under that gate, and no
   stored table answers them. Declare the gate on the stored source itself to serve it from its table;
+- the reason of a source on its chain whose presence declines every query on it, even though the
+  copy re-roots it: `classification_not_kept` when the copy exposes a field the compile of record
+  does not classify or carry (a Publisher bug; report it), or `opted_out` when a source on its chain
+  opts out with `#@ -persist`. Its verdict is not `serves`, since no query reads its table;
 - `through_base` alone when no warning names one because the source is left as written by design:
   declared by refinement alone, it reads the re-rooted source it refines by name, so that source's
   table answers its queries and its own table is unread (see the v1 rule under

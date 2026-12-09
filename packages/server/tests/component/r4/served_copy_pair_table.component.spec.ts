@@ -1270,3 +1270,62 @@ source: flights is duckdb.table('flights') extend {
       );
    });
 });
+
+// A query-shaped source with an inlined join_many: its own outputs are
+// classified only by lineage (`total` reads the classified `distance`), so
+// the served copy reads the classes through the query, on the pair path as
+// on the plain one, or it declines the source as unclassified.
+const queryShaped = `##! experimental.access_modifiers
+source: segments is duckdb.table('segments') include {
+  #(classification) "none"
+  public: seg_id
+  #(classification) "none"
+  public: flight_id
+  #(classification) "none"
+  public: miles
+} extend {
+  primary_key: seg_id
+}
+
+source: flights_raw is duckdb.table('flights') extend {
+  dimension: #(classification) "none"
+    flight_id is id
+  dimension: #(classification) "none"
+    airline is carrier
+  measure: #(classification) "none"
+    distance_sum is distance.sum()
+}
+
+#(materialize) inline=["segments"]
+source: flight_totals is flights_raw -> {
+  group_by: flight_id, airline
+  aggregate: total is distance_sum
+} extend {
+  primary_key: flight_id
+  join_many: segments on segments.flight_id = flight_id
+  #(classification) "none"
+  measure: flight_count is count()
+}
+`;
+
+describe("R4: a query-shaped source keeps its outputs' classes through its pair table", () => {
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+
+   it("serves it through its pair table", async () => {
+      const fixture = await buildScenario({
+         files: { "m.malloy": queryShaped },
+         seedSql,
+         materialize: true,
+      });
+      expect(await fixture.servedCopyProblems()).toEqual([]);
+      const run = await fixture.run({
+         name: "query-shaped pair",
+         malloy:
+            "run: flight_totals -> { group_by: airline; aggregate: flight_count, m is segments.miles.sum() }",
+      });
+      expectPairServedVia(run, PATH_COUNTS);
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+   });
+});

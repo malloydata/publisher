@@ -97,7 +97,7 @@ import {
    keptAncestorChainOrDeclared,
 } from "../text/kept_ancestors";
 import { classificationFindingsBySource } from "../../classification_findings";
-import { readSourceClassifications, type IrField } from "../../classification";
+import { readCompiledSourceClassifications } from "../../classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
 import { compiledTextReader } from "../../../utils";
 import type {
@@ -1289,7 +1289,7 @@ export class ServedCopyServe {
             new Map(binding.schema.map((c) => [c.name, c.type])),
             map,
             [...reservedNames, ...plan.columns.map((c) => c.column)],
-            readSourceClassifications(def.fields as IrField[] | undefined),
+            readCompiledSourceClassifications(def),
             lane,
             (field, column) =>
                bigIntegerReadOf(
@@ -2667,9 +2667,12 @@ export function columnLeftOutDecline(
  * field's class, say) would show here as a `#(carries)` leak or an
  * unclassified field the compile of record does not have; such a source is
  * never served from the copy (the bind guard's `classificationNotKept`), and
- * a `classification_not_kept` problem names each finding. A fail-closed
- * backstop: Publisher's re-roots keep every class, so nothing reaches it
- * unless one stops doing so. Returns those sources' `sourceID`s.
+ * a `classification_not_kept` problem names each finding, with its
+ * `sourceID`, so the serve verdict names it too. A fail-closed backstop:
+ * Publisher's re-roots keep every class (a query source's outputs by
+ * lineage through its query, `readCompiledSourceClassifications`), so
+ * nothing reaches it unless one stops doing so. Returns those sources'
+ * `sourceID`s.
  */
 export function classificationCeiling(
    modelPath: string,
@@ -2688,6 +2691,7 @@ export function classificationCeiling(
       if (id) unsafe.add(id);
       problems.push({
          sourceName: source,
+         ...(id ? { sourceID: id } : {}),
          reason: "classification_not_kept",
          leaks,
          coverage,

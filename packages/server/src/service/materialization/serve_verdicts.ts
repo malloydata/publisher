@@ -52,6 +52,8 @@ import {
 } from "./serve/serve_verdict";
 import type { ServedCopyProblem } from "./serve/served_copy_types";
 import { byActionability } from "./domain/source_decline";
+import { optsOutOfPersist } from "./serve/bindings";
+import type { DerivedSourceDef } from "./text/author_model";
 import { previewNativeSchema } from "./stored_column_types";
 import { reachableSourceIDs, SourceMap } from "./text/source_map";
 import { ownLevelNotes, type AnnotationsDef } from "../annotations";
@@ -874,7 +876,10 @@ interface CompiledServedCopy {
  * (its own, and its whole copy's), most actionable first, then
  * `inherited_gate` whenever the copy re-roots it, or reads it through a
  * re-rooted base, but cannot graft its row-level gate (its queries are
- * answered live); with none of those, `through_base` (a refinement left as written
+ * answered live). A source the copy re-roots but declines every query on for
+ * a source on its chain (`chainDeclined`) is not read either: it is listed
+ * with that source's reason, `classification_not_kept`, or `opted_out` for
+ * one that opts out of persist. With none of those, `through_base` (a refinement left as written
  * by design, read through a re-rooted base that does not share its table)
  * or `not_rerooted` (no reason at all: a Publisher defect). When no model
  * holds it and none reads it, the declaring model is listed, `not_rerooted`.
@@ -889,6 +894,8 @@ export function servedCopyOutcomeOf(
    let serves = false;
    const notServedIn: NotServedIn[] = [];
    for (const copy of compiled) {
+      const map = SourceMap.of(copy.modelDef);
+      const node = map.node(sourceID);
       const sharesRerootedTable =
          copy.throughBase.has(sourceID) &&
          entity !== undefined &&
@@ -897,20 +904,26 @@ export function servedCopyOutcomeOf(
       // its own gate, or the re-rooted base's it is read through, cannot be
       // grafted on the copy.
       const gateDeclined = gateDeclinedIn(copy, sourceID);
+      // Declined at query time and answered live, as `checkOptOut` declines
+      // it: a source on its chain opts out of persist, or its served copy
+      // exposes a field the compile of record does not classify or carry.
+      const chainReasons = chainDeclinedReasons(copy, map, node?.def);
       if (
          !gateDeclined &&
+         chainReasons.length === 0 &&
          (copy.rerooted.has(sourceID) || sharesRerootedTable)
       ) {
          serves = true;
          continue;
       }
       const own = copy.problems.filter((p) => p.sourceID === sourceID);
-      const holds =
-         own.length > 0 ||
-         SourceMap.of(copy.modelDef).node(sourceID) !== undefined;
+      const holds = own.length > 0 || node !== undefined;
       if (!holds) continue;
       const whole = copy.problems.filter((p) => p.sourceID === undefined);
-      const reasons = byActionability([...own, ...whole].map((p) => p.reason));
+      const reasons = byActionability([
+         ...[...own, ...whole].map((p) => p.reason),
+         ...chainReasons,
+      ]);
       notServedIn.push({
          model: copy.modelPath,
          // A gate the copy cannot graft declines every query here, whatever
@@ -931,6 +944,30 @@ export function servedCopyOutcomeOf(
    }
    notServedIn.sort((a, b) => a.model.localeCompare(b.model));
    return { serves, notServedIn };
+}
+
+/**
+ * Why `copy` declines every query on the source `def` declares for a source
+ * on its chain (`chainDeclined`, as `checkOptOut` reads it): each chained
+ * source's own served-copy reasons (`classification_not_kept`), and
+ * `opted_out` for one that opts out of persist. Empty when none is declined.
+ */
+function chainDeclinedReasons(
+   copy: CompiledServedCopy,
+   map: SourceMap,
+   def: unknown,
+): string[] {
+   if (!def || !copy.chainDeclined?.size) return [];
+   const declined = map
+      .chainOf(def)
+      .filter((id) => copy.chainDeclined?.has(id));
+   return declined.flatMap((id) => {
+      const chained = map.node(id)?.def as DerivedSourceDef | undefined;
+      return [
+         ...copy.problems.filter((p) => p.sourceID === id).map((p) => p.reason),
+         ...(chained && optsOutOfPersist(chained) ? ["opted_out"] : []),
+      ];
+   });
 }
 
 /**

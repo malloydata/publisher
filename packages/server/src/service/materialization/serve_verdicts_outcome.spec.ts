@@ -103,6 +103,117 @@ describe("servedCopyOutcomeOf", () => {
    });
 });
 
+describe("servedCopyOutcomeOf, a source whose queries the copy declines by its chain", () => {
+   // `quiet` opts out of persist; the copy still re-roots it.
+   const OPTED = `${MODEL}
+#@ -persist
+#(materialize) name="quiet"
+source: quiet is base -> { select: * }
+`;
+
+   async function chained(
+      model: string,
+      sourceID: string,
+      rerooted: ReadonlySet<string>,
+      chainDeclined: ReadonlySet<string>,
+      problems: {
+         reason: "classification_not_kept";
+         sourceName: string;
+         sourceID?: string;
+      }[] = [],
+   ) {
+      const modelDef = await mz.compile(model, { root: ROOT });
+      return servedCopyOutcomeOf(
+         sourceID,
+         "m.malloy",
+         [
+            {
+               modelPath: "m.malloy",
+               modelDef,
+               rerooted,
+               throughBase: new Set(),
+               chainDeclined,
+               problems,
+            },
+         ],
+         () => undefined,
+      );
+   }
+
+   it("is not `serves` when its served copy loses a class, and names `classification_not_kept`", async () => {
+      expect(
+         await chained(
+            MODEL,
+            id("base"),
+            new Set([id("base")]),
+            new Set([id("base")]),
+            [
+               {
+                  reason: "classification_not_kept",
+                  sourceName: "base",
+                  sourceID: id("base"),
+               },
+            ],
+         ),
+      ).toEqual({
+         serves: false,
+         notServedIn: [
+            { model: "m.malloy", reasons: ["classification_not_kept"] },
+         ],
+      });
+   });
+
+   it("is not `serves` when a source on its chain is declined, and names that source's reason", async () => {
+      expect(
+         await chained(
+            MODEL,
+            id("refined"),
+            new Set([id("base"), id("refined")]),
+            new Set([id("base")]),
+            [
+               {
+                  reason: "classification_not_kept",
+                  sourceName: "base",
+                  sourceID: id("base"),
+               },
+            ],
+         ),
+      ).toEqual({
+         serves: false,
+         notServedIn: [
+            { model: "m.malloy", reasons: ["classification_not_kept"] },
+         ],
+      });
+   });
+
+   it("is not `serves` when it opts out of persist, and names `opted_out`", async () => {
+      expect(
+         await chained(
+            OPTED,
+            id("quiet"),
+            new Set([id("quiet")]),
+            new Set([id("quiet")]),
+         ),
+      ).toEqual({
+         serves: false,
+         notServedIn: [{ model: "m.malloy", reasons: ["opted_out"] }],
+      });
+   });
+
+   it("still `serves` when no source on its chain is declined", async () => {
+      expect(
+         (
+            await chained(
+               MODEL,
+               id("base"),
+               new Set([id("base")]),
+               new Set([id("refined")]),
+            )
+         ).serves,
+      ).toBe(true);
+   });
+});
+
 describe("readThroughBaseIn", () => {
    const QUERY_HOP = `##! experimental.persistence
 source: raw is duckdb.sql("SELECT 1 AS org_id, 10 AS amount")

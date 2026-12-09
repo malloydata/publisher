@@ -12,9 +12,8 @@
 
 import type { Reroot } from "./served_copy";
 import {
-   readSourceClassifications,
+   readCompiledSourceClassifications,
    type FieldClassification,
-   type IrField,
 } from "../../classification";
 import {
    hiddenAccess,
@@ -279,9 +278,7 @@ export function materializedColumnsOf(
    // column whose field infers its class (a dimension computed from a
    // classified one) declares it: the column has no expression to read
    // it from.
-   const lineage = readSourceClassifications(
-      def.fields as IrField[] | undefined,
-   );
+   const lineage = readCompiledSourceClassifications(def);
    // A stored column whose type is not live's (the upstream column's type
    // changed under the same content address, or the table was altered): read
    // through a faithful cast, else left out so only a query reading it
@@ -395,7 +392,7 @@ function materializedOwnColumns(
    plan: MaterializePlan,
    read: {
       stored: ReadonlyMap<string, string>;
-      lineage: ReturnType<typeof readSourceClassifications>;
+      lineage: ReturnType<typeof readCompiledSourceClassifications>;
       leftOut: ReadonlySet<string>;
       castTo: ReadonlyMap<string, "boolean" | "date">;
    },

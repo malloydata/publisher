@@ -896,6 +896,21 @@ export function readSourceClassifications(
 }
 
 /**
+ * {@link readSourceClassifications} of one compiled source, its query
+ * included: a `->` query source's outputs read their classes through the
+ * query, as the compile of record reads them. Read a compiled source through
+ * this, so its query cannot be left out.
+ */
+export function readCompiledSourceClassifications(
+   def: { fields?: unknown; query?: unknown } | undefined,
+): SourceLineage {
+   return readSourceClassifications(
+      def?.fields as IrField[] | undefined,
+      def?.query as IrQuery | undefined,
+   );
+}
+
+/**
  * Whether a record or array has one value its parts are pieces of: built by an
  * expression, a part of such a value, or a query output read as one field (a
  * nest's outputs are each read on their own).
