@@ -7056,7 +7056,7 @@ components:
             BOTH gates and appear in this array. See the split below.
             Rejected are a `#(rollup)` anywhere but on a measure;
             a `#(rollup)` with no `grain=`; `#@ preaggregate` and
-            `#(preaggregate)`, its retired spellings (`rollup-invalid`,
+            `#(preaggregate)`, its retired spellings (`preaggregate-retired`,
             naming the exact `#(rollup)` line to write);
             a grain naming anything but a dimension the base source itself
             declares, which rules out an inline time truncation such as
@@ -7568,7 +7568,7 @@ components:
             warnings instead;
             docs/annotation-reference.md lists where each route attaches.
             A note written in a retired spelling of `#(rollup)`,
-            `#@ preaggregate` or `#(preaggregate)`, is `rollup-invalid`,
+            `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
             its message naming the exact `#(rollup)` line to write.
             A VALID annotation Publisher cannot build here is refused
             alone, answered live, while the package loads, and is

@@ -228,7 +228,7 @@ describe("annotationNearMisses", () => {
       });
    });
 
-   it("fails the load once on each retired rollup spelling, with its #(rollup) rewrite (rollup-invalid)", () => {
+   it("fails the load once on each retired rollup spelling, with its #(rollup) rewrite (preaggregate-retired)", () => {
       for (const [text, rewrite] of [
          ['#(preaggregate) grain=["a"]', 'write `#(rollup) grain=["a"]`'],
          ['#(preaggregate)grain=["a"]', 'write `#(rollup) grain=["a"]`'],
@@ -238,7 +238,7 @@ describe("annotationNearMisses", () => {
          const findings = scan(text);
          expect(findings).toHaveLength(1);
          expect(findings[0]).toMatchObject({
-            code: "rollup-invalid",
+            code: "preaggregate-retired",
             outcome: "malformed",
             rewrite,
          });

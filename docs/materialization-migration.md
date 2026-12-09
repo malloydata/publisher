@@ -29,7 +29,7 @@ compared to live.
 | `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Required in a future release: the v1 line warns now (`deprecated-persist-keys`) and will fail the load then. Keep `name=` to keep the table's name ([below](#a-v1-source-with-name)); the source rebuilds once. Watch for [a base with measures, views or joins](#a-base-with-measures-views-or-joins) |
 | `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | On a source, rewritten into an extract at load, with a `storage-rewritten` warning; will fail the load in a future release. On a view or named query, fails the load (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
 | `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Required in a future release: on a source the v1 line warns now (`deprecated-persist-keys`) |
-| `#@ preaggregate grain=["a", "b"]` or `#(preaggregate)` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Required: either spelling fails the load (`rollup-invalid`), naming the exact `#(rollup)` line |
+| `#@ preaggregate grain=["a", "b"]` or `#(preaggregate)` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Required: either spelling fails the load (`preaggregate-retired`), naming the exact `#(rollup)` line |
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
@@ -47,8 +47,8 @@ no future in v2:
 
 | v1 form           | Why                                           | v2 form                            |
 | ----------------- | --------------------------------------------- | ---------------------------------- |
-| `#@ preaggregate` | Retired: fails the load (`rollup-invalid`), naming the exact rewrite | [`#(rollup)`](#preaggregate) |
-| `#(preaggregate)` | `#(rollup)`'s former name, retired: fails the load (`rollup-invalid`), naming the exact rewrite | [`#(rollup)`](#preaggregate) |
+| `#@ preaggregate` | Retired: fails the load (`preaggregate-retired`), naming the exact rewrite | [`#(rollup)`](#preaggregate) |
+| `#(preaggregate)` | `#(rollup)`'s former name, retired: fails the load (`preaggregate-retired`), naming the exact rewrite | [`#(rollup)`](#preaggregate) |
 
 ## The recipe
 
@@ -547,7 +547,7 @@ message names the note as written, its file and line, and the exact `#(rollup)` 
 its place, such as
 
 ```
-orders.malloy line 7: `#@ preaggregate grain="category, region"` is no longer read: `#@ preaggregate` is retired; write `#(rollup) grain=["category", "region"]`. [rollup-invalid]
+orders.malloy line 7: `#@ preaggregate grain="category, region"` is no longer read: `#@ preaggregate` is retired; write `#(rollup) grain=["category", "region"]`. [preaggregate-retired]
 ```
 
 Write `#(rollup)` on the measure. The grain is a list, and each line is still one rollup, so a

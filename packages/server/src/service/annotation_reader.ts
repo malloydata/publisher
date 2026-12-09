@@ -909,7 +909,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          persist: ["source", "query", "view"],
       },
       grammar:
-         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `rollup-invalid`, with the `#(rollup)` line to write instead.",
+         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
       keys: PERSIST_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -945,9 +945,10 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
    },
-   // `#(rollup)`'s retired spelling, registered so every note on it fails
-   // the load (service/retired_preaggregate.ts) with the rewrite to
-   // `#(rollup)`.
+   // `#(rollup)`'s retired spelling, registered so every note on it, and
+   // every `#@ preaggregate` line, fails the load as `preaggregate-retired`
+   // (service/retired_preaggregate.ts) with the exact `#(rollup)` line to
+   // write.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],
@@ -956,6 +957,8 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       aliasOf: "rollup",
       retired: true,
       groups: FRESHNESS_GROUP,
+      replacedBy: "write `#(rollup)` with the same keys",
+      deprecation: "fail",
    },
    // An extract anywhere else is refused by the extract scan itself
    // (`extract-invalid`).

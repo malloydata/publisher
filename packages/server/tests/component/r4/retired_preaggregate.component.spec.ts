@@ -4,7 +4,7 @@
 /**
  * `#(preaggregate)` and `#@ preaggregate`, the retired spellings of
  * `#(rollup)`, through the real package path: each fails the load as
- * `rollup-invalid`, the line naming the note as written, its file and line,
+ * `preaggregate-retired`, the line naming the note as written, its file and line,
  * and the exact `#(rollup)` line to write; that line, written in its place,
  * loads and serves from the rollup, equal to live; and `#(rollup)` itself is
  * unaffected.
@@ -73,7 +73,7 @@ async function served(note: string) {
 
 /** The `#(rollup)` line a failure's rewrite names. */
 function rewriteOf(failure: string): string {
-   const match = /; write `([^`]+)`\. \[rollup-invalid\]/.exec(failure);
+   const match = /; write `([^`]+)`\. \[preaggregate-retired\]/.exec(failure);
    if (!match?.[1]) throw new Error(`no rewrite in: ${failure}`);
    return match[1];
 }
@@ -147,10 +147,10 @@ describe("the retired rollup spellings, as a package loads them", () => {
    ];
 
    for (const { note, message, rewrite } of cases) {
-      it(`fails the load on ${note} (rollup-invalid), with the exact rewrite`, async () => {
+      it(`fails the load on ${note} (preaggregate-retired), with the exact rewrite`, async () => {
          const failure = await loadFailure(note);
          expect(failure).toContain(
-            `m.malloy line 5: ${message}; write \`${rewrite}\`. [rollup-invalid]`,
+            `m.malloy line 5: ${message}; write \`${rewrite}\`. [preaggregate-retired]`,
          );
       });
    }
@@ -224,7 +224,7 @@ describe("the retired rollup spellings, as a package loads them", () => {
          expect([note, failure]).toEqual([
             note,
             expect.stringContaining(
-               'write `#(rollup) grain=["status"]`. [rollup-invalid]',
+               'write `#(rollup) grain=["status"]`. [preaggregate-retired]',
             ),
          ]);
       }

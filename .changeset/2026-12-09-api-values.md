@@ -59,6 +59,7 @@ The full reason list, with each status, is the new "Error reasons" table in docs
 | `database-table-unread` | `database-table-unreadable` |
 | `persist-incremental-no-merge-key`, `-shared-address`, `-late-rows`, `-merge-key-not-unique`, `-check-failed` | `incremental-no-merge-key`, `incremental-shared-address`, `incremental-late-rows`, `incremental-merge-key-not-unique`, `incremental-check-failed` |
 | `#(index_values)`: `index-invalid` | `index-values-retired` |
+| `#(preaggregate)` / `#@ preaggregate`: `rollup-invalid` | `preaggregate-retired` |
 | `classification-malformed` | `classification-unread` |
 | `skill-sets-unavailable` | `skill-sets-not-served` |
 | `row-level-gate-negated-membership` for a gate too deep to check | `row-level-gate-unchecked` |

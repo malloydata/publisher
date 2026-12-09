@@ -200,7 +200,7 @@ Deprecated: any note on it where it attaches is `deprecated-filters`, which warn
 
 ### `#(index_values)`
 
-A retired spelling of `#(index)`, no longer read: any note on it fails the load as `index-invalid`, with the rewrite to `#(index)`.
+A retired spelling of `#(index)`, no longer read: any note on it fails the load as `index-values-retired`, with the rewrite to `#(index)`.
 
 ### `#(ingest)`
 
@@ -229,7 +229,7 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
 
 ### `#(preaggregate)`
 
-A retired spelling of `#(rollup)`, no longer read: any note on it fails the load as `rollup-invalid`, with the rewrite to `#(rollup)`.
+A retired spelling of `#(rollup)`, no longer read: any note on it fails the load as `preaggregate-retired`, with the rewrite to `#(rollup)`.
 
 ### `#(rollup)`
 
@@ -288,7 +288,7 @@ Deprecated, an older spelling of `#(markdown)`: any note on it, wherever it is w
 ### `#@`
 
 - **Attaches to:** `#@ persist` attaches to a source, a named query or a view. Anywhere else: `persist-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `rollup-invalid`, with the `#(rollup)` line to write instead.
+- **Payload:** MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.
 - **Keys:** `freshness`, `lookback`, `merge_key`, `name`, `persist`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
 - **Retired keys** (`persist-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.

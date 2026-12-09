@@ -158,7 +158,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    const lines = [`### ${heading(route)}`, ""];
    if (spec.aliasOf && spec.retired) {
       lines.push(
-         `A retired spelling of \`#(${spec.aliasOf})\`, no longer read: any note on it fails the load as \`${routeCodeWord(route)}-invalid\`, with the rewrite to \`#(${spec.aliasOf})\`.`,
+         `A retired spelling of \`#(${spec.aliasOf})\`, no longer read: any note on it fails the load as ${code(deprecatedRouteCode(route))}, with the rewrite to \`#(${spec.aliasOf})\`.`,
       );
       return lines.join("\n");
    }
