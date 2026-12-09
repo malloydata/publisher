@@ -326,12 +326,12 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
         ok, detail = True, ("every target is set aside, held for repair or not a dev case: its "
                             "question or key changed, the judge doubts its key, or it is on holdout or test"
                             if set_aside_targets or not_dev or held_targets else "no targets")
-    elif not nc:
-        ok, detail = True, "no candidate run answered a target"
     elif (short_base or short_cand) and not final:
         ok, detail = None, (f"more runs needed: each target needs {need} tries on each side; {evidence}")
         rerun_base, rerun_cand = list(short_base), list(short_cand)
     elif short_base or short_cand:
+        # A target no candidate try scored (voided on every one, or never
+        # answered) lands here too: it never lets the edit be kept.
         ok, detail = None, (f"inconclusive: each target needs {need} tries on each side and the reruns "
                             f"allowed are done; {evidence}{outcome}")
     else:

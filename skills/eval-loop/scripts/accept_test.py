@@ -83,6 +83,16 @@ class Rules(unittest.TestCase):
         r = self.check(*self.cands(2), final=True)
         self.assertEqual((r["decision"], r["accepted"], r["rerun"]["baseline"]), ("inconclusive", False, []))
 
+    def test_a_target_voided_on_every_candidate_try_never_keeps_the_edit(self):
+        bases = self.more_bases(4)
+        cs = [run(self.runs / f"v{i}", {**self.GOOD, "fix": None}) for i in range(5)]
+        r = self.check(*cs, bases=bases, targets=["fix"])
+        self.assertEqual((r["decision"], r["rerun"]["candidate"]), ("more_runs", ["fix"]))
+        r = self.check(*cs, bases=bases, targets=["fix"], final=True)
+        self.assertFalse(r["accepted"])
+        self.assertIsNone(r["rules"]["targets tried"]["ok"])
+        self.assertTrue(r["rules"]["targets tried"]["detail"].startswith("inconclusive"))
+
     def test_a_target_that_passes_some_tries_is_kept_but_still_open(self):
         cs = self.cands(4) + [run(self.runs / "c5", {**self.GOOD, "fix": "no_match"})]
         r = self.check(*cs, bases=self.more_bases(4))
