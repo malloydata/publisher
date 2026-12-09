@@ -37,6 +37,10 @@ import {
 import { dbmetaAnnotations } from "@malloydata/malloy/connection";
 import { AUTHORIZE_ROUTE } from "../service/authorize_routes";
 import { gateExprsForRoute } from "../service/gate_registry_walk";
+import {
+   extractQueriesFromModelDef,
+   type ExtractedQuery,
+} from "../service/source_extraction";
 
 export const JOIN_FIXTURE_MODEL_PATH = "m.malloy";
 
@@ -222,7 +226,7 @@ export async function compileModelFiles(
       {
          getSourceInfos: () => unknown[];
          getSources?: () => Array<{ name: string; authorize: string[] }>;
-         getQueries: () => never[];
+         getQueries: () => ExtractedQuery[];
          getModelDef: () => ModelDef;
          getCompiledSourceText: () => string;
       }
@@ -267,7 +271,7 @@ export async function compileModelFiles(
          ...(sources.some((source) => source.authorize.length > 0)
             ? { getSources: () => sources }
             : {}),
-         getQueries: () => [],
+         getQueries: () => extractQueriesFromModelDef(modelDef).queries,
          getModelDef: () => modelDef,
          getCompiledSourceText: () => files[path]!,
       });

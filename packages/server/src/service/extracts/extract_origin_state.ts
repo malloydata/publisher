@@ -23,10 +23,7 @@
  * Pure.
  */
 
-import type { components } from "../../api";
-
-/** The contract's finding codes (`ExtractFindingCode`). */
-export type ExtractFindingCode = components["schemas"]["ExtractFindingCode"];
+import type { ExtractFindingCode } from "./extract_findings";
 
 /** What a code an extract's load reports is about, which decides what it does. */
 export type FindingSubject = "origin_state" | "text";
@@ -38,8 +35,9 @@ export const NEVER_AT_LOAD = [
    // The build plan refused a stored table the extract reads: refused
    // whatever is bound (extract_stored_upstreams.ts).
    "extract-upstream-refused",
-   // A build's own failures, never an `ExtractFindingCode`.
-   "extract-merge-key-invalid",
+   // A build's own failures, each carried as that build's finding.
+   "extract-merge-key-not-unique",
+   "extract-merge-key-null",
    "extract-generation-unconfirmed",
    "extract-build-conflict",
    // A notice: it refuses nothing.
@@ -55,6 +53,7 @@ type ExtractDeclarationCode =
    | "extract-in-notebook"
    | "extract-into-invalid"
    | "extract-invalid"
+   | "extract-merge-key-invalid"
    | "extract-not-query"
    | "extract-origin-unconfigured"
    | "extract-refined"
@@ -87,6 +86,7 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-in-notebook": "text",
    "extract-into-invalid": "text",
    "extract-invalid": "text",
+   "extract-merge-key-invalid": "text",
    "extract-key-not-output": "text",
    "extract-not-query": "text",
    "extract-origin-unconfigured": "text",

@@ -43,7 +43,6 @@ import {
    assertSafeRelativeModelPath,
    safeJoinUnderRoot,
 } from "../path_safety";
-import { UNCODED_REPORT_FINDING } from "../report_metrics";
 import { lazyCounter } from "../telemetry";
 import {
    callerVisibleText,
@@ -1009,7 +1008,7 @@ function loadVerdictProblems(
          } as LogMessage;
       }),
       ...warnings.map((w) => ({
-         ...warningAsProblem(w, w.code ?? UNCODED_REPORT_FINDING),
+         ...warningAsProblem(w, w.code),
          ...(w.model ? { model: w.model } : {}),
       })),
    ];
@@ -1760,10 +1759,7 @@ async function compilePackageDryRun(
       );
    }
    for (const warning of reportWarnings) {
-      collect(
-         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
-         warning.model,
-      );
+      collect([warningAsProblem(warning, warning.code)], warning.model);
    }
    // What the load refuses or warns of the package's materialization
    // annotations (an unmergeable rollup, a table name that never builds).
@@ -1948,14 +1944,14 @@ function warningAsProblem(
    warning: Awaited<
       ReturnType<typeof Package.lintWorkerOutcome>
    >["renderTagWarnings"][number],
-   code: string,
+   code: string | undefined,
 ): LogMessage {
    return {
       severity: warning.severity ?? "warn",
       message: warning.subject
          ? `${warning.subject}: ${warning.message}`
          : warning.message,
-      code,
+      ...(code !== undefined ? { code } : {}),
    } as LogMessage;
 }
 

@@ -588,7 +588,7 @@ export async function withReclaimReport<T>(
 
 /** Record a best-effort table drop, and count it in the reclaim pass it is in. */
 export function recordDropTables(
-   outcome: "success" | "failure",
+   outcome: "success" | "failed",
    tier: BuildTier,
    occasion: DropOccasion,
 ): void {

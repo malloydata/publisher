@@ -1231,21 +1231,20 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
 };
 
 /**
- * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `on` (the default) or `off`. A TRANSITION
+ * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `off` (the default) or `on`. A TRANSITION
  * flag. On, a package response still carries the fields that moved off
  * `Package` (`buildPlan`, `secureGivens`, `embeddingIndex`, the
  * manifest-binding and serving fields), marked deprecated, as it did before
  * they moved. Off, it carries only the package's own fields, and each moved
  * field is read where it now lives: `GET …/build-plan`,
  * `…/entities`, `…/embedding-index`, or the package's entry in `GET /status`. A later
- * release turns it off by default, and the one after removes it with the
- * fields.
+ * release removes it with the fields.
  */
 export type PackageInlineFieldsMode = "off" | "on";
 
 /**
  * Whether a package response carries the moved fields inline
- * (`PUBLISHER_PACKAGE_INLINE_FIELDS`; on when unset).
+ * (`PUBLISHER_PACKAGE_INLINE_FIELDS`; off when unset).
  */
 export const isPackageInlineFieldsEnabled = (): boolean =>
    settings.get("packageInlineFields") === "on";

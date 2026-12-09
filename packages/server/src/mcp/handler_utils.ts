@@ -5,6 +5,7 @@ import type { PackageLookup } from "../service/environment_ports";
 import {
    countDuckDBRefusal,
    EnvironmentNotFoundError,
+   errorDetailFields,
    errorMapping,
    errorReason,
    logInternalFailure,
@@ -53,7 +54,12 @@ export function classifyToolError(
    countDuckDBRefusal(error);
    const details = toolErrorDetails(operation, identifier, error);
    const reason = errorReason(error);
-   return reason ? { ...details, reason } : details;
+   const fields = errorDetailFields(error);
+   return {
+      ...details,
+      ...(reason ? { reason } : {}),
+      ...(fields ? { details: fields } : {}),
+   };
 }
 
 function toolErrorDetails(

@@ -5,7 +5,7 @@
  * The one refusal record: a planner's refusal finding moves into the plan's
  * `refusedSources` once, keeps its warning's code and subject as a notice,
  * and the package's not-built warnings come from the records alone, with the
- * `persist-not-built` alone (0.14's `persist-source-refused` alias is gone).
+ * `persist-not-built` alone.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -184,7 +184,7 @@ describe("persistRefusalWarnings", () => {
          {
             graphs: [],
             sources: {},
-            refusedSources: record(id, { tier: "preaggregate" }),
+            refusedSources: record(id, { origin: "rollup" }),
          },
          {},
          {},

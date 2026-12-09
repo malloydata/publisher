@@ -192,7 +192,7 @@ describe("a load its invalid annotations refuse", () => {
       expect(message).toContain(
          'book.malloynb line 7: `#(rollup) grain=["category"] Namespace="main" bogus=1`: Namespace= is retired; write name="main.by_category" in its place.',
       );
-      expect(message).toContain("[rollup-invalid]");
+      expect(message).toContain("[rollup-retired-key]");
       expect(message).toContain(
          "`bogus=` is not a key `#(rollup)` reads, so it does nothing",
       );

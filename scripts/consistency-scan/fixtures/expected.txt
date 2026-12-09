@@ -30,8 +30,8 @@ FAILS org/env/near-miss
   org/env/near-miss/model.malloy:15 test-invalid
 FAILS org/env/notebook
   org/env/notebook/nb.malloynb:19 rollup-unknown-key
-  org/env/notebook/nb.malloynb:21 rollup-invalid
-  org/env/notebook/nb.malloynb:23 rollup-invalid
+  org/env/notebook/nb.malloynb:21 rollup-retired-key
+  org/env/notebook/nb.malloynb:23 preaggregate-retired
 FAILS org/env/persist-keys
   org/env/persist-keys/positions.malloy:1 deprecated-persist-keys
   org/env/persist-keys/positions.malloy:5 deprecated-persist-keys
