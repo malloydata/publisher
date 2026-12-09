@@ -399,6 +399,11 @@ reviews:
   # own rules. markdownlint, Vale and LanguageTool flag prose style the docs do not
   # follow. actionlint, ShellCheck and the secret and dependency scanners stay on.
   tools:
+    # CodeRabbit would wait for CI to finish to read its results. Publisher's checks run
+    # longer than it waits, so every review hit the timeout and skipped them anyway; CI
+    # failures are on the pull request's Checks tab. The review starts without waiting.
+    github-checks:
+      enabled: false
     eslint:
       enabled: false
     biome:
