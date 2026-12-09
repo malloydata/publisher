@@ -6,6 +6,7 @@ import {
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extracts/extract_query_checks";
+import { noteOpenersIn } from "./extracts/extract_scan";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
    GivenValue,
@@ -36,13 +37,12 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
    safeJoinUnderRoot,
 } from "../path_safety";
-import { UNCODED_REPORT_FINDING } from "../report_metrics";
 import { lazyCounter } from "../telemetry";
 import {
    callerVisibleText,
@@ -909,19 +909,30 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
    return { ...result, problems };
 }
 
-/** A materialization route, written anywhere in a file's text. */
-const MATERIALIZATION_ROUTE =
-   /#\(\s*(?:rollup|preaggregate|materialize)\b|#@\s*(?:persist|preaggregate)\b/;
+/**
+ * The routes that declare a stored table or an extract: any `#@` note (the
+ * `persist` directive, or a deletion of it), and the bracketed routes in
+ * every spelling Malloy routes.
+ */
+const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
+   "@",
+   "materialize",
+   "rollup",
+   "extract",
+]);
 
 /**
- * Whether the file-scope compile runs the load's materialization checks: the
- * file names a route, or the package already plans a table (which another
- * file may declare over this one's sources).
+ * Whether the file-scope compile runs the load's materialization checks: a
+ * note in the file is on a materialization route, as Malloy routes it, or
+ * the package already plans a table (which another file may declare over
+ * this one's sources). Text that does not parse runs them.
  */
 function declaresMaterialization(ctx: CompileContext): boolean {
+   if (ctx.pkg.getBuildPlan() !== null) return true;
+   const notes = noteOpenersIn(ctx.fullSource);
    return (
-      MATERIALIZATION_ROUTE.test(ctx.fullSource) ||
-      ctx.pkg.getBuildPlan() !== null
+      notes === undefined ||
+      notes.some((text) => MATERIALIZATION_ROUTES.has(routeOfNote(text) ?? ""))
    );
 }
 
@@ -997,7 +1008,7 @@ function loadVerdictProblems(
          } as LogMessage;
       }),
       ...warnings.map((w) => ({
-         ...warningAsProblem(w, w.code ?? UNCODED_REPORT_FINDING),
+         ...warningAsProblem(w, w.code),
          ...(w.model ? { model: w.model } : {}),
       })),
    ];
@@ -1112,7 +1123,7 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. ` +
-               redactStorageUrls(error.message),
+               redactSecrets(error.message),
          );
       }
       // Missing file, permission, anything else: the caller named a
@@ -1748,10 +1759,7 @@ async function compilePackageDryRun(
       );
    }
    for (const warning of reportWarnings) {
-      collect(
-         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
-         warning.model,
-      );
+      collect([warningAsProblem(warning, warning.code)], warning.model);
    }
    // What the load refuses or warns of the package's materialization
    // annotations (an unmergeable rollup, a table name that never builds).
@@ -1936,14 +1944,14 @@ function warningAsProblem(
    warning: Awaited<
       ReturnType<typeof Package.lintWorkerOutcome>
    >["renderTagWarnings"][number],
-   code: string,
+   code: string | undefined,
 ): LogMessage {
    return {
       severity: warning.severity ?? "warn",
       message: warning.subject
          ? `${warning.subject}: ${warning.message}`
          : warning.message,
-      code,
+      ...(code !== undefined ? { code } : {}),
    } as LogMessage;
 }
 

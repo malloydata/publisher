@@ -74,6 +74,7 @@ import { Manifest } from "@malloydata/malloy";
 import {
    BadRequestError,
    ChainedUpstreamMissingError,
+   DefinitionChangedError,
    MaterializationEligibilityError,
    SchemaIncompatibleError,
 } from "../../../errors";
@@ -97,6 +98,7 @@ import {
    ManifestEntry,
    RefusedSource,
    SourceFailure,
+   type SourceFailureCode,
    entryDestination,
 } from "../domain/types";
 import { sourceIncrementalRefresh } from "./incremental_build";
@@ -848,6 +850,30 @@ export class InstructedBuild {
             compiled.tables[persistSource.sourceID]?.target,
          );
 
+      // Dispatched for the address the plan the host read gave it: a run
+      // whose definition compiles to another now (its upstream changed at
+      // its origin) builds nothing, and reports its failure under the
+      // address it was dispatched for, never moved to the new one.
+      if (orchestrated && instruction.sourceEntityId !== sourceEntityId) {
+         recordInstructedBuildFailure(
+            run,
+            persistSource,
+            instruction,
+            instruction.sourceEntityId,
+            new DefinitionChangedError(
+               persistSource.name,
+               instruction.sourceEntityId,
+               sourceEntityId,
+            ),
+            {
+               kind: buildKindOf(compiled, persistSource.sourceID),
+               tier: "database",
+               method: "full",
+            },
+         );
+         return undefined;
+      }
+
       // A host-supplied name its dialect cannot quote (it does not parse, or
       // holds a part the dialect cannot hold) fails the same way on every
       // attempt, so this source alone is refused, not built and retried.
@@ -1336,7 +1362,8 @@ function settleRefusals(run: InstructedRun): {
 }
 
 /** `SourceFailure.code` of an instruction no planned source resolves to. */
-export const INSTRUCTION_UNRESOLVED_CODE = "instruction_unresolved";
+export const INSTRUCTION_UNRESOLVED_CODE: SourceFailureCode =
+   "instruction_unresolved";
 
 /**
  * Fail every instruction no source in the run's plan resolved to, so each
@@ -1802,12 +1829,11 @@ async function checkRollupKeys(
          },
          { rollup: persistSource.name, keyColumn: own.keyColumn },
       );
-      if (record) {
-         keys[contractKeyName("rollup", "", own.keyColumn)] = {
-            unique: record.unique,
-            level: "rollup",
-         };
-      }
+      // A check that could not run is recorded unverified, read as not
+      // passed: the table is not rebuilt again only to run it.
+      keys[contractKeyName("rollup", "", own.keyColumn)] = record
+         ? { unique: record.unique, level: "rollup" }
+         : { unique: false, unverified: true, level: "rollup" };
    }
    for (const check of groupsBaseRows
       ? rollupGrainJoinKeyChecksOf(compiled, sourceID)
@@ -1828,12 +1854,9 @@ async function checkRollupKeys(
             keyColumn: check.keyColumn,
          },
       );
-      if (record) {
-         keys[contractKeyName("grain_join", check.join, check.keyColumn)] = {
-            unique: record.unique,
-            level: "grain_join",
-         };
-      }
+      keys[contractKeyName("grain_join", check.join, check.keyColumn)] = record
+         ? { unique: record.unique, level: "grain_join" }
+         : { unique: false, unverified: true, level: "grain_join" };
    }
    const parents = await checkParentKeys(
       rollupParentKeyChecksOf(compiled, sourceID).filter(

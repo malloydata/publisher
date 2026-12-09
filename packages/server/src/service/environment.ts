@@ -42,6 +42,8 @@ import {
    DestinationNotFoundError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
+   type ExtractDeclarationFinding,
+   ExtractDeclarationsRefusedError,
    InvalidModelPathError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
@@ -59,7 +61,7 @@ import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    isTransientDatabaseError,
    TransientTableReadError,
@@ -534,6 +536,15 @@ export function manifestBindKey(
    });
 }
 
+/** A load failure's `#(extract)` declaration findings, as its record carries them. */
+export function extractFindingsOf(error: unknown): {
+   extractFindings?: readonly ExtractDeclarationFinding[];
+} {
+   return error instanceof ExtractDeclarationsRefusedError
+      ? { extractFindings: error.findings }
+      : {};
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -556,7 +567,9 @@ export class Environment {
     * First loads, version rebinds and manifest binds a transient database
     * error stopped, each retried in the background up to a cap.
     */
-   private readonly transientRetries = new TransientRetries(redactPgSecrets);
+   private readonly transientRetries = new TransientRetries((s) =>
+      redactSecrets(s),
+   );
    /**
     * For each manifest bind's transient retry record, what the failures it
     * counts were binding (`retryManifestBindIfTransient`).
@@ -1796,9 +1809,10 @@ export class Environment {
          // connection string (keyword `password=` or URI userinfo).
          this.transition(packageName, {
             type: "recordLoadError",
-            message: redactPgSecrets(
+            message: redactSecrets(
                error instanceof Error ? error.message : String(error),
             ),
+            ...extractFindingsOf(error),
          });
          return undefined;
       }
@@ -1921,7 +1935,7 @@ export class Environment {
             resource,
             versionId: row.versionId,
             loaded: loaded !== undefined,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             status: this.describePackageStatus(packageName, row.versionId),
             ...loaded?.getOperationalFields(),
             ...servingVerdicts(loaded),
@@ -3001,7 +3015,7 @@ export class Environment {
     * and unloaded ones included, so a reconcile that reads it never mistakes
     * a version that is not in memory for one that is missing. A loaded
     * version carries its full metadata (manifest binding included); one that
-    * is not carries its name, version, `latestVersion`, `archiveStatus` and
+    * is not carries its name, version, `latestVersion`, `archived` and
     * status. Empty when no package here has versions.
     *
     * With `includeLoading`, a version being published that has no row yet (a
@@ -3043,7 +3057,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3312,7 +3326,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3348,7 +3362,7 @@ export class Environment {
                versionId,
                latestVersion: list[0]?.latestVersion ?? null,
                // An archived version is unloaded, so a loaded one is in service.
-               archiveStatus: "unarchive",
+               archived: false,
                loaded: true,
                status: this.describePackageStatus(packageName, versionId),
             });
@@ -4441,7 +4455,7 @@ export class Environment {
                        keepUnread: true,
                     })
                   : undefined;
-               const message = redactPgSecrets(
+               const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );
                this.transition(packageName, {
@@ -4454,6 +4468,7 @@ export class Environment {
                            : []),
                      ].join(" "),
                      failedAt: new Date().toISOString(),
+                     ...extractFindingsOf(error),
                   },
                });
             } else {
@@ -5595,7 +5610,7 @@ export class Environment {
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.transientRetries.succeeded(retryKey);
          this.bindRetryAttempts.delete(retryKey);
-         recordManifestBind("success");
+         recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
          // nothing.
@@ -5644,7 +5659,7 @@ export class Environment {
             );
             this.transientRetries.succeeded(retryKey);
             this.bindRetryAttempts.delete(retryKey);
-            recordManifestBind("failure");
+            recordManifestBind("failed");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
                {
@@ -5657,7 +5672,7 @@ export class Environment {
             );
             return;
          }
-         recordManifestBind(timedOut ? "timeout" : "failure");
+         recordManifestBind(timedOut ? "timeout" : "failed");
          logger.warn(
             onFailure === "refuse"
                ? "Failed to bind build manifest; refused"
@@ -6464,8 +6479,16 @@ export class Environment {
     * registered, so its lazy load later fails on a missing manifest, which
     * would hide a typo'd `location`.
     */
-   public setPackageMountError(packageName: string, message: string): void {
-      this.transition(packageName, { type: "recordMountError", message });
+   public setPackageMountError(
+      packageName: string,
+      message: string,
+      error?: unknown,
+   ): void {
+      this.transition(packageName, {
+         type: "recordMountError",
+         message,
+         ...extractFindingsOf(error),
+      });
    }
 
    /**
@@ -6651,9 +6674,10 @@ export class Environment {
             if (!this.noteConfiguredPublishFailure(packageName, error)) {
                this.transition(packageName, {
                   type: "recordLoadError",
-                  message: redactPgSecrets(
+                  message: redactSecrets(
                      error instanceof Error ? error.message : String(error),
                   ),
+                  ...extractFindingsOf(error),
                });
             }
          }
@@ -6732,6 +6756,17 @@ export class Environment {
     */
    public getFailedPackages(): ReadonlyMap<string, string> {
       return this.lifecycle.failures();
+   }
+
+   /**
+    * The `#(extract)` declaration findings of each package in
+    * {@link getFailedPackages} whose load failed on them.
+    */
+   public getFailedExtractFindings(): ReadonlyMap<
+      string,
+      readonly ExtractDeclarationFinding[]
+   > {
+      return this.lifecycle.failureExtractFindings();
    }
 
    /**
@@ -7419,22 +7454,47 @@ function servingVerdicts(pkg: Package | undefined): {
  * the backstop for every other record, such as a configured location that
  * did not mount.
  */
-function callerVisibleEvent(
+export function callerVisibleEvent(
    event: PackageLifecycleEvent,
 ): PackageLifecycleEvent {
    switch (event.type) {
       case "recordLoadError":
       case "recordMountError":
-         return { ...event, message: withoutAbsolutePaths(event.message) };
+         return {
+            ...event,
+            message: withoutAbsolutePaths(event.message),
+            ...callerVisibleFindings(event.extractFindings),
+         };
       case "reloadFailed":
          return {
             ...event,
             stale: {
                ...event.stale,
                message: withoutAbsolutePaths(event.stale.message),
+               ...callerVisibleFindings(event.stale.extractFindings),
             },
          };
       default:
          return event;
    }
+}
+
+/**
+ * `findings` naming no server path, in their messages or their `detail`:
+ * the detail keeps a table's and a host's names, for an operator, but not
+ * where this server keeps its files.
+ */
+function callerVisibleFindings(
+   findings: readonly ExtractDeclarationFinding[] | undefined,
+): { extractFindings?: readonly ExtractDeclarationFinding[] } {
+   if (!findings) return {};
+   return {
+      extractFindings: findings.map((f) => ({
+         ...f,
+         message: withoutAbsolutePaths(f.message),
+         ...(f.detail !== undefined
+            ? { detail: withoutAbsolutePaths(f.detail) }
+            : {}),
+      })),
+   };
 }

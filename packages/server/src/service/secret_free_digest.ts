@@ -40,19 +40,12 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { TrinoConnection } from "@malloydata/db-trino";
 import { type Connection, makeDigest } from "@malloydata/malloy";
-import {
-   redactConnectionSecretShapes,
-   redactSignedUrlParams,
-} from "../pg_helpers";
+import { DIGEST_SECRET_SETTING, redactSecrets } from "../redaction";
 
 type DigestPart = string | undefined;
 
 /** What replaces a credential in a digest input. */
 const MARK = "***";
-
-/** A parameter or setting name whose value is a credential: an access key, secret, token, password or connection string. */
-const SECRET_SETTING =
-   /pass(word)?|pwd|secret|token|credential|connection_?string|sas|(^|[_.])(api_?)?key(_?id)?([_.]|$)/i;
 
 /**
  * `text` with every credential it can carry replaced by a fixed mark, and
@@ -61,7 +54,7 @@ const SECRET_SETTING =
  * private key.
  */
 export function withoutSecrets(text: string): string {
-   return redactSignedUrlParams(redactConnectionSecretShapes(text));
+   return redactSecrets(text, "digest");
 }
 
 /**
@@ -137,7 +130,7 @@ function searchParameter(
 
 /** Whether a parameter or setting name names a credential; Postgres reads `-` in a switch's name as `_`. */
 function isSecretName(name: string): boolean {
-   return SECRET_SETTING.test(name.replace(/-/g, "_"));
+   return DIGEST_SECRET_SETTING.test(name.replace(/-/g, "_"));
 }
 
 /** libpq `options` with the value of each switch that sets a secret-named setting masked. */

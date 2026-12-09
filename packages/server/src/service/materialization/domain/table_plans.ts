@@ -721,8 +721,8 @@ export interface RollupPathColumn {
 
 export interface RollupVariantPlan extends RollupPlan {
    /**
-    * Marks a rollup the rollup leg plans and serves: a `#(rollup)`
-    * one, or a v1 `#@ preaggregate` line read as one.
+    * Marks a rollup the rollup leg plans and serves from a `#(rollup)`
+    * declaration.
     */
    variant: true;
    baseSourceID: string;
@@ -930,15 +930,14 @@ type TableKind = Exclude<StoredTableKind, "query">;
  * `origin` the wire reports on a plan entry, a refusal record, a storage
  * binding and the path report. `persist` is `#@ persist` on a source,
  * `materialize` is `#(materialize)`, `view` and `query` are `#@ persist` on
- * a view or a named query, and `rollup` is a rollup (`#(rollup)`, or v1's
- * `#@ preaggregate`).
+ * a view or a named query, and `rollup` is a `#(rollup)` rollup.
  */
 export type TableOrigin = Exclude<StoredTableKind, "pair">;
 
 /**
- * Whether an `origin` names a rollup: `rollup`, or `preaggregate`, the word
- * releases before this one wrote, which a host may still echo back on a
- * manifest entry it stored.
+ * Whether an `origin` names a rollup: `rollup`, or `preaggregate`, which
+ * Publisher never writes but accepts on a manifest entry a host stored from
+ * an older release and echoes back.
  */
 export function isRollupOrigin(origin: string | null | undefined): boolean {
    return origin === "rollup" || origin === "preaggregate";

@@ -6,8 +6,8 @@ import fs from "fs";
 import path from "path";
 import { parse } from "yaml";
 import type { components } from "../../api";
+import type { ExtractFindingCode } from "./extract_findings";
 import {
-   type ExtractFindingCode,
    LOAD_CODE_SUBJECTS,
    NEVER_AT_LOAD,
    ORIGIN_STATE_CODES,

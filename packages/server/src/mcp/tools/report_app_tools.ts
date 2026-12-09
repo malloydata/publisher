@@ -25,8 +25,8 @@ import type { components } from "../../api";
 import type { McpServices } from "../../app_services";
 import {
    BadRequestError,
-   DashboardNotFoundError,
    internalErrorToHttpError,
+   ReportNotFoundError,
 } from "../../errors";
 import { queryVersionRefOf } from "../../route_params";
 import { accessIdentityOf } from "../../service/access_record";
@@ -543,7 +543,7 @@ export function registerReportAppTools(
                },
             };
          } catch (error) {
-            if (error instanceof DashboardNotFoundError) {
+            if (error instanceof ReportNotFoundError) {
                return jsonToolError("error://showReport/notFound", {
                   message: error.message,
                   suggestions: [

@@ -30,7 +30,7 @@ const INTRO =
 /** The retired cell format: a linear tag with no `tiles`. */
 const CELLS = '## artifact { layout="linear" }\n';
 const SOURCE = 'source: a is duckdb.sql("select 1 as x")\n';
-/** A second top-level statement, for a note attached to one; a `run:` would draw `notebook-layout-run`. */
+/** A second top-level statement, for a note attached to one; a `run:` would draw `report-layout-run`. */
 const SOURCE2 = 'source: b is duckdb.sql("select 2 as y")\n';
 const RUN = "run: a -> { select: x }\n";
 const CELLS_REMOVED_MESSAGE =
@@ -38,10 +38,10 @@ const CELLS_REMOVED_MESSAGE =
 
 /** Findings that must never block /compile: a flip to error would stop a file that compiles. */
 const WARN_ONLY = new Set([
-   "notebook-markdown-block-named",
-   "notebook-markdown-block-unnamed",
-   "notebook-markdown-block-unreferenced",
-   "notebook-markdown-nested",
+   "report-markdown-block-named",
+   "report-markdown-block-unnamed",
+   "report-markdown-block-unreferenced",
+   "report-markdown-nested",
 ]);
 
 const lint = (text: string, modelPath = "notebooks/n.malloy") =>
@@ -61,7 +61,7 @@ describe("notebook lint", () => {
          ).toEqual([
             {
                line: 3,
-               code: "notebook-markdown-opener",
+               code: "report-markdown-opener",
                message: `Line 3: \`${opener}\` opens a block that is not on the \`(markdown)\` route, so its body is not the statement's prose. Did you mean \`#|(markdown)\`?`,
             },
          ]);
@@ -77,7 +77,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 2,
-            code: "notebook-markdown-opener",
+            code: "report-markdown-opener",
             message:
                'Line 2: `##| markdown` opens a block that is not on the `(markdown)` route, so its body is not a text tile. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`.',
          },
@@ -109,13 +109,13 @@ describe("notebook lint", () => {
                "dashboards/d.malloy",
                `## artifact { tiles=["a -> v"] }\n${SOURCE}##|(text) intro\nhi\n|##\n`,
             ).map((f) => f.code),
-         ).toEqual(["notebook-markdown-block-unreferenced"]);
+         ).toEqual(["report-markdown-block-unreferenced"]);
          expect(
             lintNotebookText(
                "dashboards/d.malloy",
                `## artifact { tiles=["a -> v"] }\n##(text) a line\n${SOURCE}`,
             ).map((f) => f.code),
-         ).toEqual(["notebook-markdown-block-unnamed"]);
+         ).toEqual(["report-markdown-block-unnamed"]);
       });
 
       it("applies the block rules to a (text) block as it does to a (markdown) one", () => {
@@ -124,7 +124,7 @@ describe("notebook lint", () => {
                "dashboards/d.malloy",
                `${DASH_INTRO}##|(text) intro\nhi\n`,
             ).map((f) => f.code),
-         ).toEqual(["notebook-unterminated-block"]);
+         ).toEqual(["report-unterminated-block"]);
       });
    });
 
@@ -153,7 +153,7 @@ describe("notebook lint", () => {
       expect(found).toEqual([
          {
             line: 2,
-            code: "notebook-block-opener-spacing",
+            code: "report-block-opener-spacing",
             message:
                "Line 2: `#|(markdown)Summary` has no space after the route, so Malloy drops the note. Fix: write `#|(markdown)` and put `Summary` on the line below it.",
          },
@@ -178,7 +178,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 3,
-            code: "notebook-markdown-block-unreferenced",
+            code: "report-markdown-block-unreferenced",
             message:
                'Line 3: the `(markdown)` block `intro` is not named by any entry in `tiles=[…]`, so it is not shown on the dashboard. Fix: delete the block, or list `"intro" { kind="text" }` in `tiles`.',
          },
@@ -194,7 +194,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 3,
-            code: "notebook-markdown-block-unnamed",
+            code: "report-markdown-block-unnamed",
             message:
                'Line 3: an unnamed `(markdown)` block is not shown on a dashboard, whose text tiles are named blocks listed in `tiles=[…]`. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, or delete the block.',
          },
@@ -210,7 +210,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 2,
-            code: "notebook-markdown-block-unnamed",
+            code: "report-markdown-block-unnamed",
             message:
                'Line 2: `##(markdown) hi` is a floating `(markdown)` line, which a dashboard does not show, since its text tiles are named blocks listed in `tiles=[…]`. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, or delete the line.',
          },
@@ -224,7 +224,7 @@ describe("notebook lint", () => {
             `## artifact { tiles=["a -> v"] }\n${SOURCE}${opener}\nhi\n|##\n`,
          );
       expect(dash("##|(markdown) my-intro")[0]).toMatchObject({
-         code: "notebook-markdown-opener-text",
+         code: "report-markdown-opener-text",
          severity: "error",
          message:
             'Line 3: `my-intro` is not a valid name for a `(markdown)` tile, which takes one bare word of letters, digits and underscores that does not start with a digit. Fix: write `##|(markdown) my_intro` and list `"my_intro" { kind="text" }` in `tiles`.',
@@ -250,25 +250,25 @@ describe("notebook lint", () => {
             `${HEADER}#(markdown) about it\n${statement}`,
          ).map((f) => [f.line, f.code, f.severity]);
       expect(nowhere('import "x.malloy"\n')).toEqual([
-         [2, "notebook-markdown-attached-nowhere", "error"],
+         [2, "report-markdown-attached-nowhere", "error"],
       ]);
       expect(nowhere("export { a }\n")).toEqual([
-         [2, "notebook-markdown-attached-nowhere", "error"],
+         [2, "report-markdown-attached-nowhere", "error"],
       ]);
       expect(nowhere("")).toEqual([
-         [2, "notebook-markdown-attached-nowhere", "error"],
+         [2, "report-markdown-attached-nowhere", "error"],
       ]);
    });
 
    it("checks an attached #|(markdown) block's closer and body like a floating one", () => {
       expect(
          lint(`${HEADER}${SOURCE}#|(markdown)\nhi\n${RUN}`).filter(
-            (f) => f.code === "notebook-unterminated-block",
+            (f) => f.code === "report-unterminated-block",
          ),
       ).toEqual([
          {
             line: 3,
-            code: "notebook-unterminated-block",
+            code: "report-unterminated-block",
             message:
                "Line 3: this block is never closed, so it runs to the end of the file and everything after the opener is prose, including the run: on line 5, which is prose here and never runs. Fix: add a `|#` line where the prose ends.",
          },
@@ -279,7 +279,7 @@ describe("notebook lint", () => {
          ),
       ).toEqual([
          [
-            "notebook-text-after-closer",
+            "report-text-after-closer",
             "Line 5: the text after the closing `|#` (`extra`) is dropped, not shown. Fix: put it inside the block.",
          ],
       ]);
@@ -287,7 +287,7 @@ describe("notebook lint", () => {
          lint(
             `${HEADER}${SOURCE}#|(markdown)\nhi\n#|(markdown)\nsecond\n|#\n${SOURCE2}`,
          ).map((f) => f.code),
-      ).toEqual(["notebook-block-swallows-run"]);
+      ).toEqual(["report-block-swallows-run"]);
    });
 
    it("warns when a dashboard's description sits only below its artifact tag", () => {
@@ -299,7 +299,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 2,
-            code: "notebook-description-below-artifact",
+            code: "report-description-below-artifact",
             message:
                "Line 2: this `\"` note below `## artifact` is the dashboard's description only because nothing sits above the tag. Fix: move it above `## artifact`.",
          },
@@ -312,7 +312,7 @@ describe("notebook lint", () => {
             `##|"\n|##\n## artifact { tiles=["a -> v"] }\n##" Legacy\n${SOURCE}`,
             "dashboards/d.malloy",
          ).map((f) => f.code),
-      ).toEqual(["notebook-description-below-artifact"]);
+      ).toEqual(["report-description-below-artifact"]);
    });
 
    it("is quiet about a description above the tag, even with a note below it", () => {
@@ -342,7 +342,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 2,
-            code: "notebook-heading-line",
+            code: "report-heading-line",
             message:
                'Line 2: `## How to read this page` is read as model tags, not shown as prose. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, with the text as its body.',
          },
@@ -352,7 +352,7 @@ describe("notebook lint", () => {
             `## artifact { tiles=[a] }\n## A heading\n${SOURCE}`,
             "dashboards/d.malloy",
          ).map((f) => f.code),
-      ).toEqual(["notebook-heading-line"]);
+      ).toEqual(["report-heading-line"]);
    });
 
    it.each([
@@ -373,7 +373,7 @@ describe("notebook lint", () => {
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
          line: 1,
-         code: "notebook-artifact-unparsed",
+         code: "report-artifact-unparsed",
          severity: "error",
       });
       expect(found[0].message).toStartWith(
@@ -388,7 +388,7 @@ describe("notebook lint", () => {
       expect(lint(`${HEADER}given: G :: string is 'a'\n`)).toEqual([
          {
             line: 2,
-            code: "notebook-givens-not-enabled",
+            code: "report-givens-not-enabled",
             message:
                "Line 2: `given:` needs the givens experiment, which this file does not enable, so it does not compile. Fix: add the line `##! experimental.givens` at the top of the file.",
          },
@@ -396,8 +396,18 @@ describe("notebook lint", () => {
    });
 
    it.each([
+      "##!experimental.givens\n",
+      "##! experimental.persistence\n## givens\n",
+   ])("adds the experimental line when %j does not enable givens", (flag) => {
+      expect(
+         lint(`${flag}${HEADER}given: G :: string is 'a'\n`).map((f) => f.code),
+      ).toContain("report-givens-not-enabled");
+   });
+
+   it.each([
       "##! experimental.givens\n",
       "##! experimental { givens compilerTestExperimentParse }\n",
+      "##|! experimental.givens\n|##\n",
    ])("accepts a given when the file enables it as %j", (flag) => {
       expect(lint(`${flag}${HEADER}given: G :: string is 'a'\n`)).toEqual([]);
    });
@@ -410,7 +420,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 4,
-            code: "notebook-block-closed-early",
+            code: "report-block-closed-early",
             message:
                "Line 4: this `|##` closes the block, so the text after it on line 5 is not prose and does not compile. Fix: a body line cannot start with `|##`, so reword it if the block should go on, or delete the stray text if the block is over.",
          },
@@ -423,7 +433,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 4,
-            code: "notebook-text-after-closer",
+            code: "report-text-after-closer",
             message:
                'Line 4: the text after the closing `|##` (`extra text`) is dropped, not shown. Fix: put it in its own text tile (write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`), or inside the block.',
          },
@@ -434,7 +444,7 @@ describe("notebook lint", () => {
       expect(lint(`${INTRO}##|(markdown) intro\nhi\n${SOURCE}${RUN}`)).toEqual([
          {
             line: 2,
-            code: "notebook-unterminated-block",
+            code: "report-unterminated-block",
             message:
                "Line 2: this block is never closed, so it runs to the end of the file and everything after the opener is prose, including the run: on line 5, which is prose here and never runs. Fix: add a `|##` line where the prose ends.",
          },
@@ -447,7 +457,7 @@ describe("notebook lint", () => {
       ).toEqual([
          {
             line: 2,
-            code: "notebook-block-swallows-run",
+            code: "report-block-swallows-run",
             message:
                "Line 2: this block runs to the `|##` on line 6, and line 4 inside it opens another block, so a `|##` was probably missed before it. Fix: add `|##` before line 4.",
          },
@@ -541,14 +551,14 @@ describe("notebook lint", () => {
          const [finding] = all(
             `## artifact { layout="linear" tiles=foo }\n${SOURCE}`,
          );
-         expect(finding?.code).toBe("notebook-artifact-unparsed");
+         expect(finding?.code).toBe("report-artifact-unparsed");
          expect(finding?.severity).toBe("error");
       });
 
       it("still reads a linear tag with an empty tile list", () => {
          expect(all(`${HEADER}${SOURCE}`)).toEqual([]);
          expect(all(`${HEADER}${SOURCE}${RUN}`).map((f) => f.code)).toEqual([
-            "notebook-layout-run",
+            "report-layout-run",
          ]);
       });
 
@@ -608,7 +618,7 @@ describe("notebook lint", () => {
          ).toEqual([
             {
                line: 6,
-               code: "notebook-markdown-block-unreferenced",
+               code: "report-markdown-block-unreferenced",
                message:
                   'Line 6: the `(markdown)` block `extra` is not named by any entry in `tiles=[…]`, so it is not shown on the notebook. Fix: delete the block, or list `"extra" { kind="text" }` in `tiles`.',
             },
@@ -619,7 +629,7 @@ describe("notebook lint", () => {
          expect(lint(`${TILES}${SOURCE}${BLOCK}${RUN}`)).toEqual([
             {
                line: 6,
-               code: "notebook-layout-run",
+               code: "report-layout-run",
                message:
                   "Line 6: a `run:` is never shown in a notebook written as tiles, whose cells are the entries in `tiles=[…]`. Fix: define the query as a `view:` on a source, list `source -> view` in `tiles`, and delete the `run:`.",
             },
@@ -630,7 +640,7 @@ describe("notebook lint", () => {
          expect(lint(`${TILES_12}${SOURCE}${BLOCK}`)).toEqual([
             {
                line: 1,
-               code: "notebook-columns-ignored",
+               code: "report-columns-ignored",
                message:
                   "Line 1: `dashboard { columns }` other than 1 is ignored on a notebook, which is always one column. Fix: remove `dashboard { columns }`.",
             },
@@ -642,9 +652,7 @@ describe("notebook lint", () => {
          const found = lint(
             `## artifact { layout="linear" tiles=["intro" { kind="text" }, orders_tiles -> headline] }\n${SOURCE}${BLOCK}`,
          );
-         expect(found.map((f) => f.code)).toEqual([
-            "notebook-artifact-unparsed",
-         ]);
+         expect(found.map((f) => f.code)).toEqual(["report-artifact-unparsed"]);
          expect(found[0].message).toContain(
             'every `source -> view` entry in `tiles` is a quoted string (`"orders_tiles -> headline"`)',
          );
@@ -659,7 +667,7 @@ describe("notebook lint", () => {
          ).toEqual([
             {
                line: 3,
-               code: "notebook-markdown-block-unreferenced",
+               code: "report-markdown-block-unreferenced",
                message:
                   'Line 3: the `(markdown)` block `intro` is named by a tile with no `kind="text"`, so that tile is read as a query and the block is not shown. Fix: write `"intro" { kind="text" }` in `tiles`.',
             },
@@ -674,7 +682,7 @@ describe("notebook lint", () => {
          ).toEqual([
             {
                line: 1,
-               code: "notebook-tile-layout-ignored",
+               code: "report-tile-layout-ignored",
                message:
                   "Line 1: `colspan`, `break` on the `intro` entry is ignored, since a notebook is one column and every tile fills it. Fix: remove them.",
             },
@@ -696,7 +704,7 @@ describe("notebook lint", () => {
          expect(lint(`${block}${SOURCE}${BLOCK}`)).toEqual([]);
          expect(
             lint(`${block}${SOURCE}${BLOCK}${RUN}`).map((f) => f.code),
-         ).toEqual(["notebook-layout-run"]);
+         ).toEqual(["report-layout-run"]);
       });
 
       it("names the document's own kind when it says a dashboard reads no attached note", () => {
@@ -778,8 +786,8 @@ describe("notebook lint", () => {
          `${INTRO}given: G :: string is 'a'\n##|(markdown) intro\nhi\n`,
       );
       expect(found.map((f) => f.code)).toEqual([
-         "notebook-givens-not-enabled",
-         "notebook-unterminated-block",
+         "report-givens-not-enabled",
+         "report-unterminated-block",
       ]);
    });
 
@@ -866,7 +874,7 @@ describe("notebook lint", () => {
       };
       for (const root of roots) walk(root, root);
       expect(found).toEqual([
-         "dashboards-lint/dashboards/malformed.malloy notebook-artifact-unparsed",
+         "dashboards-lint/dashboards/malformed.malloy report-artifact-unparsed",
       ]);
    });
 
@@ -875,10 +883,10 @@ describe("notebook lint", () => {
    it("lints a tagged file in any directory, and never public/ or the root index.malloy", () => {
       const text = `${HEADER}##| markdown\nhi\n|##\n`;
       expect(lint(text, "models/m.malloy").map((f) => f.code)).toEqual([
-         "notebook-markdown-opener",
+         "report-markdown-opener",
       ]);
       expect(lint(text, "m.malloy").map((f) => f.code)).toEqual([
-         "notebook-markdown-opener",
+         "report-markdown-opener",
       ]);
       expect(lint(text, "public/m.malloy")).toEqual([]);
       expect(lint(text, "index.malloy")).toEqual([]);
@@ -904,14 +912,14 @@ describe("notebook lint", () => {
          `## artifact { tiles: [a] }\n${SOURCE}`,
       );
       expect(found.map((f) => [f.code, f.severity, f.line])).toEqual([
-         ["notebook-artifact-unparsed", "error", 1],
+         ["report-artifact-unparsed", "error", 1],
       ]);
    });
 
    it("errors on opener text of more than one word in a notebook and a dashboard alike", () => {
       const severity = (text: string, modelPath: string) =>
          lintNotebookText(modelPath, text)
-            .filter((f) => f.code === "notebook-markdown-opener-text")
+            .filter((f) => f.code === "report-markdown-opener-text")
             .map((f) => f.severity);
       expect(
          severity(
@@ -949,7 +957,7 @@ describe("notebook lint", () => {
       );
       expect(problems).toHaveLength(1);
       expect(problems[0]).toMatchObject({
-         code: "notebook-markdown-opener",
+         code: "report-markdown-opener",
          severity: "warn",
          at: {
             url: "file:///p/notebooks/n.malloy",
@@ -968,7 +976,7 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
       expect(found).toMatchObject([
          {
             line: 2,
-            code: "notebook-markdown-opener-text",
+            code: "report-markdown-opener-text",
             severity: "error",
             message:
                "Line 2: `two words` follows `#|(markdown)` on its opener line, where only one bare word may go (a name), so the block would show it as its first line. Fix: move it into the body, on the line below the opener.",
@@ -980,7 +988,7 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
       expect(lint(`${HEADER}#|(markdown) intro\nhi\n|#\n${SOURCE2}`)).toEqual([
          {
             line: 2,
-            code: "notebook-markdown-block-named",
+            code: "report-markdown-block-named",
             message:
                "Line 2: the name `intro` on this `(markdown)` block means nothing on a block attached to a statement, and it is not shown. Fix: remove the name.",
          },
@@ -992,12 +1000,12 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
          lint(`${HEADER}#|(markdown)\nhi\n|#\nmore prose\n${RUN}`).map(
             (f) => f.code,
          ),
-      ).toEqual(["notebook-markdown-attached-nowhere"]);
+      ).toEqual(["report-markdown-attached-nowhere"]);
    });
 
    it("does not say no statement follows a #(markdown) that a model-level note separates from its run:", () => {
       const [found] = lint(`${HEADER}#(markdown) a\n##(markdown) b\n${RUN}`);
-      expect(found.code).toBe("notebook-markdown-attached-nowhere");
+      expect(found.code).toBe("report-markdown-attached-nowhere");
       expect(found.message).toContain("a `##` model-level note");
       expect(found.message).not.toContain("no statement follows");
    });
@@ -1021,7 +1029,7 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
       ],
    ])("reports no closed-early finding on %s", (_name, text) => {
       expect(
-         lint(text).filter((f) => f.code === "notebook-block-closed-early"),
+         lint(text).filter((f) => f.code === "report-block-closed-early"),
       ).toEqual([]);
    });
 
@@ -1032,7 +1040,7 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
       expect(lint(`${HEADER}${note}\n${SOURCE2}`)).toEqual([
          {
             line: 2,
-            code: "notebook-markdown-opener",
+            code: "report-markdown-opener",
             message: `Line 2: \`${note}\` is not on the \`(markdown)\` route, so it is not shown as prose. Did you mean \`${fix}\`?`,
          },
       ]);
@@ -1042,7 +1050,7 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
       expect(lint(`${HEADER}#(markdown)text\n${SOURCE2}`)).toEqual([
          {
             line: 2,
-            code: "notebook-block-opener-spacing",
+            code: "report-block-opener-spacing",
             message:
                "Line 2: `#(markdown)text` has no space after the route, so Malloy drops the note. Did you mean `#(markdown) text`?",
          },
@@ -1050,7 +1058,7 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
       expect(lint(`${HEADER}##(markdown)word\n${SOURCE2}`)).toEqual([
          {
             line: 2,
-            code: "notebook-block-opener-spacing",
+            code: "report-block-opener-spacing",
             message:
                'Line 2: `##(markdown)word` has no space after the route, so Malloy drops the note. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, with the text as its body.',
          },
@@ -1077,8 +1085,8 @@ describe("notebook lint: a (markdown) note nothing reads", () => {
    it("warns once per note, and never errors, for markdown above a field", () => {
       const found = lintNotebookText("notebooks/n.malloy", NESTED);
       expect(found.map((f) => [f.code, f.severity, f.line])).toEqual([
-         ["notebook-markdown-nested", "warn", 3],
-         ["notebook-markdown-nested", "warn", 7],
+         ["report-markdown-nested", "warn", 3],
+         ["report-markdown-nested", "warn", 7],
       ]);
       expect(found[0].message).toBe(
          'Line 3: `#|(markdown) Revenue per order` sits inside a statement, where nothing reads a `(markdown)` note, so it is not shown. Fix: a notebook reads no attached note, so write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, with the text as its body, or delete it.',
@@ -1101,7 +1109,7 @@ describe("notebook lint: a (markdown) note nothing reads", () => {
             "notebooks/n.malloy",
             `${HEADER}#|(markdown) two words\nhi\n|#\n${SOURCE}`,
          ).map((f) => [f.code, f.severity]),
-      ).toEqual([["notebook-markdown-opener-text", "error"]]);
+      ).toEqual([["report-markdown-opener-text", "error"]]);
    });
 });
 
@@ -1138,7 +1146,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: 'a ##"word line above a notebook tag',
          path: NB,
          text: `##"word\n${HEADER}${SOURCE}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: 'Did you mean `##" word`?',
          apply: sub('##"word', '##" word'),
       },
@@ -1146,7 +1154,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a #(markdown)text line",
          path: NB,
          text: `${HEADER}#(markdown)text\n${SOURCE2}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: "Did you mean `#(markdown) text`?",
          apply: sub("#(markdown)text", "#(markdown) text"),
       },
@@ -1154,7 +1162,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a #(Markdown) line",
          path: NB,
          text: `${HEADER}#(Markdown) text\n${SOURCE2}`,
-         code: "notebook-markdown-opener",
+         code: "report-markdown-opener",
          fix: "Did you mean `#(markdown)`?",
          apply: sub("#(Markdown)", "#(markdown)"),
       },
@@ -1162,7 +1170,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a #markdown line",
          path: NB,
          text: `${HEADER}#markdown text\n${SOURCE2}`,
-         code: "notebook-markdown-opener",
+         code: "report-markdown-opener",
          fix: "Did you mean `#(markdown)`?",
          apply: sub("#markdown", "#(markdown)"),
       },
@@ -1170,7 +1178,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a heading line above a notebook tag",
          path: NB,
          text: `## Some heading text\n${HEADER}${SOURCE}`,
-         code: "notebook-heading-line",
+         code: "report-heading-line",
          fix: 'Did you mean `##"`?',
          apply: sub("## Some", '##" Some'),
       },
@@ -1178,7 +1186,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a heading line in a dashboard",
          path: DASH,
          text: `${DASH_TAG}## Some heading text\n${SOURCE}`,
-         code: "notebook-heading-line",
+         code: "report-heading-line",
          fix: 'write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`',
          apply: (t) =>
             t
@@ -1195,7 +1203,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a glued (markdown) attached opener",
          path: NB,
          text: `${HEADER}#|(markdown)Summary\nhi\n|#\n${SOURCE2}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: "write `#|(markdown)` and put `Summary` on the line below it",
          apply: sub("#|(markdown)Summary", "#|(markdown)\nSummary"),
       },
@@ -1203,7 +1211,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: 'a glued ##|"intro block above the tag',
          path: NB,
          text: `##|"intro\nhi\n|##\n${HEADER}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: 'write `##|"` and put `intro` on the line below it',
          apply: sub('##|"intro', '##|"\nintro'),
       },
@@ -1211,7 +1219,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a glued tile name in a dashboard",
          path: DASH,
          text: `${DASH_INTRO}##|(markdown)intro\nhi\n|##\n${SOURCE}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: 'put a space after the route, as in `##|(markdown) intro`, and list `"intro" { kind="text" }` in `tiles`',
          apply: sub("##|(markdown)intro", "##|(markdown) intro"),
       },
@@ -1219,7 +1227,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a glued tile name that no tile lists",
          path: DASH,
          text: `${DASH_TAG}##|(markdown)intro\nhi\n|##\n${SOURCE}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: 'put a space after the route, as in `##|(markdown) intro`, and list `"intro" { kind="text" }` in `tiles`',
          apply: steps(
             sub("##|(markdown)intro", "##|(markdown) intro"),
@@ -1230,7 +1238,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a glued invalid tile name in a dashboard",
          path: DASH,
          text: `${DASH_TAG}##|(markdown)my-intro\nhi\n|##\n${SOURCE}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: 'write `##|(markdown) name`, put `my-intro` on the line below it, and list `"name" { kind="text" }` in `tiles`',
          apply: steps(
             sub("##|(markdown)my-intro", "##|(markdown) name\nmy-intro"),
@@ -1241,7 +1249,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "an invalid tile name in a dashboard",
          path: DASH,
          text: `${DASH_TAG}${SOURCE}##|(markdown) my-intro\nhi\n|##\n`,
-         code: "notebook-markdown-opener-text",
+         code: "report-markdown-opener-text",
          fix: 'write `##|(markdown) my_intro` and list `"my_intro" { kind="text" }` in `tiles`',
          apply: steps(
             sub("##|(markdown) my-intro", "##|(markdown) my_intro"),
@@ -1252,7 +1260,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "words on a dashboard tile's opener line",
          path: DASH,
          text: `${DASH_TAG}${SOURCE}##|(markdown) two words\nhi\n|##\n`,
-         code: "notebook-markdown-opener-text",
+         code: "report-markdown-opener-text",
          fix: TWO_WORDS,
          apply: steps(
             sub("##|(markdown) two words", "##|(markdown) name\ntwo words"),
@@ -1263,7 +1271,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "an unnamed block in a dashboard",
          path: DASH,
          text: `${DASH_TAG}${SOURCE}##|(markdown)\nhi\n|##\n`,
-         code: "notebook-markdown-block-unnamed",
+         code: "report-markdown-block-unnamed",
          fix: 'write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`',
          apply: (t) =>
             t
@@ -1277,7 +1285,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a floating line in a dashboard",
          path: DASH,
          text: `${DASH_TAG}##(markdown) hi\n${SOURCE}`,
-         code: "notebook-markdown-block-unnamed",
+         code: "report-markdown-block-unnamed",
          fix: 'write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`',
          apply: (t) =>
             t
@@ -1291,7 +1299,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a block that is never closed",
          path: NB,
          text: `${INTRO}##|(markdown) intro\nhi\n`,
-         code: "notebook-unterminated-block",
+         code: "report-unterminated-block",
          fix: "add a `|##` line where the prose ends",
          apply: (t) => `${t}|##\n`,
       },
@@ -1299,7 +1307,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a dangling #(markdown) line in a dashboard",
          path: DASH,
          text: `${DASH_TAG}${SOURCE}#(markdown) trailing\n`,
-         code: "notebook-markdown-attached-nowhere",
+         code: "report-markdown-attached-nowhere",
          fix: `${TILE}, with the text as its body, or delete it`,
          apply: steps(
             sub("#(markdown) trailing", "##|(markdown) name\ntrailing\n|##"),
@@ -1310,7 +1318,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a dangling #|(markdown) block in a dashboard",
          path: DASH,
          text: `${DASH_TAG}${SOURCE}#|(markdown)\nhi\n|#\n`,
-         code: "notebook-markdown-attached-nowhere",
+         code: "report-markdown-attached-nowhere",
          fix: `${TILE}, with the text as its body, or delete it`,
          apply: steps(
             sub("#|(markdown)\nhi\n|#", "##|(markdown) name\nhi\n|##"),
@@ -1321,7 +1329,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a markdown note nested in a dashboard statement",
          path: DASH,
          text: `${DASH_TAG}source: a is duckdb.sql("select 1 as x") extend {\n  #(markdown) about y\n  dimension: y is x\n}\n`,
-         code: "notebook-markdown-nested",
+         code: "report-markdown-nested",
          fix: `a dashboard reads no attached note, so ${TILE}, with the text as its body, or delete it`,
          apply: steps(
             sub("  #(markdown) about y\n", ""),
@@ -1333,7 +1341,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: 'a ##"word line below a dashboard tag',
          path: DASH,
          text: `${DASH_TAG}##"word\n${SOURCE}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: `${TILE}, with the text as its body`,
          apply: steps(
             sub('##"word', "##|(markdown) name\nword\n|##"),
@@ -1344,7 +1352,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a ##(markdown)word line in a dashboard",
          path: DASH,
          text: `${DASH_TAG}##(markdown)word\n${SOURCE}`,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: `${TILE}, with the text as its body`,
          apply: steps(
             sub("##(markdown)word", "##|(markdown) name\nword\n|##"),
@@ -1355,7 +1363,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a ##markdown slip in a dashboard",
          path: DASH,
          text: `${DASH_TAG}##markdown hi\n${SOURCE}`,
-         code: "notebook-markdown-opener",
+         code: "report-markdown-opener",
          fix: `${TILE}, with the text as its body`,
          apply: steps(
             sub("##markdown hi", "##|(markdown) name\nhi\n|##"),
@@ -1366,7 +1374,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a ##| markdown slip in a dashboard",
          path: DASH,
          text: `${DASH_TAG}##| markdown\nhi\n|##\n${SOURCE}`,
-         code: "notebook-markdown-opener",
+         code: "report-markdown-opener",
          fix: TILE,
          apply: steps(
             sub("##| markdown", "##|(markdown) name"),
@@ -1377,7 +1385,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a glued #(markdown) note nested in a statement",
          path: NB,
          text: NESTED,
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: "It also sits inside a statement",
          apply: steps(
             sub("  #(markdown)text\n", ""),
@@ -1388,7 +1396,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          name: "a #markdown slip nested in a statement",
          path: NB,
          text: NESTED.replace("#(markdown)text", "#markdown text"),
-         code: "notebook-markdown-opener",
+         code: "report-markdown-opener",
          fix: "It also sits inside a statement",
          apply: steps(
             sub("  #markdown text\n", ""),
@@ -1402,7 +1410,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
             "  #(markdown)text\n",
             "  #|(markdown)text\n  hi\n  |#\n",
          ),
-         code: "notebook-block-opener-spacing",
+         code: "report-block-opener-spacing",
          fix: "It also sits inside a statement",
          apply: steps(
             sub("  #|(markdown)text\n  hi\n  |#\n", ""),

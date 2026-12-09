@@ -64,47 +64,10 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
          sourceName: "orders",
          metadata: "Orders source",
          metadataType: "DOCS",
-         agentHidden: false,
       });
    });
 
-   test("propagates source-level agent-hidden tag across imports", () => {
-      // An imported source has its #(agent-hidden) annotation attached
-      // directly (no `inherits` chain), so it should still be marked
-      // hidden when its model file is processed by a different consumer.
-      const explore = {
-         name: "orders",
-         location: { url: tmpUrl("imported.malloy") },
-         // Real Malloy explores have getTaglines() that may include
-         // inherited tags; we stub it as a no-op here to make sure the
-         // source-level check is reading from structDef.annotation, not
-         // from getTaglines().
-         getTaglines: noTaglines,
-         structDef: {
-            type: "table",
-            parameters: {},
-            annotations: {
-               blockNotes: [{ text: "#(agent-hidden)\n" }],
-            },
-         },
-      } as unknown as Explore;
-
-      const metadata = sourceExtraction.extractMetadataFromExplores(
-         [explore],
-         "consumer.malloy",
-         false,
-         tmpUrl("consumer.malloy"),
-      );
-
-      assert.strictEqual(metadata.length, 1);
-      assert.strictEqual(metadata[0].metadataType, "AGENT_HIDDEN");
-      assert.strictEqual(metadata[0].agentHidden, true);
-   });
-
-   test("source-level agent-hidden is read in every spelling Malloy routes", () => {
-      // Same claim as the authorize tagline test below, asked of Malloy rather
-      // than of a list: a source hidden with `#[agent-hidden]` must not come
-      // back visible because the matcher only knew about `(`.
+   test("#(agent-hidden) has no effect: in every spelling Malloy routes, a marked source reads like an unannotated one", () => {
       const at = {
          url: tmpUrl("m.malloy"),
          range: {
@@ -118,6 +81,24 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
          ["{", "}"],
          ["<", ">"],
       ];
+      const exploreWith = (notes: string[]) =>
+         ({
+            name: "orders",
+            location: { url: tmpUrl("m.malloy") },
+            getTaglines: noTaglines,
+            structDef: {
+               type: "table",
+               parameters: {},
+               annotations: {
+                  blockNotes: notes.map((text) => ({ text: `${text}\n` })),
+               },
+            },
+         }) as unknown as Explore;
+      const unannotated = sourceExtraction.extractMetadataFromExplores(
+         [exploreWith(["#(doc) Orders"])],
+         "m.malloy",
+         tmpUrl("m.malloy"),
+      );
 
       let routed = 0;
       for (const block of ["", "|"]) {
@@ -131,27 +112,14 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
                continue;
             }
             routed++;
-            const explore = {
-               name: "orders",
-               location: { url: tmpUrl("m.malloy") },
-               getTaglines: noTaglines,
-               structDef: {
-                  type: "table",
-                  parameters: {},
-                  annotations: { blockNotes: [{ text: `${text}\n` }] },
-               },
-            } as unknown as Explore;
-
-            const metadata = sourceExtraction.extractMetadataFromExplores(
-               [explore],
-               "m.malloy",
-               false,
-               tmpUrl("m.malloy"),
-            );
-            assert.strictEqual(
-               metadata[0]?.agentHidden,
-               true,
-               `${text} routes to agent-hidden in Malloy but left the source visible`,
+            assert.deepStrictEqual(
+               sourceExtraction.extractMetadataFromExplores(
+                  [exploreWith([text, "#(doc) Orders"])],
+                  "m.malloy",
+                  tmpUrl("m.malloy"),
+               ),
+               unannotated,
+               text,
             );
          }
       }
@@ -159,238 +127,13 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       assert.strictEqual(routed, 8);
    });
 
-   test("source-level agent-hidden does NOT propagate through extend", () => {
-      // model1.malloy:
-      //   #(agent-hidden)
-      //   source: source_a_base is duckdb.table('x.parquet') extend { ... }
-      //
-      // model2.malloy:
-      //   import "model1.malloy"
-      //   source: source_a is source_a_base extend { ... }
-      //
-      // When we process model2, both source_a_base (re-exported) and
-      // source_a appear in model.explores. Malloy attaches the base's
-      // annotation directly to source_a_base, and source_a's annotation
-      // points to the base's annotation via `inherits`.
-      const baseAnnotation = {
-         blockNotes: [{ text: "#(agent-hidden)\n" }],
-      };
-      const base = {
-         name: "source_a_base",
-         location: { url: tmpUrl("model1.malloy") },
-         // getTaglines() walks `inherits`, but that's not relevant for
-         // the base since the tag is direct. Returning the tag mirrors
-         // what real Malloy would return.
-         getTaglines: () => ["#(agent-hidden)\n"],
-         structDef: {
-            parameters: {},
-            annotations: baseAnnotation,
-         },
-      } as unknown as Explore;
-      const extending = {
-         name: "source_a",
-         location: { url: tmpUrl("model2.malloy") },
-         // Real Malloy.getTaglines() would walk `inherits` and return
-         // the base's #(agent-hidden) here. The fix is that we should
-         // ignore that and only consider direct annotations.
-         getTaglines: () => ["#(agent-hidden)\n"],
-         structDef: {
-            parameters: {},
-            annotations: {
-               inherits: baseAnnotation,
-               // No direct blockNotes/notes carrying #(agent-hidden).
-            },
-         },
-      } as unknown as Explore;
-
-      const metadata = sourceExtraction.extractMetadataFromExplores(
-         [base, extending],
-         "model2.malloy",
-         false,
-         tmpUrl("model2.malloy"),
-      );
-
-      const baseHidden = metadata.find(
-         (m) =>
-            m.sourceName === "source_a_base" &&
-            m.metadataType === "AGENT_HIDDEN",
-      );
-      assert.ok(baseHidden, "source_a_base should be agent-hidden");
-
-      const extendingHidden = metadata.find(
-         (m) =>
-            m.sourceName === "source_a" && m.metadataType === "AGENT_HIDDEN",
-      );
-      assert.strictEqual(
-         extendingHidden,
-         undefined,
-         "source_a (extending source_a_base) should NOT inherit agent-hidden",
-      );
-   });
-
-   test("source-level agent-hidden does NOT leak when extending source has no own annotation", () => {
-      // Real Malloy quirk: when an extending source declares NO annotation
-      // of its own, Malloy does NOT build an `inherits` wrapper. Instead it
-      // copies the base's annotation onto the extending source verbatim, so
-      // the base's #(agent-hidden) shows up as a top-level blockNote. The
-      // only signal that it is inherited is the note's *location*, which
-      // points back at the base's declaration (far from this source).
-      //
-      // Layout (single file, mirroring real compiler output):
-      //   line 1:  #(agent-hidden)
-      //   line 2:  source: source_a_base is ... extend { ... }   (lines 2-4)
-      //   ...
-      //   line 11: source: source_c is source_a_base extend { } (lines 11-13)
-      const url = "internal://internal.malloy";
-      const hiddenNote = {
-         text: "#(agent-hidden)\n",
-         at: {
-            url,
-            range: {
-               start: { line: 1, character: 0 },
-               end: { line: 1, character: 16 },
-            },
-         },
-      };
-      const base = {
-         name: "source_a_base",
-         location: {
-            url,
-            range: {
-               start: { line: 2, character: 8 },
-               end: { line: 4, character: 1 },
-            },
-         },
-         getTaglines: () => ["#(agent-hidden)\n"],
-         structDef: {
-            parameters: {},
-            // Directly declared on the base: note sits on line 1, right
-            // above the source at line 2.
-            annotations: { blockNotes: [hiddenNote] },
-         },
-      } as unknown as Explore;
-      const extending = {
-         name: "source_c",
-         location: {
-            url,
-            range: {
-               start: { line: 11, character: 8 },
-               end: { line: 13, character: 1 },
-            },
-         },
-         getTaglines: () => ["#(agent-hidden)\n"],
-         structDef: {
-            parameters: {},
-            // Copied verbatim from the base: same note object, whose
-            // location (line 1) is nowhere near source_c (lines 11-13).
-            annotations: { blockNotes: [hiddenNote] },
-         },
-      } as unknown as Explore;
-
-      const metadata = sourceExtraction.extractMetadataFromExplores(
-         [base, extending],
-         "model.malloy",
-         false,
-         url,
-      );
-
-      const baseHidden = metadata.find(
-         (m) =>
-            m.sourceName === "source_a_base" &&
-            m.metadataType === "AGENT_HIDDEN",
-      );
-      assert.ok(baseHidden, "source_a_base should be agent-hidden");
-
-      const extendingHidden = metadata.find(
-         (m) =>
-            m.sourceName === "source_c" && m.metadataType === "AGENT_HIDDEN",
-      );
-      assert.strictEqual(
-         extendingHidden,
-         undefined,
-         "source_c (extending source_a_base with no own annotation) should NOT inherit agent-hidden",
-      );
-   });
-
-   test("agent-hidden is NOT leaked to a child defined immediately below the base", () => {
-      // Adversarial layout where a naive line-gap check would fail: the
-      // base is declared on the line directly between the #(agent-hidden)
-      // note and the child source.
-      //   line 0: #(agent-hidden)
-      //   line 1: source: base is ... extend { }
-      //   line 2: source: child is base extend { }
-      const url = "internal://internal.malloy";
-      const hiddenNote = {
-         text: "#(agent-hidden)\n",
-         at: {
-            url,
-            range: {
-               start: { line: 0, character: 0 },
-               end: { line: 0, character: 16 },
-            },
-         },
-      };
-      const base = {
-         name: "base",
-         location: {
-            url,
-            range: {
-               start: { line: 1, character: 8 },
-               end: { line: 1, character: 40 },
-            },
-         },
-         getTaglines: () => ["#(agent-hidden)\n"],
-         structDef: {
-            parameters: {},
-            annotations: { blockNotes: [hiddenNote] },
-         },
-      } as unknown as Explore;
-      const child = {
-         name: "child",
-         location: {
-            url,
-            range: {
-               start: { line: 2, character: 8 },
-               end: { line: 2, character: 40 },
-            },
-         },
-         getTaglines: () => ["#(agent-hidden)\n"],
-         structDef: {
-            parameters: {},
-            annotations: { blockNotes: [hiddenNote] },
-         },
-      } as unknown as Explore;
-
-      const metadata = sourceExtraction.extractMetadataFromExplores(
-         [base, child],
-         "model.malloy",
-         false,
-         url,
-      );
-
-      assert.ok(
-         metadata.find(
-            (m) => m.sourceName === "base" && m.metadataType === "AGENT_HIDDEN",
-         ),
-         "base should be agent-hidden",
-      );
-      assert.strictEqual(
-         metadata.find(
-            (m) =>
-               m.sourceName === "child" && m.metadataType === "AGENT_HIDDEN",
-         ),
-         undefined,
-         "child (defined immediately below base) should NOT inherit agent-hidden",
-      );
-   });
-
    test("stacked block annotations directly above a source are all treated as direct", () => {
-      // line 0: #(agent-hidden)
+      // line 0: #(index)
       // line 1: #(doc) some doc
-      // line 2: source: hidden_source is ... extend { }
+      // line 2: source: stacked_source is ... extend { }
       const url = "internal://internal.malloy";
-      const agentHiddenNote = {
-         text: "#(agent-hidden)\n",
+      const indexNote = {
+         text: "#(index)\n",
          at: {
             url,
             range: {
@@ -410,7 +153,7 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
          },
       };
       const explore = {
-         name: "hidden_source",
+         name: "stacked_source",
          location: {
             url,
             range: {
@@ -418,90 +161,27 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
                end: { line: 2, character: 40 },
             },
          },
-         getTaglines: () => ["#(agent-hidden)\n", "#(doc) some doc\n"],
+         getTaglines: () => ["#(index)\n", "#(doc) some doc\n"],
          structDef: {
             parameters: {},
-            annotations: { blockNotes: [agentHiddenNote, docNote] },
+            annotations: { blockNotes: [indexNote, docNote] },
          },
       } as unknown as Explore;
 
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "model.malloy",
-         false,
          url,
       );
 
       assert.ok(
          metadata.find(
             (m) =>
-               m.sourceName === "hidden_source" &&
-               m.metadataType === "AGENT_HIDDEN",
-         ),
-         "hidden_source should be agent-hidden from its own stacked annotation",
-      );
-      assert.ok(
-         metadata.find(
-            (m) =>
-               m.sourceName === "hidden_source" &&
+               m.sourceName === "stacked_source" &&
                m.metadataType === "DOCS" &&
                m.metadata === "some doc",
          ),
-         "hidden_source should keep its own #(doc) annotation",
-      );
-   });
-
-   test("model-file-level agent-hidden does NOT propagate through extend in another file", () => {
-      // model1.malloy:
-      //   ##(agent-hidden)
-      //   source: source_a_base is duckdb.table('x.parquet') extend { ... }
-      //
-      // model2.malloy (no model-level tag):
-      //   import "model1.malloy"
-      //   source: source_a is source_a_base extend { ... }
-      //
-      // When processing model2.malloy: model.getTaglines() does not
-      // include the model1 model-level tag, so
-      // isAgentHiddenTagPresentOnModelFile=false. Neither source_a_base
-      // (defined in model1) nor source_a (defined in model2) should be
-      // marked hidden when viewed via model2.
-      const base = {
-         name: "source_a_base",
-         location: { url: tmpUrl("model1.malloy") },
-         getTaglines: noTaglines,
-         structDef: {
-            parameters: {},
-            annotations: {
-               // Note: the model-level ##(agent-hidden) lives on the
-               // Model, not on the explore's structDef.annotation, so
-               // there are no direct notes here.
-            },
-         },
-      } as unknown as Explore;
-      const extending = {
-         name: "source_a",
-         location: { url: tmpUrl("model2.malloy") },
-         getTaglines: noTaglines,
-         structDef: {
-            parameters: {},
-            annotations: {},
-         },
-      } as unknown as Explore;
-
-      const metadata = sourceExtraction.extractMetadataFromExplores(
-         [base, extending],
-         "model2.malloy",
-         false, // isModelFileAgentHidden = false (model2 has no ##(agent-hidden))
-         tmpUrl("model2.malloy"),
-      );
-
-      const anyAgentHidden = metadata.find(
-         (m) => m.metadataType === "AGENT_HIDDEN",
-      );
-      assert.strictEqual(
-         anyAgentHidden,
-         undefined,
-         "no source should be agent-hidden when viewed from model2",
+         "stacked_source should keep its own #(doc) annotation",
       );
    });
 
@@ -778,33 +458,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       );
    });
 
-   test("model-level agent-hidden applies only to sources defined in this model file", () => {
-      const local = {
-         name: "local_source",
-         location: { url: tmpUrl("model.malloy") },
-         getTaglines: noTaglines,
-         structDef: { type: "table", parameters: {} },
-      } as unknown as Explore;
-      const imported = {
-         name: "imported_source",
-         location: { url: tmpUrl("other.malloy") },
-         getTaglines: noTaglines,
-         structDef: { type: "table", parameters: {} },
-      } as unknown as Explore;
-
-      const metadata = sourceExtraction.extractMetadataFromExplores(
-         [local, imported],
-         "model.malloy",
-         true,
-         tmpUrl("model.malloy"),
-      );
-
-      assert.strictEqual(metadata.length, 1);
-      assert.strictEqual(metadata[0].sourceName, "local_source");
-      assert.strictEqual(metadata[0].metadataType, "AGENT_HIDDEN");
-      assert.strictEqual(metadata[0].agentHidden, true);
-   });
-
    // -----------------------------------------------------------------
    // GIVENS emission.
    //
@@ -982,7 +635,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [local, imported],
          "model.malloy",
-         false,
          tmpUrl("model.malloy"),
          givens,
       );
@@ -1009,7 +661,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "orders.malloy",
-         false,
          tmpUrl("orders.malloy"),
          [],
       );
@@ -1260,7 +911,7 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       // its own `#(authorize)` expressions — publisher extracts the whole list
       // in this order, file-level first. An imported
       // source (location ≠ modelFileUrl) must NOT inherit the importing file's
-      // file-level gate (same scoping as `agent-hidden`), but DOES keep its
+      // file-level gate, but DOES keep its
       // own source-level gate, which is attached directly to the explore. This
       // pins both the ordering/given-name extraction and the file-vs-import
       // scoping.
@@ -1297,7 +948,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [local, imported],
          "model.malloy",
-         false,
          tmpUrl("model.malloy"),
          [],
          [{ route: "authorize", expr: "$ROLE = 'admin'" }],
@@ -1343,8 +993,7 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       // imported source with no annotation of its own must emit NO AUTHORIZE
       // row for that imported source (otherwise it is reported gated and
       // an agent needlessly avoids a source it may use). The locally-defined
-      // source still carries the file-level gate. Mirrors the agent-hidden
-      // imported-source scoping.
+      // source still carries the file-level gate.
       const local = {
          name: "orders",
          location: { url: tmpUrl("model.malloy") },
@@ -1361,7 +1010,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [local, importedUngated],
          "model.malloy",
-         false,
          tmpUrl("model.malloy"),
          [],
          [{ route: "authorize", expr: "$ROLE = 'admin'" }],
@@ -1394,7 +1042,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [orders],
          "model.malloy",
-         false,
          tmpUrl("model.malloy"),
          [],
          [
@@ -1429,7 +1076,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "orders.malloy",
-         false,
          tmpUrl("orders.malloy"),
          [],
          [],
@@ -1458,7 +1104,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "orders.malloy",
-         false,
          tmpUrl("orders.malloy"),
          [],
          [],
@@ -1491,7 +1136,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "orders.malloy",
-         false,
          tmpUrl("orders.malloy"),
          [],
          [],
@@ -1525,7 +1169,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "orders.malloy",
-         false,
          tmpUrl("orders.malloy"),
          [],
          [{ route: "authorize", expr: "$REGION = 'us'" }],
@@ -1560,7 +1203,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "orders.malloy",
-         false,
          tmpUrl("orders.malloy"),
          [],
          [],
@@ -1599,7 +1241,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "orders.malloy",
-         false,
          tmpUrl("orders.malloy"),
          [],
          [],
@@ -1646,7 +1287,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "model.malloy",
-         false,
          tmpUrl("model.malloy"),
          [],
          [{ route: "authorize", expr: "$REGION = 'us'" }],
@@ -1692,7 +1332,6 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "model.malloy",
-         false,
          tmpUrl("model.malloy"),
          [],
          [{ route: "authorize", expr: "$REGION = 'us'" }],
@@ -1752,7 +1391,6 @@ describe("sourceExtraction.extractMetadataFromExplores — join-aware authorize 
       return sourceExtraction.extractMetadataFromExplores(
          compiled.explores as unknown as Explore[],
          entryRelativePath,
-         false,
          new URL("file://" + entryAbs).href,
          modelGivens,
          modelAuthorize,
@@ -2385,7 +2023,6 @@ describe("sourceExtraction.extractMetadataFromExplores — entry-point #(authori
       return sourceExtraction.extractMetadataFromExplores(
          compiled.explores as unknown as Explore[],
          entryRelativePath,
-         false,
          new URL("file://" + entryAbs).href,
          [],
          modelAuthorize,
@@ -2720,7 +2357,6 @@ describe("sourceExtraction.extractMetadataFromExplores — entry-point #(authori
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "model.malloy",
-         false,
          tmpUrl("model.malloy"),
       );
 
@@ -2758,7 +2394,6 @@ describe("sourceExtraction.extractMetadataFromExplores — entry-point #(authori
       const metadata = sourceExtraction.extractMetadataFromExplores(
          [explore],
          "model.malloy",
-         false,
          tmpUrl("model.malloy"),
          [{ name: "REGION", type: "string" }],
       );
@@ -2798,7 +2433,6 @@ describe("sourceExtraction.extractMetadataFromExplores — composite-source #(au
       return sourceExtraction.extractMetadataFromExplores(
          compiled.explores as unknown as Explore[],
          entryRelativePath,
-         false,
          new URL("file://" + entryAbs).href,
       );
    }

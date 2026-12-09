@@ -2,15 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * DEPRECATED FEATURE COVERAGE — delete together with the old report
- * vocabulary: `kind` on a compiled document and the Console alias.
+ * DEPRECATED FEATURE COVERAGE — delete together with the Console alias.
  */
 import { describe, expect, it } from "bun:test";
-import {
-   isLegacyReportAlias,
-   legacyKindOf,
-   withLegacyDocumentKind,
-} from "./legacy_report_views";
+import { isLegacyReportAlias } from "./legacy_report_views";
 import type { Package } from "./package";
 
 type Listed = { path: string; name: string; layout: "grid" | "linear" };
@@ -23,11 +18,6 @@ const fakePackage = (reports: Listed[]) =>
    }) as unknown as Package;
 
 describe("legacy report views", () => {
-   it("names a layout in the old vocabulary", () => {
-      expect(legacyKindOf("grid")).toBe("dashboard");
-      expect(legacyKindOf("linear")).toBe("notebook");
-   });
-
    it("reads a dashboards/<name> or notebooks/<name> route as an alias only when a report has the name", () => {
       const pkg = fakePackage([
          { path: "deep/overview.malloy", name: "overview", layout: "grid" },
@@ -52,20 +42,5 @@ describe("legacy report views", () => {
       } as unknown as Package;
       expect(isLegacyReportAlias(pkg, "dashboards/overview")).toBe(true);
       expect(isLegacyReportAlias(pkg, "dashboards/absent")).toBe(false);
-   });
-
-   it("adds kind to a compiled document and its manifest", () => {
-      expect(
-         withLegacyDocumentKind({
-            layout: "linear",
-            cells: [],
-            manifest: { name: "x", layout: "linear" } as never,
-         }),
-      ).toMatchObject({ kind: "notebook", manifest: { kind: "notebook" } });
-      expect(withLegacyDocumentKind({ layout: "grid", cells: [] })).toEqual({
-         layout: "grid",
-         cells: [],
-         kind: "dashboard",
-      });
    });
 });

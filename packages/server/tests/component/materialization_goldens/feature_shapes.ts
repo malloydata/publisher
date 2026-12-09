@@ -95,14 +95,14 @@ source: locked_mat is orders_raw extend {
 
 export const FEATURE_SHAPES: FeatureShape[] = [
    {
-      name: "v1 preaggregate",
+      name: "a rollup at a timeframe grain",
       files: {
          "m.malloy": `##! experimental { persistence composite_sources }
 import "raw.malloy"
 
 source: orders is orders_raw extend {
   dimension: m is created_at.month
-  #@ preaggregate grain=["region", "m"]
+  #(rollup) grain=["region", "m"]
   measure: total is amount.sum()
   measure: n is count()
 }

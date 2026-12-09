@@ -7,11 +7,11 @@ import * as os from "os";
 import * as path from "path";
 import { observeDuckDBAbandonedInstances } from "./duckdb_instance_metrics";
 import {
+   BadRequestError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    DuckLakeCatalogUnavailableError,
    internalErrorToHttpError,
-   NotImplementedError,
    StoreUnrecoverableError,
 } from "./errors";
 import { classifyToolError } from "./mcp/handler_utils";
@@ -89,7 +89,7 @@ describe("DuckDB instance metrics", () => {
       internalErrorToHttpError(new DuckDBInstanceUnrecoverableError(), {
          log: false,
       });
-      internalErrorToHttpError(new NotImplementedError("nope"));
+      internalErrorToHttpError(new BadRequestError("nope"));
 
       expect(await refusals("CONNECTION_UNRECOVERABLE")).toBe(1);
       // A lost DuckLake catalog answers the same reason as an instance being replaced.

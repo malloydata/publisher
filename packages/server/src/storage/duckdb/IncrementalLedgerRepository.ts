@@ -6,6 +6,10 @@ import {
    IncrementalStrategy,
    LedgerTableIdentity,
 } from "../DatabaseInterface";
+import {
+   readMarkRule,
+   type MarkRule,
+} from "../../service/materialization/domain/watermark";
 import { DuckDBConnection } from "./DuckDBConnection";
 
 /**
@@ -68,11 +72,11 @@ export class IncrementalLedgerRepository {
       const rows = await this.db.all<Record<string, unknown>>(
          `INSERT INTO incremental_ledger (
              environment_id, package_name, source_entity_id,
-             covered_through_value, covered_through_type,
+             covered_through_value, covered_through_type, mark_rule,
              watermark_dimension, merge_key_dimensions, derived_strategy,
              physical_table_name, connection_name, storage_destination_name,
              advanced_by_materialization_id, advanced_at, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (environment_id, connection_name,
                        storage_destination_name, physical_table_name)
           DO UPDATE SET
@@ -80,6 +84,7 @@ export class IncrementalLedgerRepository {
              source_entity_id = EXCLUDED.source_entity_id,
              covered_through_value = EXCLUDED.covered_through_value,
              covered_through_type = EXCLUDED.covered_through_type,
+             mark_rule = EXCLUDED.mark_rule,
              watermark_dimension = EXCLUDED.watermark_dimension,
              merge_key_dimensions = EXCLUDED.merge_key_dimensions,
              derived_strategy = EXCLUDED.derived_strategy,
@@ -93,6 +98,7 @@ export class IncrementalLedgerRepository {
             entry.sourceEntityId,
             entry.coveredThroughValue,
             entry.coveredThroughType,
+            entry.markRule ?? null,
             entry.watermarkDimension,
             JSON.stringify(entry.mergeKeyDimensions),
             entry.derivedStrategy,
@@ -159,6 +165,7 @@ function mapRow(row: Record<string, unknown>): IncrementalLedgerEntry {
       sourceEntityId: row.source_entity_id as string,
       coveredThroughValue: row.covered_through_value as string,
       coveredThroughType: row.covered_through_type as string,
+      ...optionalMarkRule(row.mark_rule),
       watermarkDimension: row.watermark_dimension as string,
       mergeKeyDimensions: parseNameList(row.merge_key_dimensions),
       derivedStrategy: row.derived_strategy as IncrementalStrategy,
@@ -176,6 +183,12 @@ function mapRow(row: Record<string, unknown>): IncrementalLedgerEntry {
       advancedAt: new Date(row.advanced_at as string),
       createdAt: new Date(row.created_at as string),
    };
+}
+
+/** The row's rule, absent when it names none (an earlier release's row). */
+function optionalMarkRule(value: unknown): { markRule?: MarkRule } {
+   const markRule = readMarkRule(value);
+   return markRule ? { markRule } : {};
 }
 
 /**

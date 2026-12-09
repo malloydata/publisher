@@ -7,7 +7,7 @@
  * `quarter` and `year` truncations of a date (and of a timestamp) holds each
  * as the warehouse returned it, often a timestamp where Malloy declares a
  * `date`. That is the type its build wrote, so the bind's column read is no
- * drift: no `storage-column-type-mismatch` warning, no
+ * drift: no `materialization-table-incompatible` warning, no
  * `publisher_extract_column_type_mismatch_total` count, and every answer is
  * live's, in UTC and under a caller `timezone:`. A truncation column altered
  * after its build no longer matches the table's contract: the table answers
@@ -56,7 +56,7 @@ const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pkg";
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
-const MISMATCH = "database-column-type-mismatch";
+const MISMATCH = "materialization-table-incompatible";
 const METRIC = "publisher_extract_column_type_mismatch_total";
 
 const OUTPUT = `{

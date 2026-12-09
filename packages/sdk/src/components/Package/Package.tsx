@@ -86,7 +86,7 @@ const noneOn404 = async <T extends { data: unknown[] }>(
    }
 };
 
-/** A failed listing the page says so for; a 409 is the server's `skill-sets-unavailable` note, which the package's notes already carry. */
+/** A failed listing the page says so for; a 409 is the server's `skill-sets-not-served` note, which the package's notes already carry. */
 const unreadable = (query: {
    isError: boolean;
    error: { status?: number } | null;

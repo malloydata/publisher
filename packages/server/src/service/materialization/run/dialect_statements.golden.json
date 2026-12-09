@@ -714,13 +714,13 @@
   },
   "deltaStatements.merge": {
     "duckdb": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\", \"org\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\", \"org\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('__merge_key_null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('__merge_key_guard') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
     ],
     "postgres": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\", \"org\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN 'incremental-merge-key-null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\", \"org\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN '__merge_key_null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN '__merge_key_guard' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
     ],
     "standardsql": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`, `org`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`org` = __s.`org` OR (__t.`org` IS NULL AND __s.`org` IS NULL))\nWHEN MATCHED THEN UPDATE SET `amount` = __s.`amount`, `updated_at` = __s.`updated_at`\nWHEN NOT MATCHED THEN INSERT (`id`, `amount`, `updated_at`) VALUES (__s.`id`, __s.`amount`, __s.`updated_at`)"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`, `org`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('__merge_key_null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('__merge_key_guard') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`org` = __s.`org` OR (__t.`org` IS NULL AND __s.`org` IS NULL))\nWHEN MATCHED THEN UPDATE SET `amount` = __s.`amount`, `updated_at` = __s.`updated_at`\nWHEN NOT MATCHED THEN INSERT (`id`, `amount`, `updated_at`) VALUES (__s.`id`, __s.`amount`, __s.`updated_at`)"
     ],
     "snowflake": [
       "MERGE INTO tgt AS __t\nUSING (SELECT * FROM src) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
@@ -747,19 +747,19 @@
   "deltaStatements.mergeWithWindow": {
     "duckdb": [
       "BEGIN",
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('__merge_key_null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('__merge_key_guard') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "postgres": [
       "BEGIN",
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN 'incremental-merge-key-null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN '__merge_key_null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN '__merge_key_guard' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "standardsql": [
       "BEGIN TRANSACTION",
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL))\nWHEN MATCHED THEN UPDATE SET `amount` = __s.`amount`, `updated_at` = __s.`updated_at`\nWHEN NOT MATCHED THEN INSERT (`id`, `amount`, `updated_at`) VALUES (__s.`id`, __s.`amount`, __s.`updated_at`)",
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('__merge_key_null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('__merge_key_guard') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL))\nWHEN MATCHED THEN UPDATE SET `amount` = __s.`amount`, `updated_at` = __s.`updated_at`\nWHEN NOT MATCHED THEN INSERT (`id`, `amount`, `updated_at`) VALUES (__s.`id`, __s.`amount`, __s.`updated_at`)",
       "DELETE FROM tgt WHERE `updated_at` < TIMESTAMP '2026-01-01 00:00:00+00'",
       "COMMIT TRANSACTION"
     ],
@@ -805,13 +805,13 @@
   },
   "deltaStatements.mergeAllKeys": {
     "duckdb": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('__merge_key_null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('__merge_key_guard') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
     ],
     "postgres": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN 'incremental-merge-key-null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN '__merge_key_null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN '__merge_key_guard' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
     ],
     "standardsql": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL))\nWHEN NOT MATCHED THEN INSERT (`id`) VALUES (__s.`id`)"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('__merge_key_null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('__merge_key_guard') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL))\nWHEN NOT MATCHED THEN INSERT (`id`) VALUES (__s.`id`)"
     ],
     "snowflake": [
       "MERGE INTO tgt AS __t\nUSING (SELECT * FROM src) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
@@ -1360,7 +1360,7 @@
     ],
     "standardsql": [],
     "snowflake": [
-      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE lower(table_name) = lower('orders') ORDER BY ordinal_position"
+      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_name = 'orders' ORDER BY ordinal_position"
     ],
     "databricks": [
       "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE lower(table_name) = lower('orders') ORDER BY ordinal_position"
@@ -1392,7 +1392,7 @@
       "SELECT column_name, data_type FROM `Sales Data`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = 'orders\\'x' ORDER BY ordinal_position"
     ],
     "snowflake": [
-      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE lower(table_name) = lower('orders''x') AND lower(table_schema) = lower('Sales Data') ORDER BY ordinal_position"
+      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_name = 'orders''x' AND table_schema = 'Sales Data' ORDER BY ordinal_position"
     ],
     "databricks": [
       "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE lower(table_name) = lower('orders\\'x') AND lower(table_schema) = lower('Sales Data') ORDER BY ordinal_position"
@@ -1424,7 +1424,7 @@
       "SELECT column_name, data_type FROM `cat`.`sch`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = 'Orders' ORDER BY ordinal_position"
     ],
     "snowflake": [
-      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM \"cat\".information_schema.columns WHERE lower(table_name) = lower('Orders') AND lower(table_schema) = lower('sch') ORDER BY ordinal_position"
+      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM \"cat\".information_schema.columns WHERE table_name = 'Orders' AND table_schema = 'sch' ORDER BY ordinal_position"
     ],
     "databricks": [
       "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM `cat`.information_schema.columns WHERE lower(table_name) = lower('Orders') AND lower(table_schema) = lower('sch') ORDER BY ordinal_position"
@@ -1456,7 +1456,7 @@
       "SELECT column_name, data_type FROM `p\\`j\\\\`.`d\"s\\\\\\``.INFORMATION_SCHEMA.COLUMNS WHERE table_name = 't`\\'x' ORDER BY ordinal_position"
     ],
     "snowflake": [
-      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM \"p`j\\\".information_schema.columns WHERE lower(table_name) = lower('t`''x') AND lower(table_schema) = lower('d\"s\\\\`') ORDER BY ordinal_position"
+      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM \"p`j\\\".information_schema.columns WHERE table_name = 't`''x' AND table_schema = 'd\"s\\\\`' ORDER BY ordinal_position"
     ],
     "databricks": [
       "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM `p``j\\`.information_schema.columns WHERE lower(table_name) = lower('t`\\'x') AND lower(table_schema) = lower('d\"s\\\\`') ORDER BY ordinal_position"

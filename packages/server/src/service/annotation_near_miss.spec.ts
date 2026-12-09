@@ -39,13 +39,10 @@ describe("annotationNearMisses", () => {
       ['#@persist name="t"', "#@ persist"],
       ['#persist name="t"', "#@ persist"],
       ['#(classification "phi.x")', "#(classification)"],
-      ['#@preaggregate grain="a"', "#@ preaggregate"],
       ['# persist name="t"', "#@ persist"],
-      ['# preaggregate grain="a"', "#@ preaggregate"],
       ['#(persist) name="t"', "#@ persist"],
       ['#@ persits name="t"', "#@ persist"],
       ['#@ presist name="t"', "#@ persist"],
-      ['#@ preagregate grain="a"', "#@ preaggregate"],
    ];
    for (const [text, meant] of nearMisses) {
       it(`reads \`${text}\` as an attempt at \`${meant}\``, () => {
@@ -93,7 +90,7 @@ describe("annotationNearMisses", () => {
          ["# index", "index-invalid", "#(index)"],
          ["# secure", "secure-invalid", "#(secure)"],
          ["## markdown prose", "markdown-invalid", "##(markdown) prose"],
-         ["## text prose", "markdown-invalid", "##(text) prose"],
+         ["## text prose", "markdown-invalid", "##(markdown) prose"],
          ["# index=false", "index-invalid", null],
          ['# doc="Revenue, net"', "doc-invalid", '#(doc) "Revenue, net"'],
          [
@@ -228,9 +225,32 @@ describe("annotationNearMisses", () => {
          }
          expect(scan('#(materialize) name="t"')).toEqual([]);
          expect(scan('#(rollup) grain=["a"]')).toEqual([]);
-         // The deprecated spelling is read, not a near miss.
-         expect(scan('#(preaggregate) grain=["a"]')).toEqual([]);
       });
+   });
+
+   it("fails the load once on each retired rollup spelling, with its #(rollup) rewrite (preaggregate-retired)", () => {
+      for (const [text, rewrite] of [
+         ['#(preaggregate) grain=["a"]', 'write `#(rollup) grain=["a"]`'],
+         ['#(preaggregate)grain=["a"]', 'write `#(rollup) grain=["a"]`'],
+         ['#@ preaggregate grain="a, b"', 'write `#(rollup) grain=["a", "b"]`'],
+         ['#@preaggregate grain="a"', 'write `#(rollup) grain=["a"]`'],
+      ]) {
+         const findings = scan(text);
+         expect(findings).toHaveLength(1);
+         expect(findings[0]).toMatchObject({
+            code: "preaggregate-retired",
+            outcome: "malformed",
+            rewrite,
+         });
+      }
+      // A render tag named for the retired word reaches for #(rollup).
+      expect(scan('# preaggregate grain=["a"]')).toMatchObject([
+         {
+            code: "rollup-invalid",
+            outcome: "malformed",
+            rewrite: 'write `#(rollup) grain=["a"]`',
+         },
+      ]);
    });
 
    it("fails the load on a route Malloy reads with its payload glued on, saying to put a space after it", () => {
@@ -238,7 +258,6 @@ describe("annotationNearMisses", () => {
          ['#(extract)into="credible.a"', "#(extract)"],
          ['#(materialize)name="t"', "#(materialize)"],
          ['#(rollup)grain=["a"]', "#(rollup)"],
-         ['#(preaggregate)grain=["a"]', "#(preaggregate)"],
          ['#(column)compare="exact"', "#(column)"],
       ]) {
          expect(scan(text)).toEqual([
@@ -398,10 +417,47 @@ describe("annotationNearMisses", () => {
          "#(authorize) org_id = $ORG",
          '#@ persist name="t"',
          '#@ name="t" storage="lake"',
-         '#@ preaggregate grain="a"',
+         '#(rollup) grain=["a"]',
          "##! experimental { persistence }",
       ]) {
          expect(scan(text)).toEqual([]);
+      }
+   });
+
+   it("warns, and never refuses, on a glued #(secure), which is read as secure", () => {
+      for (const text of ["#(secure)x", "##(secure)x"]) {
+         const findings = scan(text);
+         expect(findings).toHaveLength(1);
+         expect(findings[0]).toMatchObject({
+            route: "secure",
+            code: ANNOTATION_NEAR_MISS_CODE,
+            outcome: "unservable",
+            rewrite: "put a space after `#(secure)`",
+         });
+      }
+   });
+
+   it("warns, and never refuses, on a governance route spelled near, which is read as the route", () => {
+      for (const [text, route] of [
+         ['#( classification ) "phi.x"', "classification"],
+         ['# (classification) "phi.x"', "classification"],
+         ['#(Classification) "phi.x"', "classification"],
+         ['#( carries ) ["none"]', "carries"],
+         ["#(SECURE)", "secure"],
+         ["#( secure )", "secure"],
+      ] as const) {
+         const findings = scan(text);
+         expect({ text, findings: findings.length }).toEqual({
+            text,
+            findings: 1,
+         });
+         expect(findings[0]).toMatchObject({
+            route,
+            code: ANNOTATION_NEAR_MISS_CODE,
+            outcome: "unservable",
+            rewrite: `write \`#(${route})\``,
+         });
+         expect(findings[0]?.message).toContain("fails closed");
       }
    });
 

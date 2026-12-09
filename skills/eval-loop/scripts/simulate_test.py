@@ -538,8 +538,8 @@ class DryRun(unittest.TestCase):
                         "message": "it aggregates through join `products`"}}},
                 "serveVerdicts": [{"sourceName": "r", "verdict": "awaiting_build", "message": "m"}],
                 "warnings": [{"severity": "error", "message": "bad drill"},
-                             {"severity": "warning", "code": "deprecated-preaggregate-annotation",
-                              "message": "m.malloy:3: #@ preaggregate is read as #(rollup)"},
+                             {"severity": "warning", "code": "storage-rewritten",
+                              "message": "m.malloy:3: storage= is rewritten"},
                              {"severity": "warning", "code": "unrelated", "message": "x"}]}
         with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=self.reply(body)):
             tables, errors, old = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
@@ -548,7 +548,7 @@ class DryRun(unittest.TestCase):
         self.assertEqual(tables[1]["verdict"], "refused")
         self.assertIn("(join_not_in_grain): it aggregates through join", tables[1]["verdict_message"])
         self.assertEqual(errors, ["bad drill"])
-        self.assertEqual(old, ["m.malloy:3: #@ preaggregate is read as #(rollup)"])
+        self.assertEqual(old, ["m.malloy:3: storage= is rewritten"])
 
     def test_a_package_that_will_not_load_is_one_refused_option_with_the_servers_words(self):
         err = urllib.error.HTTPError("u", 400, "Bad", {},
@@ -577,12 +577,12 @@ class Simulation(unittest.TestCase):
                        {"fact": "buildCost", "value": "8.5e6 bytes", "basis": "predicted"},
                        {"fact": "freshness", "value": "host build times", "basis": "not_knowable_locally"}]},
             {"name": "s", "sourceID": "s@m.malloy", "state": "not_buildable", "serves": "live",
-             "reason": "destination_missing", "message": "no destination named lake"}]})
+             "reason": "connection_cannot_hold_table", "message": "its connection cannot hold a table"}]})
         self.assertEqual((tables[0]["rows"], tables[0]["rows_basis"], tables[0]["rows_band"]),
                          (1204.0, "predicted", [None, 1500.0]))
         self.assertEqual(tables[0]["build_bytes"], 8.5e6)
         self.assertEqual((tables[1]["verdict"], tables[1]["verdict_message"]),
-                         ("refused", "no destination named lake"))
+                         ("refused", "its connection cannot hold a table"))
 
     def served(self, qid, kind, source="order_items"):
         return {"qid": qid, "median_ms": 30, "source": source,
@@ -709,8 +709,8 @@ class Main(unittest.TestCase):
         model, cand = self.root / "model", self.root / "cand"
         model.mkdir()
         cand.mkdir()
-        (model / "m.malloy").write_text("#@ preaggregate\nsource: old is t\nsource: orders is t\n")
-        (cand / "m.malloy").write_text("#@ preaggregate\nsource: old is t\n"
+        (model / "m.malloy").write_text("#@ persist\nsource: old is t\nsource: orders is t\n")
+        (cand / "m.malloy").write_text("#@ persist\nsource: old is t\n"
                                        "#@ persist\nsource: orders is t\n")
         (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
                                             .replace('environment = "e"\n',
@@ -1026,6 +1026,18 @@ class DeclaredTables(unittest.TestCase):
         got = sim.declared_tables(self.model())
         self.assertEqual(got["materialized"], {"usage": "lake", "old": ""})
         self.assertEqual(got["rollups"], [("usage", ("event_date",))])
+
+    def test_a_rollup_in_any_spelling_malloy_routes_is_declared_and_a_retired_one_is_not(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "m.malloy").write_text(
+            "source: a is bq.table('a') extend {\n"
+            "  #|(rollup)\n    grain=[\"x\"]\n  |#\n  measure: n is count()\n"
+            "  #(preaggregate) grain=[\"y\"]\n  measure: m is count()\n"
+            "  #@ preaggregate grain=\"z\"\n  measure: k is count()\n"
+            "  #(doc) see #(rollup) grain=[\"w\"]\n  measure: j is count()\n}\n")
+        self.assertEqual(sim.declared_tables(d)["rollups"],
+                         [("a", ("x",))])
 
     def test_a_declared_table_is_not_proposed_again_and_is_reported(self):
         obj = {"declared": sim.declared_tables(self.model())}

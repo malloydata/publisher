@@ -336,7 +336,7 @@ describe("a rewritten storage= declaration, bound", () => {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "order_rows",
-            message: `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
+            message: `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.`,
          },
       ]);
    });
@@ -359,6 +359,26 @@ source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amoun
          'm.malloy:1: [storage-rewritten-key] order_rows: on #@ persist storage="lake", freshness.fallback="stale_ok" is dropped: an extract is never answered live, so remove it.',
          'm.malloy:1: [storage-rewritten-key] order_rows: on #@ persist storage="lake", queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract\'s origin reads: write query_metadata.',
       ]);
+   });
+
+   it("plans a hand-written #(extract)'s query_metadata onto its extract as it plans a rewritten source's", async () => {
+      const planOf = async (text: string) => {
+         const binder = binderFor({ "m.malloy": text });
+         binder.adopt(await binder.scan());
+         const [planned] = await binder.planExtracts();
+         return planned.queryMetadata;
+      };
+      const body = `source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }\n`;
+      expect(
+         await planOf(
+            `#@ persist storage="lake" query_metadata.team="growth"\n${body}`,
+         ),
+      ).toEqual({ team: "growth" });
+      expect(
+         await planOf(
+            `#(extract) into="credible.order_rows" query_metadata.team="growth"\n${body}`,
+         ),
+      ).toEqual({ team: "growth" });
    });
 
    it("fails the load for a key its extract refuses, naming the declaration as its author wrote it, at its line", async () => {
@@ -404,7 +424,9 @@ source: order_rows is raw -> { select: id, name, amount }
          `source: orders is credible.table('${table("m.malloy", "orders")}') -> { select: id, name, amount } extend {`,
       );
       expect(lines.length).toBe(ORDERS.split("\n").length);
-      expect(binder.rerootedModelPaths()).toEqual(["m.malloy"]);
+      expect([...(await binder.rerootedTexts())]).toEqual([
+         ["m.malloy", compiled],
+      ]);
       // An edit not yet scanned never compiles live.
       await expect(
          binder.rerootedText("m.malloy", ORDERS.replace("1h", "2h")),
@@ -469,7 +491,7 @@ source: order_rows is raw -> { select: id, name, amount }
       expect(planned.sql).toContain("DECIMAL(38,9)");
       expect(binder.noticeWarnings()[0].message).toBe(
          [
-            `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
+            `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.`,
             'compare="exact" is inferred on name: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "amount is cast to DECIMAL(38,9): the origin gives it no fixed scale.",
          ].join(" "),
@@ -1749,6 +1771,34 @@ source: report is zoned extend { dimension: twice is id * 2 }
          expect(message).toContain(
             lost(6, "report", "zoned", "timezone (America/Los_Angeles)"),
          );
+      });
+
+      it("fails the load for a head whose field is classified in a bracket, block or near-miss spelling", async () => {
+         for (const note of [
+            '#[classification] "phi.direct_identifier"',
+            '#|(classification) "phi.direct_identifier"\n  |#',
+            '#( classification ) "phi.direct_identifier"',
+         ]) {
+            const message = await loadError(
+               binderFor({
+                  "m.malloy": `source: patients is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  ${note}
+  dimension: full_name is name
+}
+
+#(materialize) storage="lake"
+source: report is patients extend { dimension: twice is id * 2 }
+`,
+               }).scan(),
+            );
+            expect({
+               note,
+               lost: message.includes("classified fields (full_name)"),
+            }).toEqual({
+               note,
+               lost: true,
+            });
+         }
       });
 
       it("fails the load for a head with a classified field", async () => {

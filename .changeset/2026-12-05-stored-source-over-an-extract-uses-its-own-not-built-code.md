@@ -7,7 +7,7 @@ BREAKING: a stored source over an extract is refused under its own mechanism's n
 **[breaking] The warning code `extract-reader-stored` is retired.** A stored source that builds on, derives from or joins a definition reading an extract's target is still refused alone, never failing the load, with `RefusedSource.reason` `extract_reader_stored` (v1 `EXTRACT_READER_STORED`) and the same message. Its warning code and route are now the stored source's own mechanism's, as any other refusal of it:
 
 - `#(materialize)`: `materialize-not-built`, route `materialize`;
-- `#(rollup)` or `#@ preaggregate`: `rollup-not-built`, route `rollup`;
+- `#(rollup)`: `rollup-not-built`, route `rollup`;
 - a persisted view or query: `persist-view-not-built` or `persist-query-not-built`, route `@`;
 - a `#@ persist` source: `persist-not-built`, route `@`.
 

@@ -191,7 +191,7 @@ connection whose instance dies stays down. Past the cap with no connection held 
 nothing is listed and no probe fails; `publisher_duckdb_abandoned_instances` shows the leak. The same holds for a
 scope nothing live owns (a deleted environment, a connection or destination the config no longer names, a package
 version that is no longer loaded until it loads again, a connection test, a build session's work directory, a
-connection built outside any scope): it is in neither the list nor the probe, the `duckdb_connection_unrecoverable` log names it,
+connection built outside any scope): it is in neither the list nor the probe, the `duckdb_instance_unrecoverable` log names it,
 and the gauge counts its memory.
 
 The cap holds connections down; it does not bound memory. An abandoned instance is never closed, so DuckDB never
@@ -232,7 +232,7 @@ that crashes DuckDB the same way every time makes the strict probe restart the s
 The Docker image's `HEALTHCHECK` and the Compose example use the strict probe, but Docker and Compose only mark
 the container unhealthy: plain Docker and `restart: unless-stopped` do not restart it. Kubernetes does, and so
 do an autoheal sidecar and Swarm. A local or `npx` server has no orchestrator: once it logs
-`duckdb_connection_unrecoverable`, restart it by hand to bring that connection back.
+`duckdb_instance_unrecoverable`, restart it by hand to bring that connection back.
 
 The log codes, each at `error` unless a row says `warn`, name the instance by a number that two lines share when they are one instance,
 and never carry a DuckDB message:
@@ -241,8 +241,8 @@ and never carry a DuckDB message:
 | --- | --- |
 | `duckdb_instance_invalidated` | A fatal error invalidated a shared instance (`fatalType`: `INTERNAL` or `FATAL`). |
 | `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog` (it attached a catalog or opened as one), `failed_disconnect` or `failed_close`. |
-| `duckdb_instance_unrecoverable` | Both probes now fail, once: `publisher.db` could not be reopened or closed (`source: store`, `scope: process`). A connection that is down is `duckdb_connection_unrecoverable` instead. |
-| `duckdb_connection_unrecoverable` | A connection is down, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits, which its close ends), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name when a live environment, destination or package owns it; any other scope appears only here. |
+| `store_unrecoverable` | Both probes now fail, once: `publisher.db` could not be reopened or closed (`source: store`, `scope: process`). A connection that is down is `duckdb_instance_unrecoverable` instead. |
+| `duckdb_instance_unrecoverable` | A connection is down, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits, which its close ends), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name when a live environment, destination or package owns it; any other scope appears only here. |
 | `duckdb_connection_setup_crashed` | A connection's own setup step (an attached database, its `setupSQL`, a DuckLake attach, a package sandbox's session setup) crashed DuckDB (`fatalType`, and the `owner`, `root`, `connection` and `kind` that say which connection to fix), once per config: it answers `424` `CONNECTION_SETUP_CRASHED` until that connection is edited or the server restarts. Not in `/status` `unrecoverable`; a restart usually reruns it. |
 | `ducklake_catalog_unavailable` | A DuckLake catalog is missing from its locked DuckDB instance (`connection`, `origin`, `instance`): the connection reopens once the instance's other holders are released, and a stored read of it answers live meanwhile ([materialization](materialization.md)). |
 | `duckdb_fatal_probe` | A fatal error that is not DuckDB's invalidated text is being confirmed with a `SELECT 1` on a fresh connection to the instance (`instance`, `fatalType`). At `warn`. |

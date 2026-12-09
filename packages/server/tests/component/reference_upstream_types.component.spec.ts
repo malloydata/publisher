@@ -62,7 +62,6 @@ interface Entry {
    physicalTableName: string;
    nativeSchema?: { name: string; type: string }[];
    upstreamReuse?: string;
-   upstreamRecomputeReason?: string;
 }
 
 describe("a host's reference is checked against the nativeSchema it carries", () => {

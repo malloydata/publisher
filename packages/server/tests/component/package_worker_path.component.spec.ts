@@ -842,7 +842,7 @@ run: mid_ungated -> { aggregate: c }`,
       }
    });
 
-   it("re-validates renderer tags on reload, reporting a warning for a model that develops a bad tag", async () => {
+   it("re-validates renderer tags on load and recompile, reporting a warning for a model that develops a bad tag", async () => {
       writeManifest();
       // Start valid so Package.create succeeds.
       fs.writeFileSync(
@@ -876,30 +876,36 @@ run: mid_ungated -> { aggregate: c }`,
   }
 }`,
          );
-         await pkg.reloadAllModels({});
-
-         const reloaded = pkg.getModel("m.malloy");
-         expect(reloaded).toBeDefined();
-         await expect(reloaded!.getModel()).resolves.toBeDefined();
-         // Reload refreshes the response-level warnings too. Assert `subject`
-         // as well as `model`: the reload path builds the wire entry at its own
-         // call site, so asserting only `model` would pass even if that site
-         // put the wrong value in the field the rename is about.
-         const responseWarnings = pkg.getPackageMetadata().warnings ?? [];
-         expect(
-            responseWarnings.some(
+         // The reload that serves the edit loads it.
+         const edited = await Package.create(
+            "env",
+            "pkg",
+            tempDir,
+            malloyConfig,
+         );
+         const flagged = (p: Package) =>
+            (p.getPackageMetadata().warnings ?? []).some(
                (w) =>
                   w.model === "m.malloy" &&
                   w.subject === "nums -> card" &&
                   w.severity === "error",
-            ),
-         ).toBe(true);
+            );
+         expect(flagged(edited)).toBe(true);
+
+         // A recompile of that text (a bind's) rebuilds them at its own call
+         // site. Assert `subject` as well as `model`, so a wrong value in the
+         // field the rename is about fails.
+         expect(await edited.reloadAllModels({})).toBe(true);
+         const reloaded = edited.getModel("m.malloy");
+         expect(reloaded).toBeDefined();
+         await expect(reloaded!.getModel()).resolves.toBeDefined();
+         expect(flagged(edited)).toBe(true);
       } finally {
          await duckdb.close();
       }
    });
 
-   it("clears render-tag warnings on reload when a bad tag is fixed (bad -> clean)", async () => {
+   it("clears render-tag warnings on the load of a fixed tag (bad -> clean)", async () => {
       writeManifest();
       // Start BAD so the package loads with a warning.
       fs.writeFileSync(
@@ -935,9 +941,13 @@ run: mid_ungated -> { aggregate: c }`,
   view: chart is { group_by: a; aggregate: total }
 }`,
          );
-         await pkg.reloadAllModels({});
-
-         expect(pkg.getPackageMetadata().warnings).toBeUndefined();
+         const fixed = await Package.create(
+            "env",
+            "pkg",
+            tempDir,
+            malloyConfig,
+         );
+         expect(fixed.getPackageMetadata().warnings).toBeUndefined();
       } finally {
          await duckdb.close();
       }
@@ -1202,7 +1212,7 @@ source: gated is base -> { select: org_id } extend {}
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1236,8 +1246,8 @@ source: orders is duckdb.sql("""
                );
             }
             // The package serves the worker's plan rather than compiling its own.
-            expect(pkg.getPackageMetadata().buildPlan).toEqual(
-               workerPlan.packagePlan.plan ?? undefined,
+            expect(pkg.getBuildPlan()).toEqual(
+               workerPlan.packagePlan.plan ?? null,
             );
 
             const { computePackageBuildPlan } = await import(
@@ -1285,8 +1295,8 @@ source: orders is duckdb.sql("""
                   tempDir,
                   malloyConfig,
                );
-               expect(derivedHere.getPackageMetadata().buildPlan).toEqual(
-                  workerPlan.packagePlan.plan ?? undefined,
+               expect(derivedHere.getBuildPlan()).toEqual(
+                  workerPlan.packagePlan.plan ?? null,
                );
                expect(durations.mock.calls.map((call) => call[1])).toEqual([
                   "main_thread",
@@ -1683,7 +1693,7 @@ source: t is base -> { group_by: a }
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,

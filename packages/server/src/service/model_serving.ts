@@ -68,6 +68,7 @@ import { getMaxQueryRows, getMaxResponseBytes } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
+   ExtractCatalogUnreadableError,
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
@@ -172,6 +173,7 @@ import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 import {
+   readExtractSoFar,
    recordingExtractReads,
    type ExtractRead,
 } from "./extracts/extract_binding";
@@ -267,6 +269,24 @@ function servedFromAttributes(args: {
       ...(args.servedFrom && args.mode
          ? { "malloy.materialization.mode": args.mode }
          : {}),
+   };
+}
+
+/**
+ * The query's name and source as the caller made the call (a view target's
+ * call re-rooted on its copy keeps its own), for the query's span only:
+ * author-chosen names stay off the query metrics' labels.
+ */
+export function queryNameAttributes(
+   request: Pick<QueryRequest, "queryName" | "sourceName">,
+   viewCall?: ViewCall,
+): Record<string, string> {
+   const called = viewCall && "view" in viewCall ? viewCall : undefined;
+   const name = called?.view ?? request.queryName;
+   const source = called?.source ?? request.sourceName;
+   return {
+      ...(name ? { "malloy.model.query.name": name } : {}),
+      ...(source ? { "malloy.model.query.source": source } : {}),
    };
 }
 
@@ -525,6 +545,9 @@ export class ModelServing {
       privileges: QueryPrivileges,
       viewCall?: ViewCall,
    ): Promise<ModelQueryResults> {
+      trace
+         .getActiveSpan()
+         ?.setAttributes(queryNameAttributes(request, viewCall));
       try {
          return await this.runQuery(audit, request, privileges, viewCall);
       } catch (error) {
@@ -776,8 +799,6 @@ export class ModelServing {
          executionTime,
          this.queryMetricAttributes({
             environment: queryMetadataInput?.environment,
-            queryName,
-            sourceName,
             status: "rejected",
          }),
       );
@@ -1113,8 +1134,6 @@ export class ModelServing {
             performance.now() - ctx.startTime,
             this.queryMetricAttributes({
                environment: ctx.request.queryMetadataInput?.environment,
-               queryName,
-               sourceName,
                status: "error",
                servedFrom: servedFromOf(answer),
                mode: ctx.mode,
@@ -1134,9 +1153,9 @@ export class ModelServing {
       // After the gate, so a denied caller gets its 403 rather than a 400 about
       // a value; before prepare, which is where Malloy would parse it.
       this.host.assertFilterGivens(givens);
-      // No post-hoc gate check is possible on a serve-shape or v1
-      // `#@ preaggregate` runnable (it carries no annotations): their
-      // correctness rests entirely on `queryEntryPointHasRowLevelGate`. The
+      // No post-hoc gate check is possible on a serve-shape runnable (it
+      // carries no annotations): its correctness rests entirely on
+      // `queryEntryPointHasRowLevelGate`. The
       // served copy, a persisted view and a `#(rollup)` rollup are the
       // exceptions (R3): each keeps the author's gates on the run target's
       // own `sourceID`, and `govern()` above grafted and proved them on its
@@ -1180,8 +1199,6 @@ export class ModelServing {
             performance.now() - ctx.startTime,
             this.queryMetricAttributes({
                environment: ctx.request.queryMetadataInput?.environment,
-               queryName,
-               sourceName,
                status: "error",
                servedFrom: servedFromOf(answer),
                mode: ctx.mode,
@@ -1264,8 +1281,6 @@ export class ModelServing {
          performance.now() - ctx.startTime,
          this.queryMetricAttributes({
             environment: request.queryMetadataInput?.environment,
-            queryName: request.queryName,
-            sourceName: request.sourceName,
             status: "rejected",
          }),
       );
@@ -1593,8 +1608,6 @@ export class ModelServing {
          errorExecutionTime,
          this.queryMetricAttributes({
             environment: queryMetadataInput?.environment,
-            queryName,
-            sourceName,
             status: "error",
             servedFrom: servedFromOf(answer),
             mode: ctx.mode,
@@ -1615,6 +1628,8 @@ export class ModelServing {
          modelPath: this.host.modelPath,
          failurePrefix: "Query execution failed",
          subject: governed.compiledSource ?? sourceName ?? undefined,
+         readsStoredData:
+            servedFromOf(answer, readExtractSoFar()) !== undefined,
          passThrough: [],
          logFailure: () =>
             logger.error("Query execution error", {
@@ -1708,8 +1723,6 @@ export class ModelServing {
       const servedFrom = servedFromOf(answer, readExtracts);
       const metricAttributes = this.queryMetricAttributes({
          environment: queryMetadataInput?.environment,
-         queryName: called?.view ?? queryName,
-         sourceName: called?.source ?? sourceName,
          status: "success",
          connection: queryResults.connectionName,
          servedFrom,
@@ -1848,10 +1861,13 @@ export class ModelServing {
       };
    }
 
+   /**
+    * The query histogram's labels. No query or view name and no source name:
+    * they are author-chosen, so they would carry tenant names into shared
+    * metrics and grow a series per name; the query's span carries them.
+    */
    private queryMetricAttributes(args: {
       environment?: string;
-      queryName?: string;
-      sourceName?: string;
       /** `rejected`: a request malformed before anything compiled, kept out of `error` so the error rate means failed queries. */
       status: "success" | "error" | "rejected";
       connection?: string;
@@ -1862,8 +1878,6 @@ export class ModelServing {
       return {
          "malloy.model.path": this.host.modelPath,
          "malloy.package": this.host.packageName,
-         "malloy.model.query.name": args.queryName,
-         "malloy.model.query.source": args.sourceName,
          "malloy.model.query.status": args.status,
          ...(args.environment
             ? { "malloy.environment": args.environment }
@@ -1926,6 +1940,9 @@ function extractRefusalReasonOf(
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
+   if (error instanceof ExtractCatalogUnreadableError) {
+      return "catalog_unreadable";
+   }
    return undefined;
 }
 

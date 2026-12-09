@@ -1012,8 +1012,7 @@ source: gated is base -> { select: org_id } extend {}
    it(
       "plans two models' rollups of a same-named source as two tables, so neither collides",
       async () => {
-         // Under the v1 cutover a `#@ preaggregate` line is the rollup leg's
-         // declaration: each rollup is named for its base, grain and declaring
+         // Each rollup is named for its base, grain and declaring
          // model, and planned in its declaring model's companion, so
          // `orders` pre-aggregated by `category` in two models with different
          // contents is two names and two addresses. The collision the
@@ -1022,7 +1021,7 @@ source: gated is base -> { select: org_id } extend {}
             amount: string,
          ) => `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (${amount}, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -1057,7 +1056,7 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (${amount}, 'A')) AS t(amo
          const pkg = await packages.create({
             "jaffle.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A'), (5, 'B')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1083,7 +1082,7 @@ export { orders }
          const pkg = await packages.create({
             "jaffle.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1114,7 +1113,7 @@ export { notes }
             table: string,
          ) => `##! experimental { persistence composite_sources }
 source: SRC is duckdb.sql("""SELECT * FROM (VALUES (${table}, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -1146,7 +1145,7 @@ export { notes }
             await packages.create(`##! experimental { persistence composite_sources }
 #@ persist
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") -> { select: * } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -1175,13 +1174,13 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, ca
             "a.malloy": `##! experimental { persistence composite_sources }
 #@ persist
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") -> { select: * } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
             "b.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (99, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1210,7 +1209,7 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (99, 'A')) AS t(amount, ca
          const pkg =
             await packages.create(`##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -1230,7 +1229,7 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, ca
          const pkg = await packages.create({
             "a.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1269,7 +1268,7 @@ source: orders is duckdb.sql("""
     (30, 'B', 1)
   ) AS t(amount, category, org_id)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);

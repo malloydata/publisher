@@ -79,7 +79,9 @@ describe("capturedNativeSchema: a database table's warehouse column types", () =
          sourceName: "t",
       });
       expect(ran).toContain("information_schema.columns");
-      expect(ran).toContain("lower(table_schema) = lower('SCH')");
+      // Plain equality, as Snowflake narrows the read on.
+      expect(ran).toContain("table_schema = 'SCH'");
+      expect(ran).not.toContain("lower(");
       expect(columns).toEqual([
          { name: "TOT", type: "NUMBER(38,0)" },
          { name: "G", type: "TEXT" },

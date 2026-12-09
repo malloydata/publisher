@@ -1,0 +1,362 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The route ratchet: which route a note is on is decided by the registry
+ * (`routeOfNote`, `isOnRoute`, `declaresRoute`, `sigilLineOpens` in
+ * annotation_reader.ts), never by a regular expression, a `RegExp` or a
+ * string test (`startsWith`, `includes`, `indexOf`) over the note's text. Each file below keeps the reads it has on purpose
+ * (near-miss and typo scans, the lexer and text surgery, lint over
+ * uncompiled text, the frozen `#(filter)` tokenizer), counted; a new read,
+ * or one more in a listed file, fails here. A count that drops is lowered.
+ * The same holds for parsing a route's tag (`tagParses`), across the whole
+ * server.
+ */
+
+import { describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import * as ts from "typescript";
+
+const SRC_DIR = path.resolve(__dirname, "..");
+
+/**
+ * A note prefix in a regular expression: `#`, any of `#`, `|`, whitespace or
+ * `?` after it, then a bracket, a sigil or a block bar (`/^#\(doc\)/`,
+ * `/^##?\|?"/`, `/#@\s*persist/`, `/^#\s*\(/`).
+ */
+const NOTE_PREFIX =
+   /#(?:#|\\\||\\s[*+?]?|\[ \\t\]\*|\?|\{1,2\})*(?:\\\(|\\\[|\\\{|<|@|"|\\\||\[\(\[\{<\])/;
+
+/** A governance route word in a regular expression: `/secure/i`, `/\(classification\)/`. */
+const GOVERNANCE_WORD =
+   /classification|carries|secure|authorize|access_filter/i;
+
+/** A string that opens with a note prefix: `"#("`, `"#@"`, `"##"`. */
+const NOTE_PREFIX_STRING = /^#[#(@"|[{<]/;
+
+/** The string methods a test of a note's text calls with a prefix. */
+const TEXT_TESTS = new Set([
+   "startsWith",
+   "includes",
+   "indexOf",
+   "lastIndexOf",
+   "endsWith",
+   "search",
+   "match",
+]);
+
+/**
+ * Route reads in one file: a regular expression literal holding a note
+ * prefix or a governance route word, a `RegExp(...)` built from anything
+ * (a string, a template, `String.raw`) holding either, and a string test
+ * (`startsWith`, `includes`, `indexOf`, `lastIndexOf`, `endsWith`, `search`,
+ * `match`) with a string that opens with a note prefix. Its limits: a
+ * pattern or prefix held in a variable, or assembled from pieces, is not
+ * seen; review catches those.
+ */
+function routeReads(file: string): number {
+   const text = fs.readFileSync(file, "utf8");
+   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) {
+         const source = node.getText(sf);
+         if (NOTE_PREFIX.test(source) || GOVERNANCE_WORD.test(source)) n++;
+      }
+      const built =
+         (ts.isNewExpression(node) || ts.isCallExpression(node)) &&
+         ts.isIdentifier(node.expression) &&
+         node.expression.text === "RegExp"
+            ? node.arguments?.[0]
+            : undefined;
+      if (built) {
+         const pattern = built.getText(sf);
+         if (/#[#|@"([{<\\]/.test(pattern) || GOVERNANCE_WORD.test(pattern)) {
+            n++;
+         }
+      }
+      if (
+         ts.isCallExpression(node) &&
+         ts.isPropertyAccessExpression(node.expression) &&
+         TEXT_TESTS.has(node.expression.name.text)
+      ) {
+         const arg = node.arguments[0];
+         if (
+            arg &&
+            (ts.isStringLiteral(arg) ||
+               ts.isNoSubstitutionTemplateLiteral(arg)) &&
+            NOTE_PREFIX_STRING.test(arg.text)
+         ) {
+            n++;
+         }
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
+/** The reads kept on purpose, by file. */
+const KEPT: Record<string, number> = {
+   // Not a note: a `#` in a path's character class, a database's
+   // "not authorized" error text, and credential-redaction patterns.
+   "mcp/tools/search_database_schema_tool.ts": 1,
+   "redaction.ts": 1,
+   "service/materialization/serve/leg.ts": 1,
+   // A fail-closed gate prefilter and the egress scrub, wider than the routes.
+   "retrieval/model/catalog.ts": 1,
+   "retrieval/shared.ts": 1,
+   // Near-miss and typo scans: they match what the registry does not read.
+   "service/annotation_near_miss.ts": 5,
+   "service/annotation_placement.ts": 1,
+   // The caller-text refusal: a case-insensitive superset of every spelling
+   // of a gate, `#(classification)` and `#(carries)`, so a caller's query
+   // that declares one is refused (fail closed); it is wider than the
+   // registry on purpose and decides no route of an author's note.
+   "service/authorize.ts": 4,
+   "service/index_note.ts": 7,
+   // The retired-preaggregate scan: a glued, spaced or cased spelling
+   // fails the load, so it reads wider than the registry.
+   "service/retired_preaggregate.ts": 3,
+   // The registry itself.
+   "service/annotation_reader.ts": 12,
+   // The extract prefilter, and the spans of notes for text surgery.
+   "service/extracts/extract_scan.ts": 4,
+   "service/malloy_lexer_core.ts": 3,
+   "service/materialization/text/declaration_text.ts": 1,
+   "service/materialization/text/field_notes.ts": 1,
+   "service/materialization/text/persist_blanking.ts": 1,
+   "service/materialization/text/persist_companion.ts": 1,
+   // Report detection and lint over uncompiled text, and the MOTLY route test.
+   "service/model.ts": 1,
+   "service/motly.ts": 1,
+   "service/notebook.ts": 1,
+   "service/notebook_lint.ts": 6,
+   // The given-annotation field kept deliberately narrow for a client.
+   "service/report_manifest.ts": 1,
+   // Test helpers that rewrite fixture text.
+   "test_helpers/conformance/answer_difference.ts": 1,
+   "test_helpers/conformance/plan_diff.ts": 1,
+   "test_helpers/conformance/plan_diff_twins.ts": 1,
+   "test_helpers/conformance/plan_snapshot.ts": 2,
+   "test_helpers/persist_corpus.ts": 2,
+   "test_helpers/authorize_fixture.ts": 1,
+};
+
+/** The name a call is made by: `f(…)`, `x.f(…)` or `x["f"](…)`. */
+function calleeName(callee: ts.Expression): string | undefined {
+   if (ts.isIdentifier(callee)) return callee.text;
+   if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+   if (
+      ts.isElementAccessExpression(callee) &&
+      ts.isStringLiteralLike(callee.argumentExpression)
+   ) {
+      return callee.argumentExpression.text;
+   }
+   return undefined;
+}
+
+/** The calls that parse a tag: MOTLY directly, or Malloy's own route parse. */
+const TAG_PARSES = new Set([
+   "parseAnnotation",
+   "parseBounded",
+   "parseAsTag",
+   "motlyTag",
+]);
+
+/** MOTLY's statement parser, a deep import. */
+const STATEMENT_PARSER = "@malloydata/motly-ts-parser/build/parser/src/parser";
+
+/**
+ * Tag parses in one file: a call to `parseAnnotation`, `parseBounded` or
+ * `.parseAsTag`, and an import of MOTLY's statement parser. A route's tag is
+ * read through the registry (`readRouteTag`, `parseRouteTag`,
+ * `payloadsOnRoute`), so its keys and `-key` deletions mean one thing
+ * everywhere; a reader that parses a tag of its own is listed, counted.
+ */
+function tagParses(file: string): number {
+   const text = fs.readFileSync(file, "utf8");
+   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+   // An import is matched by the symbol it imports, whatever it is named
+   // locally (`import { motlyTag as read }`).
+   const aliases = new Set<string>();
+   sf.forEachChild((node) => {
+      const bindings =
+         ts.isImportDeclaration(node) && node.importClause?.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) return;
+      for (const el of bindings.elements) {
+         if (TAG_PARSES.has((el.propertyName ?? el.name).text)) {
+            aliases.add(el.name.text);
+         }
+      }
+   });
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+         const name = calleeName(node.expression);
+         if (
+            name !== undefined &&
+            (TAG_PARSES.has(name) ||
+               (ts.isIdentifier(node.expression) && aliases.has(name)))
+         ) {
+            n++;
+         }
+      }
+      if (
+         ts.isImportDeclaration(node) &&
+         ts.isStringLiteral(node.moduleSpecifier) &&
+         node.moduleSpecifier.text === STATEMENT_PARSER
+      ) {
+         n++;
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
+/**
+ * Group reads in one file: a `.tag(…)` call. A group is read through
+ * `routeGroup` (annotation_reader.ts), which finds a group a `-drill`
+ * deleted and a later `drill.to=` wrote into, as the compiler applies it;
+ * `tag.tag()` answers nothing for it, so no reader calls it.
+ */
+function groupReads(file: string): number {
+   const text = fs.readFileSync(file, "utf8");
+   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (
+         ts.isCallExpression(node) &&
+         !ts.isIdentifier(node.expression) &&
+         calleeName(node.expression) === "tag" &&
+         node.arguments.length > 0
+      ) {
+         n++;
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
+/** The tag parses kept on purpose, by file. */
+const KEPT_PARSES: Record<string, number> = {
+   // The registry, and the MOTLY layer it reads routes through.
+   "service/annotation_reader.ts": 6,
+   "service/motly.ts": 8,
+   // One note's payload, read alone by its own route's check: the route is
+   // decided by the registry first.
+   "service/annotation_placement.ts": 2,
+   "service/dbmeta_note.ts": 1,
+   "service/index_note.ts": 1,
+   "service/rollup_note.ts": 1,
+   "retrieval/model/package_entities.ts": 1,
+   // Statements as written (a quoted value, a deletion), which the parsed
+   // tag loses.
+   "service/old_key_forms.ts": 1,
+   "service/retired_preaggregate.ts": 1,
+   // The `#` route read with the bare-filter-literal rescue (`motlyTag`),
+   // its groups read through `routeGroup`.
+   "service/entities/field_helpers.ts": 1,
+   "service/given.ts": 1,
+   "service/model.ts": 3,
+   "service/notebook_lint.ts": 3,
+   "service/report.ts": 1,
+   "service/report_manifest.ts": 9,
+   // The frozen `#(filter)` reader, byte-identical by decision.
+   "service/filter.ts": 1,
+   "service/filter_binding_guard.ts": 1,
+};
+
+describe("the route ratchet", () => {
+   it("decides a note's route only through the registry", () => {
+      const actual: Record<string, number> = {};
+      for (const rel of fs.readdirSync(SRC_DIR, {
+         recursive: true,
+         encoding: "utf8",
+      })) {
+         if (!/\.tsx?$/.test(rel) || /\.spec\.tsx?$/.test(rel)) continue;
+         const n = routeReads(path.join(SRC_DIR, rel));
+         if (n > 0) actual[rel.split(path.sep).join("/")] = n;
+      }
+      expect(actual).toEqual(KEPT);
+   });
+
+   it("parses a route's tag only in the registry and the readers it lists", () => {
+      const actual: Record<string, number> = {};
+      for (const rel of fs.readdirSync(SRC_DIR, {
+         recursive: true,
+         encoding: "utf8",
+      })) {
+         if (!/\.tsx?$/.test(rel) || /\.spec\.tsx?$/.test(rel)) continue;
+         const n = tagParses(path.join(SRC_DIR, rel));
+         if (n > 0) actual[rel.split(path.sep).join("/")] = n;
+      }
+      expect(actual).toEqual(KEPT_PARSES);
+   });
+
+   it("reads a nested group only through routeGroup", () => {
+      const actual: Record<string, number> = {};
+      for (const rel of fs.readdirSync(SRC_DIR, {
+         recursive: true,
+         encoding: "utf8",
+      })) {
+         if (!/\.tsx?$/.test(rel) || /\.spec\.tsx?$/.test(rel)) continue;
+         const n = groupReads(path.join(SRC_DIR, rel));
+         if (n > 0) actual[rel.split(path.sep).join("/")] = n;
+      }
+      expect(actual).toEqual({});
+   });
+
+   it("counts a note prefix however it is written", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ratchet-"));
+      const reads = (code: string) => {
+         const file = path.join(dir, "f.ts");
+         fs.writeFileSync(file, code);
+         return routeReads(file);
+      };
+      for (const code of [
+         "const A = /^#\\(classification\\)/;",
+         "const A = /^#\\s*\\(\\s*(classification|carries)\\s*\\)/;",
+         'const A = /^##?\\|?"/;',
+         "const A = /#@\\s*persist/;",
+         'const A = t.startsWith("#@");',
+         'const A = t.startsWith("##");',
+         'const A = t.includes("#(");',
+         'const A = t.indexOf("#@");',
+         'const A = t.lastIndexOf("#(");',
+         'const A = t.search("#@");',
+         'const A = t.match("#(");',
+         'const A = new RegExp("secure");',
+         'const A = new RegExp(String.raw`##?\\(classification\\)`, "i");',
+         "const A = /secure/i;",
+         'const A = new RegExp("^#\\\\(doc\\\\)");',
+         "const A = new RegExp(`#\\\\(${route}\\\\)`);",
+      ]) {
+         expect({ code, reads: reads(code) }).toEqual({ code, reads: 1 });
+      }
+      const parses = (code: string) => {
+         const file = path.join(dir, "g.ts");
+         fs.writeFileSync(file, code);
+         return [tagParses(file), groupReads(file)];
+      };
+      expect(
+         parses('import { motlyTag as read } from "./motly";\nread([]);'),
+      ).toEqual([1, 0]);
+      expect(parses('t["parseAsTag"]("@");')).toEqual([1, 0]);
+      expect(
+         parses('t.tag("drill");\nt["tag"]("drill");\nt?.tag("x");'),
+      ).toEqual([0, 3]);
+      for (const code of [
+         "const A = /[^:/?#\\s]*/;",
+         'const A = "write #(doc) here";',
+         'const A = t.startsWith("--");',
+      ]) {
+         expect({ code, reads: reads(code) }).toEqual({ code, reads: 0 });
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+});
