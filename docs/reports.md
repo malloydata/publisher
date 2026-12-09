@@ -975,10 +975,10 @@ Every report finding names its own code, so a client branches on the code, never
 | `report-tile-property-unread` | warn | A tile entry carries a property other than its layout (`row`, `col`, `colspan`, `rowspan`, `break`). |
 | `report-tile-position-invalid` | warn | An entry's `row`, `col`, `colspan` or `rowspan` is not a positive integer, so it is ignored. |
 | `report-view-colspan-invalid` | warn | A view's `# colspan` is not a positive integer, so the tile spans one column. |
-| `report-dashboard-columns-undeclared` | warn | A `colspan` on a report that declares no `# dashboard { columns=N }`, so it is clamped to the viewer's default width. |
+| `report-dashboard-columns-undeclared` | warn | A `colspan` on a report that declares no `## dashboard { columns=N }`, so it is clamped to the viewer's default width. |
 | `report-tile-colspan-clamped` | warn | A `colspan` wider than the report's columns, clamped to them. |
-| `report-dashboard-columns-invalid` | warn | `# dashboard { columns=… }` is not a positive integer; the grid falls back to the default. |
-| `report-dashboard-columns-wide` | warn | `# dashboard { columns=… }` is wider than the builder offers; the reader still renders it. |
+| `report-dashboard-columns-invalid` | warn | `## dashboard { columns=… }` is not a positive integer; the grid falls back to the default. |
+| `report-dashboard-columns-wide` | warn | `## dashboard { columns=… }` is wider than the builder offers; the reader still renders it. |
 | `report-tile-past-edge` | warn | A placed tile runs past the grid's right edge. |
 | `report-tiles-overlap` | warn | Two placed tiles cover each other. |
 | `report-tile-unresolved` | error | A plain `source -> view` or bare-name tile names nothing in the file. |

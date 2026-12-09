@@ -827,6 +827,12 @@ as before: the same rollups, names, addresses and tables. Only their deprecation
 differs (E9). Any other diff on them is a bug (see
 [`#@ preaggregate` as a synonym of `#(rollup)`](#-preaggregate-as-a-synonym-of-rollup)).
 
+Both spellings of `#(rollup)` have since been retired: a `#@ preaggregate` or `#(preaggregate)`
+note fails the load as `preaggregate-retired`. So E9 and E11 no longer arise, the plan-diff
+classifier expects neither, and a package that keeps those lines, these two fixtures included,
+fails on the candidate. Compare such a package only after rewriting each line as the `#(rollup)`
+line its finding names.
+
 The runner's existing served-versus-live check runs on the candidate too. Every `served_equal` must
 stay `served_equal`. An inherited-only extension that is now served through its base's table is
 therefore checked for equal answers, not only equal plans.

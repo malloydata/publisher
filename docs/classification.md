@@ -129,7 +129,7 @@ a join bypass in no package, including one that declares `#(carries)`; the hard 
 
 | Code | Severity | Means |
 |---|---|---|
-| `classification-unread` | warn | A `#(classification)` line with no class, unquoted, or that does not parse; the field reads as unclassified. |
+| `classification-unread` | warn | A `#(classification)` line with no class, unquoted, or that does not parse; the field reads as declaring nothing, so it carries only what it infers from the fields it reads. |
 | `classification-downgrade` | warn | A field declares a lower class than the fields it reads. |
 | `classification-coverage` | warn | A published source has a dimension or measure with no class while some field in the package has one. |
 
@@ -226,8 +226,10 @@ in the review's control register, where a check proves it.
   not parse warns `classification-unread` with the fix, whether or not coverage is in force;
   the usable lines beside it still count. A source gets one such warning however many of its
   fields are malformed, naming up to twelve of them and counting the rest. It only warns, never
-  refuses: the field reads as unclassified, so coverage still names it, and a source whose
-  `#(carries)` reaches it has a leak, which refuses the load as for any unclassified field. A
+  refuses: the field reads as declaring nothing, so it carries the classes it infers from the
+  fields it reads, as any field without a note does. With none to infer, it is unclassified:
+  coverage names it, and a source whose `#(carries)` reaches it has a leak, which refuses the load
+  as for any unclassified field. A
   malformed `#(carries)` is stricter: it still counts as declared, so a query that reads past it
   is refused.
 

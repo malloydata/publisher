@@ -542,7 +542,7 @@ write [`#(extract) into=`](extracts.md) on the query instead.
 
 ### `#@ preaggregate` and `#(preaggregate)`
 
-**Retired: required.** Both spellings fail the publish and the load as `rollup-invalid`. The
+**Retired: required.** Both spellings fail the publish and the load as `preaggregate-retired`. The
 message names the note as written, its file and line, and the exact `#(rollup)` line to write in
 its place, such as
 

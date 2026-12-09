@@ -737,7 +737,7 @@ Two more counters cover row filters specifically:
 ## Load warnings
 
 These gate findings warn: the package loads and the rest of it serves. Each is a package warning
-(`GET …/packages/{pkg}` `warnings`, and `get_status`), with `model` the file and `subject` the source
+(`GET …/packages/{pkg}` `warnings`; `get_status` lists packages, not their warnings), with `model` the file and `subject` the source
 or join. Treat each as a finding a reviewer must clear; a compliance review in CI fails on them.
 
 | Code | Means |
