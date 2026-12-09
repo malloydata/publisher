@@ -295,11 +295,16 @@ export interface RecordedScopeFacts {
     * them, so nothing is recorded and read admission walks them live.
     */
    readonly undecided: readonly string[];
+   /** Sources whose recording threw: unrecorded, so read admission walks them live. */
+   readonly failed: readonly string[];
 }
 
 /**
  * Record, for `runtime`'s model, every named source's scope facts over the
- * tables `snapshot` binds. Called by each bind commit; never throws.
+ * tables `snapshot` binds. Called by each bind commit. A source whose
+ * recording throws (IR it cannot read) is left unrecorded, so read
+ * admission walks it live; a malformed snapshot throws, for the caller to
+ * catch.
  *
  * A source is walked once over no stored set, then each pair of sets
  * descends its tree; a walk is taken only where the descent stops short,
@@ -317,6 +322,7 @@ export async function recordScopeFacts(
    const flags = new Map<string, SourceFlags>();
    const reads = new Map<string, SourceReads>();
    const undecided: string[] = [];
+   const failed: string[] = [];
    const empty = new Set<string>();
    // Every pair of sets a lookup is made over: each binding's set, alone
    // and under the lane's re-rooted sources, and the lane's own.
@@ -343,50 +349,57 @@ export async function recordScopeFacts(
    };
    for (const name of Object.keys(modelDef.contents ?? {})) {
       await yielder.maybeYield();
-      const struct = resolveStructRefSource<unknown>(name, modelDef);
-      if (struct === undefined) continue;
-      flags.set(name, {
-         carriesGate: carriesAGate(struct),
-         compositeRowFilter: compositeOf(struct, modelDef),
-      });
-      const first = walk(struct, { stored: empty, rerooted: empty });
-      if (readsNothing(first.out)) {
-         reads.set(name, { any: true, reads: first.out });
-         continue;
-      }
-      const root = chain(first.log.asked, 0, { reads: first.out });
-      // The source's distinct reads so far, each once, by fingerprint: a
-      // new walk's reads are compared only with those that could equal
-      // them, so a source whose every walk reads something else costs one
-      // fingerprint per walk, not a comparison with each earlier one.
-      const distinct = new Map<string, (GateReads | undefined)[]>([
-         [fingerprint(first.out), [first.out]],
-      ]);
-      let decided = true;
-      for (const sets of pairs) {
-         if ("leaf" in descend(root, sets)) {
-            walks.reused++;
-         } else {
-            walks.walked++;
-            const { log, out } = walk(struct, sets);
-            // One copy of each distinct read per source.
-            const print = fingerprint(out);
-            const like = distinct.get(print) ?? [];
-            const at = like.findIndex((d) => sameReads(d, out));
-            if (at < 0) distinct.set(print, [...like, out]);
-            const leaf = { reads: at < 0 ? out : like[at] };
-            if (!insert(root, log.asked, leaf)) {
-               decided = false;
-               break;
-            }
+      // One source that cannot be read leaves only itself unrecorded.
+      try {
+         const struct = resolveStructRefSource<unknown>(name, modelDef);
+         if (struct === undefined) continue;
+         flags.set(name, {
+            carriesGate: carriesAGate(struct),
+            compositeRowFilter: compositeOf(struct, modelDef),
+         });
+         const first = walk(struct, { stored: empty, rerooted: empty });
+         if (readsNothing(first.out)) {
+            reads.set(name, { any: true, reads: first.out });
+            continue;
          }
-         await yielder.maybeYield();
-      }
-      if (decided) {
-         reads.set(name, { any: false, root });
-      } else {
-         walks.undecided++;
-         undecided.push(name);
+         const root = chain(first.log.asked, 0, { reads: first.out });
+         // The source's distinct reads so far, each once, by fingerprint: a
+         // new walk's reads are compared only with those that could equal
+         // them, so a source whose every walk reads something else costs one
+         // fingerprint per walk, not a comparison with each earlier one.
+         const distinct = new Map<string, (GateReads | undefined)[]>([
+            [fingerprint(first.out), [first.out]],
+         ]);
+         let decided = true;
+         for (const sets of pairs) {
+            if ("leaf" in descend(root, sets)) {
+               walks.reused++;
+            } else {
+               walks.walked++;
+               const { log, out } = walk(struct, sets);
+               // One copy of each distinct read per source.
+               const print = fingerprint(out);
+               const like = distinct.get(print) ?? [];
+               const at = like.findIndex((d) => sameReads(d, out));
+               if (at < 0) distinct.set(print, [...like, out]);
+               const leaf = { reads: at < 0 ? out : like[at] };
+               if (!insert(root, log.asked, leaf)) {
+                  decided = false;
+                  break;
+               }
+            }
+            await yielder.maybeYield();
+         }
+         if (decided) {
+            reads.set(name, { any: false, root });
+         } else {
+            walks.undecided++;
+            undecided.push(name);
+         }
+      } catch {
+         flags.delete(name);
+         reads.delete(name);
+         failed.push(name);
       }
    }
    recorded.set(runtime, {
@@ -396,7 +409,7 @@ export async function recordScopeFacts(
       flags,
       reads,
    });
-   return { undecided };
+   return { undecided, failed };
 }
 
 /** What the last bind commit recorded for `runtime`'s model over `snapshot`. */

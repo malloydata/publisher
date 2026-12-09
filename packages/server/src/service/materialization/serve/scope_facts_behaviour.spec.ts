@@ -433,6 +433,65 @@ describe("scope facts behaviour", () => {
       }
    });
 
+   it("[recording-throws/tablename-nsets] a source whose IR throws when read is left unrecorded; the rest record", async () => {
+      const s = shapes(2);
+      const bad = { ...table("bad") } as Record<string, unknown>;
+      Object.defineProperty(bad, "blockNotes", {
+         get: () => {
+            throw new Error("unreadable IR");
+         },
+         enumerable: true,
+      });
+      (s.m.modelDef.contents as Record<string, unknown>).bad = bad;
+      const shape = s["tablename-nsets"];
+      const runtime = {};
+      const out = await recordScopeFacts(runtime, {
+         modelDef: s.m.modelDef,
+         snapshot: shape.snapshot,
+      });
+      expect(out.failed).toEqual(["bad"]);
+      const facts = scopeFactsOf(runtime, shape.snapshot)!;
+      expect(recordedReads(facts, "bad", new Set(), new Set())).toBe(
+         "unrecorded",
+      );
+      expect(facts.flags.has("bad")).toBe(false);
+      expect(recordedReads(facts, "hub", new Set(), new Set())).not.toBe(
+         "unrecorded",
+      );
+   });
+
+   it("[guard-dropped-source/tablename-nsets] the recording names the sources it dropped", async () => {
+      const s = shapes(3);
+      let seed = 11;
+      const flip = {
+         ...table("flip"),
+         join: "one",
+         filterList: [REGION_US],
+      } as Record<string, unknown>;
+      const [a, b] = s.m.others;
+      Object.defineProperty(flip, "sourceID", {
+         get: () => {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            return (seed >> 16) & 1 ? a.sourceID : b.sourceID;
+         },
+         enumerable: true,
+      });
+      (s.m.modelDef.contents as Record<string, unknown>).hub = {
+         ...table("hub"),
+         filterList: [REGION_US],
+         fields: [{ type: "string", name: "region" }, flip],
+      };
+      const out = await recordScopeFacts(
+         {},
+         {
+            modelDef: s.m.modelDef,
+            snapshot: s["tablename-nsets"].snapshot,
+         },
+      );
+      expect(out.undecided).toEqual(["hub"]);
+      expect(out.failed).toEqual([]);
+   });
+
    it("[query-pinned-other-snapshot/unrecorded-path] another snapshot reads nothing recorded; one rebuilt over the same tables reads all", async () => {
       const s = shapes(2);
       const shape = s["tablename-nsets"];

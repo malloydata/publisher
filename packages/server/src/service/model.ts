@@ -432,7 +432,10 @@ export class Model {
               snapshot: Snapshot;
               lane?: ReturnType<ServedCopyServe["scopeLane"]>;
            },
-        ) => Promise<{ readonly undecided?: readonly string[] } | void>)
+        ) => Promise<{
+           readonly undecided?: readonly string[];
+           readonly failed?: readonly string[];
+        } | void>)
       | undefined;
 
    /** Set what {@link recordScopeFactsOver} records through. */
@@ -3330,6 +3333,12 @@ export class Model {
             snapshot,
             ...(lane ? { lane } : {}),
          });
+         if (out?.failed?.length) {
+            logger.warn(
+               "Some sources' scope facts were not recorded: their IR could not be read",
+               { modelPath: this.modelPath, sources: out.failed },
+            );
+         }
          if (out?.undecided?.length) {
             logger.warn(
                "Some sources' scope facts were not recorded: a walk was not decided by its answers",
