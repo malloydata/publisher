@@ -416,11 +416,16 @@ chat:
 knowledge_base:
   web_search:
     enabled: true
+  # Each design doc below is mapped on purpose to the code it governs (`applyTo`), so a
+  # review reads only the docs for the files a pull request changes. That keeps reviews
+  # fast and inside CodeRabbit's per-review limit on guideline text; a doc listed
+  # without `applyTo` would be read for every file.
+  #
   # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
-  # documentation; the `**` path instruction above says so); these add to them. Each
-  # design doc applies only to the code it governs, and only docs that describe what
-  # ships are listed: plans such as docs/publisher-v1.md are not. docs/materialization.md
-  # is too long to read whole, so its deployment rules are a path instruction instead.
+  # documentation; the `**` path instruction above says so); these add to them. Only
+  # docs that describe what ships are listed: plans such as docs/publisher-v1.md are
+  # not. docs/materialization.md is too long to read whole, so its deployment rules are
+  # a path instruction instead.
   code_guidelines:
     enabled: true
     filePatterns:
