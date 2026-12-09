@@ -45,7 +45,6 @@ export function rollupNoteFindings(
       .filter((g): g is string => g !== undefined);
    const findings: AnnotationFinding[] = [];
    for (const { path, group, near } of unreadRouteKeys(tag, "rollup", {
-      countDeleted: true,
       countOldForms: true,
    })) {
       if (!group && path.toLowerCase() === "namespace") {

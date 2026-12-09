@@ -34,6 +34,7 @@ import {
    payloadsOnRoute,
    publisherRouteOf,
    PUBLISHER_ROUTES,
+   writesPath,
    tagPayloadKeys,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -257,9 +258,28 @@ function keyFindings(
 ): AnnotationFinding[] {
    const findings: AnnotationFinding[] = [];
    for (const [key, value] of tag.entries()) {
-      // A deletion (`-key`) declares nothing.
-      if (!tag.has(key)) continue;
       const path = prefix ? `${prefix}.${key}` : key;
+      // A deletion (`-key`) declares nothing: of a key the route reads or
+      // has retired, it is fine; of any other, it is the unknown key. A
+      // group a later note writes into is read below, key by key.
+      if (!tag.has(key) && !writesPath(tag, key)) {
+         const retired = PUBLISHER_ROUTES.index?.retiredKeys;
+         const known =
+            INDEX_KEY_PATHS.some(
+               (k) => k === path || k.startsWith(`${path}.`),
+            ) ||
+            (!prefix && retired !== undefined && Object.hasOwn(retired, key));
+         if (!known) {
+            findings.push(
+               malformed(
+                  INDEX_UNKNOWN_KEY_CODE,
+                  `\`${path}=\` is not a key #(index) reads, so it does nothing`,
+                  REMOVE_IT,
+               ),
+            );
+         }
+         continue;
+      }
       if (value.getEq() === undefined && !value.hasProperties()) {
          findings.push(
             PRIMARY_KEY_WORDS.has(path.toLowerCase())
@@ -291,7 +311,6 @@ function keyFindings(
          }
          // A key's value takes no properties of its own.
          for (const [nested] of value.entries()) {
-            if (!value.has(nested)) continue;
             findings.push(
                malformed(
                   INDEX_UNKNOWN_KEY_CODE,

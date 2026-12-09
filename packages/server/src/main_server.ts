@@ -97,7 +97,7 @@ import { createMainApp } from "./routes/main_app";
 import { createMcpApp } from "./routes/mcp";
 import type { AppServices } from "./app_services";
 import { externalEnv, type Settings } from "./settings";
-import { initFailedLine } from "./pg_helpers";
+import { initFailedLine } from "./redaction";
 import { acceptBundledExperimentalDialects } from "./service/experimental_dialects";
 
 /** The settings the root reads directly; the config getters it calls read the installed ones. */

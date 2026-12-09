@@ -8,7 +8,7 @@
  */
 
 import { escapeSQL } from "../../duckdb_session_setup";
-import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 
 /** Connection-config keys whose string values are credentials to redact. */
 const SENSITIVE_KEY =
@@ -55,7 +55,7 @@ export function redactConnectionSecrets(
    for (const c of connections) collectSensitiveValues(c, secrets, seen);
    // A storage URL (bucket, organization and database paths) too: the result
    // is recorded on the run, which callers read.
-   let redacted = redactStorageUrls(redactPgSecrets(message));
+   let redacted = redactSecrets(message);
    for (const s of secrets) {
       redacted = redacted.split(s).join("***");
       // A DuckDB error may echo the SQL, where a secret with a single quote
