@@ -1,0 +1,9 @@
+key,run_id,workflow_run_id,target,qid,attempt,seq,target_index,target_type,search_text,example_values,entities_returned,required_returned,attribution
+q-261209191328_67b9e8-c2r2c2|feederwatch-top-species-checklists-2023|0|1|1,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-top-species-checklists-2023,0,1,1,measure,number of checklists a species was reported on,,2,0,server
+q-261209191328_67b9e8-c2r2c2|feederwatch-top-species-checklists-2023|0|1|2,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-top-species-checklists-2023,0,1,2,dimension,species name,,5,0,server
+q-261209191328_67b9e8-c2r2c2|feederwatch-top-species-checklists-2023|0|1|3,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-top-species-checklists-2023,0,1,3,dimension,season,,5,1,server
+q-261209191328_67b9e8-c2r2c2|feederwatch-top-species-checklists-2023|0|2|1,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-top-species-checklists-2023,0,2,1,measure,,,11,1,kind
+q-261209191328_67b9e8-c2r2c2|feederwatch-top-species-checklists-2023|0|3|1,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-top-species-checklists-2023,0,3,1,dimension,full species that the reported taxon counts as,,5,0,server
+q-261209191328_67b9e8-c2r2c2|feederwatch-housing-density-2023|0|1|1,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,1,1,dimension,housing density around the site,,5,1,server
+q-261209191328_67b9e8-c2r2c2|feederwatch-housing-density-2023|0|1|2,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,1,2,dimension,checklist count / project year,,3,0,server
+q-261209191328_67b9e8-c2r2c2|feederwatch-housing-density-2023|0|2|1,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,2,1,measure,number of checklists,,2,1,server
