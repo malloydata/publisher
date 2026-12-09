@@ -12,6 +12,7 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { existsSync, statSync } from "fs";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -80,6 +81,27 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
       it("close() is idempotent and a second close does not throw", async () => {
          await conn.close();
          await expect(conn.close()).resolves.toBeUndefined();
+      });
+
+      it("close() checkpoints with an async statement first, so its blocking native close has no write-ahead log left to apply", async () => {
+         // Shutdown bounds the close with a timer, which cannot fire while a
+         // synchronous native close blocks the thread: the checkpoint, the slow
+         // part, has to run while the timer can still fire.
+         await conn.run("CREATE TABLE written AS SELECT 42 AS answer");
+         const wal = path.join(dbDir, "test.db.wal");
+         const walBytes = () => (existsSync(wal) ? statSync(wal).size : 0);
+         expect(walBytes()).toBeGreaterThan(0);
+         const native = (
+            conn as unknown as { connection: { closeSync(): void } }
+         ).connection;
+         const closeSync = native.closeSync.bind(native);
+         let walAtNativeClose = -1;
+         native.closeSync = () => {
+            walAtNativeClose = walBytes();
+            closeSync();
+         };
+         await conn.close();
+         expect(walAtNativeClose).toBe(0);
       });
 
       it("close() waits for the statement in flight, which still answers", async () => {

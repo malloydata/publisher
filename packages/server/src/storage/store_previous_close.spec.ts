@@ -84,7 +84,7 @@ describe("opening publisher.db reports how the previous process left it", () => 
       ).toBe(0);
    });
 
-   it("counts a store that was closed as clean, and leaves no log behind", async () => {
+   it("counts a store that was closed as no_wal, and leaves no log behind", async () => {
       await (await open()).close();
       manager = null;
       expect(existsSync(`${dbPath}.wal`)).toBe(false);
@@ -92,7 +92,7 @@ describe("opening publisher.db reports how the previous process left it", () => 
       await open();
 
       expect(
-         await harness.collectCounter(OPENS, { previous_close: "clean" }),
+         await harness.collectCounter(OPENS, { previous_close: "no_wal" }),
       ).toBe(1);
       expect(
          await harness.collectCounter(OPENS, { previous_close: "unclean" }),

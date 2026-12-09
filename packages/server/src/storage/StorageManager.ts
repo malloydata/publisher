@@ -110,29 +110,33 @@ const interruptedRunSweepFailureCounter = lazyCounter(
 
 /**
  * Opens of publisher.db by how the previous process left it: `none` (a new
- * store), `clean` (closed and checkpointed), `unclean` (its write-ahead log
- * still there, so it exited without closing the store: a crash, a SIGKILL, or
- * a shutdown that ran out of time). Read with the deployment's restarts: an
+ * store), `no_wal` (no write-ahead log beside it), `unclean` (its write-ahead
+ * log still there, so it exited without closing the store: a crash, a SIGKILL,
+ * or a shutdown that ran out of time). Read with the deployment's restarts: an
  * `unclean` open after a planned restart means shutdown is not reaching the
  * close.
+ *
+ * `no_wal` is not proof of a checkpoint. A closed store leaves no log, and so
+ * does a copy that took `publisher.db` without the log it still needed: from
+ * the files alone the two look the same.
  */
 const storeOpensCounter = lazyCounter(
    "publisher_store_opens_total",
-   "Opens of publisher.db by how the previous process left it (previous_close = none, clean or unclean). An unclean open replays the write-ahead log the previous process left.",
+   "Opens of publisher.db by how the previous process left it (previous_close = none, no_wal or unclean). An unclean open replays the write-ahead log the previous process left. no_wal means no log was found: a closed store, or a copy that left its log behind, which look the same.",
 );
 
-export type PreviousClose = "none" | "clean" | "unclean";
+export type PreviousClose = "none" | "no_wal" | "unclean";
 
 /** How the previous process left the store at `dbPath`, read before it is opened. */
 export function previousClose(dbPath: string): PreviousClose {
    if (!existsSync(dbPath)) return "none";
-   return existsSync(`${dbPath}.wal`) ? "unclean" : "clean";
+   return existsSync(`${dbPath}.wal`) ? "unclean" : "no_wal";
 }
 
 function recordOpen(previous: PreviousClose): void {
    const counter = storeOpensCounter();
    // Every label seeded, so an increase() over the first unclean open reads 1.
-   for (const label of ["none", "clean", "unclean"] as const) {
+   for (const label of ["none", "no_wal", "unclean"] as const) {
       counter.add(label === previous ? 1 : 0, { previous_close: label });
    }
    if (previous === "unclean") {

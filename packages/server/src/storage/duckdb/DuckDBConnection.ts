@@ -156,9 +156,24 @@ export class DuckDBConnection {
     * refused as not initialized rather than run on a closed handle.
     */
    async close(): Promise<void> {
-      return this.mutex.runExclusive(() => {
+      return this.mutex.runExclusive(async () => {
          try {
             if (this.connection) {
+               // The native close is synchronous and checkpoints the file,
+               // blocking the thread, so a caller's timer could not bound it.
+               // The checkpoint runs here as a statement, which waits off the
+               // thread; the native close then has nothing left to apply. A
+               // handle a fatal error left runs no statement, and a checkpoint
+               // that fails leaves the work to the native close, as before.
+               if (
+                  this.dbPath !== ":memory:" &&
+                  this.invalidatedBy === null &&
+                  !this.unrecoverable
+               ) {
+                  await this.connection
+                     .run("CHECKPOINT")
+                     .catch(() => undefined);
+               }
                this.connection.closeSync();
                this.connection = null;
             }
