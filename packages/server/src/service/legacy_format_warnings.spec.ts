@@ -125,7 +125,7 @@ describe("warnings for content on a deprecated format", () => {
       expect(filters[0]).toMatchObject({
          model: "models/filtered.malloy",
          subject: "filtered",
-         code: "deprecated-filter-annotation",
+         code: "deprecated-filter",
          severity: "warn",
       });
       expect(filters[0].message).toContain(

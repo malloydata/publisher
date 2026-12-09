@@ -14,7 +14,10 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { components } from "../../../api";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import type { PlannedExtract } from "../domain/extract_generation";
+import {
+   extractIntoOf,
+   type PlannedExtract,
+} from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
@@ -48,6 +51,7 @@ function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
       sourceID: "orders_extract@a.malloy",
       target: "credible.orders",
       connection: "credible",
+      table: "orders",
       address: ADDRESS,
       queryName: "orders_extract",
       modelPath: "a.malloy",
@@ -267,7 +271,7 @@ describe("what an extract build reports", () => {
       );
       const failed = await build(planned(), 1, ctx);
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
          extractFinding: finding,
          reason: finding.message,
          retryable: false,
@@ -321,7 +325,10 @@ describe("what an extract build reports", () => {
             }),
          );
          expect(failed.failure?.retryable).toBe(retryable);
-         expect(failed.failure?.code).toBe(code);
+         expect(failed.failure?.code).toBe(
+            code === undefined ? undefined : "extract_finding",
+         );
+         expect(failed.failure?.extractFinding?.code).toBe(code);
       },
    );
 
@@ -369,7 +376,8 @@ describe("what an extract build reports", () => {
          g1,
       );
       expect(keys.failure).toMatchObject({
-         code: "extract-merge-key-invalid",
+         code: "extract_finding",
+         extractFinding: { code: "extract-merge-key-not-unique", fix: [] },
          reason:
             'orders_extract\'s merge_key="id" is not unique in the delta of generation 2: a merge needs a key that is non-null and unique within each delta, so 2 was not written',
          retryable: false,
@@ -645,7 +653,12 @@ describe("a commit whose reply was lost", () => {
             context(() => ROWS),
          );
          expect(failed.failure).toMatchObject({
-            code: "extract-build-conflict",
+            code: "extract_finding",
+            extractFinding: {
+               code: "extract-build-conflict",
+               fix: [],
+               into: extractIntoOf(planned()),
+            },
             retryable: true,
          });
       } finally {
@@ -681,7 +694,8 @@ describe("a commit whose reply was lost", () => {
             context(() => ROWS),
          );
          expect(failed.failure).toMatchObject({
-            code: "extract-generation-unconfirmed",
+            code: "extract_finding",
+            extractFinding: { code: "extract-generation-unconfirmed", fix: [] },
             reason: `generation 1 of ${ADDRESS} committed, but its snapshot could not be confirmed: build generation 2 next, and never build 1 again`,
             retryable: false,
          });
@@ -717,7 +731,8 @@ describe("a commit whose reply was lost", () => {
             context(() => ROWS),
          );
          expect(failed.failure).toMatchObject({
-            code: "extract-generation-unconfirmed",
+            code: "extract_finding",
+            extractFinding: { code: "extract-generation-unconfirmed", fix: [] },
             retryable: false,
          });
       } finally {
@@ -1004,7 +1019,8 @@ describe("a destination's configured metadata schema", () => {
          context(() => ROWS),
       );
       expect(failed.failure).toMatchObject({
-         code: "extract-generation-unconfirmed",
+         code: "extract_finding",
+         extractFinding: { code: "extract-generation-unconfirmed", fix: [] },
          retryable: false,
       });
    });

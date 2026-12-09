@@ -1621,9 +1621,9 @@ describe("a merge whose source repeats a key", () => {
          "USING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) " +
             "AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k " +
             "WHERE (CASE WHEN `id` IS NULL THEN " +
-            "ERROR('incremental-merge-key-null') END) IS NULL AND " +
+            "ERROR('__merge_key_null') END) IS NULL AND " +
             "(CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN " +
-            "ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s",
+            "ERROR('__merge_key_guard') END) IS NULL) AS __s",
       );
    });
 
@@ -1648,7 +1648,7 @@ describe("a merge whose source repeats a key", () => {
       ],
       [
          "BigQuery's ERROR() in the guard",
-         "Error: incremental-merge-key-not-unique; reason: invalidQuery, message: incremental-merge-key-not-unique",
+         "Error: __merge_key_guard; reason: invalidQuery, message: __merge_key_guard",
       ],
       [
          "Postgres, past the guard",
@@ -1656,7 +1656,7 @@ describe("a merge whose source repeats a key", () => {
       ],
       [
          "the guard",
-         'invalid input syntax for type integer: "incremental-merge-key-not-unique"',
+         'invalid input syntax for type integer: "__merge_key_guard"',
       ],
    ])("reads %s's refusal as a repeated key", (_engine, message) => {
       expect(isMergeKeyGuardFailure(new Error(message))).toBe(true);

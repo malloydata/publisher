@@ -36,8 +36,11 @@ export const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function readQueryMetadataGroup(
    group: Tag | undefined,
 ): { queryMetadata: QueryMetadata } | { problem: string; code?: string } {
-   const properties = [...(group?.entries() ?? [])];
+   const written = [...(group?.entries() ?? [])];
+   // A deleted property (`-query_metadata.team`) is not written.
+   const properties = written.filter(([property]) => group?.has(property));
    if (properties.length === 0) {
+      if (written.length > 0) return { queryMetadata: {} };
       return {
          problem:
             '`query_metadata` takes properties, as `query_metadata.<name>="…"`',

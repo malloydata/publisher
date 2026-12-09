@@ -126,17 +126,17 @@ export class Rest {
    }
 
    /** PATCH …/versions/{v}: archive or unarchive one version. */
-   async setArchiveStatus(
+   async setArchived(
       pkg: string,
       versionId: string,
-      archiveStatus: "archive" | "unarchive",
+      archived: boolean,
    ): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
       const res = await fetch(
          this.pkgUrl(pkg, `/versions/${encodeURIComponent(versionId)}`),
          {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ archiveStatus }),
+            body: JSON.stringify({ archived }),
          },
       );
       return {
@@ -149,7 +149,7 @@ export class Rest {
    /** GET …/versions: the package's published versions, highest first. */
    async listVersions(
       pkg: string,
-   ): Promise<{ id: string; latest: boolean; archiveStatus: string }[]> {
+   ): Promise<{ id: string; latest: boolean; archived: boolean }[]> {
       const res = await fetch(this.pkgUrl(pkg, "/versions"));
       if (!res.ok)
          throw new Error(
@@ -158,7 +158,7 @@ export class Rest {
       return (await res.json()) as {
          id: string;
          latest: boolean;
-         archiveStatus: string;
+         archived: boolean;
       }[];
    }
 
@@ -220,6 +220,16 @@ export class Rest {
    }
 
    /** `GET …/packages/{pkg}/status`: the package's serving fields and materialization summary. */
+   /** GET …/build-plan: the package's build plan. */
+   async getBuildPlan(pkg: string): Promise<Record<string, unknown>> {
+      const res = await fetch(this.pkgUrl(pkg, "/build-plan"));
+      if (!res.ok)
+         throw new Error(
+            `getBuildPlan ${pkg} ${res.status}: ${await res.text()}`,
+         );
+      return (await res.json()) as Record<string, unknown>;
+   }
+
    async getPackageStatus(
       pkg: string,
       opts: { versionId?: string } = {},
@@ -286,12 +296,12 @@ export class Rest {
 
    /** Map sourceName -> sourceEntityId from the package build plan. */
    async sourceEntityIds(pkg: string): Promise<Record<string, string>> {
-      const p = (await this.getPackage(pkg)) as {
-         buildPlan?: { sources?: Record<string, { sourceEntityId?: string }> };
+      const plan = (await this.getBuildPlan(pkg)) as {
+         sources?: Record<string, { sourceEntityId?: string }>;
       };
       const out: Record<string, string> = {};
       // Keys are sourceIDs ("sourceName@modelURL"); index by the bare source name.
-      for (const [sourceID, s] of Object.entries(p.buildPlan?.sources ?? {})) {
+      for (const [sourceID, s] of Object.entries(plan.sources ?? {})) {
          if (s.sourceEntityId) out[sourceID.split("@")[0]] = s.sourceEntityId;
       }
       return out;

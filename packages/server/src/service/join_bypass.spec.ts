@@ -118,7 +118,7 @@ source: visits is ${VISITS} extend {
          "source visits (m.malloy) is open to every caller and joins person (source people), which is locked",
       );
       expect(
-         warnings.filter((w) => w.code === "classification-malformed"),
+         warnings.filter((w) => w.code === "classification-unread"),
       ).not.toHaveLength(0);
    });
 

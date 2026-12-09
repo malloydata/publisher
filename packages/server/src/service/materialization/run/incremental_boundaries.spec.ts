@@ -379,6 +379,7 @@ async function extractRefresh(
       sourceID: "events_extract@a.malloy",
       target: "credible.events",
       connection: "credible",
+      table: "events",
       address: ADDRESS,
       queryName: "events_extract",
       modelPath: "a.malloy",

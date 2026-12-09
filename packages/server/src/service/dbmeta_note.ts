@@ -47,7 +47,6 @@ export function dbmetaNoteFindings(
       ...(at ? { at } : {}),
    });
    const unread = unreadRouteKeys(tag, "dbmeta", {
-      countDeleted: true,
       countOldForms: true,
    });
    const findings: AnnotationFinding[] = [];

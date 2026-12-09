@@ -136,7 +136,7 @@ describe("an incremental #(materialize) source on a DuckDB connection", () => {
    async function lateRowWarnings(): Promise<string[]> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
       return (pkg.getPackageMetadata().warnings ?? [])
-         .filter((w) => w.code === "persist-incremental-late-rows")
+         .filter((w) => w.code === "incremental-late-rows")
          .map((w) => w.message);
    }
 

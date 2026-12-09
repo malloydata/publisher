@@ -60,7 +60,7 @@ import {
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { errMessage } from "../utils";
 import { quoteIdentifier } from "./quoting";
 import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
@@ -170,7 +170,7 @@ const loadFilesLost = (
       ...(lastGood === undefined ? {} : { lastGoodSnapshot: lastGood }),
       ...(cause === undefined
          ? {}
-         : { error: redactPgSecrets(errMessage(cause)) }),
+         : { error: redactSecrets(errMessage(cause), "operator") }),
    });
    const committed = !lost
       ? ""
@@ -519,8 +519,9 @@ export class CatalogAdmin {
                   "Skipped a schema that does not read as a DuckLake catalog",
                   {
                      catalog: name,
-                     error: redactPgSecrets(
+                     error: redactSecrets(
                         error instanceof Error ? error.message : String(error),
+                        "operator",
                      ),
                   },
                );
@@ -1213,7 +1214,7 @@ export class CatalogAdmin {
             lost = true;
             logger.warn("Could not take a keyed write's arrival lock", {
                table: key,
-               error: redactPgSecrets(errMessage(error)),
+               error: redactSecrets(errMessage(error), "operator"),
             });
             throw loadBusy(
                "lost",
@@ -1455,7 +1456,7 @@ export class CatalogAdmin {
                   schema,
                   table,
                   id: record.id,
-                  why: redactPgSecrets(why),
+                  why: redactSecrets(why, "operator"),
                });
             const confirmed = () => outcomeFinal(fence, unconfirmed);
             /** What a failed merge answers when its commit or flush may have gone through: the load by what committed, else the failure itself. */
@@ -1703,7 +1704,7 @@ export class CatalogAdmin {
                   catalog: name,
                   schema,
                   table,
-                  why: redactPgSecrets(why),
+                  why: redactSecrets(why, "operator"),
                },
             );
          /** A commit or flush in doubt answers 424 when its files are gone; otherwise the failure itself. */
@@ -2250,7 +2251,7 @@ export class CatalogAdmin {
    private redacted(error: unknown): unknown {
       if (error instanceof CatalogAdminError) return error;
       const message = error instanceof Error ? error.message : String(error);
-      const safe = redactPgSecrets(message);
+      const safe = redactSecrets(message, "operator");
       if (error instanceof LoadRefusalError) {
          return new CatalogAdminError(422, error.reason, safe, error.detail);
       }

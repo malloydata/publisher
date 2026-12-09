@@ -77,7 +77,7 @@ today still answers, the old ones as deprecated aliases.
 
 User-facing text, docs, skills, API descriptions, and new code use "report". Existing code
 identifiers (`DashboardManifest`, `discoverDashboards`, lint codes such as
-`notebook-tile-layout-ignored`) are renamed only where this change touches them anyway; a
+`report-tile-layout-ignored`) are renamed only where this change touches them anyway; a
 repository-wide identifier rename is not part of it. Legacy `.malloynb` files and `run:`-cell
 notebooks are linear reports in this vocabulary, and stay read-only and deprecated as today.
 
@@ -170,7 +170,7 @@ report's layout in the builder is a one-property edit, not a conversion between 
 
 **What layout changes, and what it does not.** Layout decides how tiles are placed: linear renders
 them one column wide, top to bottom, and ignores `colspan` / `break` (today's
-`notebook-tile-layout-ignored` warning stays); grid places them by `columns`, `colspan`, and
+`report-tile-layout-ignored` warning stays); grid places them by `columns`, `colspan`, and
 `break`. Nothing else depends on layout. In particular, every feature one kind has today and the
 other lacks becomes available to both, as part of this change or as a listed follow-up:
 
@@ -274,7 +274,7 @@ create, inside the package root only.
 The notebook lint and the dashboard lint become **one report lint**. Today they run separately and
 de-duplicate against each other (`relintDashboards` runs first so the notebook lint can drop its
 copy of a shared finding); with one report map there is one pass per report, plus the
-layout-specific checks (grid: `columns`, `colspan`; linear: `notebook-tile-layout-ignored`,
+layout-specific checks (grid: `columns`, `colspan`; linear: `report-tile-layout-ignored`,
 `run:`-cell readability).
 
 | Finding                        | Change                                                                                                                                                                  |

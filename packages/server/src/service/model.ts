@@ -13,6 +13,7 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
+import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -230,7 +231,7 @@ import {
    type ColumnContract,
    parseContract,
 } from "./materialization/domain/column_contract";
-import { type AnnotationFinding } from "./annotation_reader";
+import { type AnnotationFinding, routeGroup } from "./annotation_reader";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -1785,6 +1786,33 @@ export class Model {
    }
 
    /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= {
+         indexed: indexedFieldsOf(this.sourceInfos ?? []),
+         declarationOf: (name) => {
+            const def = this.modelDef?.contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            // `<declared name>@<declaring file URL>`, whatever name an
+            // import gives the source here.
+            const at = def?.sourceID?.indexOf("@") ?? -1;
+            if (!def?.sourceID || at < 0) return undefined;
+            return {
+               name: def.sourceID.slice(0, at),
+               url: def.location?.url ?? def.sourceID.slice(at + 1),
+            };
+         },
+      };
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
+
+   /**
     * Stable identity of the definition `name` resolves to IN THIS MODEL's
     * namespace: declaring file plus position. This makes the package-wide
     * union safe: keyed on bare names, model A's exported `customers` would
@@ -2855,7 +2883,8 @@ export class Model {
       description?: string;
    } {
       const notes = this.modelDef ? ownModelNoteObjects(this.modelDef) : [];
-      const artifact = motlyTag(notes.map((note) => note.text))?.tag(
+      const artifact = routeGroup(
+         motlyTag(notes.map((note) => note.text)),
          "artifact",
       );
       const doc = docCommentTitleAndDescription(

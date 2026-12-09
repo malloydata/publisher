@@ -61,7 +61,7 @@ import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    isTransientDatabaseError,
    TransientTableReadError,
@@ -567,7 +567,9 @@ export class Environment {
     * First loads, version rebinds and manifest binds a transient database
     * error stopped, each retried in the background up to a cap.
     */
-   private readonly transientRetries = new TransientRetries(redactPgSecrets);
+   private readonly transientRetries = new TransientRetries((s) =>
+      redactSecrets(s),
+   );
    /**
     * For each manifest bind's transient retry record, what the failures it
     * counts were binding (`retryManifestBindIfTransient`).
@@ -1807,7 +1809,7 @@ export class Environment {
          // connection string (keyword `password=` or URI userinfo).
          this.transition(packageName, {
             type: "recordLoadError",
-            message: redactPgSecrets(
+            message: redactSecrets(
                error instanceof Error ? error.message : String(error),
             ),
             ...extractFindingsOf(error),
@@ -1933,7 +1935,7 @@ export class Environment {
             resource,
             versionId: row.versionId,
             loaded: loaded !== undefined,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             status: this.describePackageStatus(packageName, row.versionId),
             ...loaded?.getOperationalFields(),
             ...servingVerdicts(loaded),
@@ -3013,7 +3015,7 @@ export class Environment {
     * and unloaded ones included, so a reconcile that reads it never mistakes
     * a version that is not in memory for one that is missing. A loaded
     * version carries its full metadata (manifest binding included); one that
-    * is not carries its name, version, `latestVersion`, `archiveStatus` and
+    * is not carries its name, version, `latestVersion`, `archived` and
     * status. Empty when no package here has versions.
     *
     * With `includeLoading`, a version being published that has no row yet (a
@@ -3055,7 +3057,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3324,7 +3326,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3360,7 +3362,7 @@ export class Environment {
                versionId,
                latestVersion: list[0]?.latestVersion ?? null,
                // An archived version is unloaded, so a loaded one is in service.
-               archiveStatus: "unarchive",
+               archived: false,
                loaded: true,
                status: this.describePackageStatus(packageName, versionId),
             });
@@ -4453,7 +4455,7 @@ export class Environment {
                        keepUnread: true,
                     })
                   : undefined;
-               const message = redactPgSecrets(
+               const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );
                this.transition(packageName, {
@@ -5608,7 +5610,7 @@ export class Environment {
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.transientRetries.succeeded(retryKey);
          this.bindRetryAttempts.delete(retryKey);
-         recordManifestBind("success");
+         recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
          // nothing.
@@ -5657,7 +5659,7 @@ export class Environment {
             );
             this.transientRetries.succeeded(retryKey);
             this.bindRetryAttempts.delete(retryKey);
-            recordManifestBind("failure");
+            recordManifestBind("failed");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
                {
@@ -5670,7 +5672,7 @@ export class Environment {
             );
             return;
          }
-         recordManifestBind(timedOut ? "timeout" : "failure");
+         recordManifestBind(timedOut ? "timeout" : "failed");
          logger.warn(
             onFailure === "refuse"
                ? "Failed to bind build manifest; refused"
@@ -6672,7 +6674,7 @@ export class Environment {
             if (!this.noteConfiguredPublishFailure(packageName, error)) {
                this.transition(packageName, {
                   type: "recordLoadError",
-                  message: redactPgSecrets(
+                  message: redactSecrets(
                      error instanceof Error ? error.message : String(error),
                   ),
                   ...extractFindingsOf(error),

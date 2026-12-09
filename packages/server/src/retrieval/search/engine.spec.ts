@@ -240,6 +240,39 @@ describe("the search engine", () => {
       expect(payload.returned).toBeGreaterThan(0);
    });
 
+   it("ranks named queries alone for a query target", async () => {
+      _setEmbeddingProviderForTests(null);
+      const { pkg } = await compileFcjFixture(
+         {
+            "shop.malloy": `${FCJ_FILES["shop.malloy"]}
+#(doc) Fulfilled order revenue, month by month.
+query: monthly_fulfilled_revenue is orders -> {
+  group_by: start_date.month
+  aggregate: net_sales
+}
+`,
+         },
+         {},
+      );
+      const { payload } = await pollFor(
+         () =>
+            callPayload(harness.handlerFor(pkg), {
+               search_targets: [
+                  { target_type: "query", search_text: "fulfilled revenue" },
+               ],
+               scopes,
+            }),
+         (out) => out.payload.retrieval !== "indexing",
+         5_000,
+      );
+      const ids = payload.sources.flatMap(
+         (s: { entities?: Array<{ entity_id: string }> }) =>
+            (s.entities ?? []).map((e) => e.entity_id),
+      );
+      // The view `fulfilled_sales` shares the words; a query target skips it.
+      expect(ids).toEqual(["query:orders:monthly_fulfilled_revenue"]);
+   });
+
    it("answers a listing from the package's entity index, not from the engine", async () => {
       const { pkg } = await compileFcjFixture();
       const handler = harness.handlerFor(pkg);

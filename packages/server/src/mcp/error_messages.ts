@@ -6,8 +6,9 @@ import {
    ConnectionError,
    InvalidQueryRequestError,
    logInternalFailure,
+   type ErrorDetailFields,
 } from "../errors";
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    isRestrictedByMessage,
    matchMalloyErrorText,
@@ -19,6 +20,12 @@ export interface ErrorDetails {
    suggestions: string[];
    /** The `reason` the same error's REST body carries, for a client that branches on it. */
    reason?: string;
+   /**
+    * The fields the same error's REST body carries beside `reason`, under
+    * their v0 names (`refusalReason`, `unbuiltReason`, `extract`,
+    * `extractFindings`, `problems`). Absent when it carries none.
+    */
+   details?: ErrorDetailFields;
 }
 
 /**
@@ -96,7 +103,7 @@ export function getInternalError(
       };
    }
    // Driver text can quote a storage URL: never in an answer.
-   const errorMessage = redactStorageUrls(
+   const errorMessage = redactSecrets(
       error instanceof Error ? error.message : String(error),
    );
    return {
@@ -166,7 +173,7 @@ export function getMalloyErrorDetails(
 
       // Driver text can quote a storage URL (bucket, organization and
       // database paths): never in an answer.
-      baseMessage = `Error during ${operation} for resource '${modelIdentifier}': ${redactStorageUrls(error.message)}`;
+      baseMessage = `Error during ${operation} for resource '${modelIdentifier}': ${redactSecrets(error.message)}`;
 
       // What Publisher's own errors say they are, read as data; then what a
       // Malloy message says, read as text (malloy_error_text.ts).
@@ -250,7 +257,7 @@ function refineForMalloyText(
          const { query } = matched;
          return [
             `Suggestion: Named query '${query}' was not found. Verify its definition (e.g., \`query: ${query} is source_name -> { ... }\`) within the model '${modelIdentifier}'.`,
-            `Suggestion: Check the spelling of '${query}'. Ensure it's a named query (defined with \`query:\`), not a view. List them with get_context: pass search_targets [{"target_type": "view"}], which covers named queries too.`,
+            `Suggestion: Check the spelling of '${query}'. Ensure it's a named query (defined with \`query:\`), not a view. List them with get_context: pass search_targets [{"target_type": "query"}].`,
             ...generic,
          ];
       }

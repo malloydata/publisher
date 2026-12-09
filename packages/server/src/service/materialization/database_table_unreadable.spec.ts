@@ -4,9 +4,10 @@
 import { describe, expect, it } from "bun:test";
 import { databaseTableUnreadWarnings } from "./package_warnings";
 import type { BuildPlan } from "./domain/types";
+import { testSourceID } from "../../test_helpers/test_file_url";
 
 /**
- * `database-table-unread`: one warning per bound database table the bind
+ * `database-table-unreadable`: one warning per bound database table the bind
  * could not read, named by the source a query names, saying why and whether
  * a retry is pending.
  */
@@ -14,12 +15,12 @@ describe("databaseTableUnreadWarnings", () => {
    const plan = {
       graphs: [],
       sources: {
-         "orders@file:///m.malloy": {
+         [testSourceID("orders", "m.malloy")]: {
             name: "orders",
             sourceEntityId: "addr1",
             modelPath: "m.malloy",
          },
-         "orders__rollup__r@file:///m.malloy": {
+         [testSourceID("orders__rollup__r", "m.malloy")]: {
             name: "orders__rollup__r",
             sourceEntityId: "addr2",
             modelPath: "m.malloy",
@@ -50,7 +51,7 @@ describe("databaseTableUnreadWarnings", () => {
          {
             model: "m.malloy",
             subject: "orders",
-            code: "database-table-unread",
+            code: "database-table-unreadable",
             reason: "timed_out",
             sourceEntityId: "addr1",
             sourceName: "orders",
@@ -61,7 +62,7 @@ describe("databaseTableUnreadWarnings", () => {
          {
             model: "m.malloy",
             subject: "orders",
-            code: "database-table-unread",
+            code: "database-table-unreadable",
             reason: "not_found",
             // The rollup's own table, though `subject` names its base.
             sourceEntityId: "addr2",

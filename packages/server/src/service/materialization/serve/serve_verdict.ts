@@ -371,13 +371,7 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
       // A rollup's refusal may sit beside its own plan entry, which already
       // has a verdict.
       if (sourceID in sources) continue;
-      const origin = originOf(
-         sourceID,
-         // `preaggregate` on `tier` is how a record before this release
-         // said rollup.
-         isRollupOrigin(refused.origin) || refused.tier === "preaggregate",
-         facts,
-      );
+      const origin = originOf(sourceID, isRollupOrigin(refused.origin), facts);
       if (refused.reason === "extract_reader_stored") {
          out.push({
             sourceName: refused.name,

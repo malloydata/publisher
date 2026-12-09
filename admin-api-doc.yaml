@@ -1418,6 +1418,8 @@ components:
         format:
           type: string
           enum: [csv, parquet, xlsx, json]
+          description: The object's format. `json` reads a JSON or newline-delimited JSON file; the serving API's
+            `DataFile.format` uses the same words.
         options:
           type: object
           description: An allowlist of typed reader options

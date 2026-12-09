@@ -11,8 +11,8 @@
  * Walks each path for `.malloy` and `.malloynb` files (a notebook's malloy
  * cells only; `node_modules` and dot-directories skipped) and prints one line
  * per finding: `file:line: [code] text; fix`. Exits 1 when it found any, 0
- * when none, 2 on a usage error. `--json` prints one JSON object per finding
- * instead, then a summary object.
+ * when none, 2 on a usage error or a crash. `--json` prints one JSON object
+ * per finding instead, then a summary object.
  *
  * The rule is the server's own, imported from the checkout
  * (`indexRuleFindings` in annotation_near_miss.ts: index_note.ts and the
@@ -25,7 +25,9 @@
  */
 
 import { readFileSync } from "node:fs";
-import { malloyFiles, openCheckout } from "./notes";
+import { failLoudly, malloyFiles, openCheckout } from "./notes";
+
+failLoudly();
 
 interface Finding {
   file: string;

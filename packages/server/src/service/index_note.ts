@@ -7,7 +7,8 @@
  * are {@link INDEX_KEY_PATHS}. Each of these fails the load, the finding
  * naming the text it read and the fix:
  *
- *  - `#(index_values)`, or `#(index)` spelled any other way (`index-invalid`);
+ *  - `#(index_values)`, the retired spelling (`index-values-retired`);
+ *  - `#(index)` spelled any other way (`index-invalid`);
  *  - another note on the same line, `#(index) #(doc) "…"`, which the tag
  *    parser reads as a comment (`index-invalid`);
  *  - a bare word or a value list, `#(index) primary_key` (`index-invalid`);
@@ -23,7 +24,7 @@
  * to dimensions only (annotation_placement.ts).
  */
 
-import type { DocumentLocation } from "@malloydata/malloy";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import {
    INDEX_KEY_PATHS,
@@ -34,6 +35,7 @@ import {
    payloadsOnRoute,
    publisherRouteOf,
    PUBLISHER_ROUTES,
+   writesPath,
    tagPayloadKeys,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -42,9 +44,10 @@ import {
    freshnessKeyProblem,
 } from "./materialization/domain/freshness";
 import { REFRESH_MODES } from "./materialization/domain/incremental";
-import { parseBounded } from "./motly";
+import { parseBounded, parseRouteTag } from "./motly";
 
 const INDEX_INVALID_CODE = "index-invalid";
+const INDEX_VALUES_RETIRED_CODE = "index-values-retired";
 const INDEX_UNPARSEABLE_CODE = "index-unparseable";
 const INDEX_UNKNOWN_KEY_CODE = "index-unknown-key";
 const INDEX_RETIRED_KEY_CODE = "index-retired-key";
@@ -128,8 +131,12 @@ function trailingText(payload: string): number {
    return -1;
 }
 
-/** Why a note that reaches for the index is not `#(index)`, and its fix. */
-function spellingProblem(text: string): { why: string; fix: string } {
+/** Why a note that reaches for the index is not `#(index)`: its code, the reason and the fix. */
+function spellingProblem(text: string): {
+   code: string;
+   why: string;
+   fix: string;
+} {
    const route = publisherRouteOf(text);
    const word = INDEX_ROUTE_WORD.exec(text)?.[1] ?? "";
    if (word === "index_values") {
@@ -140,18 +147,21 @@ function spellingProblem(text: string): { why: string; fix: string } {
          (key) => !keys?.has(key),
       );
       return {
+         code: INDEX_VALUES_RETIRED_CODE,
          why: "`#(index_values)` is no longer read",
          fix: `write \`#(index)\`${dropped.length > 0 ? ` without ${dropped.map((key) => `${key}=`).join(", ")}, which it does not read` : ""}`,
       };
    }
    if (word !== "index") {
       return {
+         code: INDEX_INVALID_CODE,
          why: `\`${word}\` is not read as \`#(index)\``,
          fix: "write `#(index)`",
       };
    }
    if (/^#\(index\)\S/.test(text)) {
       return {
+         code: INDEX_INVALID_CODE,
          why: "nothing glued to `#(index)` is read",
          fix: "put a space after `#(index)`",
       };
@@ -161,17 +171,20 @@ function spellingProblem(text: string): { why: string; fix: string } {
       !/^#\(\s*index\s*\)/.test(text)
    ) {
       return {
+         code: INDEX_INVALID_CODE,
          why: "its keys are inside the parentheses, where they are not read",
          fix: "write `#(index)` with its keys after it",
       };
    }
    if (/^#\s+\(|^#\(\s/.test(text) || /^#\(index\s+\)/.test(text)) {
       return {
+         code: INDEX_INVALID_CODE,
          why: "a space inside or before the parentheses hides it from the index",
          fix: "write `#(index)`, with no spaces",
       };
    }
    return {
+      code: INDEX_INVALID_CODE,
       why: "the index reads only `#(index)`, with parentheses, as a line note",
       fix: "write `#(index)`",
    };
@@ -201,8 +214,8 @@ export function indexNoteFindings(
    });
 
    if (!isIndexNote(trimmed)) {
-      const { why, fix } = spellingProblem(trimmed);
-      return [malformed(INDEX_INVALID_CODE, why, fix)];
+      const { code, why, fix } = spellingProblem(trimmed);
+      return [malformed(code, why, fix)];
    }
 
    const findings: AnnotationFinding[] = [];
@@ -257,9 +270,28 @@ function keyFindings(
 ): AnnotationFinding[] {
    const findings: AnnotationFinding[] = [];
    for (const [key, value] of tag.entries()) {
-      // A deletion (`-key`) declares nothing.
-      if (!tag.has(key)) continue;
       const path = prefix ? `${prefix}.${key}` : key;
+      // A deletion (`-key`) declares nothing: of a key the route reads or
+      // has retired, it is fine; of any other, it is the unknown key. A
+      // group a later note writes into is read below, key by key.
+      if (!tag.has(key) && !writesPath(tag, key)) {
+         const retired = PUBLISHER_ROUTES.index?.retiredKeys;
+         const known =
+            INDEX_KEY_PATHS.some(
+               (k) => k === path || k.startsWith(`${path}.`),
+            ) ||
+            (!prefix && retired !== undefined && Object.hasOwn(retired, key));
+         if (!known) {
+            findings.push(
+               malformed(
+                  INDEX_UNKNOWN_KEY_CODE,
+                  `\`${path}=\` is not a key #(index) reads, so it does nothing`,
+                  REMOVE_IT,
+               ),
+            );
+         }
+         continue;
+      }
       if (value.getEq() === undefined && !value.hasProperties()) {
          findings.push(
             PRIMARY_KEY_WORDS.has(path.toLowerCase())
@@ -291,7 +323,6 @@ function keyFindings(
          }
          // A key's value takes no properties of its own.
          for (const [nested] of value.entries()) {
-            if (!value.has(nested)) continue;
             findings.push(
                malformed(
                   INDEX_UNKNOWN_KEY_CODE,
@@ -343,4 +374,57 @@ function keyFindings(
       );
    }
    return findings;
+}
+
+/**
+ * What a dimension's `#(index)` declares, as the API reports it
+ * (`index.policy` on the compile response, `indexPolicy` on `…/entities`):
+ * each key present only when the note writes it. Undefined when no line is
+ * `#(index)`.
+ */
+export interface IndexPolicy {
+   refresh?: "full" | "incremental";
+   freshness?: { window?: string; fallback?: "live" | "stale_ok" };
+}
+
+/** Where a field line read from the API's text is placed: its location is not carried. */
+const FIELD_NOTE: DocumentLocation = {
+   url: "internal://index",
+   range: {
+      start: { line: 0, character: 0 },
+      end: { line: 0, character: 0 },
+   },
+};
+
+/**
+ * The policy a field's annotation lines declare on `#(index)`, parsed by
+ * `parseRouteTag` on the `index` route, the parse `readRouteTag` makes for
+ * the load's checks. A note that fails those checks ({@link
+ * indexNoteFindings}) fails the load, so a loaded field's note reads cleanly
+ * and its findings need no second report here.
+ */
+export function indexPolicyOf(
+   lines: readonly string[],
+): IndexPolicy | undefined {
+   const notes = lines.map((line) => line.trim()).filter(isIndexNote);
+   if (notes.length === 0) return undefined;
+   const annotations = new Annotations({
+      notes: notes.map((text) => ({ text, at: FIELD_NOTE })),
+   } as unknown as ConstructorParameters<typeof Annotations>[0]);
+   const { tag } = parseRouteTag(annotations, "index");
+   // The load's checks refuse any other value (`index-invalid`).
+   const refresh = tag.text("refresh") as IndexPolicy["refresh"];
+   const window = tag.text("freshness", "window");
+   const fallback = tag.text("freshness", "fallback") as NonNullable<
+      IndexPolicy["freshness"]
+   >["fallback"];
+   return {
+      ...(refresh !== undefined && { refresh }),
+      ...((window !== undefined || fallback !== undefined) && {
+         freshness: {
+            ...(window !== undefined && { window }),
+            ...(fallback !== undefined && { fallback }),
+         },
+      }),
+   };
 }

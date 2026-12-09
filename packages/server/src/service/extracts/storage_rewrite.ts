@@ -66,7 +66,15 @@ import {
    QUERY_METADATA_INVALID_CODE,
    queryMetadataValueProblem,
 } from "../materialization/domain/query_metadata_group";
-import { declaresRoute, routeDeletesKey } from "../annotation_reader";
+import {
+   declaresRoute,
+   keyStatementSpans,
+   payloadOfNote,
+   routeDeclarations,
+   routeDeletesKey,
+   writesPath,
+   routeGroup,
+} from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
 export interface StorageNote {
@@ -237,8 +245,8 @@ export interface StorageRewriteResult {
    warnings: StorageWarning[];
 }
 
-/** Cheap: whether a file's text could hold a `storage=` declaration at all. */
-export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
+/** Cheap: whether a file's text could hold a `storage=` (or `storage:=`) declaration at all. */
+export const MAY_DECLARE_STORAGE = /\bstorage\s*:?=/;
 
 /** What every `storage-rewritten` warning ends its own text with. */
 const FAILS_IN_FUTURE = "This will fail the load in a future release.";
@@ -586,62 +594,79 @@ interface WrittenKey {
 }
 
 /**
- * Every top-level key `own` writes on `route`, each note parsed on its own
- * so each key keeps its note's line. A `#@` note's `persist { … }` is
- * unwrapped: its keys are the declaration's, marked as written inside it.
+ * Every top-level key `own` writes on `route`, with the line of the note that
+ * writes it. What is written is the route as the compiler merges it: a key a
+ * deletion removed (`-refresh`, `-freshness.window`), however the notes
+ * order it, is not written. Each note is parsed on its own only to say which
+ * line wrote what; a write that a later note deletes, and `key:=` sets again,
+ * is the later note's. A `#@` note's `persist { … }` is unwrapped: its keys
+ * are the declaration's, marked as written inside it.
  */
 function writtenKeys(own: readonly StorageNote[], route: string): WrittenKey[] {
+   const merged = routeTag([...own], route);
+   if (!merged) return [];
+   const tags = own.map((n) => routeTag([n], route));
+   /** Whether a note after the `i`th deletes `path` or a path above it. */
+   const deletedAfter = (i: number, path: string[]) =>
+      tags.slice(i + 1).some((t) =>
+         path.some((key, j) => {
+            const parent = j === 0 ? t : routeGroup(t, ...path.slice(0, j));
+            return (
+               parent !== undefined &&
+               [...parent.entries()].some(([k]) => k === key) &&
+               !parent.has(key)
+            );
+         }),
+      );
+   /** `node`, written at `path` by the `i`th note, without what is not written. */
+   const kept = (i: number, node: Tag, path: string[]): Tag => {
+      const copy = node.clone();
+      for (const sub of leafPaths(node)) {
+         const full = [...path, ...sub];
+         if (!merged.has(...full) || deletedAfter(i, full)) copy.delete(...sub);
+      }
+      return copy;
+   };
    const out: WrittenKey[] = [];
-   for (const n of own) {
-      const tag = routeTag([n], route);
-      if (!tag) continue;
-      const walk = (t: Tag, inPersist: boolean) => {
+   tags.forEach((tag, i) => {
+      if (!tag) return;
+      const walk = (t: Tag, at: string[], inPersist: boolean) => {
          for (const [key, node] of t.entries()) {
-            if (!t.has(key)) {
-               // A deletion (`-refresh`) removes what an earlier note
-               // wrote there, as the tag parser reads the notes together.
-               for (let i = out.length - 1; i >= 0; i--) {
-                  if (out[i].key === key && out[i].inPersist === inPersist) {
-                     out.splice(i, 1);
-                  }
-               }
+            const path = [...at, key];
+            if (
+               !t.has(key) ||
+               !writesPath(merged, ...path) ||
+               deletedAfter(i, path)
+            ) {
                continue;
             }
             if (route === "@" && key === "persist" && !inPersist) {
                // `persist`'s own value, if any, is a key nothing reads.
                if (written(node) !== undefined) {
-                  out.push({ key, node, line: n.line, inPersist });
+                  out.push({ key, node, line: own[i].line, inPersist });
                }
-               walk(node, true);
+               walk(node, path, true);
                continue;
             }
-            for (const sub of deletedPaths(node)) {
-               // A nested deletion (`-freshness.window`) removes that path
-               // from what an earlier note wrote.
-               for (const earlier of out) {
-                  if (
-                     earlier.key === key &&
-                     earlier.inPersist === inPersist &&
-                     earlier.node.has(...sub)
-                  ) {
-                     earlier.node = earlier.node.clone();
-                     earlier.node.delete(...sub);
-                  }
-               }
-            }
-            out.push({ key, node, line: n.line, inPersist });
+            out.push({
+               key,
+               node: kept(i, node, path),
+               line: own[i].line,
+               inPersist,
+            });
          }
       };
-      walk(tag, false);
-   }
+      walk(tag, [], false);
+   });
    return out;
 }
 
-/** The path below `node` of each property a deletion (`-window`) removes. */
-function deletedPaths(node: Tag): string[][] {
-   return [...node.entries()].flatMap(([k, child]) =>
-      node.has(k) ? deletedPaths(child).map((sub) => [k, ...sub]) : [[k]],
-   );
+/** The path below `node` of each property it sets or deletes, at every depth. */
+function leafPaths(node: Tag): string[][] {
+   return [...node.entries()].flatMap(([k, child]) => {
+      const below = node.has(k) ? leafPaths(child) : [];
+      return below.length > 0 ? below.map((sub) => [k, ...sub]) : [[k]];
+   });
 }
 
 /** A path as written, with its value or `{ … }` when it has one: for a warning. */
@@ -868,16 +893,47 @@ function replaceNote(file: StorageFile, note: StorageNote, text: string) {
 }
 
 /**
- * A rollup note's `storage=` key naming a destination (a quoted or bare
- * word), as written: what the rewrite drops. A list or block names none, and
- * is left for the rollup planner to refuse.
+ * The `#(rollup)` notes in `span`, as the rollup planner reads them: each
+ * run of notes with nothing but space between them is one field's, split
+ * into its declarations (`routeDeclarations`).
  */
-const ROLLUP_STORAGE =
-   /\s*\bstorage\s*=\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s)\]}[{"']+)/;
+function rollupDeclarations(
+   file: StorageFile,
+   span: { start: number; end: number },
+): StorageNote[][] {
+   const runs: StorageNote[][] = [];
+   let previous: StorageNote | undefined;
+   for (const n of file.allNotes) {
+      if (n.start < span.start || n.end > span.end) continue;
+      if (!onRoute(n, "rollup")) {
+         previous = undefined;
+         continue;
+      }
+      const adjacent =
+         previous !== undefined &&
+         file.text.slice(previous.end, n.start).trim() === "";
+      if (adjacent) runs[runs.length - 1].push(n);
+      else runs.push([n]);
+      previous = n;
+   }
+   return runs.flatMap((run) => routeDeclarations(run, "rollup"));
+}
 
-/** Whether `note` declares a `#(rollup)`. */
-function isRollupNote(note: StorageNote): boolean {
-   return onRoute(note, "rollup");
+/**
+ * Each top-level `storage=` statement of a rollup note, as an offset span in
+ * its text, found by MOTLY's statement parser (never inside a quoted value).
+ * None for a note whose payload is not the tail of its text (a dedented
+ * block note) or that does not parse: those keep their text, and the warning
+ * still says to remove the key.
+ */
+function storageStatements(text: string): { start: number; end: number }[] {
+   const payload = payloadOfNote(text);
+   if (!text.endsWith(payload)) return [];
+   const offset = text.length - payload.length;
+   return keyStatementSpans(payload, "storage").map(({ start, end }) => ({
+      start: offset + start,
+      end: offset + end,
+   }));
 }
 
 /** Rewrite every `storage=` declaration in `files` (see the module comment). */
@@ -1143,28 +1199,37 @@ export function rewriteStorage(
             );
          }
          if (base) continue;
-         // A rollup's storage= over a base that is not rewritten.
-         for (const n of file.allNotes) {
-            if (n.start < def.span.start || n.end > def.span.end) continue;
-            if (!isRollupNote(n)) continue;
-            const text = file.text.slice(n.start, n.end);
-            const found = ROLLUP_STORAGE.exec(text);
-            // An empty value names nothing: left for the rollup planner to
-            // refuse (`rollup-invalid`).
-            if (!found || /=\s*(?:""|'')$/.test(found[0])) continue;
-            const kept =
-               text.slice(0, found.index) +
-               text.slice(found.index + found[0].length);
-            edit(file.modelPath, {
-               start: n.start,
-               end: n.end,
-               text: kept + " ".repeat(text.length - kept.length),
-            });
+         // A rollup's storage= over a base that is not rewritten, read as
+         // the planner reads the declaration: a later `-storage` deletes it.
+         for (const declaration of rollupDeclarations(file, def.span)) {
+            const destination = routeTag(declaration, "rollup")?.text(
+               "storage",
+            );
+            // None, or an empty value that names nothing: left for the
+            // rollup planner (an empty one is `rollup-invalid`).
+            if (!destination) continue;
+            for (const n of declaration) {
+               const text = file.text.slice(n.start, n.end);
+               const spans = storageStatements(text);
+               if (spans.length === 0) continue;
+               let kept = text;
+               for (const { start, end } of [...spans].reverse()) {
+                  kept = kept.slice(0, start) + kept.slice(end);
+               }
+               edit(file.modelPath, {
+                  start: n.start,
+                  end: n.end,
+                  text: kept + " ".repeat(text.length - kept.length),
+               });
+            }
+            const at =
+               declaration.find((n) => storageStatements(n.text).length > 0) ??
+               declaration[0];
             result.warnings.push({
                code: "storage-rewritten",
                modelPath: file.modelPath,
                subject: def.name,
-               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_IN_FUTURE}`,
+               message: `${file.modelPath}:${at.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${destination}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_IN_FUTURE}`,
             });
          }
       }
