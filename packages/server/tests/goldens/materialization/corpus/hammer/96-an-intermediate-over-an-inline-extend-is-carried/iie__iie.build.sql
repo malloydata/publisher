@@ -5,44 +5,32 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- sourceEntityId: 4155fdf0ab3dd8d1ba60d72f57db185cac77c3f93974a7b4665158ccad9da0cd
--- compiler key: 4155fdf0ab3dd8d1ba60d72f57db185cac77c3f93974a7b4665158ccad9da0cd (the sourceEntityId)
+-- sourceEntityId: ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2
+-- compiler key: ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."region_id" as "region_id",
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM public.iie_orders as base
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."region_id" as "region_id",
-   base."total" as "total"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM public.iie_orders as base
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- ==== source regions_kept
 -- sourceID: regions_kept@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- sourceEntityId: a8fa2cbfb2563a3a726aca6c93d105b6fcc697822206f90a5387f943d1244c64
--- compiler key: a8fa2cbfb2563a3a726aca6c93d105b6fcc697822206f90a5387f943d1244c64 (the sourceEntityId)
+-- sourceEntityId: 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f
+-- compiler key: 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."region" as "region",
-     base."region_id" as "region_id"
-  FROM public.iie_regions as base
-)
 SELECT 
    base."region" as "region",
    base."region_id" as "region_id"
-FROM __stage0 as base
+FROM public.iie_regions as base
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- sourceEntityId: 8ea8af4a5d30ca37dac62a44a7670117869f70e03bddf07ab3410324f52a9f83
--- compiler key: 8ea8af4a5d30ca37dac62a44a7670117869f70e03bddf07ab3410324f52a9f83 (the sourceEntityId)
+-- sourceEntityId: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150
+-- compiler key: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -68,18 +56,12 @@ WITH __stage0 AS (
   GROUP BY 1
   ORDER BY 2 desc NULLS LAST
 )
-, __stage3 AS (
-  SELECT 
-     base."region" as "region",
-     COALESCE(SUM(base."total"),0) as "grand_total"
-  FROM __stage2 as base
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."region" as "region",
-   base."grand_total" as "grand_total"
-FROM __stage3 as base
+   COALESCE(SUM(base."total"),0) as "grand_total"
+FROM __stage2 as base
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
@@ -118,22 +100,10 @@ import { regions_kept__mat__base is regions_kept } from 'iie.malloy'
 import { rollup__mat__base is rollup } from 'iie.malloy'
 
 #@ persist name="iie_daily"
-source: daily__mat is daily__mat__base -> {
-  select:
-    region_id,
-    total
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="iie_regions_t"
-source: regions_kept__mat is regions_kept__mat__base -> {
-  select:
-    region,
-    region_id
-}
+source: regions_kept__mat is regions_kept__mat__base
 
 #@ persist name="iie_rollup"
-source: rollup__mat is rollup__mat__base -> {
-  select:
-    region,
-    grand_total
-}
+source: rollup__mat is rollup__mat__base

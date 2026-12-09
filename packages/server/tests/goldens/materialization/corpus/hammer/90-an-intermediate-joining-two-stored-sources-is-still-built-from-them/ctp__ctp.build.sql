@@ -5,46 +5,34 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/ctp/ctp.malloy
 -- connection: orders_pg
--- sourceEntityId: 130b04c93abc4fbcd45ace2bf0bff5e8ce4f3ba785a985b073126cf289c741fb
--- compiler key: 130b04c93abc4fbcd45ace2bf0bff5e8ce4f3ba785a985b073126cf289c741fb (the sourceEntityId)
+-- sourceEntityId: 19419b266dd98e1b3a815a0f79507e1dd5b022eccc5358e978519ed2b333168c
+-- compiler key: 19419b266dd98e1b3a815a0f79507e1dd5b022eccc5358e978519ed2b333168c (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."amount"),0) as "total_amount"
-  FROM public.ctp_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
-   base."total_amount" as "total_amount"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total_amount"
+FROM public.ctp_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source daily_counts
 -- sourceID: daily_counts@<hammer>/ctp/ctp.malloy
 -- connection: orders_pg
--- sourceEntityId: 7e1ccec0acab26919b2ef3911a1d87dabdcf6cd24830f2c73a9f5c1962ea9db0
--- compiler key: 7e1ccec0acab26919b2ef3911a1d87dabdcf6cd24830f2c73a9f5c1962ea9db0 (the sourceEntityId)
+-- sourceEntityId: 8ecb0ba1fb30213898e124664fed5956b906fc4692213f71ae06f4bac64442fe
+-- compiler key: 8ecb0ba1fb30213898e124664fed5956b906fc4692213f71ae06f4bac64442fe (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COUNT(1) as "order_count"
-  FROM public.ctp_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
-   base."order_count" as "order_count"
-FROM __stage0 as base
+   COUNT(1) as "order_count"
+FROM public.ctp_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/ctp/ctp.malloy
 -- connection: orders_pg
--- sourceEntityId: da301739c09312f9cf3e1b0d12c3c91fdf5d3e1b30cb03e5622727387c99821b
--- compiler key: da301739c09312f9cf3e1b0d12c3c91fdf5d3e1b30cb03e5622727387c99821b (the sourceEntityId)
+-- sourceEntityId: 7e7d5b77f7d7730214932db51cbdb586c5c191831cb5f069207bfbf174bb74b2
+-- compiler key: 7e7d5b77f7d7730214932db51cbdb586c5c191831cb5f069207bfbf174bb74b2 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -61,23 +49,17 @@ WITH __stage0 AS (
   FROM public.ctp_orders as base
   GROUP BY 1
 )
-, __stage2 AS (
-  SELECT 
-     COALESCE(SUM(base."total_amount"),0) as "grand_total",
-     COALESCE((
-          SELECT SUM(a.val) as value
-          FROM (
-            SELECT UNNEST(list(distinct {key:c_0."order_date", val: CASE WHEN c_0."order_date" IS NOT NULL THEN c_0."order_count" END})) a
-          )
-        ),0) as "orders"
-  FROM __stage0 as base
-   LEFT JOIN __stage1 AS c_0
-    ON base."order_date"=c_0."order_date"
-)
 SELECT 
-   base."grand_total" as "grand_total",
-   base."orders" as "orders"
-FROM __stage2 as base
+   COALESCE(SUM(base."total_amount"),0) as "grand_total",
+   COALESCE((
+        SELECT SUM(a.val) as value
+        FROM (
+          SELECT UNNEST(list(distinct {key:c_0."order_date", val: CASE WHEN c_0."order_date" IS NOT NULL THEN c_0."order_count" END})) a
+        )
+      ),0) as "orders"
+FROM __stage0 as base
+ LEFT JOIN __stage1 AS c_0
+  ON base."order_date"=c_0."order_date"
 
 -- generated files
 
@@ -116,22 +98,10 @@ import { daily_counts__mat__base is daily_counts } from 'ctp.malloy'
 import { rollup__mat__base is rollup } from 'ctp.malloy'
 
 #@ persist name="ctp_daily"
-source: daily__mat is daily__mat__base -> {
-  select:
-    order_date,
-    total_amount
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="ctp_daily_counts"
-source: daily_counts__mat is daily_counts__mat__base -> {
-  select:
-    order_date,
-    order_count
-}
+source: daily_counts__mat is daily_counts__mat__base
 
 #@ persist name="ctp_rollup"
-source: rollup__mat is rollup__mat__base -> {
-  select:
-    grand_total,
-    orders
-}
+source: rollup__mat is rollup__mat__base

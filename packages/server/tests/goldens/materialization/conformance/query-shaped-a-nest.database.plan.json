@@ -7,7 +7,7 @@
         "message": "#@ persist source \"nested\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"nested\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"nested\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "nested"
       }
@@ -49,6 +49,7 @@
         "persist": {
           "name": "nested"
         },
+        "persistSynonym": true,
         "sourceID": "nested@<pkg>/m.malloy",
         "sourceName": "nested",
         "storedColumns": [
@@ -82,7 +83,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"nested\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"nested\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"nested\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"nested\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "nested"
@@ -129,9 +130,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c",
+        "sourceEntityId": "4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732",
         "sourceID": "nested@<pkg>/m.malloy",
-        "sql": "sha256:74a679f387aea669"
+        "sql": "sha256:60917d847503c16f"
       }
     }
   }

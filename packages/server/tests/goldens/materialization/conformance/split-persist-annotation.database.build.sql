@@ -5,29 +5,23 @@
 -- ==== source split_daily
 -- sourceID: split_daily@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 09f64f2baf7771d31d2a507ee84c592fa7b73dd950f6b515f995edbe3fee3b68
--- compiler key: 09f64f2baf7771d31d2a507ee84c592fa7b73dd950f6b515f995edbe3fee3b68 (the sourceEntityId)
+-- sourceEntityId: 35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533
+-- compiler key: 35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."region" as "region",
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM (
-    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-           region, status,
-           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-           CAST(order_date AS DATE) AS order_date,
-           CAST(created_at AS TIMESTAMP) AS created_at,
-           CAST("order" AS BIGINT) AS "order"
-    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-  ) as base
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."region" as "region",
-   base."total" as "total"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM (
+  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+         region, status,
+         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+         CAST(order_date AS DATE) AS order_date,
+         CAST(created_at AS TIMESTAMP) AS created_at,
+         CAST("order" AS BIGINT) AS "order"
+  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+) as base
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
@@ -47,8 +41,4 @@ source: split_daily is orders_raw -> {
 import { split_daily__mat__base is split_daily } from 'm.malloy'
 
 #@ persist name="split_daily"
-source: split_daily__mat is split_daily__mat__base -> {
-  select:
-    region,
-    total
-}
+source: split_daily__mat is split_daily__mat__base

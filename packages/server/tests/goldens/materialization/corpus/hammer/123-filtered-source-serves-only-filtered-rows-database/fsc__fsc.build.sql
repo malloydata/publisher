@@ -5,14 +5,10 @@
 -- ==== source high_value
 -- sourceID: high_value@<hammer>/fsc/fsc.malloy
 -- connection: orders_pg
--- sourceEntityId: 484f6da1d9ece2cb646ba5f83f42ce790bea2b0e6afe4acc1d697de576683418
--- compiler key: 484f6da1d9ece2cb646ba5f83f42ce790bea2b0e6afe4acc1d697de576683418 (the sourceEntityId)
+-- sourceEntityId: 3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8
+-- compiler key: 3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8 (the sourceEntityId)
 -- build SQL:
-SELECT 
-   base."order_id" as "order_id",
-   base."amount" as "amount"
-FROM (SELECT order_id, amount FROM public.fsc_orders) as base
-WHERE base."amount">=100
+SELECT order_id, amount FROM public.fsc_orders
 
 -- generated files
 
@@ -31,8 +27,4 @@ source: high_value is raw extend {
 import { high_value__mat__base is high_value } from 'fsc.malloy'
 
 #@ persist name="fsc_high_value"
-source: high_value__mat is high_value__mat__base -> {
-  select:
-    order_id,
-    amount
-}
+source: high_value__mat is high_value__mat__base

@@ -7,7 +7,7 @@
         "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "dcr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"dcr_counts\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"dcr_counts\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "counts"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "dcr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"dcr_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"dcr_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       },
@@ -27,7 +27,7 @@
         "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "dcr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"dcr_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"dcr_rollup\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "rollup"
       }
@@ -70,6 +70,7 @@
         "persist": {
           "name": "dcr_counts"
         },
+        "persistSynonym": true,
         "sourceID": "counts@<hammer>/dcr/dcr.malloy",
         "sourceName": "counts",
         "storedColumns": [
@@ -101,6 +102,7 @@
         "persist": {
           "name": "dcr_daily"
         },
+        "persistSynonym": true,
         "sourceID": "daily@<hammer>/dcr/dcr.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -132,6 +134,7 @@
         "persist": {
           "name": "dcr_rollup"
         },
+        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/dcr/dcr.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -224,9 +227,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "7c11a282086efacaca49b0a6ce26cbe48bc25fa22c9286049f00ecc278b3f632",
+        "sourceEntityId": "9649ac4da618f5bf43b41ba01ae55ea8b1bc4b58c0b17c888f1f64ad1e93bb30",
         "sourceID": "counts@<hammer>/dcr/dcr.malloy",
-        "sql": "sha256:8cf48482c1f26b0a"
+        "sql": "sha256:583d5080a9f06233"
       },
       "daily@<hammer>/dcr/dcr.malloy": {
         "annotationFields": {
@@ -257,9 +260,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "343d6c24975e7f9939fde9dce0d16a5e7958c2e8b5b97904d4d16f6ed6f221e4",
+        "sourceEntityId": "4670d7babf11d94680862c23003c6f6982bdf24affcc6e0a1c8e38be88a7d40a",
         "sourceID": "daily@<hammer>/dcr/dcr.malloy",
-        "sql": "sha256:dc311b6ddf2e9e3b"
+        "sql": "sha256:a542db75f3078817"
       },
       "rollup@<hammer>/dcr/dcr.malloy": {
         "annotationFields": {
@@ -290,9 +293,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ed4ade1f189e9cbb308ab88aab861b53967195ca468724d6c1866b045d80c784",
+        "sourceEntityId": "7198faaf8672ba01060bb77f1ae48c2820d856f5a172a1d9962efdb8094e749e",
         "sourceID": "rollup@<hammer>/dcr/dcr.malloy",
-        "sql": "sha256:8c29b07bfddcb30e"
+        "sql": "sha256:fe160456df315afe"
       }
     }
   }

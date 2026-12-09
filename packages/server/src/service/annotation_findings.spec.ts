@@ -349,7 +349,7 @@ source: lab_sql is duckdb.sql("""SELECT 'A' AS category""")
          const [warning] = coded(pkg, "materialize-not-built");
          expect(warning.subject).toBe("lab_sql");
          expect(warning.message).toContain(
-            "cannot be materialized: it reads source 'lab_sql', which is an .sql() source, and its connection",
+            "cannot be materialized: it is an .sql() source, and its connection",
          );
       },
       { timeout: 30000 },

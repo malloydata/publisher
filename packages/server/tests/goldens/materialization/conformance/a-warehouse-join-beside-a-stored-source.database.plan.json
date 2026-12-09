@@ -7,7 +7,7 @@
         "message": "#@ persist source \"cust_b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "cust_b"
       }
@@ -44,6 +44,7 @@
         "persist": {
           "name": "cust_b"
         },
+        "persistSynonym": true,
         "sourceID": "cust_b@<pkg>/m.malloy",
         "sourceName": "cust_b",
         "storedColumns": [
@@ -73,7 +74,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"cust_b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"cust_b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "cust_b"
@@ -120,9 +121,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a",
+        "sourceEntityId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280",
         "sourceID": "cust_b@<pkg>/m.malloy",
-        "sql": "sha256:bdab8c28cb0a7dbb"
+        "sql": "sha256:81fe99d466a9c86b"
       }
     }
   }

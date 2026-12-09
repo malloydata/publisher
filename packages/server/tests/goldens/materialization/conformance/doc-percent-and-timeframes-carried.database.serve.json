@@ -13,7 +13,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "monthly"
       }
     ]
@@ -65,7 +65,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "monthly",
-            "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988"
+            "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc"
           }
         ],
         "notConsidered": [],
@@ -85,7 +85,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+          "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
           "tableSql": "sha256:173266bfca53c7a3",
           "tier": "database",
           "via": "served_copy"
@@ -148,7 +148,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "monthly",
-            "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988"
+            "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc"
           }
         ],
         "notConsidered": [],
@@ -169,7 +169,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+          "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
           "tableSql": "sha256:77c71171658f08fe",
           "tier": "database",
           "via": "served_copy"
@@ -235,7 +235,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "monthly",
-            "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988"
+            "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc"
           }
         ],
         "notConsidered": [],
@@ -257,7 +257,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+          "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
           "tableSql": "sha256:877241fdb4f51895",
           "tier": "database",
           "via": "served_copy"
@@ -314,7 +314,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "monthly",
-            "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988"
+            "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc"
           }
         ],
         "notConsidered": [],
@@ -333,7 +333,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+          "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
           "tableSql": "sha256:10332c702a8b0403",
           "tier": "database",
           "via": "served_copy"

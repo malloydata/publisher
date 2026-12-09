@@ -29,15 +29,7 @@ import { alpha__mat__base is alpha } from 'coe.malloy'
 import { beta__mat__base is beta } from 'coe.malloy'
 
 #@ persist name="coe_dup"
-source: alpha__mat is alpha__mat__base -> {
-  select:
-    order_date,
-    n
-}
+source: alpha__mat is alpha__mat__base
 
 #@ persist name="coe_dup"
-source: beta__mat is beta__mat__base -> {
-  select:
-    region,
-    total
-}
+source: beta__mat is beta__mat__base

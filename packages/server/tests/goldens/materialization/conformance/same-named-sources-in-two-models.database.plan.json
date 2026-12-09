@@ -7,7 +7,7 @@
         "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "a.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"summary_placed\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"summary_placed\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "summary"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "b.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"summary_shipped\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"summary_shipped\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "summary"
       }
@@ -64,6 +64,7 @@
         "persist": {
           "name": "summary_placed"
         },
+        "persistSynonym": true,
         "sourceID": "summary@<pkg>/a.malloy",
         "sourceName": "summary",
         "storedColumns": [
@@ -95,6 +96,7 @@
         "persist": {
           "name": "summary_shipped"
         },
+        "persistSynonym": true,
         "sourceID": "summary@<pkg>/b.malloy",
         "sourceName": "summary",
         "storedColumns": [
@@ -129,14 +131,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"summary_placed\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"summary_placed\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "a.malloy",
       "severity": "warn",
       "subject": "summary"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"summary_shipped\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"summary_shipped\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "b.malloy",
       "severity": "warn",
       "subject": "summary"
@@ -194,9 +196,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f",
+        "sourceEntityId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3",
         "sourceID": "summary@<pkg>/a.malloy",
-        "sql": "sha256:c0ceed960bb8d746"
+        "sql": "sha256:d52258e1b431e257"
       },
       "summary@<pkg>/b.malloy": {
         "annotationFields": {
@@ -221,9 +223,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392",
+        "sourceEntityId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7",
         "sourceID": "summary@<pkg>/b.malloy",
-        "sql": "sha256:7fb021f6c8ebb1fa"
+        "sql": "sha256:42314ee13920b1bc"
       }
     }
   }

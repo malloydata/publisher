@@ -57,7 +57,7 @@ source: s is raw -> { group_by: id, c }
          ["s", "deprecated"],
       ]);
       expect(warned[0]?.rewrite).toStartWith(
-         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. Nothing rebuilds',
+         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. A query-shaped source then rebuilds once',
       );
       // Built as the `#(materialize)` line it is read as, named x.
       const plan = derivePackagePlan(c, null).plan;

@@ -5,27 +5,21 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/xwr/xwr.malloy
 -- connection: orders_pg
--- sourceEntityId: 85fdca465a8a0859f110830adacbc847d64d633c70c06b7234e1bf73f8b168eb
--- compiler key: 85fdca465a8a0859f110830adacbc847d64d633c70c06b7234e1bf73f8b168eb (the sourceEntityId)
+-- sourceEntityId: e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660
+-- compiler key: e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."amount"),0) as "total_amount"
-  FROM public.xwr_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
-   base."total_amount" as "total_amount"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total_amount"
+FROM public.xwr_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source monthly
 -- sourceID: monthly@<hammer>/xwr/xwr.malloy
 -- connection: orders_pg
--- sourceEntityId: 26264390ddef3562c9ef16a2fd1125c2f475da822fd97ef0260d89752ad55b8f
--- compiler key: 26264390ddef3562c9ef16a2fd1125c2f475da822fd97ef0260d89752ad55b8f (the sourceEntityId)
+-- sourceEntityId: 19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4
+-- compiler key: 19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -35,14 +29,9 @@ WITH __stage0 AS (
   GROUP BY 1
   ORDER BY 1 desc NULLS LAST
 )
-, __stage1 AS (
-  SELECT 
-     COALESCE(SUM(base."total_amount"),0) as "grand_total"
-  FROM __stage0 as base
-)
 SELECT 
-   base."grand_total" as "grand_total"
-FROM __stage1 as base
+   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+FROM __stage0 as base
 
 -- generated files
 
@@ -68,14 +57,7 @@ import { daily__mat__base is daily } from 'xwr.malloy'
 import { monthly__mat__base is monthly } from 'xwr.malloy'
 
 #@ persist name="xwr_daily"
-source: daily__mat is daily__mat__base -> {
-  select:
-    order_date,
-    total_amount
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="xwr_monthly"
-source: monthly__mat is monthly__mat__base -> {
-  select:
-    grand_total
-}
+source: monthly__mat is monthly__mat__base

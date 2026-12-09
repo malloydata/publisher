@@ -7,7 +7,7 @@
         "message": "#@ persist source \"qm_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "qmo.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"qmo_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"qmo_base\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "qm_base"
       }
@@ -106,6 +106,7 @@
         "persist": {
           "name": "qmo_base"
         },
+        "persistSynonym": true,
         "sourceID": "qm_base@<hammer>/qmo/qmo.malloy",
         "sourceName": "qm_base",
         "storedColumns": [
@@ -246,9 +247,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "78500386ed7698c950933b1ed3c268edb9a7e9a65431c6fde6410b841894103e",
+        "sourceEntityId": "59c3fb84a443df9e2ca278535e6d7bf8b22c4081fc9842d5a5cb0f139b8fa717",
         "sourceID": "qm_base@<hammer>/qmo/qmo.malloy",
-        "sql": "sha256:761703050735b235"
+        "sql": "sha256:2961eacf43ec1f0f"
       }
     }
   }

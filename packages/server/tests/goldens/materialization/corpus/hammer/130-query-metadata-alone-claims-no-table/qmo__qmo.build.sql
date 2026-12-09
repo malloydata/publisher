@@ -18,23 +18,15 @@ FROM public.qmo_orders as base
 -- ==== source qm_base
 -- sourceID: qm_base@<hammer>/qmo/qmo.malloy
 -- connection: orders_pg
--- sourceEntityId: 78500386ed7698c950933b1ed3c268edb9a7e9a65431c6fde6410b841894103e
--- compiler key: 78500386ed7698c950933b1ed3c268edb9a7e9a65431c6fde6410b841894103e (the sourceEntityId)
+-- sourceEntityId: 59c3fb84a443df9e2ca278535e6d7bf8b22c4081fc9842d5a5cb0f139b8fa717
+-- compiler key: 59c3fb84a443df9e2ca278535e6d7bf8b22c4081fc9842d5a5cb0f139b8fa717 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."amount" as "amount",
-     base."order_date" as "order_date",
-     base."order_id" as "order_id",
-     base."region" as "region"
-  FROM public.qmo_orders as base
-)
 SELECT 
    base."amount" as "amount",
    base."order_date" as "order_date",
    base."order_id" as "order_id",
    base."region" as "region"
-FROM __stage0 as base
+FROM public.qmo_orders as base
 
 -- generated files
 
@@ -74,10 +66,4 @@ source: mq__mat is mq__mat__base -> {
 }
 
 #@ persist name="qmo_base"
-source: qm_base__mat is qm_base__mat__base -> {
-  select:
-    amount,
-    order_date,
-    order_id,
-    region
-}
+source: qm_base__mat is qm_base__mat__base

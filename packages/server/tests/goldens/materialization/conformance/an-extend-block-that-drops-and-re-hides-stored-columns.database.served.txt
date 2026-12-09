@@ -17,7 +17,7 @@ type: dropped__served is {
 import "raw.malloy"
 
 #@ persist name="dropped"
-source: dropped is duckdb.virtual('baad1890ef1e75c7ee3cf0080e36a326ba06bf1c153548bf4e4f79374477f545')::dropped__served extend {
+source: dropped is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792')::dropped__served extend {
   private rename:
     id__stored is id
   dimension:

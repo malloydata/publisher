@@ -7,7 +7,7 @@
         "message": "#@ persist source \"base_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"base_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"base_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "base_daily"
       }
@@ -64,6 +64,7 @@
         "persist": {
           "name": "base_daily"
         },
+        "persistSynonym": true,
         "sourceID": "base_daily@<pkg>/m.malloy",
         "sourceName": "base_daily",
         "storedColumns": [
@@ -109,7 +110,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"base_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"base_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"base_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"base_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "base_daily"
@@ -172,9 +173,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
+        "sourceEntityId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
         "sourceID": "base_daily@<pkg>/m.malloy",
-        "sql": "sha256:7ec49ead5e1eb456"
+        "sql": "sha256:669c9a1159c0ee2c"
       }
     }
   }

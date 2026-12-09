@@ -7,7 +7,7 @@
         "message": "#@ persist source \"events\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ivl.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivl_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ivl_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "events"
       }
@@ -54,6 +54,7 @@
           "refresh": "incremental",
           "watermark": "loaded_at"
         },
+        "persistSynonym": true,
         "sourceID": "events@<hammer>/ivl/ivl.malloy",
         "sourceName": "events",
         "storedColumns": [
@@ -141,9 +142,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "abf968daebe4240a717625a853a7ff71aab012e330a5205698597a0ada3ee3e8",
+        "sourceEntityId": "5f853126c98e0bbbf7adcd993bc8d647ba38b72889f448af72cdc21a79ef89fb",
         "sourceID": "events@<hammer>/ivl/ivl.malloy",
-        "sql": "sha256:b69af57960115f41"
+        "sql": "sha256:6b4b0ec0393ff105"
       }
     }
   }

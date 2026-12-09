@@ -48,7 +48,6 @@ import { Rest } from "../lib/rest";
 import { buildServerIfNeeded, startServer } from "../lib/server";
 import {
    isReleaseVersion,
-   releaseBefore,
    type ProbeRecord,
    type UpgradeCheck,
    type UpgradeReport,
@@ -81,12 +80,6 @@ interface Probe {
    route: string;
    /** The tier it must be answered from. */
    tier: "database";
-   /**
-    * The release whose plan first addresses this route's table differently:
-    * a release before it finds no entry for it in this checkout's manifest,
-    * and answers it live until its own build.
-    */
-   addressedFrom?: string;
    query: string;
    /** The same answer computed live, from the unannotated source. */
    live: string;
@@ -97,8 +90,6 @@ const PROBES: Probe[] = [
       id: "persist-database",
       route: "#@ persist (database tier, Postgres)",
       tier: "database",
-      // 0.23.0 reads `#@ persist` on a source as `#(materialize)`.
-      addressedFrom: "0.23.0",
       query: "run: pg_daily -> { select: order_date, total_amount; order_by: order_date asc }",
       live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
    },
@@ -413,20 +404,6 @@ async function main(): Promise<void> {
          const live = await queryProbe(released.rest, p.live).catch(() => null);
          probes[p.id].after = rec;
          const before = probes[p.id].before!;
-         if (
-            p.addressedFrom !== undefined &&
-            releaseBefore(releasedVersion, p.addressedFrom)
-         ) {
-            check(
-               phase2,
-               `${p.id}: answered live (${p.addressedFrom} moved its address)`,
-               !rec.error && live !== null && same(rec.rows, live.rows),
-               rec.error
-                  ? `query failed: ${rec.error}`
-                  : `released ${JSON.stringify(rec.rows)}, live ${JSON.stringify(live?.rows)}`,
-            );
-            continue;
-         }
          check(
             phase2,
             `${p.id}: answered from its stored table, as this checkout's server answered`,

@@ -7,7 +7,7 @@
         "message": "#@ persist source \"raw_direct\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"raw_direct\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"raw_direct\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "raw_direct"
       }
@@ -44,6 +44,7 @@
         "persist": {
           "name": "raw_direct"
         },
+        "persistSynonym": true,
         "sourceID": "raw_direct@<pkg>/m.malloy",
         "sourceName": "raw_direct",
         "storedColumns": [
@@ -53,6 +54,10 @@
           },
           {
             "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "total",
             "type": "DOUBLE"
           }
         ],
@@ -73,7 +78,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"raw_direct\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"raw_direct\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"raw_direct\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"raw_direct\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "raw_direct"
@@ -120,9 +125,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "d315aa74c60e26bdae2de1c53ed1a5dbd279d607ad66f56d81a4684721304742",
+        "sourceEntityId": "1e1f98e3727ab4f0ce7de85d34d4f237f7a11123dd46e7b8a969abec8bbe672e",
         "sourceID": "raw_direct@<pkg>/m.malloy",
-        "sql": "sha256:87f04cb270dd0a15"
+        "sql": "sha256:67db551f223d004b"
       }
     }
   }

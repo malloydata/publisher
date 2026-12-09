@@ -13,7 +13,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"annotated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"annotated\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"annotated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"annotated\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "annotated"
       }
     ]
@@ -70,7 +70,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "annotated",
-            "tableId": "f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584"
+            "tableId": "e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924"
           }
         ],
         "notConsidered": [],
@@ -91,7 +91,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584",
+          "tableId": "e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924",
           "tableSql": "sha256:c99ab8cb13b2436f",
           "tier": "database",
           "via": "served_copy"
@@ -149,7 +149,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "annotated",
-            "tableId": "f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584"
+            "tableId": "e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924"
           }
         ],
         "notConsidered": [],
@@ -169,7 +169,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584",
+          "tableId": "e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924",
           "tableSql": "sha256:6e7d24d0a08f1755",
           "tier": "database",
           "via": "served_copy"

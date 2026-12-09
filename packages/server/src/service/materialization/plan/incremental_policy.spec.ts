@@ -1086,22 +1086,24 @@ source: daily is raw -> {
    );
 
    it(
-      "gates only the declaring source: a child's own #@ line is its own #(materialize), which inherits no key",
+      "gates an extending child on the declaration it INHERITED, and reports BOTH",
       async () => {
-         // `#@ persist` on a source is `#(materialize)`'s synonym, which reads
-         // a source's own notes alone: the child's `#@ name=` declares a
-         // full table of its own, and only the base's declaration fails.
+         // A `#@ persist` source inherits its base's refresh keys along the
+         // `#@` chain, as it always has, so the child's own line declares an
+         // incremental refresh too, and both rejections travel in the one
+         // thrown message.
          const messages = await loadRejection(
             `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}
 
 #@ name="child_t"
 source: child is daily extend { }`,
          );
-         const lines = messages.filter((m) => m.includes('"daily"'));
-         expect(lines).toHaveLength(1);
-         expect(lines[0]).toContain("no watermark=");
-         expect(lines[0]).toContain("[materialize-invalid]");
-         expect(messages.filter((m) => m.includes('"child"'))).toEqual([]);
+         for (const name of ['"daily"', '"child"']) {
+            const lines = messages.filter((m) => m.includes(name));
+            expect(lines).toHaveLength(1);
+            expect(lines[0]).toContain("no watermark=");
+            expect(lines[0]).toContain("[materialize-invalid]");
+         }
       },
       { timeout: 30000 },
    );

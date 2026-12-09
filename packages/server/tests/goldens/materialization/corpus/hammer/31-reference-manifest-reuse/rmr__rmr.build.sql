@@ -5,27 +5,21 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/rmr/rmr.malloy
 -- connection: orders_pg
--- sourceEntityId: 1145757c071b3a9e3bc410664aa6829c9012c09d39bc104e462e0a1ba9319baf
--- compiler key: 1145757c071b3a9e3bc410664aa6829c9012c09d39bc104e462e0a1ba9319baf (the sourceEntityId)
+-- sourceEntityId: 017934443568616422765ac9b053f6cabf4ff431ee837c61857c5e61dcf7ddb2
+-- compiler key: 017934443568616422765ac9b053f6cabf4ff431ee837c61857c5e61dcf7ddb2 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."amount"),0) as "total_amount"
-  FROM public.rmr_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
-   base."total_amount" as "total_amount"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total_amount"
+FROM public.rmr_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/rmr/rmr.malloy
 -- connection: orders_pg
--- sourceEntityId: 12348d84c9b02a5585fd9ba1802f02e6c74a8b0142585f667a60a3b4b096cf8b
--- compiler key: 12348d84c9b02a5585fd9ba1802f02e6c74a8b0142585f667a60a3b4b096cf8b (the sourceEntityId)
+-- sourceEntityId: 0a989cfe00f2150b8f35859f194234f2d6530c5a415ab81bc3b71189689c0653
+-- compiler key: 0a989cfe00f2150b8f35859f194234f2d6530c5a415ab81bc3b71189689c0653 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -35,14 +29,9 @@ WITH __stage0 AS (
   GROUP BY 1
   ORDER BY 1 desc NULLS LAST
 )
-, __stage1 AS (
-  SELECT 
-     COALESCE(SUM(base."total_amount"),0) as "grand_total"
-  FROM __stage0 as base
-)
 SELECT 
-   base."grand_total" as "grand_total"
-FROM __stage1 as base
+   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+FROM __stage0 as base
 
 -- generated files
 
@@ -68,14 +57,7 @@ import { daily__mat__base is daily } from 'rmr.malloy'
 import { rollup__mat__base is rollup } from 'rmr.malloy'
 
 #@ persist name="rmr_daily"
-source: daily__mat is daily__mat__base -> {
-  select:
-    order_date,
-    total_amount
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="rmr_rollup"
-source: rollup__mat is rollup__mat__base -> {
-  select:
-    grand_total
-}
+source: rollup__mat is rollup__mat__base

@@ -7,7 +7,7 @@
         "message": "#@ persist source \"a\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "prt.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"prt_a\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"prt_a\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "a"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "prt.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"prt_b\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"prt_b\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "b"
       }
@@ -57,6 +57,7 @@
         "persist": {
           "name": "prt_a"
         },
+        "persistSynonym": true,
         "sourceID": "a@<hammer>/prt/prt.malloy",
         "sourceName": "a",
         "storedColumns": [
@@ -83,6 +84,7 @@
         "persist": {
           "name": "prt_b"
         },
+        "persistSynonym": true,
         "sourceID": "b@<hammer>/prt/prt.malloy",
         "sourceName": "b",
         "storedColumns": [
@@ -162,9 +164,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "51580350f3f14e5eec240481a99f6ee2c0b1bc7141ee580fdbae2013db0c535e",
+        "sourceEntityId": "ef59ef604cf0537e4feb3033b52a659cc58b225653ea5d6099bcba3c226073a9",
         "sourceID": "a@<hammer>/prt/prt.malloy",
-        "sql": "sha256:29a26c9504588433"
+        "sql": "sha256:1ee9f58d5da0c402"
       },
       "b@<hammer>/prt/prt.malloy": {
         "annotationFields": {
@@ -191,9 +193,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "7569a31daebf818c7a39ba2284d950a1f73220b307d62c7af07404d3b3822a05",
+        "sourceEntityId": "ba0a6a4fc6cc47b06d9a4c4f8e5b1f1c1012b5c693a95b860fdf8cb33b2c0c70",
         "sourceID": "b@<hammer>/prt/prt.malloy",
-        "sql": "sha256:e8e6acadc67756cc"
+        "sql": "sha256:c638a76d32f14ec4"
       }
     }
   }

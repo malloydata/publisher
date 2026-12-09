@@ -21,7 +21,7 @@
         "message": "#@ persist source \"by_region\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ppd.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_by_region\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ppd_by_region\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "by_region"
       },
@@ -31,7 +31,7 @@
         "message": "#@ persist source \"by_region_lake\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ppd.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_lake\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ppd_lake\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "by_region_lake"
       },
@@ -41,7 +41,7 @@
         "message": "#@ persist source \"by_region_unbound\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ppd.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_unbound\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ppd_unbound\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "by_region_unbound"
       }
@@ -81,6 +81,7 @@
         "persist": {
           "name": "ppd_by_region"
         },
+        "persistSynonym": true,
         "sourceID": "by_region@<hammer>/ppd/ppd.malloy",
         "sourceName": "by_region",
         "storedColumns": [
@@ -112,6 +113,7 @@
         "persist": {
           "name": "ppd_lake"
         },
+        "persistSynonym": true,
         "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
         "sourceName": "by_region_lake",
         "storedColumns": [
@@ -205,9 +207,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "b87c6558ccac8443094f2d2261a8104c149ee1919c88293a1d8167a6bc12b7c8",
+        "sourceEntityId": "f6d0d83dd93c3646eac596da34fa50c71d39ff74397c1df6b15c050b1dacb808",
         "sourceID": "by_region@<hammer>/ppd/ppd.malloy",
-        "sql": "sha256:d1f6671811d0fa4f"
+        "sql": "sha256:c30312edb117871b"
       },
       "by_region_lake@<hammer>/ppd/ppd.malloy": {
         "annotationFields": {
@@ -238,9 +240,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "a90b45baeb9855dea351bcec60118d783c830a0826b305251812131a4ebd31d0",
+        "sourceEntityId": "22ade7cfc28d62953e008ba3e028be94029151144772f7ad39523dd43e659133",
         "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
-        "sql": "sha256:d1f6671811d0fa4f"
+        "sql": "sha256:c30312edb117871b"
       }
     }
   }

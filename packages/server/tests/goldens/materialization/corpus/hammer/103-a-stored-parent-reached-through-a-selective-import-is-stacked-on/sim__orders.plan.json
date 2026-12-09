@@ -7,7 +7,7 @@
         "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "orders.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"sim_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"sim_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "orders.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"sim_weekly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"sim_weekly\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "weekly"
       }
@@ -57,6 +57,7 @@
         "persist": {
           "name": "sim_daily"
         },
+        "persistSynonym": true,
         "sourceID": "daily@<hammer>/sim/orders.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -83,6 +84,7 @@
         "persist": {
           "name": "sim_weekly"
         },
+        "persistSynonym": true,
         "sourceID": "weekly@<hammer>/sim/orders.malloy",
         "sourceName": "weekly",
         "storedColumns": [
@@ -162,9 +164,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "92775dcbcbe6015e0e8c8ee339708c1fc6c9a01034b05c9ec2d04b2bfb34c7cd",
+        "sourceEntityId": "bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3",
         "sourceID": "daily@<hammer>/sim/orders.malloy",
-        "sql": "sha256:956819d11c1d6aa0"
+        "sql": "sha256:c82ed3437e494633"
       },
       "weekly@<hammer>/sim/orders.malloy": {
         "annotationFields": {
@@ -191,9 +193,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "c9aa520f5986ab5352ae9829c21c3815d61905cd74c583a55d2924604e5e6d46",
+        "sourceEntityId": "cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179",
         "sourceID": "weekly@<hammer>/sim/orders.malloy",
-        "sql": "sha256:27a3af25f04cd8b5"
+        "sql": "sha256:6a2fd2da4e6da0a6"
       }
     }
   }

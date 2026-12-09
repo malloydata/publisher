@@ -5,27 +5,21 @@
 -- ==== source orders_base
 -- sourceID: orders_base@<pkg>/multi_level.malloy
 -- connection: duckdb
--- sourceEntityId: c6756fc643fdc38144e1916f6735007ecb69c3f0b572155d03708ffd4e559b06
--- compiler key: 87f64cf3bd3e429342c447a7ecaa143c96fcb0006cac2e957ef2219ab3fc6462
+-- sourceEntityId: 1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911
+-- compiler key: 54d09a855ffdde69ba0ad3118d97631e8b6a42e40ec038c4b4e52846cc821315
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."category" as "category",
-     COALESCE(SUM(base."amount"),0) as "total_amount"
-  FROM 'data/orders.csv' as base
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."category" as "category",
-   base."total_amount" as "total_amount"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total_amount"
+FROM 'data/orders.csv' as base
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- ==== source orders_rollup
 -- sourceID: orders_rollup@<pkg>/multi_level.malloy
 -- connection: duckdb
--- sourceEntityId: f0dec3a31a60769a8baea2a785262fe2866d350765e6b97669f9f7d5d86a7e6e
--- compiler key: d69be06df0f48bcfcbc8b024c1751afa62cf65ab69b02d3d0e9389ae4f86fcde
+-- sourceEntityId: ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2
+-- compiler key: f16ff28010004bd1d26b6c3a5216d2417b23a6f8d3b723dc377db5dc6a89a7f9
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -35,14 +29,9 @@ WITH __stage0 AS (
   GROUP BY 1
   ORDER BY 2 desc NULLS LAST
 )
-, __stage1 AS (
-  SELECT 
-     COUNT(1) as "category_count"
-  FROM __stage0 as base
-)
 SELECT 
-   base."category_count" as "category_count"
-FROM __stage1 as base
+   COUNT(1) as "category_count"
+FROM __stage0 as base
 
 -- generated files
 
@@ -72,14 +61,7 @@ import { orders_base__mat__base is orders_base } from 'multi_level.malloy'
 import { orders_rollup__mat__base is orders_rollup } from 'multi_level.malloy'
 
 #@ persist name="orders_base"
-source: orders_base__mat is orders_base__mat__base -> {
-  select:
-    category,
-    total_amount
-}
+source: orders_base__mat is orders_base__mat__base
 
 #@ persist name="orders_rollup"
-source: orders_rollup__mat is orders_rollup__mat__base -> {
-  select:
-    category_count
-}
+source: orders_rollup__mat is orders_rollup__mat__base

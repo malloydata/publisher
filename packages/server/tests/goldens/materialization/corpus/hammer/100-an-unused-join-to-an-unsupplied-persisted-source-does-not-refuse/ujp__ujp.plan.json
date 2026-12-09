@@ -7,7 +7,7 @@
         "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ujp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujp_counts\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ujp_counts\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "counts"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ujp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujp_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ujp_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       },
@@ -27,7 +27,7 @@
         "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ujp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujp_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ujp_rollup\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "rollup"
       }
@@ -70,6 +70,7 @@
         "persist": {
           "name": "ujp_counts"
         },
+        "persistSynonym": true,
         "sourceID": "counts@<hammer>/ujp/ujp.malloy",
         "sourceName": "counts",
         "storedColumns": [
@@ -101,6 +102,7 @@
         "persist": {
           "name": "ujp_daily"
         },
+        "persistSynonym": true,
         "sourceID": "daily@<hammer>/ujp/ujp.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -127,6 +129,7 @@
         "persist": {
           "name": "ujp_rollup"
         },
+        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/ujp/ujp.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -215,9 +218,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9eb8c9305d03ed0882465bbad9cb9e5f73afb345d19747001537bf91955b1e2d",
+        "sourceEntityId": "e0c8608d950cd1f4e05681cf328f0e8220dce2ad4498722787626adba3fb9772",
         "sourceID": "counts@<hammer>/ujp/ujp.malloy",
-        "sql": "sha256:b119c776104522ed"
+        "sql": "sha256:2a44a3a11402a3a7"
       },
       "daily@<hammer>/ujp/ujp.malloy": {
         "annotationFields": {
@@ -248,9 +251,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "b14cace58d9026a235dad2cf6fbe7b7da399fd3b3ec8a38151084acc7bd6584d",
+        "sourceEntityId": "9e2946c24d93348533d887f4a1a76b78f6f3f4489f71eb0efec8d704340d4cd9",
         "sourceID": "daily@<hammer>/ujp/ujp.malloy",
-        "sql": "sha256:f2de0f7df479df7e"
+        "sql": "sha256:b7f056d69637eec7"
       },
       "rollup@<hammer>/ujp/ujp.malloy": {
         "annotationFields": {
@@ -277,9 +280,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "15fea1fbbfbacaeb8de6b118a563ea306e2077a28b64e3ca34aae25e71fcade1",
+        "sourceEntityId": "6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784",
         "sourceID": "rollup@<hammer>/ujp/ujp.malloy",
-        "sql": "sha256:ff63af067b1956fb"
+        "sql": "sha256:ab3b3d534af515d2"
       }
     }
   }

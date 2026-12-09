@@ -26,6 +26,9 @@ import * as path from "path";
 import { identifier, stringLiteral } from "../../malloy_text";
 import { fileURLToPath, pathToFileURL } from "url";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
+import { plannedSources, presentAs } from "./addressing";
+import type { OtherFileBases } from "./stored_base_copy";
+import type { PersistSource } from "@malloydata/malloy";
 import type { Omission } from "../domain/omitted_sources";
 import { capabilitiesOf } from "../domain/dialect";
 import {
@@ -1868,6 +1871,68 @@ async function compileCrossFileCompanion(
       modelFile: file,
       modelDef: def,
    };
+}
+
+/**
+ * The `#(materialize)` companions of `files`, other model files of the
+ * package whose stored sources a downstream of `args.modelPath` reads, as
+ * that downstream's second compile reads them ({@link OtherFileBases}): each
+ * compiled once per package plan and shared through
+ * `args.crossFileCompanions`. A file whose companion fails or plans nothing
+ * is left out, so its sources' downstreams name it unplanned.
+ */
+export async function otherFileBases(
+   args: Pick<
+      CompanionArgs,
+      "packagePath" | "modelPath" | "getRuntime" | "crossFileCompanions"
+   >,
+   files: Iterable<string>,
+): Promise<Map<string, OtherFileBases>> {
+   const out = new Map<string, OtherFileBases>();
+   const companions: CrossFileCompanions =
+      args.crossFileCompanions ?? new Map();
+   const modelFile = path.resolve(args.packagePath, args.modelPath);
+   const stack = new Set([modelFile]);
+   for (const file of files) {
+      let found = companions.get(file);
+      if (!found) {
+         found = compileCrossFileCompanion(
+            { ...args, contents: {}, givens: {} },
+            file,
+            stack,
+            companions,
+         ).catch((error: unknown) => ({
+            unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
+         }));
+         companions.set(file, found);
+      }
+      const companion = await found;
+      if ("unplanned" in companion || !companion.generated) continue;
+      const { generated } = companion;
+      const byName = new Map(
+         generated.plans.map((p) => [p.buildSourceName, p]),
+      );
+      const planned = new Map<string, PersistSource>();
+      for (const source of plannedSources(
+         await generated.runtime.getBuildTargets(generated.model),
+      )) {
+         const plan = byName.get(source.name);
+         if (!plan || planned.has(plan.sourceID)) continue;
+         planned.set(
+            plan.sourceID,
+            presentAs(source, {
+               name: plan.sourceName,
+               sourceID: plan.sourceID,
+            }),
+         );
+      }
+      out.set(file, {
+         plans: generated.plans,
+         files: generated.files,
+         planned,
+      });
+   }
+   return out;
 }
 
 /**

@@ -7,7 +7,7 @@
         "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "frp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"frp_deals_t\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"frp_deals_t\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "deals"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"w\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "frp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"frp_w\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"frp_w\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "w"
       },
@@ -27,7 +27,7 @@
         "message": "#@ persist source \"x\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "frp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"frp_x\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"frp_x\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "x"
       },
@@ -37,7 +37,7 @@
         "message": "#@ persist source \"y\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "frp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"frp_y\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"frp_y\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "y"
       },
@@ -47,7 +47,7 @@
         "message": "#@ persist source \"z\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "frp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"frp_z\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"frp_z\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "z"
       }
@@ -106,6 +106,7 @@
         "persist": {
           "name": "frp_deals_t"
         },
+        "persistSynonym": true,
         "sourceID": "deals@<hammer>/frp/frp.malloy",
         "sourceName": "deals",
         "storedColumns": [
@@ -140,6 +141,7 @@
         "persist": {
           "name": "frp_w"
         },
+        "persistSynonym": true,
         "sourceID": "w@<hammer>/frp/frp.malloy",
         "sourceName": "w",
         "storedColumns": [
@@ -162,6 +164,7 @@
         "persist": {
           "name": "frp_x"
         },
+        "persistSynonym": true,
         "sourceID": "x@<hammer>/frp/frp.malloy",
         "sourceName": "x",
         "storedColumns": [
@@ -184,6 +187,7 @@
         "persist": {
           "name": "frp_y"
         },
+        "persistSynonym": true,
         "sourceID": "y@<hammer>/frp/frp.malloy",
         "sourceName": "y",
         "storedColumns": [
@@ -211,6 +215,7 @@
         "persist": {
           "name": "frp_z"
         },
+        "persistSynonym": true,
         "sourceID": "z@<hammer>/frp/frp.malloy",
         "sourceName": "z",
         "storedColumns": [
@@ -329,9 +334,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "7d9bd248bc02df3974a232026d005fca3bfdaf70fc9555d7138721e710578a4c",
+        "sourceEntityId": "9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb",
         "sourceID": "deals@<hammer>/frp/frp.malloy",
-        "sql": "sha256:309e79de9ab487d2"
+        "sql": "sha256:74410f416dfdb875"
       },
       "w@<hammer>/frp/frp.malloy": {
         "annotationFields": {
@@ -358,9 +363,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "cfa2b4fc62a74548e88e2f04058f7d74b0357fc2c8c4f271c4c9e9ccb54fddae",
+        "sourceEntityId": "cf4461896a5a940f45f0c599155081dacaa0ffd03f1f54e78e9b2c8d7548daa2",
         "sourceID": "w@<hammer>/frp/frp.malloy",
-        "sql": "sha256:95677fc9f4b6a8e1"
+        "sql": "sha256:a5125726ba95fc51"
       },
       "x@<hammer>/frp/frp.malloy": {
         "annotationFields": {
@@ -387,9 +392,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "56bfd8556967fc92560a7b3b6bab68bb75b39a0f715ed09a4b41c086c102fa44",
+        "sourceEntityId": "83831f3a9aa8a6acd61b001f72557a76b91abf07a388b09cfb13f139d4188f7d",
         "sourceID": "x@<hammer>/frp/frp.malloy",
-        "sql": "sha256:664702e570b499f6"
+        "sql": "sha256:787c119fc325a94c"
       },
       "y@<hammer>/frp/frp.malloy": {
         "annotationFields": {
@@ -416,9 +421,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "1d7f72199aa61f2a4f38c88db8e5480f92c6a43245608891c1d8930ebbf38c38",
+        "sourceEntityId": "d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71",
         "sourceID": "y@<hammer>/frp/frp.malloy",
-        "sql": "sha256:b97cc7e11351b08c"
+        "sql": "sha256:867732553290df63"
       },
       "z@<hammer>/frp/frp.malloy": {
         "annotationFields": {
@@ -449,9 +454,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "b3177b3c9718d37d54498323512198c38afa2c49aa79d6f4055e0dc7583ef092",
+        "sourceEntityId": "7fb062ba34fdf1e0f477bf692648688cde2a49d50e1465ea3cb238400364d387",
         "sourceID": "z@<hammer>/frp/frp.malloy",
-        "sql": "sha256:100030ecd4ca0f99"
+        "sql": "sha256:3ec65c68bd07eb44"
       }
     }
   }

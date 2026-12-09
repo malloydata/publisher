@@ -7,7 +7,7 @@
         "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "monthly"
       }
@@ -64,6 +64,7 @@
         "persist": {
           "name": "monthly"
         },
+        "persistSynonym": true,
         "sourceID": "monthly@<pkg>/m.malloy",
         "sourceName": "monthly",
         "storedColumns": [
@@ -90,6 +91,10 @@
           {
             "name": "discount_rate",
             "type": "DOUBLE"
+          },
+          {
+            "name": "share",
+            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -109,7 +114,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "monthly"
@@ -172,9 +177,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+        "sourceEntityId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
         "sourceID": "monthly@<pkg>/m.malloy",
-        "sql": "sha256:1b44eec2b835345d"
+        "sql": "sha256:66a70d0fec36cb34"
       }
     }
   }

@@ -18,7 +18,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "pv_base"
       }
     ]
@@ -146,7 +146,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "pv_base",
-            "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2"
+            "tableId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792"
           }
         ],
         "notConsidered": [],
@@ -166,7 +166,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
+          "tableId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
           "tableSql": "sha256:785735467df7ce6c",
           "tier": "database",
           "via": "served_copy"

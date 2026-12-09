@@ -95,8 +95,10 @@ import { bigintKeySides } from "../domain/key_type_probe";
 import { keyTypeProbePipeline } from "../text/key_check_text";
 import {
    storedBaseBuildSource,
+   overStoredOf,
    storedBaseCopies,
-   storedMaterializeUpstream,
+   storedMaterializeUpstreams,
+   type StoredBaseCopy,
    type MaterializedBases,
    type StoredMaterializeBase,
 } from "./stored_base_copy";
@@ -127,10 +129,11 @@ interface GeneratedRollups {
 }
 
 /**
- * The rollups that may read their base's stored table, and what their second
- * compile needs: a database rollup over a database `#(materialize)` base
- * (or its `#@ persist` synonym) that `materialized` planned as a plain table
- * (its copy, `stored`, by the base's declared name).
+ * The rollups that may read their base's stored tables, and what their
+ * second compile needs: a database rollup whose base is, extends or joins
+ * database `#(materialize)` sources (or their `#@ persist` synonym), in this
+ * model file or another, each planned as a plain table (`stored`, by the
+ * base's declared name).
  */
 function overStoredBaseNotes(
    map: SourceMap,
@@ -141,28 +144,28 @@ function overStoredBaseNotes(
    materialized: MaterializedBases | undefined,
 ): {
    rollups: Set<string>;
-   stored: Map<string, StoredMaterializeBase>;
+   stored: Map<string, StoredMaterializeBase[]>;
 } {
    // By the sourceID the companion declares each rollup under.
    const rollups = new Set<string>();
-   const stored = new Map<string, StoredMaterializeBase>();
+   const stored = new Map<string, StoredMaterializeBase[]>();
    for (const plan of plans) {
       // A base read from its build copy is never its stored table.
       if (readsBuildCopy(plan)) continue;
       const def = map.node(plan.baseSourceID)?.def as
          | { annotations?: AnnotationsDef }
          | undefined;
-      // The base's own `#(materialize)`, or the one source it extends that
-      // declares one, in this model.
-      const base = storedMaterializeUpstream(
+      // The base's own `#(materialize)`, or the sources it extends or joins
+      // that declare one.
+      const bases = storedMaterializeUpstreams(
          map,
          def,
          modelDef,
          modelFile,
          materialized,
       );
-      if (!base || "unusable" in base) continue;
-      stored.set(plan.baseDeclaredName, base);
+      if (!bases || "unusable" in bases) continue;
+      stored.set(plan.baseDeclaredName, bases);
       rollups.add(`${plan.rollupSourceName}@${companionHref}`);
    }
    return { rollups, stored };
@@ -468,18 +471,18 @@ async function compileOverStoredBases(args: {
 }): Promise<ReadonlyMap<string, OverStoredBase>> {
    const { files, modelFile, overStored } = args;
    const url = args.companionURL;
-   const modelURL = pathToFileURL(modelFile);
    const out = new Map<string, OverStoredBase>();
    if (overStored.rollups.size === 0) return out;
    let kept: Map<string, string> | undefined;
-   let stored: Map<string, { url: string; text: string }>;
+   let stored: Map<string, StoredBaseCopy>;
    try {
       kept = await files.blanked(args.modelDef);
       if (!kept) return out;
-      stored = storedBaseCopies(
+      const read = kept;
+      stored = await storedBaseCopies(
          overStored.stored,
-         kept.get(overlayKey(modelURL)) ?? (await files.readIfAny(modelURL)),
          modelFile,
+         async (u) => read.get(overlayKey(u)) ?? (await files.readIfAny(u)),
       );
    } catch (error) {
       warnWarehouse(args.modelPath, error);
@@ -497,7 +500,11 @@ async function compileOverStoredBases(args: {
       try {
          await files.compile(
             new URL(copy.url),
-            new Map([...materializedFiles, [copy.url, copy.text]]),
+            new Map([
+               ...materializedFiles,
+               ...copy.overlay,
+               [copy.url, copy.text],
+            ]),
          );
       } catch (error) {
          reportPlanDiagnostic(
@@ -542,7 +549,7 @@ async function compileOverStoredBases(args: {
 
    /** Compile the companion over `copies`, filling `out`. Throws on a Malloy error. */
    async function compileOverStored(
-      copies: ReadonlyMap<string, { url: string; text: string }>,
+      copies: ReadonlyMap<string, StoredBaseCopy>,
    ): Promise<void> {
       const overlay = new Map(
          copies.size === 0 ? (kept as Map<string, string>) : materializedFiles,
@@ -557,23 +564,34 @@ async function compileOverStoredBases(args: {
                  new Set(copies.keys()),
               ) as string),
       );
-      for (const { url: copy, text: copyText } of copies.values()) {
-         overlay.set(copy, copyText);
+      for (const copy of copies.values()) {
+         for (const [file, fileText] of copy.overlay) {
+            overlay.set(file, fileText);
+         }
+         overlay.set(copy.url, copy.text);
       }
       const compiled = await files.compile(url, overlay);
       const sources = plannedSources(
          await compiled.runtime.getBuildTargets(compiled.model),
       );
-      // Each stored base's build source, as this compile holds it.
-      const buildSources = new Map<string, PersistSource>();
-      for (const [name, base] of overStored.stored) {
-         const found = storedBaseBuildSource(
-            sources,
-            base,
-            modelFile,
-            modelDefOf(compiled.model),
+      // Each rollup base's stored bases, each with its build source as this
+      // compile holds it.
+      const built = new Map<
+         string,
+         { base: StoredMaterializeBase; buildSource?: PersistSource }[]
+      >();
+      for (const [name, bases] of overStored.stored) {
+         built.set(
+            name,
+            bases.map((base) => ({
+               base,
+               buildSource: storedBaseBuildSource(
+                  sources,
+                  base,
+                  modelDefOf(compiled.model),
+               ),
+            })),
          );
-         if (found) buildSources.set(name, found);
       }
       const baseOf = new Map(
          args.plans.map((p) => [
@@ -585,18 +603,14 @@ async function compileOverStoredBases(args: {
          if (!overStored.rollups.has(source.sourceID)) continue;
          const base = baseOf.get(source.sourceID) as string;
          if (!overStored.stored.has(base)) continue;
-         const baseBuildSource = copies.has(base)
-            ? buildSources.get(base)
-            : undefined;
-         if (baseBuildSource) {
-            const rerootedSourceID = overStored.stored.get(base)!.plan.sourceID;
-            out.set(source.sourceID, {
-               source,
-               baseBuildSource,
-               rerootedSourceID,
-               upstreamSourceIDs: [rerootedSourceID],
-            });
-         }
+         const bases = copies.has(base) ? built.get(base) : undefined;
+         if (!bases?.length || bases.some((b) => !b.buildSource)) continue;
+         const [first, ...rest] = bases;
+         out.set(source.sourceID, {
+            source,
+            ...overStoredOf(first!, rest),
+            upstreamSourceIDs: bases.map((b) => b.base.plan.sourceID),
+         });
       }
    }
 }

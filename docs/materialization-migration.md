@@ -26,7 +26,7 @@ compared to live.
 
 | v1 spelling | v2 spelling | On `main` today |
 | --- | --- | --- |
-| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Read as that line since 0.23.0, with a `deprecated-persist-keys` warning; moving rebuilds nothing ([Upgrading to 0.23.0](#upgrading-to-0230-persist-on-a-source-is-materialize)) |
+| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Read as that line since 0.23.0, with a `deprecated-persist-keys` warning; nothing rebuilds on upgrade ([Upgrading to 0.23.0](#upgrading-to-0230-persist-on-a-source-is-materialize)) |
 | `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | On a source, rewritten into an extract at load, with a `storage-rewritten` warning; will fail the load in a future release. On a view or named query, fails the load (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
 | `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Read as that line since 0.23.0; on a source the v1 line warns (`deprecated-persist-keys`) |
 | `#@ preaggregate grain=["a", "b"]` or `#(preaggregate)` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Required: either spelling fails the load (`rollup-invalid`), naming the exact `#(rollup)` line |
@@ -44,17 +44,15 @@ keyed line still warns `deprecated-persist-keys`, and does not fail the load. A 
 both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). `#@ persist` on
 a view or a named query is unchanged.
 
-**Every `#@ persist` source rebuilds once.** Its content address is now the `#(materialize)` one, so
-after the upgrade it answers live until the next build writes its table (at the same `name=` when it
-has one). Run a build after upgrading.
+**Nothing rebuilds.** A query-shaped `#@ persist` source stores its query's output, as its table
+always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is
+the source itself, so its table keeps its content address: a bound table keeps serving, and an
+incremental source does not seed again. Moving the line to `#(materialize)` rebuilds the source once,
+since `#(materialize)` also stores the `extend` block's dimensions.
 
-**What can now be refused that loaded or built before:**
-
-- **A persisted view, named query or rollup over a source that joins two or more stored sources.**
-  It was built over each upstream's table; under `#(materialize)` rules a downstream reads one
-  upstream's table, so it is refused (`upstream_table_unusable`, with its route's `*-not-built`
-  warning) and answered live. Store the joined result as a source of its own with
-  `#(materialize)` and point the view at it.
+**What can now be answered live that was served from its table:** a stored source whose trailing
+`extend` writes `rename:`, and the other stored sources in its file. Their rows are live's
+([#2397](https://github.com/malloydata/publisher/issues/2397)).
 
 **What now loads or builds that did not:**
 
@@ -69,11 +67,10 @@ has one). Run a build after upgrading.
 
 **What builds differently:** a stored source whose query reads another stored source
 (`monthly is daily -> { … }`) is built from the warehouse, as `#(materialize)` builds it, rather
-than over `daily`'s table: the same rows, at the cost of recomputing `daily`'s query. A persisted
-view or named query over one query-shaped stored source still reads its table. And an extension
-that writes its own `#@` line (`#@ name="t2"`) no longer inherits its base's `refresh=`,
-`watermark=` or `freshness.*`, since a `#(materialize)` declaration is its own source's alone:
-write the keys it needs on its own line.
+than over `daily`'s table: the same rows and address, at the cost of recomputing `daily`'s query.
+A persisted view, named query or rollup over stored sources, joined or in another file, reads their
+tables. An extension that writes its own `#@` line (`#@ name="t2"`) inherits its base's
+`refresh=`, `watermark=`, `merge_key=`, `lookback=` and `freshness.*`, as before.
 
 ## What is deprecated, and when
 

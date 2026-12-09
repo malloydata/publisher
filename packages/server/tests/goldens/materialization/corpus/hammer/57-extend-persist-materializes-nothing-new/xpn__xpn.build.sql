@@ -5,6 +5,21 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/xpn/xpn.malloy
 -- connection: orders_pg
+-- sourceEntityId: bd29f84b198b7058b58a1cbef4774d845588da858e70d57921ee712eb72c23a4
+-- compiler key: bd29f84b198b7058b58a1cbef4774d845588da858e70d57921ee712eb72c23a4 (the sourceEntityId)
+-- build SQL:
+SELECT 
+   base."order_date" as "order_date",
+   COALESCE(SUM(base."amount"),0) as "total_amount",
+   COUNT(1) as "num_orders"
+FROM public.xpn_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
+
+-- ==== source daily_with_avg
+-- sourceID: daily_with_avg@<hammer>/xpn/xpn.malloy
+-- connection: orders_pg
+-- reads: daily@<hammer>/xpn/xpn.malloy
 -- sourceEntityId: 63db49bfb4887bf6f7c7d52cbe87b26a4101dc2bfbc8923de64782fefbc87825
 -- compiler key: 63db49bfb4887bf6f7c7d52cbe87b26a4101dc2bfbc8923de64782fefbc87825 (the sourceEntityId)
 -- build SQL:
@@ -22,42 +37,11 @@ SELECT
    base."total_amount" as "total_amount",
    base."num_orders" as "num_orders"
 FROM __stage0 as base
-
--- ==== source daily_with_avg
--- sourceID: daily_with_avg@<hammer>/xpn/xpn.malloy
--- connection: orders_pg
--- reads: daily@<hammer>/xpn/xpn.malloy
--- sourceEntityId: 10af0a689ab1d33fa267edccfee9b38f232a481a836609bdfba15e481a9dc305
--- compiler key: 10af0a689ab1d33fa267edccfee9b38f232a481a836609bdfba15e481a9dc305 (the sourceEntityId)
--- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."amount"),0) as "total_amount",
-     COUNT(1) as "num_orders"
-  FROM public.xpn_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
-, __stage1 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     base."total_amount" as "total_amount",
-     base."num_orders" as "num_orders"
-  FROM __stage0 as base
-)
-SELECT 
-   base."order_date" as "order_date",
-   base."total_amount" as "total_amount",
-   base."num_orders" as "num_orders",
-   base."total_amount"*1.0/base."num_orders" as "avg_order_value"
-FROM __stage1 as base
 -- build SQL with every other planned source built:
 SELECT 
    base."order_date" as "order_date",
    base."total_amount" as "total_amount",
-   base."num_orders" as "num_orders",
-   base."total_amount"*1.0/base."num_orders" as "avg_order_value"
+   base."num_orders" as "num_orders"
 FROM built.daily as base
 
 -- generated files
@@ -99,12 +83,7 @@ source: daily_with_avg is daily extend {
 import { daily__mat__base is daily } from 'xpn.malloy'
 
 #@ persist name="daily_tbl"
-source: daily__mat is daily__mat__base -> {
-  select:
-    order_date,
-    total_amount,
-    num_orders
-}
+source: daily__mat is daily__mat__base
 
 -- ==== <hammer>/xpn/xpn.malloy.1.materialize-level.malloy
 ##! experimental.persistence
@@ -115,8 +94,7 @@ source: daily_with_avg__mat is daily_with_avg__mat__base -> {
   select:
     order_date,
     total_amount,
-    num_orders,
-    avg_order_value
+    num_orders
 }
 
 -- ==== <hammer>/xpn/xpn.malloy.materialize.malloy

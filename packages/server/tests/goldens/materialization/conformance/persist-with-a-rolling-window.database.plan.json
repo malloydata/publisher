@@ -7,7 +7,7 @@
         "message": "#@ persist source \"recent_body\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "recent_body"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"recent_read\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "recent_read"
       }
@@ -68,6 +68,7 @@
         "persist": {
           "name": "recent_body"
         },
+        "persistSynonym": true,
         "sourceID": "recent_body@<pkg>/m.malloy",
         "sourceName": "recent_body",
         "storedColumns": [
@@ -86,6 +87,10 @@
           {
             "name": "created_at",
             "type": "TIMESTAMP"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -117,6 +122,7 @@
         "persist": {
           "name": "recent_read"
         },
+        "persistSynonym": true,
         "readTimeTerms": [
           {
             "code": "created_at >= now - 3650 days",
@@ -153,6 +159,10 @@
           {
             "name": "created_at",
             "type": "TIMESTAMP"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
           }
         ]
       }
@@ -176,14 +186,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"recent_body\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"recent_body\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "recent_body"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"recent_read\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"recent_read\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "recent_read"
@@ -250,9 +260,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "4b6a62ecb74e4f92cbcb3d101a052e791a6ba061a4f3351721593ae7239ceee5",
+        "sourceEntityId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e",
         "sourceID": "recent_body@<pkg>/m.malloy",
-        "sql": "sha256:a6e3bff1204d788c"
+        "sql": "sha256:7530d77eab4b2e7d"
       },
       "recent_read@<pkg>/m.malloy": {
         "annotationFields": {
@@ -285,9 +295,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "6c28f90ce6885ec0bd561386059fae6392092036bba3cc7848d361755ec25d1c",
+        "sourceEntityId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3",
         "sourceID": "recent_read@<pkg>/m.malloy",
-        "sql": "sha256:86d7f2d0f65a6ae0"
+        "sql": "sha256:8abac9b75b117861"
       }
     }
   }

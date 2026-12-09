@@ -7,7 +7,7 @@
         "message": "#@ persist source \"dropped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"dropped\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"dropped\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "dropped"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"rehidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"rehidden\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"rehidden\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "rehidden"
       }
@@ -62,6 +62,7 @@
         "persist": {
           "name": "dropped"
         },
+        "persistSynonym": true,
         "sourceID": "dropped@<pkg>/m.malloy",
         "sourceName": "dropped",
         "storedColumns": [
@@ -75,6 +76,10 @@
           },
           {
             "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "total",
             "type": "DOUBLE"
           }
         ],
@@ -116,6 +121,7 @@
         "persist": {
           "name": "rehidden"
         },
+        "persistSynonym": true,
         "sourceID": "rehidden@<pkg>/m.malloy",
         "sourceName": "rehidden",
         "storedColumns": [
@@ -154,14 +160,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"dropped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"dropped\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"dropped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"dropped\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "dropped"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"rehidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"rehidden\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"rehidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"rehidden\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "rehidden"
@@ -216,9 +222,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "baad1890ef1e75c7ee3cf0080e36a326ba06bf1c153548bf4e4f79374477f545",
+        "sourceEntityId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
         "sourceID": "dropped@<pkg>/m.malloy",
-        "sql": "sha256:cf42e36d76a6c21f"
+        "sql": "sha256:1c11c4f32b8df464"
       },
       "rehidden@<pkg>/m.malloy": {
         "annotationFields": {

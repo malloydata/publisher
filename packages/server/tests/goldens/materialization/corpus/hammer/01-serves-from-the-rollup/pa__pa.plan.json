@@ -7,7 +7,7 @@
         "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pa.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"analytics.pa_orders_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"analytics.pa_orders_tbl\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "orders"
       }
@@ -71,6 +71,7 @@
         "persist": {
           "name": "analytics.pa_orders_tbl"
         },
+        "persistSynonym": true,
         "sourceID": "orders@<hammer>/pa/pa.malloy",
         "sourceName": "orders",
         "storedColumns": [
@@ -88,6 +89,14 @@
           },
           {
             "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "regional",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "total",
             "type": "DOUBLE"
           }
         ],
@@ -308,9 +317,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "96ffae075246a0aae48fec1d8ec070a82faa67b26ba6df168ce96b30e67b5403",
+        "sourceEntityId": "92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067",
         "sourceID": "orders@<hammer>/pa/pa.malloy",
-        "sql": "sha256:6b732417d4820165"
+        "sql": "sha256:26896c2cf062695f"
       },
       "orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy": {
         "annotationFields": {

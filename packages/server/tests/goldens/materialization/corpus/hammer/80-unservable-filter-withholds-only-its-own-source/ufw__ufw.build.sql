@@ -5,30 +5,18 @@
 -- ==== source big_orders
 -- sourceID: big_orders@<hammer>/ufw/ufw.malloy
 -- connection: orders_pg
--- sourceEntityId: 83944763a65b1e5004f496d045a8c989a10a29326207ec9f9d608a898a5ce016
--- compiler key: 83944763a65b1e5004f496d045a8c989a10a29326207ec9f9d608a898a5ce016 (the sourceEntityId)
+-- sourceEntityId: b3a7b4387305e65a36cc06104d98177215fbab151e1c3a6efdff636e75d03094
+-- compiler key: ce93f068a04f2bc1d492bc4e4076e4254c853603a798d714265a7f93370a6b08
 -- build SQL:
-SELECT 
-   base."order_id" as "order_id",
-   base."amount" as "amount",
-   base."region_id" as "region_id"
-FROM (SELECT order_id, amount, region_id FROM public.ufw_orders) as base
-WHERE base."amount">=100
+SELECT order_id, amount, region_id FROM public.ufw_orders
 
 -- ==== source north_orders
 -- sourceID: north_orders@<hammer>/ufw/ufw.malloy
 -- connection: orders_pg
--- sourceEntityId: b81a255aaeabcf661ae7d0b1587011606b7fc762027cfb8206490cd1c5b6e0fb
--- compiler key: b81a255aaeabcf661ae7d0b1587011606b7fc762027cfb8206490cd1c5b6e0fb (the sourceEntityId)
+-- sourceEntityId: 44589c74b782738c623f171e7e7c544148c90a3890ccf366d4970854621b76ac
+-- compiler key: ce93f068a04f2bc1d492bc4e4076e4254c853603a798d714265a7f93370a6b08
 -- build SQL:
-SELECT 
-   base."order_id" as "order_id",
-   base."amount" as "amount",
-   base."region_id" as "region_id"
-FROM (SELECT order_id, amount, region_id FROM public.ufw_orders) as base
- INNER JOIN public.ufw_regions AS regions_0
-  ON base."region_id"=regions_0."region_id"
-WHERE regions_0."region_name"='North'
+SELECT order_id, amount, region_id FROM public.ufw_orders
 
 -- generated files
 
@@ -60,17 +48,7 @@ import { big_orders__mat__base is big_orders } from 'ufw.malloy'
 import { north_orders__mat__base is north_orders } from 'ufw.malloy'
 
 #@ persist name="ufw_big"
-source: big_orders__mat is big_orders__mat__base -> {
-  select:
-    order_id,
-    amount,
-    region_id
-}
+source: big_orders__mat is big_orders__mat__base
 
 #@ persist name="ufw_north"
-source: north_orders__mat is north_orders__mat__base -> {
-  select:
-    order_id,
-    amount,
-    region_id
-}
+source: north_orders__mat is north_orders__mat__base

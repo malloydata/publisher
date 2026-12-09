@@ -5,8 +5,8 @@
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/cim/agg.malloy
 -- connection: orders_pg
--- sourceEntityId: e2dd1fe6133f20b3f63ec803cb0f802956610598d592bd73f6dcb29ca808e563
--- compiler key: e2dd1fe6133f20b3f63ec803cb0f802956610598d592bd73f6dcb29ca808e563 (the sourceEntityId)
+-- sourceEntityId: a3a214c891e0ab845be62a8fa88a472b7d57a157c972a21b11ac1e7664d7949e
+-- compiler key: a3a214c891e0ab845be62a8fa88a472b7d57a157c972a21b11ac1e7664d7949e (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -24,35 +24,23 @@ WITH __stage0 AS (
      base."total_amount" as "total_amount"
   FROM __stage0 as base
 )
-, __stage2 AS (
-  SELECT 
-     COALESCE(SUM(base."total_amount"),0) as "grand_total"
-  FROM __stage1 as base
-)
 SELECT 
-   base."grand_total" as "grand_total"
-FROM __stage2 as base
+   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+FROM __stage1 as base
 
 -- ==== source daily
 -- sourceID: daily@<hammer>/cim/base.malloy
 -- connection: orders_pg
--- sourceEntityId: 8ed3be883850b9b58465ea74578eb2e85d793b47ed1f8d101a9c019f382c43f8
--- compiler key: 8ed3be883850b9b58465ea74578eb2e85d793b47ed1f8d101a9c019f382c43f8 (the sourceEntityId)
+-- sourceEntityId: cf7d087d64620ff1eb2c523463c0b6628858e8050579b6f504efd253c86afeb8
+-- compiler key: cf7d087d64620ff1eb2c523463c0b6628858e8050579b6f504efd253c86afeb8 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."amount"),0) as "total_amount",
-     COUNT(1) as "order_count"
-  FROM public.cim_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
-   base."total_amount" as "total_amount",
-   base."order_count" as "order_count"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total_amount",
+   COUNT(1) as "order_count"
+FROM public.cim_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- generated files
 
@@ -70,10 +58,7 @@ source: rollup is daily_public -> {
 import { rollup__mat__base is rollup } from 'agg.malloy'
 
 #@ persist name="cim_rollup"
-source: rollup__mat is rollup__mat__base -> {
-  select:
-    grand_total
-}
+source: rollup__mat is rollup__mat__base
 
 -- ==== <hammer>/cim/base.malloy
 ##! experimental { persistence, access_modifiers }
@@ -98,9 +83,4 @@ source: daily_public is daily -> { select: * } include {
 import { daily__mat__base is daily } from 'base.malloy'
 
 #@ persist name="cim_daily"
-source: daily__mat is daily__mat__base -> {
-  select:
-    order_date,
-    total_amount,
-    order_count
-}
+source: daily__mat is daily__mat__base

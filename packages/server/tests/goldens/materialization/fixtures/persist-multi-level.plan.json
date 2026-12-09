@@ -7,7 +7,7 @@
         "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "multi_level.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "orders_base"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "multi_level.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "orders_rollup"
       }
@@ -57,6 +57,7 @@
         "persist": {
           "name": "orders_base"
         },
+        "persistSynonym": true,
         "sourceID": "orders_base@<pkg>/multi_level.malloy",
         "sourceName": "orders_base",
         "storedColumns": [
@@ -83,6 +84,7 @@
         "persist": {
           "name": "orders_rollup"
         },
+        "persistSynonym": true,
         "sourceID": "orders_rollup@<pkg>/multi_level.malloy",
         "sourceName": "orders_rollup",
         "storedColumns": [
@@ -113,14 +115,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "multi_level.malloy",
       "severity": "warn",
       "subject": "orders_base"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "multi_level.malloy",
       "severity": "warn",
       "subject": "orders_rollup"
@@ -177,9 +179,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "c6756fc643fdc38144e1916f6735007ecb69c3f0b572155d03708ffd4e559b06",
+        "sourceEntityId": "1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911",
         "sourceID": "orders_base@<pkg>/multi_level.malloy",
-        "sql": "sha256:7f4d2d9f97f5c12a",
+        "sql": "sha256:9ef1424a8fa233c7",
         "upstreamSchemas": [
           {
             "columns": [
@@ -223,9 +225,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "f0dec3a31a60769a8baea2a785262fe2866d350765e6b97669f9f7d5d86a7e6e",
+        "sourceEntityId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2",
         "sourceID": "orders_rollup@<pkg>/multi_level.malloy",
-        "sql": "sha256:18971e2c0b16325c",
+        "sql": "sha256:a64e6c9f91637058",
         "upstreamSchemas": [
           {
             "columns": [

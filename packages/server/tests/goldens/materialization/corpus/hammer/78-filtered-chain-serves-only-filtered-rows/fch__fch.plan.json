@@ -7,7 +7,7 @@
         "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "fch.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fch_deals_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"fch_deals_tbl\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "deals"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"pipeline_now\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "fch.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fch_open_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"fch_open_tbl\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "pipeline_now"
       }
@@ -69,6 +69,7 @@
         "persist": {
           "name": "fch_deals_tbl"
         },
+        "persistSynonym": true,
         "sourceID": "deals@<hammer>/fch/fch.malloy",
         "sourceName": "deals",
         "storedColumns": [
@@ -151,6 +152,7 @@
         "persist": {
           "name": "fch_open_tbl"
         },
+        "persistSynonym": true,
         "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
         "sourceName": "pipeline_now",
         "storedColumns": [
@@ -246,9 +248,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "947b6d6ec8cbd35fdd33d464ffd75a70f140404cf88c0b84af987d37656a2682",
+        "sourceEntityId": "0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586",
         "sourceID": "deals@<hammer>/fch/fch.malloy",
-        "sql": "sha256:42b0a9a417635405"
+        "sql": "sha256:becc8d0f65a9021d"
       },
       "pipeline_now@<hammer>/fch/fch.malloy": {
         "annotationFields": {
@@ -281,9 +283,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2d371a3aa9373b0c8a72e2e37da99e41fe54e96f2139ec91821674036708fe50",
+        "sourceEntityId": "17d3f8715ee17e79b4366a5e7459f91897c5b83b84481a40a2f96f97f5858c2b",
         "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
-        "sql": "sha256:dd134ab0810ef904"
+        "sql": "sha256:41ec3331e603fbbb"
       }
     }
   }

@@ -18,12 +18,12 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "orders_base"
       },
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "orders_rollup"
       }
     ]
@@ -64,7 +64,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "orders_base",
-            "tableId": "c6756fc643fdc38144e1916f6735007ecb69c3f0b572155d03708ffd4e559b06"
+            "tableId": "1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911"
           }
         ],
         "notConsidered": [
@@ -74,7 +74,7 @@
             "origin": "materialize",
             "relationship": "below",
             "sourceName": "orders_rollup",
-            "tableId": "f0dec3a31a60769a8baea2a785262fe2866d350765e6b97669f9f7d5d86a7e6e"
+            "tableId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2"
           }
         ],
         "query": {
@@ -89,7 +89,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "c6756fc643fdc38144e1916f6735007ecb69c3f0b572155d03708ffd4e559b06",
+          "tableId": "1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911",
           "tableSql": "sha256:1d2fb1ba59a55917",
           "tier": "database",
           "via": "served_copy"
@@ -136,7 +136,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "orders_rollup",
-            "tableId": "f0dec3a31a60769a8baea2a785262fe2866d350765e6b97669f9f7d5d86a7e6e"
+            "tableId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2"
           }
         ],
         "notConsidered": [],
@@ -152,7 +152,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f0dec3a31a60769a8baea2a785262fe2866d350765e6b97669f9f7d5d86a7e6e",
+          "tableId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2",
           "tableSql": "sha256:55b9d95c19706730",
           "tier": "database",
           "via": "served_copy"

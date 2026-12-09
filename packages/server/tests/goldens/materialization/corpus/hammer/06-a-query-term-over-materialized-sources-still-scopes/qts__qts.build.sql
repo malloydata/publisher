@@ -5,44 +5,27 @@
 -- ==== source orders_all
 -- sourceID: orders_all@<hammer>/qts/qts.malloy
 -- connection: orders_pg
--- sourceEntityId: 3fd9eed52bdc415ecaae90ee5f39365c4d1491b266ab4baf1e9ea7c766ec171d
--- compiler key: 3fd9eed52bdc415ecaae90ee5f39365c4d1491b266ab4baf1e9ea7c766ec171d (the sourceEntityId)
+-- sourceEntityId: cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777
+-- compiler key: cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."amount" as "amount",
-     base."list_id" as "list_id",
-     base."order_id" as "order_id",
-     base."org_id" as "org_id"
-  FROM (SELECT order_id, org_id, list_id, amount FROM public.qts_orders) as base
-)
 SELECT 
    base."amount" as "amount",
    base."list_id" as "list_id",
    base."order_id" as "order_id",
    base."org_id" as "org_id"
-FROM __stage0 as base
-WHERE true
+FROM (SELECT order_id, org_id, list_id, amount FROM public.qts_orders) as base
 
 -- ==== source vis_all
 -- sourceID: vis_all@<hammer>/qts/qts.malloy
 -- connection: orders_pg
--- sourceEntityId: e55b261c07eedd2b43fac5602f1fc1da5b502c3850a90d2a96a2e57577c5828f
--- compiler key: e55b261c07eedd2b43fac5602f1fc1da5b502c3850a90d2a96a2e57577c5828f (the sourceEntityId)
+-- sourceEntityId: 078aa0b9c4af42d0dbfe0de503073ec707e9dfd2ebd4b9d37772740cee5ae011
+-- compiler key: 078aa0b9c4af42d0dbfe0de503073ec707e9dfd2ebd4b9d37772740cee5ae011 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."list_id" as "list_id",
-     base."org_id" as "org_id",
-     base."user_id" as "user_id"
-  FROM (SELECT org_id, user_id, list_id FROM public.qts_visibility) as base
-)
 SELECT 
    base."list_id" as "list_id",
    base."org_id" as "org_id",
    base."user_id" as "user_id"
-FROM __stage0 as base
-WHERE true
+FROM (SELECT org_id, user_id, list_id FROM public.qts_visibility) as base
 
 -- generated files
 
@@ -131,22 +114,11 @@ import { vis_all__mat__base is vis_all } from 'qts.malloy.1.materialize-build.ma
 import { ORG_ID } from 'qts.malloy'
 
 #@ persist name="qts_orders_all"
-source: orders_all__mat is orders_all__mat__base -> {
-  select:
-    amount,
-    list_id,
-    order_id,
-    org_id
-} extend {
+source: orders_all__mat is orders_all__mat__base extend {
   where: org_id = $ORG_ID
 }
 
 #@ persist name="qts_vis_all"
-source: vis_all__mat is vis_all__mat__base -> {
-  select:
-    list_id,
-    org_id,
-    user_id
-} extend {
+source: vis_all__mat is vis_all__mat__base extend {
   where: org_id = $ORG_ID
 }

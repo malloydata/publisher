@@ -125,7 +125,7 @@ describe("refusal findings, byte for byte", () => {
             model: "m.malloy",
             subject: "no_delta",
             message:
-               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as',
+               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
             code: "deprecated-persist-keys",
             severity: "warn",
          },

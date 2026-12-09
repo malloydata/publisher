@@ -42,15 +42,20 @@ import {
 const PROOF_TABLE = "publisher_over_stored_proof_table";
 
 /**
- * Whether `variant`, `planned` compiled over its upstream's stored table,
+ * Whether `variant`, `planned` compiled over its upstreams' stored tables,
  * builds `planned`'s table. `base` is the upstream a `#(materialize)`
- * variant re-roots (its planned table source); absent for a `#@ persist`
- * upstream. Never throws: a check that cannot be made is false.
+ * variant re-roots first (its planned table source); absent for a
+ * `#@ persist`-kept upstream. Each base the variant re-roots, the first and
+ * `alsoOver`, must present its build source at its planned address, and the
+ * variant's SQL must read the table of at least one. `plannedOf` finds the planned
+ * table source of an upstream `alsoOver` names, when the variant does not
+ * carry it. Never throws: a check that cannot be made is false.
  */
 export function overStoredProven(
    planned: PersistSource,
    variant: OverStoredBase,
    base?: PersistSource,
+   plannedOf: (sourceID: string) => PersistSource | undefined = () => undefined,
 ): boolean {
    try {
       const address = (s: PersistSource) =>
@@ -60,22 +65,37 @@ export function overStoredProven(
          return address(variant.source) === address(planned);
       }
       if (!sameColumns(variant.source, planned)) return false;
-      if (!base) return false;
-      const buildSource = presentAs(variant.baseBuildSource, {
-         name: base.name,
-         sourceID: base.sourceID,
-      });
-      const baseAddress = address(base);
-      if (address(buildSource) !== baseAddress) return false;
+      const first = base ?? variant.plannedBaseSource;
+      if (!first) return false;
+      const bases = [
+         { buildSource: variant.baseBuildSource, planned: first },
+         ...(variant.alsoOver ?? []).map((b) => ({
+            buildSource: b.baseBuildSource,
+            planned: b.plannedSource ?? plannedOf(b.rerootedSourceID),
+         })),
+      ];
       const only = new Manifest();
-      only.update(baseAddress, { tableName: PROOF_TABLE });
-      // Also under the compiler's own key for the base, which differs from
-      // its address when the address folds in a `name=` or projection.
-      only.update(compilerBuildId(buildSource), { tableName: PROOF_TABLE });
-      return readsTable(
-         buildSQLOf(variant.source, only.buildManifest),
-         PROOF_TABLE,
-      );
+      const tables: string[] = [];
+      for (const [k, b] of bases.entries()) {
+         if (!b.planned) return false;
+         const buildSource = presentAs(b.buildSource, {
+            name: b.planned.name,
+            sourceID: b.planned.sourceID,
+         });
+         const baseAddress = address(b.planned);
+         if (address(buildSource) !== baseAddress) return false;
+         const table = `${PROOF_TABLE}_${k}`;
+         tables.push(table);
+         only.update(baseAddress, { tableName: table });
+         // Also under the compiler's own key for the base, which differs from
+         // its address when the address folds in a `name=` or projection.
+         only.update(compilerBuildId(buildSource), { tableName: table });
+      }
+      const sql = buildSQLOf(variant.source, only.buildManifest);
+      // A base the variant's query never reads (a join it does not use) is
+      // left out of its SQL; each one it reads resolves to its table, as
+      // its build source's address holds.
+      return tables.some((table) => readsTable(sql, table));
    } catch {
       return false;
    }

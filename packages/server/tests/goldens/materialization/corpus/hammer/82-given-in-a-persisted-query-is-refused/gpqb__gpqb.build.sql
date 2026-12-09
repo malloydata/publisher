@@ -5,20 +5,13 @@
 -- ==== source outside
 -- sourceID: outside@<hammer>/gpqb/gpqb.malloy
 -- connection: orders_pg
--- sourceEntityId: f37faa349a8bbe31d3c08c3888ba89117d0668d3a1fd9e4ef78e087d356db633
--- compiler key: f37faa349a8bbe31d3c08c3888ba89117d0668d3a1fd9e4ef78e087d356db633 (the sourceEntityId)
+-- sourceEntityId: 942f2859572fa2acb5ad81db6a9b1b5b23d38353818b53407289545b4e2fe3fc
+-- compiler key: 942f2859572fa2acb5ad81db6a9b1b5b23d38353818b53407289545b4e2fe3fc (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."amount" as "amount",
-     base."org_id" as "org_id"
-  FROM (SELECT org_id, amount FROM public.gpq_rows) as base
-)
 SELECT 
    base."amount" as "amount",
    base."org_id" as "org_id"
-FROM __stage0 as base
-WHERE true
+FROM (SELECT org_id, amount FROM public.gpq_rows) as base
 
 -- generated files
 
@@ -46,10 +39,6 @@ import { outside__mat__base is outside } from 'gpqb.malloy.0.materialize-build.m
 import { ORG_ID } from 'gpqb.malloy'
 
 #@ persist name="gpqb_outside"
-source: outside__mat is outside__mat__base -> {
-  select:
-    amount,
-    org_id
-} extend {
+source: outside__mat is outside__mat__base extend {
   where: org_id = $ORG_ID
 }

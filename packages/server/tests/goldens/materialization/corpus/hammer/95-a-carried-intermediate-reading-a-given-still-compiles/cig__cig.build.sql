@@ -5,29 +5,22 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/cig/cig.malloy
 -- connection: orders_pg
--- sourceEntityId: 649f56cf1567d0516461daa1816296b323649a1d6cc45b87e5847df673d9648b
--- compiler key: 649f56cf1567d0516461daa1816296b323649a1d6cc45b87e5847df673d9648b (the sourceEntityId)
+-- sourceEntityId: e27cb5498cfa910170634ba0b5bbc714d81aedb8abb90539cae65d24835f62b0
+-- compiler key: e27cb5498cfa910170634ba0b5bbc714d81aedb8abb90539cae65d24835f62b0 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     base."region" as "region",
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM public.cig_orders as base
-  GROUP BY 1,2
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
    base."region" as "region",
-   base."total" as "total"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM public.cig_orders as base
+GROUP BY 1,2
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/cig/cig.malloy
 -- connection: orders_pg
--- sourceEntityId: 36763b8fe51d2adc22266d7cd0405558172aa15837a218360b6ed4d4240248cf
--- compiler key: 36763b8fe51d2adc22266d7cd0405558172aa15837a218360b6ed4d4240248cf (the sourceEntityId)
+-- sourceEntityId: 31679b00e56acf24b4de3827230b7b7847a807b8f7a444f69684202a4af92fc3
+-- compiler key: 31679b00e56acf24b4de3827230b7b7847a807b8f7a444f69684202a4af92fc3 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -45,14 +38,9 @@ WITH __stage0 AS (
      base."total" as "total"
   FROM __stage0 as base
 )
-, __stage2 AS (
-  SELECT 
-     COALESCE(SUM(base."total"),0) as "grand_total"
-  FROM __stage1 as base
-)
 SELECT 
-   base."grand_total" as "grand_total"
-FROM __stage2 as base
+   COALESCE(SUM(base."total"),0) as "grand_total"
+FROM __stage1 as base
 
 -- generated files
 
@@ -84,15 +72,7 @@ import { daily__mat__base is daily } from 'cig.malloy'
 import { rollup__mat__base is rollup } from 'cig.malloy'
 
 #@ persist name="cig_daily"
-source: daily__mat is daily__mat__base -> {
-  select:
-    order_date,
-    region,
-    total
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="cig_rollup"
-source: rollup__mat is rollup__mat__base -> {
-  select:
-    grand_total
-}
+source: rollup__mat is rollup__mat__base

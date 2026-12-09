@@ -5,31 +5,23 @@
 -- ==== source pv_base
 -- sourceID: pv_base@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2
--- compiler key: cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2 (the sourceEntityId)
+-- sourceEntityId: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792
+-- compiler key: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."id" as "id",
-     base."region" as "region",
-     base."status" as "status",
-     base."amount" as "amount"
-  FROM (
-    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-           region, status,
-           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-           CAST(order_date AS DATE) AS order_date,
-           CAST(created_at AS TIMESTAMP) AS created_at,
-           CAST("order" AS BIGINT) AS "order"
-    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-  ) as base
-)
 SELECT 
    base."id" as "id",
    base."region" as "region",
    base."status" as "status",
    base."amount" as "amount"
-FROM __stage0 as base
+FROM (
+  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+         region, status,
+         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+         CAST(order_date AS DATE) AS order_date,
+         CAST(created_at AS TIMESTAMP) AS created_at,
+         CAST("order" AS BIGINT) AS "order"
+  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+) as base
 
 -- ==== source pv_base__by_region__view
 -- sourceID: pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy
@@ -81,13 +73,7 @@ source: pv_base is orders_raw -> {
 import { pv_base__mat__base is pv_base } from 'm.malloy'
 
 #@ persist name="pv_base"
-source: pv_base__mat is pv_base__mat__base -> {
-  select:
-    id,
-    region,
-    status,
-    amount
-}
+source: pv_base__mat is pv_base__mat__base
 
 -- ==== <pkg>/m.malloy.persist-view.malloy (text 1 of 2)
 ##! experimental.persistence
@@ -109,8 +95,4 @@ import { pv_base__mat } from 'm.malloy.materialize.malloy'
 import "raw.malloy"
 
                          
-source: pv_base is pv_base__mat extend {
-  measure: total is amount.sum()
-  #(materialize) name="pv_base_by_region"
-  view: by_region is { group_by: region; aggregate: total }
-}
+source: pv_base is pv_base__mat

@@ -32,8 +32,8 @@ FROM __stage0 as base
 -- ==== source west_spend
 -- sourceID: west_spend@<pkg>/chained_hidden.malloy
 -- connection: duckdb
--- sourceEntityId: 202e50ceeb670464a4758d8368f4e3d105d2f27c6104a55a8afc146dfe0639f4
--- compiler key: 202e50ceeb670464a4758d8368f4e3d105d2f27c6104a55a8afc146dfe0639f4 (the sourceEntityId)
+-- sourceEntityId: f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572
+-- compiler key: f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -49,18 +49,12 @@ WITH __stage0 AS (
     ) AS t(id, segment, home_region, amount)
   ) as base
 )
-, __stage1 AS (
-  SELECT 
-     base."segment" as "segment",
-     COALESCE(SUM(CASE WHEN base."home_region"='west' THEN base."amount" END),0) as "west_total"
-  FROM __stage0 as base
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."segment" as "segment",
-   base."west_total" as "west_total"
-FROM __stage1 as base
+   COALESCE(SUM(CASE WHEN base."home_region"='west' THEN base."amount" END),0) as "west_total"
+FROM __stage0 as base
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
@@ -140,8 +134,4 @@ source: customers_hidden__mat is customers_hidden__mat__base -> {
 }
 
 #@ persist name="west_spend"
-source: west_spend__mat is west_spend__mat__base -> {
-  select:
-    segment,
-    west_total
-}
+source: west_spend__mat is west_spend__mat__base

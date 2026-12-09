@@ -7,7 +7,7 @@
         "message": "#@ persist source \"_orders_fact\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "wmf.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"wmf_orders_fact\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"wmf_orders_fact\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "_orders_fact"
       }
@@ -73,6 +73,7 @@
         "persist": {
           "name": "wmf_orders_fact"
         },
+        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -130,6 +131,10 @@
           },
           {
             "name": "region_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "total",
             "type": "DOUBLE"
           }
         ],
@@ -197,9 +202,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "8b630499659efdab15567105ff8bb72fb50a39bfc43a4cd74aadbc9735fcb995",
+        "sourceEntityId": "f53e38ebc79dae53078691595c194b4e45f21c3a6a8284b4163b76abf28242c6",
         "sourceID": "_orders_fact@<hammer>/wmf/wmf.malloy",
-        "sql": "sha256:0f2f2c72fe5f0030",
+        "sql": "sha256:6ef54ac9444e1bcc",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

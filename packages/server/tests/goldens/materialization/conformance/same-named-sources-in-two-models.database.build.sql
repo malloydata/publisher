@@ -5,58 +5,46 @@
 -- ==== source summary
 -- sourceID: summary@<pkg>/a.malloy
 -- connection: duckdb
--- sourceEntityId: 2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f
--- compiler key: 2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f (the sourceEntityId)
+-- sourceEntityId: 29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3
+-- compiler key: 29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."region" as "region",
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM (
-    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-           region, status,
-           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-           CAST(order_date AS DATE) AS order_date,
-           CAST(created_at AS TIMESTAMP) AS created_at,
-           CAST("order" AS BIGINT) AS "order"
-    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-  ) as base
-  WHERE base."status"='placed'
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."region" as "region",
-   base."total" as "total"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM (
+  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+         region, status,
+         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+         CAST(order_date AS DATE) AS order_date,
+         CAST(created_at AS TIMESTAMP) AS created_at,
+         CAST("order" AS BIGINT) AS "order"
+  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+) as base
+WHERE base."status"='placed'
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- ==== source summary
 -- sourceID: summary@<pkg>/b.malloy
 -- connection: duckdb
--- sourceEntityId: dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392
--- compiler key: dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392 (the sourceEntityId)
+-- sourceEntityId: 16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7
+-- compiler key: 16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."region" as "region",
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM (
-    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-           region, status,
-           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-           CAST(order_date AS DATE) AS order_date,
-           CAST(created_at AS TIMESTAMP) AS created_at,
-           CAST("order" AS BIGINT) AS "order"
-    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-  ) as base
-  WHERE base."status"='shipped'
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."region" as "region",
-   base."total" as "total"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM (
+  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+         region, status,
+         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+         CAST(order_date AS DATE) AS order_date,
+         CAST(created_at AS TIMESTAMP) AS created_at,
+         CAST("order" AS BIGINT) AS "order"
+  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+) as base
+WHERE base."status"='shipped'
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
@@ -76,11 +64,7 @@ source: summary is orders_raw -> {
 import { summary__mat__base is summary } from 'a.malloy'
 
 #@ persist name="summary_placed"
-source: summary__mat is summary__mat__base -> {
-  select:
-    region,
-    total
-}
+source: summary__mat is summary__mat__base
 
 -- ==== <pkg>/b.malloy
 ##! experimental { persistence }
@@ -98,8 +82,4 @@ source: summary is orders_raw -> {
 import { summary__mat__base is summary } from 'b.malloy'
 
 #@ persist name="summary_shipped"
-source: summary__mat is summary__mat__base -> {
-  select:
-    region,
-    total
-}
+source: summary__mat is summary__mat__base

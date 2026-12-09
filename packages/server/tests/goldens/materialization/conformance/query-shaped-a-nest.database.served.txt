@@ -12,4 +12,4 @@ type: nested__served is {
 import "raw.malloy"
 
 #@ persist name="nested"
-source: nested is duckdb.virtual('2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c')::nested__served
+source: nested is duckdb.virtual('4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732')::nested__served

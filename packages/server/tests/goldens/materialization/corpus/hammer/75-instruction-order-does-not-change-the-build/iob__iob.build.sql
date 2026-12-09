@@ -5,27 +5,21 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/iob/iob.malloy
 -- connection: orders_pg
--- sourceEntityId: f615b3d10c3aee2cd74d42d4da22b11ab788b0a4b03269d904f53aad8fee72c2
--- compiler key: f615b3d10c3aee2cd74d42d4da22b11ab788b0a4b03269d904f53aad8fee72c2 (the sourceEntityId)
+-- sourceEntityId: 0416b96383e1693279bed5c6e6571eb4dc9d61869c7d0d21d4b3de0f37952c3c
+-- compiler key: 0416b96383e1693279bed5c6e6571eb4dc9d61869c7d0d21d4b3de0f37952c3c (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."amount"),0) as "total_amount"
-  FROM public.iob_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
-   base."total_amount" as "total_amount"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total_amount"
+FROM public.iob_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/iob/iob.malloy
 -- connection: orders_pg
--- sourceEntityId: ec6e82fc9f2880409506a2096b22b7e021aaf87ff8ff688cc963d24057ed17f9
--- compiler key: ec6e82fc9f2880409506a2096b22b7e021aaf87ff8ff688cc963d24057ed17f9 (the sourceEntityId)
+-- sourceEntityId: f2fb2227eff44a9017d6606a3f354fd44ea476f4aba3bc952a9cf144acaa30cc
+-- compiler key: f2fb2227eff44a9017d6606a3f354fd44ea476f4aba3bc952a9cf144acaa30cc (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -35,14 +29,9 @@ WITH __stage0 AS (
   GROUP BY 1
   ORDER BY 1 desc NULLS LAST
 )
-, __stage1 AS (
-  SELECT 
-     COALESCE(SUM(base."total_amount"),0) as "grand_total"
-  FROM __stage0 as base
-)
 SELECT 
-   base."grand_total" as "grand_total"
-FROM __stage1 as base
+   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+FROM __stage0 as base
 
 -- generated files
 
@@ -68,14 +57,7 @@ import { daily__mat__base is daily } from 'iob.malloy'
 import { rollup__mat__base is rollup } from 'iob.malloy'
 
 #@ persist name="iob_daily"
-source: daily__mat is daily__mat__base -> {
-  select:
-    order_date,
-    total_amount
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="iob_rollup"
-source: rollup__mat is rollup__mat__base -> {
-  select:
-    grand_total
-}
+source: rollup__mat is rollup__mat__base

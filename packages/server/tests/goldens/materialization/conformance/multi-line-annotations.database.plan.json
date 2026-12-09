@@ -7,7 +7,7 @@
         "message": "#@ persist source \"annotated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"annotated\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"annotated\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "annotated"
       }
@@ -49,6 +49,7 @@
         "persist": {
           "name": "annotated"
         },
+        "persistSynonym": true,
         "sourceID": "annotated@<pkg>/m.malloy",
         "sourceName": "annotated",
         "storedColumns": [
@@ -62,6 +63,10 @@
           },
           {
             "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "grand",
             "type": "DOUBLE"
           }
         ],
@@ -82,7 +87,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"annotated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"annotated\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"annotated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"annotated\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "annotated"
@@ -133,9 +138,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584",
+        "sourceEntityId": "e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924",
         "sourceID": "annotated@<pkg>/m.malloy",
-        "sql": "sha256:3051a723d696dab0"
+        "sql": "sha256:e769eaed28ff99e4"
       }
     }
   }

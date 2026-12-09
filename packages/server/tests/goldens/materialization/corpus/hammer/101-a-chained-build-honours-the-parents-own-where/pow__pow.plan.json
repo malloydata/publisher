@@ -7,7 +7,7 @@
         "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pow.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pow_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"pow_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pow.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pow_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"pow_rollup\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "rollup"
       },
@@ -27,7 +27,7 @@
         "message": "#@ persist source \"rollup_wide\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pow.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pow_rollup_wide\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"pow_rollup_wide\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "rollup_wide"
       }
@@ -70,6 +70,7 @@
         "persist": {
           "name": "pow_daily"
         },
+        "persistSynonym": true,
         "sourceID": "daily@<hammer>/pow/pow.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -96,6 +97,7 @@
         "persist": {
           "name": "pow_rollup"
         },
+        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/pow/pow.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -118,6 +120,7 @@
         "persist": {
           "name": "pow_rollup_wide"
         },
+        "persistSynonym": true,
         "sourceID": "rollup_wide@<hammer>/pow/pow.malloy",
         "sourceName": "rollup_wide",
         "storedColumns": [
@@ -206,9 +209,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "73f1ce96382b41ee1eee6627cac60da8afd93d41fd7eb8639e91171721c91cf2",
+        "sourceEntityId": "da948460b5d6502931ca9f86fd869d810bbdf141b4a9533d3255071595e54840",
         "sourceID": "daily@<hammer>/pow/pow.malloy",
-        "sql": "sha256:8d9b6338d76d0f76"
+        "sql": "sha256:356d50c9e4db9794"
       },
       "rollup@<hammer>/pow/pow.malloy": {
         "annotationFields": {
@@ -235,9 +238,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "b701578f2c900597f97e064fbe0a93bff9c9889cc4b1ce382fe1dd062ea819da",
+        "sourceEntityId": "ac73059f2d2e96c361028db929c2655c05cee2fb50faac3574446180a1367142",
         "sourceID": "rollup@<hammer>/pow/pow.malloy",
-        "sql": "sha256:d4061721bfbf3cf3"
+        "sql": "sha256:3e705754835cf125"
       },
       "rollup_wide@<hammer>/pow/pow.malloy": {
         "annotationFields": {
@@ -264,9 +267,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5f879f6204cee2711330e80981a35ea25dc2adfc522d2d4efeca5de515728162",
+        "sourceEntityId": "e4a9b36d870cf7eae94fb53d317300f830933e333b93f795ba93fd34c8096ae4",
         "sourceID": "rollup_wide@<hammer>/pow/pow.malloy",
-        "sql": "sha256:249ccfa2842d8950"
+        "sql": "sha256:223cda5ad9f8db21"
       }
     }
   }

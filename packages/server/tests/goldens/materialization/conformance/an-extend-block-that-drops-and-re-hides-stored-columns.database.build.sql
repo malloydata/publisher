@@ -5,30 +5,23 @@
 -- ==== source dropped
 -- sourceID: dropped@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: baad1890ef1e75c7ee3cf0080e36a326ba06bf1c153548bf4e4f79374477f545
--- compiler key: baad1890ef1e75c7ee3cf0080e36a326ba06bf1c153548bf4e4f79374477f545 (the sourceEntityId)
+-- sourceEntityId: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792
+-- compiler key: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."id" as "id",
-     base."region" as "region",
-     base."status" as "status",
-     base."amount" as "amount"
-  FROM (
-    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-           region, status,
-           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-           CAST(order_date AS DATE) AS order_date,
-           CAST(created_at AS TIMESTAMP) AS created_at,
-           CAST("order" AS BIGINT) AS "order"
-    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-  ) as base
-)
 SELECT 
    base."id" as "id",
    base."region" as "region",
+   base."status" as "status",
    base."amount" as "amount"
-FROM __stage0 as base
+FROM (
+  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+         region, status,
+         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+         CAST(order_date AS DATE) AS order_date,
+         CAST(created_at AS TIMESTAMP) AS created_at,
+         CAST("order" AS BIGINT) AS "order"
+  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+) as base
 
 -- ==== source rehidden
 -- sourceID: rehidden@<pkg>/m.malloy
@@ -106,12 +99,7 @@ import { dropped__mat__base is dropped } from 'm.malloy'
 import { rehidden__mat__base is rehidden } from 'm.malloy.0.materialize-build.malloy'
 
 #@ persist name="dropped"
-source: dropped__mat is dropped__mat__base -> {
-  select:
-    id,
-    region,
-    amount
-}
+source: dropped__mat is dropped__mat__base
 
 #@ persist name="rehidden"
 source: rehidden__mat is rehidden__mat__base -> {

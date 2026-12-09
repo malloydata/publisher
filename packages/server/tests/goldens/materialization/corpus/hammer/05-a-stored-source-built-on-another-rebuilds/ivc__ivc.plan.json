@@ -7,7 +7,7 @@
         "message": "#@ persist source \"batch_totals\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ivc.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivc_batches\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ivc_batches\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "batch_totals"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"doubled\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ivc.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivc_doubled\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ivc_doubled\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "doubled"
       }
@@ -59,6 +59,7 @@
           "refresh": "incremental",
           "watermark": "batch"
         },
+        "persistSynonym": true,
         "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy",
         "sourceName": "batch_totals",
         "storedColumns": [
@@ -92,6 +93,7 @@
           "refresh": "incremental",
           "watermark": "batch"
         },
+        "persistSynonym": true,
         "sourceID": "doubled@<hammer>/ivc/ivc.malloy",
         "sourceName": "doubled",
         "storedColumns": [
@@ -177,9 +179,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "db06829e2020984518975c45e7d86b59e69b6f6291ba03f2301cb5bf65249165",
+        "sourceEntityId": "98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be",
         "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy",
-        "sql": "sha256:1ff0a98ac30e4c38"
+        "sql": "sha256:d569e28d71a50ca5"
       },
       "doubled@<hammer>/ivc/ivc.malloy": {
         "annotationFields": {
@@ -212,9 +214,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "689fa5c07129388316ed737453cc3e3d14428eefb57699fbdf4ff983eefcba02",
+        "sourceEntityId": "9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf",
         "sourceID": "doubled@<hammer>/ivc/ivc.malloy",
-        "sql": "sha256:c73c39d5adaf8e21"
+        "sql": "sha256:88325a7899c3ffc1"
       }
     }
   }

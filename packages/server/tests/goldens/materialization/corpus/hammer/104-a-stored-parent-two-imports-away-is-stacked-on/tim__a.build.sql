@@ -5,27 +5,21 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/tim/a.malloy
 -- connection: orders_pg
--- sourceEntityId: 341bbe6525570ea3b02dec1c10cb91840627ec5da86e1fed4559dd3263271458
--- compiler key: 341bbe6525570ea3b02dec1c10cb91840627ec5da86e1fed4559dd3263271458 (the sourceEntityId)
+-- sourceEntityId: 77d1ee2d60220500033e17b15b7fe81dd68320356a8d460ec224f14100d5b3a6
+-- compiler key: 77d1ee2d60220500033e17b15b7fe81dd68320356a8d460ec224f14100d5b3a6 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."amount"),0) as "total_amount"
-  FROM public.tim_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
-   base."total_amount" as "total_amount"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total_amount"
+FROM public.tim_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source weekly
 -- sourceID: weekly@<hammer>/tim/b.malloy
 -- connection: orders_pg
--- sourceEntityId: 4b0ec554af1905888b26a4bd980cd535bf25e66dfa9dffc5484d45fad0be1505
--- compiler key: 4b0ec554af1905888b26a4bd980cd535bf25e66dfa9dffc5484d45fad0be1505 (the sourceEntityId)
+-- sourceEntityId: 5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53
+-- compiler key: 5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -35,25 +29,19 @@ WITH __stage0 AS (
   GROUP BY 1
   ORDER BY 1 desc NULLS LAST
 )
-, __stage1 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."total_amount"),0) as "weekly_total"
-  FROM __stage0 as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
 SELECT 
    base."order_date" as "order_date",
-   base."weekly_total" as "weekly_total"
-FROM __stage1 as base
+   COALESCE(SUM(base."total_amount"),0) as "weekly_total"
+FROM __stage0 as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
 
 -- ==== source monthly
 -- sourceID: monthly@<hammer>/tim/c.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/tim/a.malloy
--- sourceEntityId: 9842dff641ded5cc37c32c2fff72a7ae3e8d06013e95c2d30b27dd5188e5d6b9
--- compiler key: 9842dff641ded5cc37c32c2fff72a7ae3e8d06013e95c2d30b27dd5188e5d6b9 (the sourceEntityId)
+-- sourceEntityId: 19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390
+-- compiler key: 19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -71,11 +59,18 @@ WITH __stage0 AS (
   GROUP BY 1
   ORDER BY 1 desc NULLS LAST
 )
-, __stage2 AS (
+SELECT 
+   COALESCE(SUM(base."weekly_total"),0) as "grand_total"
+FROM __stage1 as base
+-- build SQL with every other planned source built:
+WITH __stage0 AS (
   SELECT 
-     COALESCE(SUM(base."weekly_total"),0) as "grand_total"
-  FROM __stage1 as base
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."total_amount"),0) as "weekly_total"
+  FROM built.daily as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
 )
 SELECT 
-   base."grand_total" as "grand_total"
-FROM __stage2 as base
+   COALESCE(SUM(base."weekly_total"),0) as "grand_total"
+FROM __stage0 as base

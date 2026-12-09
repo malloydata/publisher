@@ -7,7 +7,7 @@
         "message": "#@ persist source \"orders_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "qts.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"qts_orders_all\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"qts_orders_all\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "orders_all"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"vis_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "qts.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"qts_vis_all\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"qts_vis_all\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "vis_all"
       }
@@ -86,6 +86,7 @@
         "persist": {
           "name": "qts_orders_all"
         },
+        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -189,6 +190,7 @@
         "persist": {
           "name": "qts_vis_all"
         },
+        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -318,9 +320,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "3fd9eed52bdc415ecaae90ee5f39365c4d1491b266ab4baf1e9ea7c766ec171d",
+        "sourceEntityId": "cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777",
         "sourceID": "orders_all@<hammer>/qts/qts.malloy",
-        "sql": "sha256:e8e766973fb4ce26",
+        "sql": "sha256:cbcfddef425b157c",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",
@@ -357,9 +359,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "e55b261c07eedd2b43fac5602f1fc1da5b502c3850a90d2a96a2e57577c5828f",
+        "sourceEntityId": "078aa0b9c4af42d0dbfe0de503073ec707e9dfd2ebd4b9d37772740cee5ae011",
         "sourceID": "vis_all@<hammer>/qts/qts.malloy",
-        "sql": "sha256:c6f8744746d20cab",
+        "sql": "sha256:3d3c25c8b8dfb8da",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

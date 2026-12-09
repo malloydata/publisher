@@ -7,7 +7,7 @@
         "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "cart_rows"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "cart_totals"
       }
@@ -62,6 +62,7 @@
         "persist": {
           "name": "cart_rows"
         },
+        "persistSynonym": true,
         "sourceID": "cart_rows@<pkg>/m.malloy",
         "sourceName": "cart_rows",
         "storedColumns": [
@@ -102,6 +103,7 @@
         "persist": {
           "name": "cart_totals"
         },
+        "persistSynonym": true,
         "sourceID": "cart_totals@<pkg>/m.malloy",
         "sourceName": "cart_totals",
         "storedColumns": [
@@ -115,6 +117,10 @@
           },
           {
             "name": "t",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "total",
             "type": "DOUBLE"
           }
         ],
@@ -140,14 +146,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "cart_rows"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "cart_totals"
@@ -198,9 +204,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032",
+        "sourceEntityId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4",
         "sourceID": "cart_rows@<pkg>/m.malloy",
-        "sql": "sha256:d2d559a96b286f79"
+        "sql": "sha256:c247d4433be69012"
       },
       "cart_totals@<pkg>/m.malloy": {
         "annotationFields": {
@@ -229,9 +235,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33",
+        "sourceEntityId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271",
         "sourceID": "cart_totals@<pkg>/m.malloy",
-        "sql": "sha256:2f7254fa111bcdea"
+        "sql": "sha256:b9865eadd5421a05"
       }
     }
   }

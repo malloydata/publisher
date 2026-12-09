@@ -5,24 +5,15 @@
 -- ==== source _orders_fact
 -- sourceID: _orders_fact@<hammer>/wmf/wmf.malloy
 -- connection: orders_pg
--- sourceEntityId: 8b630499659efdab15567105ff8bb72fb50a39bfc43a4cd74aadbc9735fcb995
--- compiler key: 8b630499659efdab15567105ff8bb72fb50a39bfc43a4cd74aadbc9735fcb995 (the sourceEntityId)
+-- sourceEntityId: f53e38ebc79dae53078691595c194b4e45f21c3a6a8284b4163b76abf28242c6
+-- compiler key: f53e38ebc79dae53078691595c194b4e45f21c3a6a8284b4163b76abf28242c6 (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."amount" as "amount",
-     base."order_id" as "order_id",
-     base."org_id" as "org_id",
-     base."region_id" as "region_id"
-  FROM (SELECT order_id, org_id, region_id, amount FROM public.wmf_orders) as base
-)
 SELECT 
    base."amount" as "amount",
    base."order_id" as "order_id",
    base."org_id" as "org_id",
    base."region_id" as "region_id"
-FROM __stage0 as base
-WHERE true
+FROM (SELECT order_id, org_id, region_id, amount FROM public.wmf_orders) as base
 
 -- generated files
 
@@ -92,12 +83,6 @@ import { _orders_fact__mat__base is _orders_fact } from 'wmf.malloy.0.materializ
 import { ORG_ID } from 'wmf.malloy'
 
 #@ persist name="wmf_orders_fact"
-source: _orders_fact__mat is _orders_fact__mat__base -> {
-  select:
-    amount,
-    order_id,
-    org_id,
-    region_id
-} extend {
+source: _orders_fact__mat is _orders_fact__mat__base extend {
   where: org_id = $ORG_ID
 }

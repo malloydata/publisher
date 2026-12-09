@@ -1411,8 +1411,9 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
  * rewrite is the `#(materialize)` line carrying the same keys. On a view or a
  * named query it is `persist-retired-key`, which fails the load. On a source
  * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source is read as
- * the `#(materialize)` line it means (`materializeNotes`, declaration.ts), so
- * moving it to `#(materialize)` rebuilds nothing. A bare
+ * the `#(materialize)` line it means (`materializeNotes`, declaration.ts), at
+ * the address its table has always had, which moving a query-shaped source
+ * to `#(materialize)` changes once. A bare
  * `#@ persist` stays valid, and so does every `#@ persist` line Publisher
  * generates itself: only an author's notes are read here. `storage=` on a
  * view or a named query is `persist-retired-key` too, its rewrite an
@@ -1484,7 +1485,7 @@ export function persistKeysRetiredFindings(
             outcome: "deprecated",
             code: PERSIST_KEYS_DEPRECATED_CODE,
             message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. The source builds and serves as written, read as that \`#(materialize)\` line. This will fail the load in a future release`,
-            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. Nothing rebuilds: it is the line this one is already read as`,
+            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
             key: keys[0],
          },
       ];

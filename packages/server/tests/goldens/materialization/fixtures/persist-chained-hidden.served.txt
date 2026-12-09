@@ -31,4 +31,4 @@ source: customers_hidden is duckdb.virtual('eff691955fecf888733daa95b379446342a3
 // A chained child over the parent's table that reads the hidden and the
 // renamed column through the parent's own text.
 #@ persist name="west_spend"
-source: west_spend is duckdb.virtual('202e50ceeb670464a4758d8368f4e3d105d2f27c6104a55a8afc146dfe0639f4')::west_spend__served
+source: west_spend is duckdb.virtual('f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572')::west_spend__served

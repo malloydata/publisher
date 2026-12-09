@@ -18,12 +18,12 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"recent_body\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"recent_body\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "recent_body"
       },
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"recent_read\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"recent_read\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "recent_read"
       },
       {
@@ -80,7 +80,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "recent_body",
-            "tableId": "4b6a62ecb74e4f92cbcb3d101a052e791a6ba061a4f3351721593ae7239ceee5"
+            "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e"
           }
         ],
         "notConsidered": [
@@ -90,7 +90,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "recent_read",
-            "tableId": "6c28f90ce6885ec0bd561386059fae6392092036bba3cc7848d361755ec25d1c"
+            "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3"
           }
         ],
         "query": {
@@ -109,7 +109,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "4b6a62ecb74e4f92cbcb3d101a052e791a6ba061a4f3351721593ae7239ceee5",
+          "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e",
           "tableSql": "sha256:da221af799c20898",
           "tier": "database",
           "via": "served_copy"
@@ -167,7 +167,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "recent_read",
-            "tableId": "6c28f90ce6885ec0bd561386059fae6392092036bba3cc7848d361755ec25d1c"
+            "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3"
           }
         ],
         "notConsidered": [
@@ -177,7 +177,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "recent_body",
-            "tableId": "4b6a62ecb74e4f92cbcb3d101a052e791a6ba061a4f3351721593ae7239ceee5"
+            "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e"
           }
         ],
         "query": {
@@ -196,7 +196,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "6c28f90ce6885ec0bd561386059fae6392092036bba3cc7848d361755ec25d1c",
+          "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3",
           "tableSql": "sha256:e6848648bc7e950c",
           "tier": "database",
           "via": "served_copy"

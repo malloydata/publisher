@@ -7,7 +7,7 @@
         "message": "#@ persist source \"outside\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "gpqb.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"gpqb_outside\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"gpqb_outside\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "outside"
       }
@@ -63,6 +63,7 @@
         "persist": {
           "name": "gpqb_outside"
         },
+        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -171,9 +172,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f37faa349a8bbe31d3c08c3888ba89117d0668d3a1fd9e4ef78e087d356db633",
+        "sourceEntityId": "942f2859572fa2acb5ad81db6a9b1b5b23d38353818b53407289545b4e2fe3fc",
         "sourceID": "outside@<hammer>/gpqb/gpqb.malloy",
-        "sql": "sha256:56ac6115bed9c3dc",
+        "sql": "sha256:072cc90a3a0d7ee8",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

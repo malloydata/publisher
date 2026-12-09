@@ -7,7 +7,7 @@
         "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "xpn.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"daily_tbl\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"daily_with_avg\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "xpn.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_with_avg_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"daily_with_avg_tbl\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily_with_avg"
       }
@@ -64,6 +64,7 @@
         "persist": {
           "name": "daily_tbl"
         },
+        "persistSynonym": true,
         "sourceID": "daily@<hammer>/xpn/xpn.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -132,17 +133,12 @@
             "column": "num_orders",
             "computed": false,
             "dimension": "num_orders"
-          },
-          {
-            "column": "avg_order_value",
-            "computed": true,
-            "dimension": "avg_order_value",
-            "zoneFree": true
           }
         ],
         "persist": {
           "name": "daily_with_avg_tbl"
         },
+        "persistSynonym": true,
         "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
         "sourceName": "daily_with_avg",
         "storedColumns": [
@@ -157,10 +153,6 @@
           {
             "name": "num_orders",
             "type": "BIGINT"
-          },
-          {
-            "name": "avg_order_value",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -240,9 +232,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "63db49bfb4887bf6f7c7d52cbe87b26a4101dc2bfbc8923de64782fefbc87825",
+        "sourceEntityId": "bd29f84b198b7058b58a1cbef4774d845588da858e70d57921ee712eb72c23a4",
         "sourceID": "daily@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:48e059398c10cea4"
+        "sql": "sha256:41531151ec7cdf8b"
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
         "annotationFields": {
@@ -259,10 +251,6 @@
           },
           {
             "name": "num_orders",
-            "type": "number"
-          },
-          {
-            "name": "avg_order_value",
             "type": "number"
           }
         ],
@@ -281,9 +269,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "10af0a689ab1d33fa267edccfee9b38f232a481a836609bdfba15e481a9dc305",
+        "sourceEntityId": "63db49bfb4887bf6f7c7d52cbe87b26a4101dc2bfbc8923de64782fefbc87825",
         "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:7783380593fb944f"
+        "sql": "sha256:48e059398c10cea4"
       }
     }
   }

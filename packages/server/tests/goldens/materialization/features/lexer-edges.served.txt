@@ -27,7 +27,7 @@ type: `café__served` is {
 import "raw.malloy"
 
 #@ persist
-source: café is duckdb.virtual('84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963')::`café__served` extend {
+source: café is duckdb.virtual('906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe')::`café__served` extend {
   measure: summe is größe.sum()
 }
 
@@ -45,4 +45,4 @@ source: 注文 is duckdb.virtual('f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9
 }
 
 #@ persist
-source: via_sql is duckdb.virtual('635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9')::via_sql__served
+source: via_sql is duckdb.virtual('2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede')::via_sql__served

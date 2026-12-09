@@ -7,7 +7,7 @@
         "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       }
@@ -49,17 +49,12 @@
             "column": "n",
             "computed": false,
             "dimension": "n"
-          },
-          {
-            "column": "big",
-            "computed": true,
-            "dimension": "big",
-            "zoneFree": true
           }
         ],
         "persist": {
           "name": "daily"
         },
+        "persistSynonym": true,
         "sourceID": "daily@<pkg>/m.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -82,6 +77,10 @@
           {
             "name": "big",
             "type": "BOOLEAN"
+          },
+          {
+            "name": "grand",
+            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -101,7 +100,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "daily"
@@ -145,10 +144,6 @@
           {
             "name": "n",
             "type": "number"
-          },
-          {
-            "name": "big",
-            "type": "boolean"
           }
         ],
         "connectionName": "duckdb",
@@ -160,9 +155,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3",
+        "sourceEntityId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829",
         "sourceID": "daily@<pkg>/m.malloy",
-        "sql": "sha256:f8cfa730b6c190d7"
+        "sql": "sha256:32674d621b070b94"
       }
     }
   }

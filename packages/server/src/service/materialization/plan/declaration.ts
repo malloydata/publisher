@@ -257,11 +257,32 @@ export function materializeNotes<N extends { text: string }>(
    );
    if (declared.length > 0 || !persistStoresTable(def, own)) return declared;
    const persist = own.filter((note) => routeOfNote(note.text) === "@");
-   return [{ ...persist[0], text: persistNotesAsMaterialize(persist) }];
+   return [{ ...persist[0], text: persistNotesAsMaterialize(def, persist) }];
 }
 
 /** The `#(materialize)` line `notes`, a source's own `#@` notes, mean together. */
-function persistNotesAsMaterialize(notes: readonly { text: string }[]): string {
+/**
+ * The keys a `#@ persist` source inherits along its `#@` chain, as the chain
+ * has always given them: how its table refreshes and when it goes stale. Its
+ * `name=` and `query_metadata` are its own.
+ */
+const INHERITED_KEYS = [
+   "refresh",
+   "watermark",
+   "merge_key",
+   "lookback",
+   "freshness",
+] as const;
+
+/**
+ * The `#(materialize)` line `notes`, a source's own `#@` notes, mean
+ * together, with the keys of {@link INHERITED_KEYS} read off the source's
+ * whole `#@` chain (`def`'s), where a later `-key` clears an inherited one.
+ */
+function persistNotesAsMaterialize(
+   def: { annotations?: unknown },
+   notes: readonly { text: string }[],
+): string {
    // Line or block notes alike: each one's payload, as Malloy routes it.
    const asWritten = `#(materialize) ${notes
       .map((note) => payloadOfNote(note.text).split("\n").join(" ").trim())
@@ -270,13 +291,24 @@ function persistNotesAsMaterialize(notes: readonly { text: string }[]): string {
    try {
       const parsed = readNotes(notes, "@");
       if (parsed.log.some((m) => m.severity === "error")) return asWritten;
-      // A key the route cleared is gone; `#(materialize)` reads a source's
-      // own notes alone, so nothing it inherits is left to clear.
-      const properties = Object.fromEntries(
-         Object.entries(parsed.tag.properties ?? {}).filter(
-            ([key, value]) => key !== "persist" && !value.deleted,
+      const chain = readRouteIfAny(
+         new Annotations(
+            (def.annotations ?? {}) as ConstructorParameters<
+               typeof Annotations
+            >[0],
          ),
+         "@",
       );
+      const inherited = new Set<string>(INHERITED_KEYS);
+      const properties = Object.fromEntries([
+         ...Object.entries(parsed.tag.properties ?? {}).filter(
+            ([key, value]) =>
+               key !== "persist" && !value.deleted && !inherited.has(key),
+         ),
+         ...Object.entries((chain ?? parsed.tag).properties ?? {}).filter(
+            ([key, value]) => inherited.has(key) && !value.deleted,
+         ),
+      ]);
       return `#(materialize)${new Tag({ properties }).toString().slice("#".length)}`;
    } catch {
       return asWritten;

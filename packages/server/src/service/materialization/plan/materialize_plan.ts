@@ -16,6 +16,7 @@
  */
 
 import { refusalKey } from "./refusal_key";
+import { isQueryShaped } from "../domain/query_shaped";
 import { FRESHNESS_KEYS, freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
 import {
@@ -234,6 +235,33 @@ const ATOMIC_TYPES = new Set([
    "json",
    "sql native",
 ]);
+
+/**
+ * `plan`, declared with `#@ persist`: a query-shaped source stores its query's
+ * output, and its `extend` block's dimensions are computed when it is read,
+ * as its `#@ persist` table always held them. Its build is then the source
+ * itself, at the address that table has (build_file_generator.ts). Any other
+ * source, which `#@ persist` never stored, is stored as `#(materialize)`
+ * stores it.
+ */
+function asPersistSynonym(
+   plan: MaterializePlan,
+   def: SourceDefLike,
+): MaterializePlan {
+   if (
+      !isQueryShaped(def as Parameters<typeof isQueryShaped>[0]) ||
+      plan.pair ||
+      plan.pairBlocks ||
+      (plan.inline ?? []).length > 0
+   ) {
+      return plan;
+   }
+   return {
+      ...plan,
+      persistSynonym: true,
+      columns: plan.columns.filter((c) => !c.computed),
+   };
+}
 
 /**
  * The source's own `#(materialize)` declaration, read from the notes its own
@@ -1837,7 +1865,11 @@ export function planModelMaterialize(
                     },
          });
       } else if (planned) {
-         plans.push(planned);
+         if (readMaterializeDeclaration(def, contents)?.persistSynonym) {
+            plans.push(asPersistSynonym(planned, def));
+         } else {
+            plans.push(planned);
+         }
       }
    }
    const unbuilt = new Map(

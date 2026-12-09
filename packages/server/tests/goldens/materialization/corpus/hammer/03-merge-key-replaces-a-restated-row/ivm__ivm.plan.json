@@ -7,7 +7,7 @@
         "message": "#@ persist source \"order_rows\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ivm.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivm_rows\" refresh=\"incremental\" watermark=\"batch\" merge_key=\"order_id\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ivm_rows\" refresh=\"incremental\" watermark=\"batch\" merge_key=\"order_id\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "order_rows"
       }
@@ -54,6 +54,7 @@
           "refresh": "incremental",
           "watermark": "batch"
         },
+        "persistSynonym": true,
         "sourceID": "order_rows@<hammer>/ivm/ivm.malloy",
         "sourceName": "order_rows",
         "storedColumns": [
@@ -141,9 +142,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "10ee7749efd901a464596f5535e4c16b0adf3c9611bd3b876bc297eafad87769",
+        "sourceEntityId": "0590287a429e95b9a7f1c85100e5da24bf537419ecef8ac84d2556d481d83ee3",
         "sourceID": "order_rows@<hammer>/ivm/ivm.malloy",
-        "sql": "sha256:d403860474395cf0"
+        "sql": "sha256:4c9ea00b8753229d"
       }
     }
   }

@@ -18,12 +18,12 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "cart_rows"
       },
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "cart_totals"
       }
     ]
@@ -75,7 +75,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "cart_totals",
-            "tableId": "55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33"
+            "tableId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271"
           }
         ],
         "notConsidered": [
@@ -85,7 +85,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "cart_rows",
-            "tableId": "94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032"
+            "tableId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4"
           }
         ],
         "query": {
@@ -104,7 +104,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33",
+          "tableId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271",
           "tableSql": "sha256:0c5fb43b93f7d22d",
           "tier": "database",
           "via": "served_copy"
@@ -165,7 +165,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "cart_rows",
-            "tableId": "94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032"
+            "tableId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4"
           }
         ],
         "notConsidered": [
@@ -175,7 +175,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "cart_totals",
-            "tableId": "55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33"
+            "tableId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271"
           }
         ],
         "query": {
@@ -194,7 +194,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032",
+          "tableId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4",
           "tableSql": "sha256:c73c5f7079b06e37",
           "tier": "database",
           "via": "served_copy"

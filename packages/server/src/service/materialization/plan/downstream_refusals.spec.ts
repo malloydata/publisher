@@ -7,8 +7,9 @@
  * package is planned, with a reason and a message naming which upstream and
  * why, and answered live: a rollup over a persisted base it reads through a
  * build copy (a given-reading term, a private grain dimension), a downstream
- * over a refused `#@ persist` upstream, and a rollup over an extension of a
- * `#(materialize)` source in another file.
+ * over a refused `#@ persist` upstream, and a downstream over an extension
+ * of a `#(materialize)` source in another file whose table it cannot read
+ * (which otherwise builds over that table).
  */
 
 import { describe, expect, it } from "bun:test";
@@ -148,7 +149,7 @@ source: s is a extend {
  * has no table to group in its own: refused, and answered
  * live (docs/materialization.md, "Refused when the package is planned").
  */
-describe("a rollup over an extension of a #(materialize) source in another file", () => {
+describe("a downstream over an extension of a #(materialize) source in another file", () => {
    const files = (rollup: string): Record<string, string> => ({
       "a.malloy": `${RAW}
 #(materialize)
@@ -163,18 +164,33 @@ source: rolled is a extend {
 `,
    });
 
-   it("is refused at plan as upstream_table_unusable, naming the base", async () => {
+   it("builds over that source's table", async () => {
       const { refused, kinds } = await refusedOf(
          files(`#(rollup) grain=["cat"]`),
       );
-      expect(kinds).not.toContain("rollup");
-      const ours = refused.filter((r) => /^rolled__rollup__cat__/.test(r.name));
+      expect(kinds).toContain("rollup");
+      expect(refused.filter((r) => /^rolled__/.test(r.name))).toEqual([]);
+   });
+
+   it("refuses a persisted view that reads that table in another time zone, naming the base", async () => {
+      const { refused, names } = await refusedOf({
+         ...files(""),
+         "m.malloy": `##! experimental { persistence }
+import "a.malloy"
+source: viewed is a extend {
+  timezone: 'America/New_York'
+  #(materialize) name="vv"
+  view: by_cat is { group_by: cat; aggregate: n is count() }
+}
+`,
+      });
+      expect(names).not.toContain("viewed__by_cat__view");
+      const ours = refused.filter((r) => r.name === "viewed__by_cat__view");
       expect(ours.map((r) => r.reason)).toEqual([
          UPSTREAM_TABLE_UNUSABLE_REASON,
       ]);
       expect(ours[0].message).toContain(
-         "its #(materialize) upstream 'rolled' has no table it can build from: no #(materialize) table is planned in its model",
+         "it reads its #(materialize) upstream 'a' in another time zone",
       );
-      expect(ours[0].message).toContain("never built by recomputing");
    });
 });

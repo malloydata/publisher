@@ -7,7 +7,7 @@
         "message": "#@ persist source \"named\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "onx.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"onx_named\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"onx_named\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "named"
       }
@@ -77,17 +77,12 @@
             "column": "total",
             "computed": false,
             "dimension": "total"
-          },
-          {
-            "column": "doubled",
-            "computed": true,
-            "dimension": "doubled",
-            "zoneFree": true
           }
         ],
         "persist": {
           "name": "onx_named"
         },
+        "persistSynonym": true,
         "sourceID": "named@<hammer>/onx/onx.malloy",
         "sourceName": "named",
         "storedColumns": [
@@ -97,10 +92,6 @@
           },
           {
             "name": "total",
-            "type": "DOUBLE"
-          },
-          {
-            "name": "doubled",
             "type": "DOUBLE"
           }
         ],
@@ -124,6 +115,7 @@
         "persist": {
           "name": "z_daily"
         },
+        "persistSynonym": true,
         "sourceID": "z_daily@<hammer>/onx/onx.malloy",
         "sourceName": "z_daily",
         "storedColumns": [
@@ -192,10 +184,6 @@
           {
             "name": "total",
             "type": "number"
-          },
-          {
-            "name": "doubled",
-            "type": "number"
           }
         ],
         "connectionName": "orders_pg",
@@ -213,9 +201,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5a8564732f6913d5b9372756afdb7fc7f26cb3e74c78bd44296c4059973a4162",
+        "sourceEntityId": "9db925b4790d9730b59ef0df1155f7b09dede6c6ccc104775287308c18cb7470",
         "sourceID": "named@<hammer>/onx/onx.malloy",
-        "sql": "sha256:a284619097b4890b"
+        "sql": "sha256:ee1da4b12c6bf104"
       },
       "z_daily@<hammer>/onx/onx.malloy": {
         "annotationFields": {
@@ -246,9 +234,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9db925b4790d9730b59ef0df1155f7b09dede6c6ccc104775287308c18cb7470",
+        "sourceEntityId": "79429f9e70eec112a3557fb48c642abb9f72202b0b25e95210ac406f00b2a5bc",
         "sourceID": "z_daily@<hammer>/onx/onx.malloy",
-        "sql": "sha256:ee1da4b12c6bf104"
+        "sql": "sha256:9ca61fd8221c755a"
       }
     }
   }

@@ -5,30 +5,21 @@
 -- ==== source deals
 -- sourceID: deals@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- sourceEntityId: 7d9bd248bc02df3974a232026d005fca3bfdaf70fc9555d7138721e710578a4c
--- compiler key: 7d9bd248bc02df3974a232026d005fca3bfdaf70fc9555d7138721e710578a4c (the sourceEntityId)
+-- sourceEntityId: 9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb
+-- compiler key: 9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb (the sourceEntityId)
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."amount" as "amount",
-     base."deal_id" as "deal_id",
-     base."is_deleted" as "is_deleted",
-     base."is_open" as "is_open"
-  FROM public.frp_deals as base
-)
 SELECT 
    base."amount" as "amount",
    base."deal_id" as "deal_id",
    base."is_deleted" as "is_deleted",
    base."is_open" as "is_open"
-FROM __stage0 as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
+FROM public.frp_deals as base
 
 -- ==== source w
 -- sourceID: w@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- sourceEntityId: cfa2b4fc62a74548e88e2f04058f7d74b0357fc2c8c4f271c4c9e9ccb54fddae
--- compiler key: cfa2b4fc62a74548e88e2f04058f7d74b0357fc2c8c4f271c4c9e9ccb54fddae (the sourceEntityId)
+-- sourceEntityId: cf4461896a5a940f45f0c599155081dacaa0ffd03f1f54e78e9b2c8d7548daa2
+-- compiler key: cf4461896a5a940f45f0c599155081dacaa0ffd03f1f54e78e9b2c8d7548daa2 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -47,20 +38,15 @@ WITH __stage0 AS (
   FROM __stage0 as base
   WHERE COALESCE(NOT base."is_deleted",TRUE)
 )
-, __stage2 AS (
-  SELECT 
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM __stage1 as base
-)
 SELECT 
-   base."total" as "total"
-FROM __stage2 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM __stage1 as base
 
 -- ==== source x
 -- sourceID: x@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- sourceEntityId: 56bfd8556967fc92560a7b3b6bab68bb75b39a0f715ed09a4b41c086c102fa44
--- compiler key: 56bfd8556967fc92560a7b3b6bab68bb75b39a0f715ed09a4b41c086c102fa44 (the sourceEntityId)
+-- sourceEntityId: 83831f3a9aa8a6acd61b001f72557a76b91abf07a388b09cfb13f139d4188f7d
+-- compiler key: 83831f3a9aa8a6acd61b001f72557a76b91abf07a388b09cfb13f139d4188f7d (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -70,22 +56,17 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
-, __stage1 AS (
-  SELECT 
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM __stage0 as base
-  WHERE (COALESCE(NOT base."is_deleted",TRUE))
-  AND (base."is_open")
-)
 SELECT 
-   base."total" as "total"
-FROM __stage1 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM __stage0 as base
+WHERE (COALESCE(NOT base."is_deleted",TRUE))
+AND (base."is_open")
 
 -- ==== source y
 -- sourceID: y@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- sourceEntityId: 1d7f72199aa61f2a4f38c88db8e5480f92c6a43245608891c1d8930ebbf38c38
--- compiler key: 1d7f72199aa61f2a4f38c88db8e5480f92c6a43245608891c1d8930ebbf38c38 (the sourceEntityId)
+-- sourceEntityId: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71
+-- compiler key: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -95,21 +76,16 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
-, __stage1 AS (
-  SELECT 
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM __stage0 as base
-  WHERE COALESCE(NOT base."is_deleted",TRUE)
-)
 SELECT 
-   base."total" as "total"
-FROM __stage1 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM __stage0 as base
+WHERE COALESCE(NOT base."is_deleted",TRUE)
 
 -- ==== source z
 -- sourceID: z@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- sourceEntityId: b3177b3c9718d37d54498323512198c38afa2c49aa79d6f4055e0dc7583ef092
--- compiler key: b3177b3c9718d37d54498323512198c38afa2c49aa79d6f4055e0dc7583ef092 (the sourceEntityId)
+-- sourceEntityId: 7fb062ba34fdf1e0f477bf692648688cde2a49d50e1465ea3cb238400364d387
+-- compiler key: 7fb062ba34fdf1e0f477bf692648688cde2a49d50e1465ea3cb238400364d387 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -119,17 +95,11 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
-, __stage1 AS (
-  SELECT 
-     COALESCE(SUM(base."amount"),0) as "total",
-     COUNT(1) as "n"
-  FROM __stage0 as base
-  WHERE COALESCE(NOT base."is_deleted",TRUE)
-)
 SELECT 
-   base."total" as "total",
-   base."n" as "n"
-FROM __stage1 as base
+   COALESCE(SUM(base."amount"),0) as "total",
+   COUNT(1) as "n"
+FROM __stage0 as base
+WHERE COALESCE(NOT base."is_deleted",TRUE)
 
 -- generated files
 
@@ -168,35 +138,16 @@ import { y__mat__base is y } from 'frp.malloy'
 import { z__mat__base is z } from 'frp.malloy'
 
 #@ persist name="frp_deals_t"
-source: deals__mat is deals__mat__base -> {
-  select:
-    amount,
-    deal_id,
-    is_deleted,
-    is_open
-}
+source: deals__mat is deals__mat__base
 
 #@ persist name="frp_w"
-source: w__mat is w__mat__base -> {
-  select:
-    total
-}
+source: w__mat is w__mat__base
 
 #@ persist name="frp_x"
-source: x__mat is x__mat__base -> {
-  select:
-    total
-}
+source: x__mat is x__mat__base
 
 #@ persist name="frp_y"
-source: y__mat is y__mat__base -> {
-  select:
-    total
-}
+source: y__mat is y__mat__base
 
 #@ persist name="frp_z"
-source: z__mat is z__mat__base -> {
-  select:
-    total,
-    n
-}
+source: z__mat is z__mat__base

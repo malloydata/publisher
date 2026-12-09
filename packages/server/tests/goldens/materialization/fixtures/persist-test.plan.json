@@ -7,7 +7,7 @@
         "message": "#@ persist source \"order_summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "persist_test.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "order_summary"
       }
@@ -49,6 +49,7 @@
         "persist": {
           "name": "order_summary"
         },
+        "persistSynonym": true,
         "sourceID": "order_summary@<pkg>/persist_test.malloy",
         "sourceName": "order_summary",
         "storedColumns": [
@@ -82,7 +83,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"order_summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"order_summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "persist_test.malloy",
       "severity": "warn",
       "subject": "order_summary"
@@ -139,9 +140,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "fe3ccaa32921132a9eeda4f81bedc33ab70b928054177ea9c7f95732b70eaff9",
+        "sourceEntityId": "4ab942004fa34a997237fa2e6b732c6b53cf7454f079c4345dea24a95d653bc6",
         "sourceID": "order_summary@<pkg>/persist_test.malloy",
-        "sql": "sha256:60a8e1c6e23dcd29",
+        "sql": "sha256:5e69f4a7c8d758cd",
         "upstreamSchemas": [
           {
             "columns": [

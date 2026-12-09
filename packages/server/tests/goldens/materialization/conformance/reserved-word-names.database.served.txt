@@ -18,7 +18,7 @@ type: order__served is {
 import "raw.malloy"
 
 #@ persist name="order"
-source: `order` is duckdb.virtual('f4c625d477b98206d172cedd4c593f384037d09cbe230405a47b44a43fa84627')::order__served extend {
+source: `order` is duckdb.virtual('ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635')::order__served extend {
   private rename:
     order__stored is order
   dimension:
@@ -27,4 +27,4 @@ source: `order` is duckdb.virtual('f4c625d477b98206d172cedd4c593f384037d09cbe230
 }
 
 #@ persist name="month"
-source: `month` is duckdb.virtual('506790f386a062d41ddcf1ebc52dcb1313c9a71c07ed5b97cbdc1a72c7067220')::month__served
+source: `month` is duckdb.virtual('b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48')::month__served

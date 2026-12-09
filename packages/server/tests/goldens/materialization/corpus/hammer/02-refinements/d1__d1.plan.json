@@ -7,7 +7,7 @@
         "message": "#@ persist source \"daily_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "d1.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"d1_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"d1_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily_orders"
       }
@@ -44,17 +44,12 @@
             "column": "total_amount",
             "computed": false,
             "dimension": "total_amount"
-          },
-          {
-            "column": "is_big",
-            "computed": true,
-            "dimension": "is_big",
-            "zoneFree": true
           }
         ],
         "persist": {
           "name": "d1_daily"
         },
+        "persistSynonym": true,
         "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
         "sourceName": "daily_orders",
         "storedColumns": [
@@ -73,6 +68,10 @@
           {
             "name": "is_big",
             "type": "BOOLEAN"
+          },
+          {
+            "name": "max_total",
+            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -124,10 +123,6 @@
           {
             "name": "total_amount",
             "type": "number"
-          },
-          {
-            "name": "is_big",
-            "type": "boolean"
           }
         ],
         "connectionName": "orders_pg",
@@ -145,9 +140,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5bafb5bbe227cf388230f260635b844de57bbba8a819c945b00e557308c0ac85",
+        "sourceEntityId": "1c18e73bc37a3997f1734e7b211b2c2361a79eab0258860864b5de33c55d2f3d",
         "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
-        "sql": "sha256:44e4aad2d581f340"
+        "sql": "sha256:deb1411dd9bbc08f"
       }
     }
   }

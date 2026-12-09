@@ -11,4 +11,4 @@ type: spaced__served is {
 import "raw.malloy"
 
 #@ persist name="spaced"
-source: spaced is duckdb.virtual('ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44')::spaced__served
+source: spaced is duckdb.virtual('5af4cda2cb1755ea8666a6d3d3846c41477f2dbc3de37ef4b5618385021eb460')::spaced__served

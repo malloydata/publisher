@@ -7,7 +7,7 @@
         "message": "#@ persist source \"month\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"month\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"month\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "month"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"order\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"order\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"order\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "order"
       }
@@ -62,6 +62,7 @@
         "persist": {
           "name": "month"
         },
+        "persistSynonym": true,
         "sourceID": "month@<pkg>/m.malloy",
         "sourceName": "month",
         "storedColumns": [
@@ -107,6 +108,7 @@
         "persist": {
           "name": "order"
         },
+        "persistSynonym": true,
         "sourceID": "order@<pkg>/m.malloy",
         "sourceName": "order",
         "storedColumns": [
@@ -124,6 +126,10 @@
           },
           {
             "name": "amt",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "group",
             "type": "DOUBLE"
           }
         ],
@@ -149,14 +155,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"month\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"month\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"month\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"month\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "month"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"order\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"order\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"order\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"order\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "order"
@@ -211,9 +217,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "506790f386a062d41ddcf1ebc52dcb1313c9a71c07ed5b97cbdc1a72c7067220",
+        "sourceEntityId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
         "sourceID": "month@<pkg>/m.malloy",
-        "sql": "sha256:ee4f1d30ea772a7f"
+        "sql": "sha256:961db5e8a78a3802"
       },
       "order@<pkg>/m.malloy": {
         "annotationFields": {
@@ -246,9 +252,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f4c625d477b98206d172cedd4c593f384037d09cbe230405a47b44a43fa84627",
+        "sourceEntityId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635",
         "sourceID": "order@<pkg>/m.malloy",
-        "sql": "sha256:d84ffbefd6d50b38"
+        "sql": "sha256:7b560bfe94acbf3f"
       }
     }
   }

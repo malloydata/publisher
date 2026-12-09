@@ -5,40 +5,28 @@
 -- ==== source by_region
 -- sourceID: by_region@<hammer>/ppd/ppd.malloy
 -- connection: orders_pg
--- sourceEntityId: b87c6558ccac8443094f2d2261a8104c149ee1919c88293a1d8167a6bc12b7c8
--- compiler key: 882f537b29a83b6e67242d54a895646954ad1dd0c728bb7c207c9a0ba133beb1
+-- sourceEntityId: f6d0d83dd93c3646eac596da34fa50c71d39ff74397c1df6b15c050b1dacb808
+-- compiler key: 3f5d3cd9fc79562ac7317ed4c68839393fcd29554b09f073592a974c16747eb9
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."region" as "region",
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM public.ppd_orders as base
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."region" as "region",
-   base."total" as "total"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM public.ppd_orders as base
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- ==== source by_region_lake
 -- sourceID: by_region_lake@<hammer>/ppd/ppd.malloy
 -- connection: orders_pg
--- sourceEntityId: a90b45baeb9855dea351bcec60118d783c830a0826b305251812131a4ebd31d0
--- compiler key: 882f537b29a83b6e67242d54a895646954ad1dd0c728bb7c207c9a0ba133beb1
+-- sourceEntityId: 22ade7cfc28d62953e008ba3e028be94029151144772f7ad39523dd43e659133
+-- compiler key: 3f5d3cd9fc79562ac7317ed4c68839393fcd29554b09f073592a974c16747eb9
 -- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."region" as "region",
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM public.ppd_orders as base
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
 SELECT 
    base."region" as "region",
-   base."total" as "total"
-FROM __stage0 as base
+   COALESCE(SUM(base."amount"),0) as "total"
+FROM public.ppd_orders as base
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
@@ -71,15 +59,7 @@ import { by_region__mat__base is by_region } from 'ppd.malloy'
 import { by_region_lake__mat__base is by_region_lake } from 'ppd.malloy'
 
 #@ persist name="ppd_by_region"
-source: by_region__mat is by_region__mat__base -> {
-  select:
-    region,
-    total
-}
+source: by_region__mat is by_region__mat__base
 
 #@ persist name="ppd_lake"
-source: by_region_lake__mat is by_region_lake__mat__base -> {
-  select:
-    region,
-    total
-}
+source: by_region_lake__mat is by_region_lake__mat__base

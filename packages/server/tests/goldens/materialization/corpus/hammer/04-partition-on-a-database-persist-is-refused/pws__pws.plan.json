@@ -17,7 +17,7 @@
         "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pws.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pws_orders\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"pws_orders\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "orders"
       }
@@ -59,6 +59,7 @@
         "persist": {
           "name": "pws_orders"
         },
+        "persistSynonym": true,
         "sourceID": "orders@<hammer>/pws/pws.malloy",
         "sourceName": "orders",
         "storedColumns": [
@@ -135,9 +136,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "3157cc138d3e49cc3ea6da036c2b191062817a730c5b50aba0a3a940dbf02804",
+        "sourceEntityId": "07a8f5115ffc9c3654abb7f84215819edba831cde166131328a61361a5897feb",
         "sourceID": "orders@<hammer>/pws/pws.malloy",
-        "sql": "sha256:8cbbb06bb99dbc41"
+        "sql": "sha256:317f0d99760f7406"
       }
     }
   }

@@ -404,6 +404,13 @@ export interface MaterializeGivenDeclaration {
 export interface MaterializePlan {
    /** The author's source name in this model. */
    sourceName: string;
+   /**
+    * A query-shaped source declared with `#@ persist`, `#(materialize)`'s
+    * synonym: it stores its query's output, and a build that stores it
+    * unchanged is the source itself, so its address is the one its
+    * `#@ persist` table has always had.
+    */
+   persistSynonym?: true;
    /** The source's identity (the keying rule): its `sourceID`. */
    sourceID: string;
    /** The generated build source's name. */
@@ -1047,6 +1054,19 @@ export interface OverStoredBase {
     * (the downstream's own base, or the one source it extends).
     */
    rerootedSourceID?: string;
+   /**
+    * With `baseBuildSource`, the other `#(materialize)` sources the compile
+    * re-roots (a downstream over a join of stored sources), each on its own
+    * build source, whose tables it reads too. `plannedSource` is the
+    * source's planned table when another model file declares it.
+    */
+   alsoOver?: readonly {
+      baseBuildSource: PersistSource;
+      rerootedSourceID: string;
+      plannedSource?: PersistSource;
+   }[];
+   /** With `baseBuildSource`, its planned table when another model file declares it. */
+   plannedBaseSource?: PersistSource;
    /**
     * The author's sourceIDs of the persisted upstreams whose tables the
     * compile reads (their own `#@ persist` kept, or the re-rooted

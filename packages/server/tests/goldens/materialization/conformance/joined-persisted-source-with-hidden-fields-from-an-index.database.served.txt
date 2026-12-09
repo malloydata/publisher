@@ -37,7 +37,7 @@ import "raw.malloy"
 import "dims.malloy"
 
 #@ persist name="order_facts"
-source: order_facts is duckdb.virtual('ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e')::order_facts__served extend {
+source: order_facts is duckdb.virtual('f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee')::order_facts__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id

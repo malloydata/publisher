@@ -7,7 +7,7 @@
         "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ctp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ctp_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ctp_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"daily_counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ctp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ctp_daily_counts\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ctp_daily_counts\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily_counts"
       },
@@ -27,7 +27,7 @@
         "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ctp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ctp_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ctp_rollup\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "rollup"
       }
@@ -70,6 +70,7 @@
         "persist": {
           "name": "ctp_daily"
         },
+        "persistSynonym": true,
         "sourceID": "daily@<hammer>/ctp/ctp.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -101,6 +102,7 @@
         "persist": {
           "name": "ctp_daily_counts"
         },
+        "persistSynonym": true,
         "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
         "sourceName": "daily_counts",
         "storedColumns": [
@@ -132,6 +134,7 @@
         "persist": {
           "name": "ctp_rollup"
         },
+        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/ctp/ctp.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -224,9 +227,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "130b04c93abc4fbcd45ace2bf0bff5e8ce4f3ba785a985b073126cf289c741fb",
+        "sourceEntityId": "19419b266dd98e1b3a815a0f79507e1dd5b022eccc5358e978519ed2b333168c",
         "sourceID": "daily@<hammer>/ctp/ctp.malloy",
-        "sql": "sha256:4b0687fe6b865fda"
+        "sql": "sha256:2b284e4433e25273"
       },
       "daily_counts@<hammer>/ctp/ctp.malloy": {
         "annotationFields": {
@@ -257,9 +260,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "7e1ccec0acab26919b2ef3911a1d87dabdcf6cd24830f2c73a9f5c1962ea9db0",
+        "sourceEntityId": "8ecb0ba1fb30213898e124664fed5956b906fc4692213f71ae06f4bac64442fe",
         "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
-        "sql": "sha256:aac7f5a458d0a4d9"
+        "sql": "sha256:d33a41f35eb001cf"
       },
       "rollup@<hammer>/ctp/ctp.malloy": {
         "annotationFields": {
@@ -290,9 +293,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "da301739c09312f9cf3e1b0d12c3c91fdf5d3e1b30cb03e5622727387c99821b",
+        "sourceEntityId": "7e7d5b77f7d7730214932db51cbdb586c5c191831cb5f069207bfbf174bb74b2",
         "sourceID": "rollup@<hammer>/ctp/ctp.malloy",
-        "sql": "sha256:1d6535da4ca6fa6e"
+        "sql": "sha256:8b838eafeb1120a1"
       }
     }
   }

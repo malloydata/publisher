@@ -7,7 +7,7 @@
         "message": "#@ persist source \"raw\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "sc.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"sc_raw\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"sc_raw\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "raw"
       }
@@ -44,6 +44,7 @@
         "persist": {
           "name": "sc_raw"
         },
+        "persistSynonym": true,
         "sourceID": "raw@<hammer>/sc/sc.malloy",
         "sourceName": "raw",
         "storedColumns": [
@@ -112,9 +113,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "179512f5bb0a51e6dd3d16f4507f1b9481b2d7eea34615981c7394e36f96ce30",
+        "sourceEntityId": "cd0a260337a2b968dead4b34503d642b77c6be6882ea97807ca5db4a6bb3cee4",
         "sourceID": "raw@<hammer>/sc/sc.malloy",
-        "sql": "sha256:5b9d50381f798f2b"
+        "sql": "sha256:a4e7fd4c958e57a8"
       }
     }
   }

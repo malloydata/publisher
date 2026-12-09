@@ -44,6 +44,10 @@ const NAME_KEY = new RegExp(
  * or a caller's request that names sources (a scoped run's `sourceNames`).
  */
 const ALLOWED: Record<string, Record<string, string>> = {
+   "plan/materialize_compile.ts": {
+      "const plan = byName.get(source.name);":
+         "generated #(materialize) build sources by name within one generated companion, where each name is unique; migrate with the rollup plans",
+   },
    "plan/build_plan.ts": {
       "const plan = planByName.get(source.name);":
          "generated #(materialize) build sources by name within one generated companion, where each name is unique; migrate with the rollup plans",

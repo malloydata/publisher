@@ -7,7 +7,7 @@
         "message": "#@ persist source \"big_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ufw.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ufw_big\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ufw_big\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "big_orders"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"north_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ufw.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ufw_north\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"ufw_north\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "north_orders"
       }
@@ -62,6 +62,7 @@
         "persist": {
           "name": "ufw_big"
         },
+        "persistSynonym": true,
         "sourceID": "big_orders@<hammer>/ufw/ufw.malloy",
         "sourceName": "big_orders",
         "storedColumns": [
@@ -102,6 +103,7 @@
         "persist": {
           "name": "ufw_north"
         },
+        "persistSynonym": true,
         "sourceID": "north_orders@<hammer>/ufw/ufw.malloy",
         "sourceName": "north_orders",
         "storedColumns": [
@@ -187,9 +189,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "83944763a65b1e5004f496d045a8c989a10a29326207ec9f9d608a898a5ce016",
+        "sourceEntityId": "b3a7b4387305e65a36cc06104d98177215fbab151e1c3a6efdff636e75d03094",
         "sourceID": "big_orders@<hammer>/ufw/ufw.malloy",
-        "sql": "sha256:c97a56adba635f7e"
+        "sql": "sha256:246af13178fb637e"
       },
       "north_orders@<hammer>/ufw/ufw.malloy": {
         "annotationFields": {
@@ -218,9 +220,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b81a255aaeabcf661ae7d0b1587011606b7fc762027cfb8206490cd1c5b6e0fb",
+        "sourceEntityId": "44589c74b782738c623f171e7e7c544148c90a3890ccf366d4970854621b76ac",
         "sourceID": "north_orders@<hammer>/ufw/ufw.malloy",
-        "sql": "sha256:32df018291079cf9"
+        "sql": "sha256:246af13178fb637e"
       }
     }
   }

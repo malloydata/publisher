@@ -7,7 +7,7 @@
         "message": "#@ persist source \"inherits_zone\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"inherits_zone\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"inherits_zone\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "inherits_zone"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"sets_zone\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"sets_zone\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"sets_zone\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "sets_zone"
       }
@@ -92,6 +92,7 @@
         "persist": {
           "name": "inherits_zone"
         },
+        "persistSynonym": true,
         "sourceID": "inherits_zone@<pkg>/m.malloy",
         "sourceName": "inherits_zone",
         "storedColumns": [
@@ -130,6 +131,10 @@
           {
             "name": "order",
             "type": "DOUBLE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -161,6 +166,7 @@
         "persist": {
           "name": "sets_zone"
         },
+        "persistSynonym": true,
         "sourceID": "sets_zone@<pkg>/m.malloy",
         "sourceName": "sets_zone",
         "storedColumns": [
@@ -203,14 +209,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"inherits_zone\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"inherits_zone\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"inherits_zone\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"inherits_zone\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "inherits_zone"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"sets_zone\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"sets_zone\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"sets_zone\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"sets_zone\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "sets_zone"
@@ -289,9 +295,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+        "sourceEntityId": "2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306",
         "sourceID": "inherits_zone@<pkg>/m.malloy",
-        "sql": "sha256:d7205aaa5763e7e3"
+        "sql": "sha256:1bae269563e69b92"
       },
       "sets_zone@<pkg>/m.malloy": {
         "annotationFields": {
@@ -324,9 +330,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "7087a145c021bb3abb6d843089ba74ee113f6841371adbd448bc5ce0667f9cd1",
+        "sourceEntityId": "3cbd1059d9a03ac598fb3304141ff1896a1ff3cac14141df8d7ae75f46294a3a",
         "sourceID": "sets_zone@<pkg>/m.malloy",
-        "sql": "sha256:0e1bbd039043af1e"
+        "sql": "sha256:846b2121369523a5"
       }
     }
   }

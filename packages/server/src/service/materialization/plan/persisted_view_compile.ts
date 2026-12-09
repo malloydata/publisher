@@ -89,8 +89,11 @@ import { SourceMap } from "../text/source_map";
 import {
    storedBaseBuildSource,
    storedBaseCopies,
-   storedMaterializeUpstream,
+   storedMaterializeUpstreams,
    type MaterializedBases,
+   overStoredOf,
+   storedKeyOf,
+   type StoredBaseCopy,
    type StoredMaterializeBase,
 } from "./stored_base_copy";
 import { modelDefOf } from "../../governance/ir/compiled_model";
@@ -742,7 +745,7 @@ function overStoredUpstreamNotes(
    materialized: MaterializedBases | undefined,
 ): {
    candidates: Set<string>;
-   stored: Map<string, StoredMaterializeBase>;
+   stored: Map<string, StoredMaterializeBase[]>;
    /** By build sourceID: the persisted upstreams it reads the tables of. */
    upstreams: Map<string, string[]>;
    /** By build sourceID: why its `#(materialize)` upstream's table is unusable. */
@@ -753,7 +756,7 @@ function overStoredUpstreamNotes(
       (modelDef as { contents?: Record<string, unknown> }).contents ?? {};
    const upstreams = new Map<string, string[]>();
    const candidates = new Set<string>();
-   const stored = new Map<string, StoredMaterializeBase>();
+   const stored = new Map<string, StoredMaterializeBase[]>();
    const unusable = new Map<string, string>();
    const plans: {
       buildSourceID: string;
@@ -764,7 +767,7 @@ function overStoredUpstreamNotes(
    ];
    for (const plan of plans) {
       if (plan.root === undefined) continue;
-      const base = storedMaterializeUpstream(
+      const bases = storedMaterializeUpstreams(
          map,
          plan.root,
          modelDef,
@@ -772,13 +775,16 @@ function overStoredUpstreamNotes(
          materialized,
          { pairs: true },
       );
-      if (base === undefined) continue;
-      if ("unusable" in base) {
-         unusable.set(plan.buildSourceID, base.unusable);
+      if (bases === undefined) continue;
+      if ("unusable" in bases) {
+         unusable.set(plan.buildSourceID, bases.unusable);
          continue;
       }
-      upstreams.set(plan.buildSourceID, [base.plan.sourceID]);
-      stored.set(plan.buildSourceID, base);
+      upstreams.set(
+         plan.buildSourceID,
+         bases.map((b) => b.plan.sourceID),
+      );
+      stored.set(plan.buildSourceID, bases);
       candidates.add(plan.buildSourceID);
    }
    return { candidates, stored, upstreams, unusable };
@@ -811,7 +817,7 @@ async function compileOverStoredUpstreams(args: {
    const { overStored } = args;
    const groups = new Map<string, string[]>();
    for (const id of overStored.candidates) {
-      const key = overStored.stored.get(id)?.plan.sourceID ?? "";
+      const key = storedKeyOf(overStored.stored.get(id) ?? []);
       groups.set(key, [...(groups.get(key) ?? []), id]);
    }
    const out = new Map<string, OverStoredBase>();
@@ -844,8 +850,8 @@ async function overStoredInputs(
 ): Promise<
    | {
         kept: Map<string, string>;
-        base?: StoredMaterializeBase;
-        copy?: { url: string; text: string };
+        bases?: readonly StoredMaterializeBase[];
+        copy?: StoredBaseCopy;
      }
    | undefined
 > {
@@ -853,15 +859,18 @@ async function overStoredInputs(
    try {
       const kept = await files.blanked(args.modelDef);
       if (!kept) return undefined;
-      const base = overStored.stored.get(buildSourceID);
-      if (!base) return { kept };
-      const modelURL = pathToFileURL(modelFile);
-      const copy = storedBaseCopies(
-         new Map([[base.plan.sourceName, base]]),
-         kept.get(overlayKey(modelURL)) ?? (await files.readIfAny(modelURL)),
-         modelFile,
-      ).get(base.plan.sourceName);
-      return copy ? { kept, base, copy } : undefined;
+      const bases = overStored.stored.get(buildSourceID);
+      if (!bases?.length) return { kept };
+      const key = storedKeyOf(bases);
+      const copy = (
+         await storedBaseCopies(
+            new Map([[key, bases]]),
+            modelFile,
+            async (url) =>
+               kept.get(overlayKey(url)) ?? (await files.readIfAny(url)),
+         )
+      ).get(key);
+      return copy ? { kept, bases, copy } : undefined;
    } catch {
       return undefined;
    }
@@ -877,7 +886,7 @@ async function compileOverStoredGroup(
    ids: readonly string[],
 ): Promise<Map<string, OverStoredBase> | undefined> {
    const { overStored, files, modelFile } = args;
-   const { kept, base, copy } = inputs;
+   const { kept, bases = [], copy } = inputs;
    const wanted = new Set(ids);
    try {
       const from = copy ? path.basename(new URL(copy.url).pathname) : undefined;
@@ -892,21 +901,27 @@ async function compileOverStoredGroup(
       for (const [file, fileText] of args.materialized?.files ?? []) {
          overlay.set(file, fileText);
       }
-      if (copy) overlay.set(copy.url, copy.text);
+      if (copy) {
+         for (const [file, fileText] of copy.overlay) {
+            overlay.set(file, fileText);
+         }
+         overlay.set(copy.url, copy.text);
+      }
       overlay.set(args.url.href, text);
       const compiled = await files.compile(args.url, overlay);
       const sources = plannedSources(
          await compiled.runtime.getBuildTargets(compiled.model),
       );
-      const baseBuildSource = base
-         ? storedBaseBuildSource(
-              sources,
-              base,
-              modelFile,
-              modelDefOf(compiled.model),
-           )
-         : undefined;
-      if (base && !baseBuildSource) return new Map();
+      const built = bases.map((base) => ({
+         base,
+         buildSource: storedBaseBuildSource(
+            sources,
+            base,
+            modelDefOf(compiled.model),
+         ),
+      }));
+      if (built.some((b) => !b.buildSource)) return new Map();
+      const [first, ...rest] = built;
       const out = new Map<string, OverStoredBase>();
       for (const source of sources) {
          if (!wanted.has(source.sourceID)) continue;
@@ -914,14 +929,13 @@ async function compileOverStoredGroup(
             overStored.upstreams.get(source.sourceID) ?? [];
          out.set(
             source.sourceID,
-            base
+            first
                ? {
                     source,
-                    baseBuildSource,
-                    rerootedSourceID: base.plan.sourceID,
+                    ...overStoredOf(first, rest),
                     upstreamSourceIDs,
-                    ...(base.plan.pair || base.plan.pairBlocks
-                       ? { pairLeafKeys: pairLeafContractKeys(base.plan) }
+                    ...(first.base.plan.pair || first.base.plan.pairBlocks
+                       ? { pairLeafKeys: pairLeafContractKeys(first.base.plan) }
                        : {}),
                  }
                : { source, upstreamSourceIDs },

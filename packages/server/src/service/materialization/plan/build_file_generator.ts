@@ -387,6 +387,34 @@ function buildSourceBody(plan: MaterializePlan): string {
    return `${where}${plan.pair ? pairBody(plan.pair, select) : `  select:\n${select}`}`;
 }
 
+/**
+ * Whether a `#@ persist` source's build stores its own output unchanged: every
+ * column one of its query's (none computed by its `extend`, joined or
+ * hidden), no window, no pair, no parent it builds over. Its build source is
+ * then the source itself, as
+ * its `#@ persist` table's was, so the address does not move: a `select:`
+ * stage over the same columns would change the build's SQL, and so its
+ * address, without changing a row.
+ */
+export function storesOwnOutput(plan: MaterializePlan): boolean {
+   return (
+      plan.persistSynonym === true &&
+      // An extension table builds over its parent's build source, whose
+      // `#@` keys a rename would inherit: it keeps its own `select:` stage.
+      !plan.buildsOver &&
+      !plan.pair &&
+      !plan.pairBlocks &&
+      buildQueryWindows(plan.readTimeTerms).length === 0 &&
+      plan.columns.every(
+         (c) =>
+            !c.computed &&
+            c.join === undefined &&
+            c.access === undefined &&
+            c.column === c.dimension,
+      )
+   );
+}
+
 /** One generated build source. */
 function emitBuildSource(plan: MaterializePlan): string {
    const given = givenReadTerms(plan);
@@ -396,6 +424,9 @@ function emitBuildSource(plan: MaterializePlan): string {
       : "";
    if (plan.pairBlocks) {
       return `${persistLine(plan)}\nsource: ${identifier(plan.buildSourceName)} is ${pairBlocksSource(plan, plan.pairBlocks)}${readTime}`;
+   }
+   if (storesOwnOutput(plan)) {
+      return `${persistLine(plan)}\nsource: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))}${readTime}`;
    }
    const body = buildSourceBody(plan);
    const head = `source: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))} -> {`;

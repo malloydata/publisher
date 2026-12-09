@@ -19,7 +19,7 @@ type: recent_body__served is {
 import "raw.malloy"
 
 #@ persist name="recent_body"
-source: recent_body is duckdb.virtual('4b6a62ecb74e4f92cbcb3d101a052e791a6ba061a4f3351721593ae7239ceee5')::recent_body__served extend {
+source: recent_body is duckdb.virtual('107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e')::recent_body__served extend {
   private rename:
     id__stored is id
   dimension:
@@ -28,7 +28,7 @@ source: recent_body is duckdb.virtual('4b6a62ecb74e4f92cbcb3d101a052e791a6ba061a
 }
 
 #@ persist name="recent_read"
-source: recent_read is duckdb.virtual('6c28f90ce6885ec0bd561386059fae6392092036bba3cc7848d361755ec25d1c')::recent_read__served extend { where: created_at >= now - 3650 days } extend {
+source: recent_read is duckdb.virtual('b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3')::recent_read__served extend { where: created_at >= now - 3650 days } extend {
   private rename:
     id__stored is id
   dimension:

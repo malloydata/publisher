@@ -40,6 +40,7 @@
         "persist": {
           "name": "caf_850f7dc4"
         },
+        "persistSynonym": true,
         "sourceID": "café@<pkg>/m.malloy",
         "sourceName": "café",
         "storedColumns": [
@@ -49,6 +50,10 @@
           },
           {
             "name": "größe",
+            "type": "BIGINT"
+          },
+          {
+            "name": "summe",
             "type": "BIGINT"
           }
         ],
@@ -72,6 +77,7 @@
         "persist": {
           "name": "via_sql"
         },
+        "persistSynonym": true,
         "sourceID": "via_sql@<pkg>/m.malloy",
         "sourceName": "via_sql",
         "storedColumns": [
@@ -262,9 +268,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963",
+        "sourceEntityId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
         "sourceID": "café@<pkg>/m.malloy",
-        "sql": "sha256:e855a1717c8cedfe"
+        "sql": "sha256:8fd9507f4e361a0c"
       },
       "via_sql@<pkg>/m.malloy": {
         "annotationFields": {
@@ -289,9 +295,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9",
+        "sourceEntityId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
         "sourceID": "via_sql@<pkg>/m.malloy",
-        "sql": "sha256:7a895750a9a7fcca"
+        "sql": "sha256:fae23182c7b575c7"
       },
       "注文@<pkg>/m.malloy": {
         "annotationFields": {

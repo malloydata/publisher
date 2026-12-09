@@ -73,13 +73,12 @@ source: a is raw -> { select: cat, amt }
 
 const MECHANISMS: Mechanism[] = [
    {
-      // `#@ persist` on a source is `#(materialize)`'s synonym: an extension
-      // with its own line builds over its parent's table (a query over it
-      // would build from the warehouse, as `#(materialize)` does).
-      label: "#@ persist extension over #@ persist",
+      // A `#(materialize)` extension builds over its `#@ persist` parent's
+      // table (a query over it would build from the warehouse).
+      label: "#(materialize) extension over #@ persist",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
-#@ persist name="dr_b"
+#(materialize) name="dr_b"
 source: b is a extend { dimension: big is amt > 5 }
 `,
       },
@@ -209,6 +208,23 @@ source: a is raw -> { select: cat, amt } extend {
       upstream: "a",
       downstream: /^(?!a$)/,
       query: `run: a -> { group_by: cat; aggregate: total } ${AS_TEXT}`,
+      servedBy: "rollup",
+   },
+   {
+      label: "rollup over a #@ persist source in another file",
+      files: {
+         "base.malloy": `${HEAD}${PERSIST_A}`,
+         "m.malloy": `##! experimental { persistence }
+import "base.malloy"
+source: rolled is a extend {
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+`,
+      },
+      upstream: "a",
+      downstream: /rolled/,
+      query: `run: rolled -> { group_by: cat; aggregate: total } ${AS_TEXT}`,
       servedBy: "rollup",
    },
    {

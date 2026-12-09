@@ -7,7 +7,7 @@
         "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "tsp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tsp_orders_t\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"tsp_orders_t\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "orders"
       }
@@ -68,6 +68,7 @@
         "persist": {
           "name": "tsp_orders_t"
         },
+        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -184,9 +185,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "0b90ad49dc296f57936aa9f120a3712bc5b2338b710d3e1092d55721b930a6db",
+        "sourceEntityId": "b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56",
         "sourceID": "orders@<hammer>/tsp/tsp.malloy",
-        "sql": "sha256:955402c238511975",
+        "sql": "sha256:f3b1330a0aa4163e",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

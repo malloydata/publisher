@@ -17,7 +17,7 @@ type: dim_c__served is {
 import "raw.malloy"
 
 #@ persist name="dim_database"
-source: dim_c is duckdb.virtual('f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a')::dim_c__served extend {
+source: dim_c is duckdb.virtual('820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280')::dim_c__served extend {
   private rename:
     id__stored is id
   dimension:
@@ -26,7 +26,7 @@ source: dim_c is duckdb.virtual('f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1
 }
 
 #@ persist name="fact_database"
-source: fact_s is duckdb.virtual('ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e')::fact_s__served extend {
+source: fact_s is duckdb.virtual('f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee')::fact_s__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id

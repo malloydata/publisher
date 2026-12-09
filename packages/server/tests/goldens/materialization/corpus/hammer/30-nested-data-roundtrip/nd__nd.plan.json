@@ -7,7 +7,7 @@
         "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "nd.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"nd_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"nd_daily\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       }
@@ -49,6 +49,7 @@
         "persist": {
           "name": "nd_daily"
         },
+        "persistSynonym": true,
         "sourceID": "daily@<hammer>/nd/nd.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -127,9 +128,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "bfe6279af2a7a8841c7b2c308555775fb83ddb80d3d4a9c63d53ad21ae8f8a2d",
+        "sourceEntityId": "2b4a5fd3342d0b1021f845a61be2f630e13af7d2f8e203eaa1bad0ce7a2667c3",
         "sourceID": "daily@<hammer>/nd/nd.malloy",
-        "sql": "sha256:0084ef1fd8b66ddb"
+        "sql": "sha256:678faa76feba278d"
       }
     }
   }

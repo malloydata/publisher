@@ -129,6 +129,7 @@ import {
    rollupCompanionURLOf,
 } from "../text/read_text";
 import {
+   otherFileBases,
    reportCompanionFailure,
    tryCompileMaterializeCompanion,
    type CrossFileCompanions,
@@ -156,8 +157,9 @@ import {
 } from "./downstream_upstreams";
 import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
+import { overlayKey } from "../../overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
-import { storedMaterializeUpstream } from "./stored_base_copy";
+import { storedMaterializeUpstreams } from "./stored_base_copy";
 import {
    tryCompileRollupCompanion,
    type MaterializedBases,
@@ -904,10 +906,29 @@ function provenRollupOverStored(
    }
    const baseID = variant.rerootedSourceID ?? plan.baseSourceID;
    const base = baseID === undefined ? undefined : tables[baseID];
-   if (base?.kind !== "materialize") return {};
-   return overStoredProven(source, variant, base.source)
+   // A base another model file declares is planned there: its planned
+   // table's source rides on the variant.
+   if (base !== undefined && base.kind !== "materialize") return {};
+   return overStoredProven(
+      source,
+      variant,
+      base?.source,
+      plannedMaterializeOf(tables),
+   )
       ? { overStoredBase: variant }
       : {};
+}
+
+/** The planned `#(materialize)` table source of `sourceID`, when `tables` hold one. */
+function plannedMaterializeOf(
+   tables: Readonly<Record<string, TablePlan>>,
+): (sourceID: string) => PersistSource | undefined {
+   return (sourceID) => {
+      const table = tables[sourceID];
+      return table?.kind === "materialize" || table?.kind === "pair"
+         ? table.source
+         : undefined;
+   };
 }
 
 /**
@@ -966,7 +987,7 @@ function rollupOverDefinition(
    if (base === undefined) return undefined;
    const upstreams = reachedUpstreams(base, args.modelDef, map);
    if (upstreams.length === 0) return undefined;
-   const materialize = storedMaterializeUpstream(
+   const materialize = storedMaterializeUpstreams(
       map,
       base,
       args.modelDef,
@@ -1124,6 +1145,7 @@ async function collectGeneratedPersistedViews(
                rerooted?.kind === "materialize" || rerooted?.kind === "pair"
                   ? rerooted.source
                   : undefined,
+               plannedMaterializeOf(parts.tables),
             )
          ) {
             const reason =
@@ -1866,7 +1888,7 @@ async function collectGeneratedTables(
          });
          return;
       }
-      materialized = mat.value;
+      materialized = await withOtherFileBases(mat.value, args);
       // `#@ persist` on a view, under the same switch.
       const views = await leg("persisted_view", viewFile, () =>
          collectGeneratedPersistedViews(parts, {
@@ -1891,6 +1913,46 @@ async function collectGeneratedTables(
       }),
    );
    recordLegOutcome(parts, rollups, modelPath);
+}
+
+/**
+ * `materialized` with the `#(materialize)` companions of the other model
+ * files whose stored sources a source or query this model declares reaches
+ * (a rollup or persisted view over a base imported from another file), so
+ * its downstreams build over those tables too. A failure leaves them out,
+ * and those downstreams name the base's file unplanned.
+ */
+async function withOtherFileBases(
+   materialized: MaterializedBases | undefined,
+   args: CollectArgs,
+): Promise<MaterializedBases | undefined> {
+   const modelDef = modelDefOf(args.malloyModel);
+   const own = overlayKey(authorModelHref(args));
+   const map = SourceMap.of(modelDef);
+   const files = new Set<string>();
+   for (const entry of Object.values(modelDef.contents ?? {})) {
+      const at = (entry as { location?: { url?: unknown } }).location?.url;
+      if (typeof at !== "string" || overlayKey(at) !== own) continue;
+      for (const up of reachedUpstreams(entry, modelDef, map)) {
+         const url = splitSourceID(up.sourceID)?.url;
+         if (url === undefined || overlayKey(url) === own) continue;
+         try {
+            files.add(path.resolve(fileURLToPath(url)));
+         } catch {
+            // Not a local file: never a package model.
+         }
+      }
+   }
+   if (files.size === 0) return materialized;
+   const others = await otherFileBases(args, files).catch(
+      () => new Map<string, never>(),
+   );
+   if (others.size === 0) return materialized;
+   return {
+      plans: materialized?.plans ?? [],
+      files: materialized?.files ?? new Map(),
+      others,
+   };
 }
 
 /**

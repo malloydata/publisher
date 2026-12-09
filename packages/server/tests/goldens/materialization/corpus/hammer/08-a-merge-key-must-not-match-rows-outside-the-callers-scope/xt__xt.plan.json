@@ -7,7 +7,7 @@
         "message": "#@ persist source \"order_rows\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "xt.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xt_rows\" refresh=\"incremental\" watermark=\"batch\" merge_key=\"order_id\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"xt_rows\" refresh=\"incremental\" watermark=\"batch\" merge_key=\"order_id\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "order_rows"
       }
@@ -78,6 +78,7 @@
           "refresh": "incremental",
           "watermark": "batch"
         },
+        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -213,9 +214,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "36499a73f62f8045f45662f42ded71a58933cf709602fd13bfeea1eb66147b7e",
+        "sourceEntityId": "a5362d1c70d80dd3e761f0cd761d1175187b5f2645fc76c5963d2b4202d554ba",
         "sourceID": "order_rows@<hammer>/xt/xt.malloy",
-        "sql": "sha256:79d78b6d4976116b",
+        "sql": "sha256:dce4bf71b8d66b9c",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

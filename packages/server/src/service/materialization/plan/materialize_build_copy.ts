@@ -35,7 +35,11 @@ import {
 } from "./materialize_read_time";
 import { identifier, stringLiteral } from "../../malloy_text";
 import type { TermUse } from "../domain/read_time_terms";
-import { givenReadTerms, type SourceDefLike } from "./build_file_generator";
+import {
+   givenReadTerms,
+   storesOwnOutput,
+   type SourceDefLike,
+} from "./build_file_generator";
 import { leftOutWindowTerms } from "./rolling_window";
 import { pairRerootBase, pairRerootJoins } from "../text/pair_reroot";
 import { dropJoinDefinition } from "../text/inlined_join_text";
@@ -469,45 +473,60 @@ const PARENT_NOT_REROOTED =
    "the parent's declaration could not be re-rooted on its build source";
 
 /**
- * `text`, the file that declares `plan`'s source, with that declaration
+ * `text`, the file that declares each base's source, with each declaration
  * (`declaration`, a range in `text`) re-rooted on the source's own generated
  * build source as an extension's build copy re-roots its parent
- * ({@link rerootOnBuildSource}), and the build source imported from
+ * ({@link rerootOnBuildSource}), and each build source imported from
  * `importFrom`: a query over the source in the copy reads its stored table
  * through a run's build manifest. Read by the rollup companion, so a
  * database rollup over a database `#(materialize)` base builds from the
  * base's table (rollup_compile.ts). A pair table's source is re-rooted on
  * its join put back ({@link pairRerootBase}), its inlined join_manys' own
  * definitions taken out. Undefined when the declaration is not
- * where `declaration` says or does not re-root.
+ * where `declaration` says or does not re-root, or an edit (`extra` holds
+ * edits elsewhere in `text`) overlaps another.
  */
-export function storedSourceCopyText(
+export function storedSourcesCopyText(
    text: string,
-   plan: MaterializePlan,
-   declaration: TermUse,
-   importFrom: string,
+   bases: readonly {
+      plan: MaterializePlan;
+      declaration: TermUse;
+      importFrom: string;
+   }[],
+   extra: readonly TextEdit[] = [],
 ): string | undefined {
-   const from = offsetOf(text, declaration.range.start);
-   const to = offsetOf(text, declaration.range.end);
-   if (from < 0 || to < from) return undefined;
-   const pairBase =
-      plan.pair || plan.pairBlocks ? pairRerootBase(plan) : undefined;
-   if ((plan.pair || plan.pairBlocks) && pairBase === undefined) {
-      return undefined;
+   const edits: TextEdit[] = [...extra];
+   for (const { plan, declaration } of bases) {
+      const from = offsetOf(text, declaration.range.start);
+      const to = offsetOf(text, declaration.range.end);
+      if (from < 0 || to < from) return undefined;
+      const pairBase =
+         plan.pair || plan.pairBlocks ? pairRerootBase(plan) : undefined;
+      if ((plan.pair || plan.pairBlocks) && pairBase === undefined) {
+         return undefined;
+      }
+      const rerooted = rerootOnBuildSource(
+         text.slice(from, to),
+         plan,
+         pairBase === undefined
+            ? {}
+            : { base: pairBase, dropJoinManys: pairRerootJoins(plan) },
+      );
+      if (rerooted === undefined) return undefined;
+      edits.push({ start: from, end: to, insert: rerooted });
    }
-   const rerooted = rerootOnBuildSource(
-      text.slice(from, to),
-      plan,
-      pairBase === undefined
-         ? {}
-         : { base: pairBase, dropJoinManys: pairRerootJoins(plan) },
-   );
-   if (rerooted === undefined) return undefined;
-   const copy = applyEdits(text, [{ start: from, end: to, insert: rerooted }]);
+   const copy = applyEdits(text, edits);
    if (copy === undefined) return undefined;
    const at = afterModelHeader(copy);
-   const line = `import { ${identifier(plan.buildSourceName)} } from ${stringLiteral(importFrom)}\n`;
-   return `${copy.slice(0, at)}${line}${copy.slice(at)}`;
+   const lines = [
+      ...new Set(
+         bases.map(
+            ({ plan, importFrom }) =>
+               `import { ${identifier(plan.buildSourceName)} } from ${stringLiteral(importFrom)}\n`,
+         ),
+      ),
+   ].join("");
+   return `${copy.slice(0, at)}${lines}${copy.slice(at)}`;
 }
 
 /**
@@ -534,6 +553,11 @@ function rerootOnBuildSource(
    const spans = declarationSpans(declaration);
    if (!spans) return undefined;
    const name = declaration.slice(0, spans.nameEnd).trimEnd();
+   // A build source that is the source itself already carries its `extend`
+   // run, which it computes at read.
+   if (storesOwnOutput(parent) && options.base === undefined) {
+      return `${name} is ${identifier(parent.buildSourceName)}`;
+   }
    const run =
       spans.extendStart === undefined
          ? ""

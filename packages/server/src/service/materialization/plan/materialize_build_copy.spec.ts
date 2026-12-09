@@ -22,7 +22,7 @@ import {
 import {
    buildCopyText,
    crossFileCopyTexts,
-   storedSourceCopyText,
+   storedSourcesCopyText,
 } from "./materialize_build_copy";
 
 /**
@@ -746,7 +746,7 @@ source: orders is base extend { dimension: east is region_code = 'EAST' }
    });
 });
 
-describe("storedSourceCopyText: a source re-rooted on its own build source", () => {
+describe("storedSourcesCopyText: a source re-rooted on its own build source", () => {
    const text = [
       "##! experimental.persistence",
       "source: raw is duckdb.table('t')",
@@ -778,12 +778,13 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
 
    it("re-roots the declaration, drops the stored computed dimension, keeps the measures, and imports the build source", () => {
       expect(
-         storedSourceCopyText(
-            text,
-            plan,
-            declaration as never,
-            "m.malloy.materialize.malloy",
-         ),
+         storedSourcesCopyText(text, [
+            {
+               plan: plan,
+               declaration: declaration as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBe(
          [
             "##! experimental.persistence",
@@ -806,18 +807,19 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
          "}",
       ].join("\n");
       expect(
-         storedSourceCopyText(
-            clipped,
-            plan,
+         storedSourcesCopyText(clipped, [
             {
-               url: "file:///pkg/m.malloy",
-               range: {
-                  start: { line: 0, character: 8 },
-                  end: { line: 3, character: 1 },
-               },
-            } as never,
-            "m.malloy.materialize.malloy",
-         ),
+               plan,
+               declaration: {
+                  url: "file:///pkg/m.malloy",
+                  range: {
+                     start: { line: 0, character: 8 },
+                     end: { line: 3, character: 1 },
+                  },
+               } as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBe(
          [
             "import { orders__mat } from 'm.malloy.materialize.malloy'",
@@ -831,18 +833,19 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
 
    it("is undefined when the declaration is not where the range says", () => {
       expect(
-         storedSourceCopyText(
-            text,
-            plan,
+         storedSourcesCopyText(text, [
             {
-               ...declaration,
-               range: {
-                  start: { line: 40, character: 0 },
-                  end: { line: 41, character: 0 },
-               },
-            } as never,
-            "m.malloy.materialize.malloy",
-         ),
+               plan,
+               declaration: {
+                  ...declaration,
+                  range: {
+                     start: { line: 40, character: 0 },
+                     end: { line: 41, character: 0 },
+                  },
+               } as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBeUndefined();
    });
 });

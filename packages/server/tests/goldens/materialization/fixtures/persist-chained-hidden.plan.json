@@ -7,7 +7,7 @@
         "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "chained_hidden.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "customers_hidden"
       },
@@ -17,7 +17,7 @@
         "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "chained_hidden.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+        "rewrite": "write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "west_spend"
       }
@@ -81,6 +81,7 @@
         "persist": {
           "name": "customers_hidden"
         },
+        "persistSynonym": true,
         "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy",
         "sourceName": "customers_hidden",
         "storedColumns": [
@@ -120,6 +121,7 @@
         "persist": {
           "name": "west_spend"
         },
+        "persistSynonym": true,
         "sourceID": "west_spend@<pkg>/chained_hidden.malloy",
         "sourceName": "west_spend",
         "storedColumns": [
@@ -154,14 +156,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "chained_hidden.malloy",
       "severity": "warn",
       "subject": "customers_hidden"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
+      "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "chained_hidden.malloy",
       "severity": "warn",
       "subject": "west_spend"
@@ -247,9 +249,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "202e50ceeb670464a4758d8368f4e3d105d2f27c6104a55a8afc146dfe0639f4",
+        "sourceEntityId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572",
         "sourceID": "west_spend@<pkg>/chained_hidden.malloy",
-        "sql": "sha256:6da6c33d0de0649e"
+        "sql": "sha256:7e134eecb7e475cf"
       }
     }
   }
