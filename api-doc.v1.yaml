@@ -6077,6 +6077,7 @@ components:
         - UNAVAILABLE
         - ADMISSION_REFUSED
         - CONNECTION_REPLACING
+        - EXTRACT_CATALOG_UNREADABLE
         - CONNECTION_UNRECOVERABLE
         - STORE_UNRECOVERABLE
         - CONNECTION_CRASHED_BY_QUERY
@@ -6720,6 +6721,15 @@ components:
             Why the extract was refused: present when `state` is `refused`,
             and on a `bound` extract kept serving past a finding from the
             origin's state.
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractFinding"
+          description: >-
+            Every finding of the kind `finding` is, `finding` first: present
+            with `finding`. An origin's describe may find several (one per
+            column it cannot copy exactly, each with its own `fix`), so an
+            author can fix them all in one publish.
         problem:
           type: string
           description: >-
@@ -6844,6 +6854,14 @@ components:
         why:
           type: string
           description: Why it matters.
+        detail:
+          type: string
+          description: >-
+            For an operator, what `message` leaves out, in full. On
+            `extract-origin-unreachable` and `extract-origin-incompatible`
+            from an origin that could not describe the extract's query: the
+            connection, the query as sent (or that it did not compile) and the
+            warehouse's error, never cut short. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
@@ -8454,6 +8472,11 @@ components:
         sourceName:
           type: string
           description: The source the problem is about, when it is about one.
+        connection:
+          type: string
+          description: "The connection the problem is about, when it names one: on `extract-destination-unconfigured`, the
+            connection an `#(extract)` declaration's `into=` names, which the environment does not configure (or is still
+            creating), or for which no storage destination builds extracts."
         subject:
           type: string
           description: "What a finding that is not about one source is about: the query or view a render finding sits on, a

@@ -336,7 +336,7 @@ describe("a rewritten storage= declaration, bound", () => {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "order_rows",
-            message: `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
+            message: `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.`,
          },
       ]);
    });
@@ -424,7 +424,9 @@ source: order_rows is raw -> { select: id, name, amount }
          `source: orders is credible.table('${table("m.malloy", "orders")}') -> { select: id, name, amount } extend {`,
       );
       expect(lines.length).toBe(ORDERS.split("\n").length);
-      expect(binder.rerootedModelPaths()).toEqual(["m.malloy"]);
+      expect([...(await binder.rerootedTexts())]).toEqual([
+         ["m.malloy", compiled],
+      ]);
       // An edit not yet scanned never compiles live.
       await expect(
          binder.rerootedText("m.malloy", ORDERS.replace("1h", "2h")),
@@ -489,7 +491,7 @@ source: order_rows is raw -> { select: id, name, amount }
       expect(planned.sql).toContain("DECIMAL(38,9)");
       expect(binder.noticeWarnings()[0].message).toBe(
          [
-            `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
+            `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.`,
             'compare="exact" is inferred on name: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "amount is cast to DECIMAL(38,9): the origin gives it no fixed scale.",
          ].join(" "),

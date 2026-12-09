@@ -923,7 +923,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          preaggregate: ["measure"],
       },
       grammar:
-         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source for one release; write them on `#(materialize)`), or the `preaggregate` directive and its keys, as on `#(rollup)`.",
+         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`), or the `preaggregate` directive and its keys, as on `#(rollup)`.",
       keys: new Set([...PERSIST_KEYS, ...PREAGGREGATE_KEYS]),
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1509,7 +1509,7 @@ export function persistKeysRetiredFindings(
             route: "@",
             outcome: "deprecated",
             code: PERSIST_KEYS_DEPRECATED_CODE,
-            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. The source still builds and serves as written; the next release fails the load`,
+            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. The source still builds and serves as written. This will fail the load in a future release`,
             rewrite: `write \`${line}\` in place of the \`#@ persist\` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
             key: keys[0],
          },

@@ -130,6 +130,18 @@ const KEYS = `#@ persist storage="lake" refresh="incremental" watermark="id" mer
 source: keyed is pg.table('public.amounts') -> { select: id, amount }
 `;
 
+/**
+ * camelCase queryMetadata on a storage= source, written inside `#@ persist { … }`
+ * and on `#(materialize)`: read as query_metadata by the rewrite, with a
+ * warning, never failing the load as an old key form.
+ */
+const CAMEL_METADATA = `#@ persist { storage="lake" queryMetadata.team="growth" }
+source: in_block is pg.table('public.amounts') -> { select: id, amount }
+
+#(materialize) storage="lake" queryMetadata.team="growth"
+source: on_materialize is pg.table('public.amounts') -> { select: id, amount }
+`;
+
 /** A key with more than one reading on its extract: the load fails, naming the declaration as written. */
 const KEYS_REFUSED = `#@ persist storage="lake" refresh="incremental" watermark="id" merge_key=["id","amount"]
 source: keyed is pg.table('public.amounts') -> { select: id, amount }
@@ -286,6 +298,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["bad_fallback", BAD_FALLBACK],
          ["keys", KEYS],
          ["keys_refused", KEYS_REFUSED],
+         ["camel_metadata", CAMEL_METADATA],
          ["spellings", SPELLINGS],
          ["standalone", STANDALONE],
          ["rolled", ROLLED],
@@ -400,9 +413,9 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       );
       expect(warnings.map((w) => w.message)).toEqual([
          expect.stringContaining(
-            `retired.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. compare="exact" is inferred on code`,
+            `retired.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release. compare="exact" is inferred on code`,
          ),
-         `retired.malloy:5: [storage-rewritten] orders: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "orders")}"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
+         `retired.malloy:5: [storage-rewritten] orders: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "orders")}"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.`,
       ]);
       expect(warnings[0].message).toContain("total is cast to numeric(38,");
       expect(
@@ -683,6 +696,35 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       );
    });
 
+   it("loads a storage= source's camelCase queryMetadata, in #@ persist { … } and on #(materialize), as query_metadata with a warning, never as an old key form", async () => {
+      const failed = ((await status()).loadErrors ?? []).filter(
+         (e) => e.package === "camel_metadata",
+      );
+      expect(failed).toEqual([]);
+      const pkg = (await (await fetch(api("camel_metadata"))).json()) as {
+         warnings?: { code: string; message: string }[];
+      };
+      const warnings = pkg.warnings ?? [];
+      expect(
+         warnings
+            .filter((w) => w.code === "storage-rewritten-key")
+            .map((w) => w.message),
+      ).toEqual([
+         'camel_metadata.malloy:1: [storage-rewritten-key] in_block: on #@ persist storage="lake", queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract\'s origin reads: write query_metadata.',
+         'camel_metadata.malloy:4: [storage-rewritten-key] on_materialize: on #(materialize) storage="lake", queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract\'s origin reads: write query_metadata.',
+      ]);
+      expect(warnings.map((w) => w.code)).not.toContain(
+         "annotation-old-key-form",
+      );
+      const rewritten = warnings
+         .filter((w) => w.code === "storage-rewritten")
+         .map((w) => w.message);
+      expect(rewritten).toHaveLength(2);
+      for (const message of rewritten) {
+         expect(message).toContain('query_metadata.team="growth"`');
+      }
+   });
+
    it("fails the load of a storage= declaration whose key has more than one reading on its extract, naming the declaration as written", async () => {
       const failed = JSON.stringify(
          ((await status()).loadErrors ?? []).find(
@@ -761,7 +803,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          warnings?: { code?: string; message: string }[];
       };
       const dropped = (subject: string, line: number, dest: string) =>
-         `spellings.malloy:${line}: [storage-rewritten] a rollup on ${subject}: \`storage="${dest}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`;
+         `spellings.malloy:${line}: [storage-rewritten] a rollup on ${subject}: \`storage="${dest}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`;
       expect(
          (pkg.warnings ?? [])
             .filter(

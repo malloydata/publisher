@@ -238,7 +238,7 @@ export interface StorageRewriteResult {
 export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
 
 /** What every `storage-rewritten` warning ends its own text with. */
-const FAILS_NEXT_RELEASE = "This fails the load in the next release.";
+const FAILS_IN_FUTURE = "This will fail the load in a future release.";
 
 /** The code of a key the rewrite translated or dropped. */
 export const STORAGE_REWRITTEN_KEY_CODE = "storage-rewritten-key";
@@ -1162,7 +1162,7 @@ export function rewriteStorage(
                code: "storage-rewritten",
                modelPath: file.modelPath,
                subject: def.name,
-               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_NEXT_RELEASE}`,
+               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_IN_FUTURE}`,
             });
          }
       }
@@ -1179,7 +1179,7 @@ export interface StorageInference {
    /** Columns whose ordering changes once extracted (`extract-collation-order`). */
    orderings: string[];
    /** What still refuses it: from the text, each fails the load; from the origin's state, the outcome rule decides it (extract_origin_state.ts). */
-   refusals: { code: string; message: string; why?: string }[];
+   refusals: { code: string; message: string; why?: string; detail?: string }[];
 }
 
 /** What the rewrite reads of an origin's describe (describe_extract.ts's `ExtractDescription`). */
@@ -1189,6 +1189,8 @@ export interface GeneratedDescription {
       readonly code: string;
       readonly message: string;
       readonly why: string;
+      /** For an operator: the connection, the query and the warehouse's error, in full. */
+      readonly detail?: string;
       readonly location: { readonly column?: string };
       readonly fix: readonly {
          readonly edits: readonly {
@@ -1252,7 +1254,12 @@ export function inferFromDescribe(
          out.casts.push({ column, type: cast });
          continue;
       }
-      out.refusals.push({ code: f.code, message: f.message, why: f.why });
+      out.refusals.push({
+         code: f.code,
+         message: f.message,
+         why: f.why,
+         ...(f.detail !== undefined ? { detail: f.detail } : {}),
+      });
    }
    for (const n of description.notices) {
       const column = rootColumn(n.path.replace(/^[^.]*\./, ""));
@@ -1279,7 +1286,7 @@ export function storageRewrittenWarning(
    },
 ): string {
    const parts = [
-      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_NEXT_RELEASE}`,
+      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_IN_FUTURE}`,
    ];
    if (inferred.exact.length > 0) {
       parts.push(
