@@ -182,7 +182,6 @@ const COLUMNS = ["storage-1set", "tablename-nsets", "lane"] as const;
 const KNOWN_GAPS = new Set([
    // Taken once per path: its walks never meet on a question to disagree.
    "nondeterministic-walk/storage-1set",
-   "concurrent-recordings/tablename-nsets",
 ]);
 
 /** `it`, or `it.failing` for a known gap. */
@@ -507,29 +506,10 @@ describe("scope facts behaviour", () => {
       expect(scopeFactsOf(runtime, rebuilt)).toBeDefined();
    });
 
-   pin("concurrent-recordings/tablename-nsets")(
-      "[concurrent-recordings/tablename-nsets] the newer snapshot's recording is kept when an older one finishes after it",
-      async () => {
-         // The older snapshot binds more tables, so its recording runs longer
-         // and finishes after the newer, smaller one started after it.
-         const big = shapes(30);
-         const runtime = {};
-         const older = big["tablename-nsets"].snapshot;
-         const newer = makeSnapshot([
-            { sourceIDs: ["stored@m"], virtualHandle: "n0" } as never,
-         ]);
-         const first = recordScopeFacts(runtime, {
-            modelDef: big.m.modelDef,
-            snapshot: older,
-         });
-         const second = recordScopeFacts(runtime, {
-            modelDef: big.m.modelDef,
-            snapshot: newer,
-         });
-         await Promise.all([first, second]);
-         expect(scopeFactsOf(runtime, newer)).toBeDefined();
-      },
-   );
+   // Two recordings on one runtime at once would leave whichever finishes
+   // last: production never starts one, since every writer of the facts (a
+   // commit, a lapse, a publish) runs behind the binding's commit chain
+   // (package_materialization_lifecycle.spec.ts pins that order).
 
    for (const col of COLUMNS) {
       it(`[scope-fallback-walks/${col}] admission walks no scope for any recorded pair after a bind`, async () => {

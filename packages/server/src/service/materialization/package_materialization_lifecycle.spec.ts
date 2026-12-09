@@ -243,6 +243,49 @@ describe("the order commits run in", () => {
       expect(calls.prepareOver).toEqual([1, -1, 2, -2]);
       expect(m.snapshot().bindings).toHaveLength(0);
    });
+
+   it("starts a publish's served copies, and their scope facts, only after a commit has recorded its own", async () => {
+      // Every writer of a model's scope facts (a commit, a lapse, a publish)
+      // runs behind the commit chain, so the last recording is always the
+      // newest snapshot's: a publish never records over the snapshot from
+      // before a commit and lands after it.
+      const order: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const model = {
+         ...(fakeModel().model as unknown as Record<string, unknown>),
+         recordScopeFactsOver: async () => {
+            order.push("commit records");
+            await gate;
+            order.push("commit recorded");
+         },
+         prepareServedCopy: async () => {
+            order.push("publish compiles and records");
+         },
+      } as unknown as Model;
+      const { m } = await facade(new Map([["m.malloy", model]]));
+      const commit = m.bindCompiled({
+         database: database(),
+         databaseAsGiven: true,
+         observed: readAs({ columns: COLUMNS }),
+      });
+      await settle();
+      expect(order).toEqual(["commit records"]);
+      (
+         m as unknown as { binding: { publish(models?: "installed"): void } }
+      ).binding.publish("installed");
+      await settle();
+      // The commit is still recording: the publish has not begun.
+      expect(order).toEqual(["commit records"]);
+      release();
+      await commit;
+      await settle();
+      expect(order).toEqual([
+         "commit records",
+         "commit recorded",
+         "publish compiles and records",
+      ]);
+   });
 });
 
 describe("simulation answers the lifecycle's own reads", () => {
