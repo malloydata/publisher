@@ -27,7 +27,6 @@ merged to `main`.
 | #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2393, #2394 | Annotation, extract, materialization and API changes below | Merged |
 | #2392 | Annotation routes decided as the compiler decides them | **Pending** |
 | #2372 | Schema drift: a published version refuses only its broken parts | **Pending** |
-| #2395 | `#@ persist` on a source is read as `#(materialize)` | **Pending** |
 | API values (branch `api-values-0-23`) | Renames and deletions of API values | **Pending**: no pull request yet |
 
 When a pending pull request merges, drop its **Pending** markers here and move its row in the table
@@ -77,15 +76,6 @@ same table name, so nothing rebuilds. The full mapping is in
 | --- | --- | --- | --- | --- |
 | `#@ name="t" -persist` or `#\|@ -persist \|#` on a source | Served from its stored table | Opts out of `#@ persist`, served live, as Malloy deletes `persist` wherever it is written on the `@` route | Remove the `-persist` if you want the table served | **Pending #2392** |
 | `#@-persist` (glued) on a source | Opted out | No longer an opt-out: Malloy routes it nowhere, so the source is served from its stored table; the load keeps warning the prefix is malformed | Write `#@ -persist` | **Pending #2392** |
-| `#@ persist` on a source, bare or keyed | Its own planner, `persist-*` codes | A synonym of `#(materialize)`: every `#(materialize)` rule, code and table name applies. **Every `#@ persist` source rebuilds once** and answers live until the next build writes its table (at the same `name=` when it has one) | Run a build after upgrading | **Pending #2395** |
-| A persisted view, named query or rollup over a source that joins two or more stored sources | Built over each upstream's table | Refused `upstream_table_unusable`, answered live | Store the joined result as its own `#(materialize)` source and point the view at it | **Pending #2395** |
-| A `#(rollup)` over a stored base declared in another file | Built | Not built; its queries read the base's table through the served copy, as for a `#(materialize)` base | Nothing | **Pending #2395** |
-| A stored source whose trailing `extend` writes `rename:` | Served from its table | Answered live (rows unchanged), with its file's other stored sources, as for `#(materialize)` | Nothing; slower until a fix | **Pending #2395** |
-| A table-shaped `#@ persist` source (a filtered pass-through, a table with added fields, an inline join) | Failed the load, `persist-not-materializable` | Builds | Nothing | **Pending #2395** |
-| A stored source whose query reads another (`monthly is daily -> { … }`) | Built over `daily`'s table | Built from the warehouse: the same rows, recomputed | Expect the build to read the warehouse | **Pending #2395** |
-| An extension with its own `#@` line over a `#@ persist` source | Inherited the base's `refresh=`, `watermark=`, `freshness.*` | Does not inherit them | Write the keys on the extension | **Pending #2395** |
-
-`#@ persist` on a view or a named query is unchanged by #2395.
 
 ### Deprecated: still read, warns
 
@@ -139,8 +129,6 @@ A reminder, not a 0.23.0 change: `#(index_values)`, in any form, has failed the 
 | A dry run's `ServeVerdict.servePath` | `live` | `extract` | #2390 |
 | `SourceFailure.code` when a source's definition changed between plan and run | Built under a new address | `definition_changed`, `retryable: false`, under the dispatched address | #2377 |
 | A Snowflake data exception or compilation error that reaches a build as text | Not classified | `retryable: false` | #2377 |
-| Plan entry `origin` (v0) / `kind` (v1) for a `#@ persist` source | `persist` | `materialize`; `persist` stays in the enums for earlier records | **Pending #2395** |
-| `BuildPlan.omittedSources[].reason` | `persist_companion_failed` | `materialize_companion_failed`; the old value is kept but no longer produced | **Pending #2395** |
 
 **What to do.** Accept `markRule` on `LedgerEntry`, `IncrementalBoundary` and
 `ExtractManifestFields`. A host that stores ledger entries field by field stores `markRule` and
@@ -174,8 +162,6 @@ client with closed enums needs the new values (#2390).
 | n/a | New: `text-retired` (fails the load), `deprecated-agent-hidden`, `agent-hidden-invalid`, `deprecated-filters`, `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | #2380 |
 | `persist-reads-current-time` on a `#(materialize)` view or query | `materialize-reads-current-time` | #2373 |
 | A refused persisted view's or query's `*-not-built` `subject`: its build source (`<source>__<view>__view`, `<query>__query`) | `<source> -> <view>`, or the query's name | #2373 |
-| `persist-not-built`, `persist-invalid` for a source written with `#@ persist` | `materialize-not-built`, `materialize-invalid` (raw-text name checks may still also report `persist-invalid`) | **Pending #2395** |
-| `persist-not-materializable` | Not produced | **Pending #2395** |
 | n/a | New, glued `#(secure)x` and other near-miss governance spellings: `annotation-near-miss` (a warning; it never refuses) | **Pending #2392** |
 | n/a | New load-finding codes: `load-compile-failed`, `load-table-missing`, `load-table-unreadable`, `load-connection-unavailable`, `load-import-refused`, `load-dependency-refused`, `load-gate-compare-changed`, `load-type-changed`, `load-refusal-unbounded`, `load-curation-refused`, `load-nothing-servable`; `baseline-from-first-load`, `column-record-conflict`, `column-record-unused` (each a `warn` finding); package warning `column-record-ignored`. A load-refused source stays in `refusedSources` with its finding's code as `reason` | **Pending #2372** |
 
@@ -227,8 +213,6 @@ ledger and the downgrade window.
 - **Incremental marks from before 0.22.0** (#2373, #2390). A mark recorded before 0.22.0 has no
   twelve-hour margin, so the first refresh from it can miss late rows. If that refresh reports
   `lateRows` (the `persist-incremental-late-rows` warning), rebuild the source once.
-- **Every `#@ persist` source rebuilds once** after the upgrade (**Pending #2395**). Each answers live
-  until the next build. Run a build after upgrading.
 - **A `#(rollup)` that used `namespace=`** rebuilds once under its new name, and the old table is
   dropped once the new one serves (#2381).
 
@@ -238,8 +222,6 @@ ledger and the downgrade window.
 | --- | --- | --- |
 | `publisher_deprecated_usage_total` | Label `preaggregate_annotation` no longer produced | #2381 |
 | `publisher_materialization_plan_findings_total{code}` | New `code` `upstream_unread`: a source refused because a table it reads could not be read from its catalog | #2377 |
-| Scheduler and materialization metrics labelled `kind` / `origin` | A `#@ persist` source counts as `materialize`, not `persist` | **Pending #2395** |
-| Materialization refusal labels | `persist-not-materializable` no longer produced | **Pending #2395** |
 
 A dashboard that reads a removed label shows nothing for it after the upgrade.
 
@@ -283,5 +265,5 @@ A dashboard that reads a removed label shows nothing for it after the upgrade.
    annotation errors at their line.
 4. **Update clients** for the values in [section 2](#2-api-clients-and-hosts), and, if you run a
    gateway, strip `columnRecord` and `strict` from non-host callers (**Pending #2372**).
-5. **Plan the rebuilds**: a `#(rollup)` that used `namespace=`, and (**Pending #2395**) every
-   `#@ persist` source. Run a build after upgrading.
+5. **Plan the rebuild** of each `#(rollup)` that used `namespace=`: it is rebuilt once under its new
+   name after the upgrade.
