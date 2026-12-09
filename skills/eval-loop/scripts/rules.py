@@ -284,7 +284,7 @@ def annotation_refusal(a: dict[str, Any]) -> str | None:
         return (f"`storage=` on {on}: it is retired, so a host refuses a version that adds it. "
                 f"Fix: drop `storage=` to build the table in the source's own warehouse, or write "
                 f"`#(extract) into=\"<managed connection>.<name>\"` on a source written as a query "
-                f"(the malloy-materialization skill's reference/extract.md).")
+                f"(the malloy-materialization skill's reference/serving.md).")
     if a["tag"] == "#@ persist" and a.get("on") == "source":
         return (f"`#@ persist` on {on}: it belongs on a view or a named query. "
                 f"Fix: `#(materialize)` on the source.")

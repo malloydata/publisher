@@ -46,7 +46,7 @@ warehouse cost of the builds and the cost of storing the tables
 `simulate` proposes an extract of each source the live queries read when
 `serving` is `lake` or `either`, and never under `warehouse`. An extract
 is a copy of a source's columns in the lake, read in place of the warehouse.
-How to write one is the `malloy-materialization` skill's `reference/extract.md`;
+How to write one is the `malloy-materialization` skill's `reference/serving.md`;
 the rules `simulate` applies:
 
 - The copy holds the columns the workload's queries read: the fields they group, filter and aggregate by, traced through the model to the columns underneath, plus the columns joins match on. The list is read off the model's text, so it is an estimate.

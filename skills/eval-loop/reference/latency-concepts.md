@@ -56,7 +56,7 @@ score `#(materialize)` too.
 The only form is `#(extract) into="<managed connection>.<name>"`.
 `#(materialize)`, `#(rollup)` and `#@ persist` all build in the warehouse, so
 write none of them. How to write an extract, and the keys it takes, is
-the `malloy-materialization` skill's `reference/extract.md`. Do not restate it
+the `malloy-materialization` skill's `reference/serving.md`. Do not restate it
 here. `simulate` prints the line for each extract it proposes.
 
 An extract never answers live. A query it cannot answer fails. So check all of

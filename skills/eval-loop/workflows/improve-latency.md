@@ -71,7 +71,7 @@ effect is measured after a person publishes.
       `malloy-materialization` skill's authoring rule says. A stored copy is
       `#(materialize)` on the source as it is written. An extract is
       `#(extract) into="<managed connection>.<name>"` on a source written as a
-      query: how to write one is that skill's `reference/extract.md`, and
+      query: how to write one is that skill's `reference/serving.md`, and
       simulate prints the line for each extract it proposes. Set
       `freshness.window` for the cadence (`"24h"`, or `"1h"`). `freshness.window`
       alone is refreshed by the host's scheduler; a package-level
