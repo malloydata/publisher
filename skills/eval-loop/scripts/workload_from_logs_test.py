@@ -29,6 +29,31 @@ class PublisherLog(unittest.TestCase):
         self.assertEqual(len(got), 2)
         self.assertEqual(skipped, {})
 
+    def test_an_encoded_model_path_and_a_version_query_string_are_read(self):
+        q = {"query": "run: o -> x"}
+        enc = line(q).replace("perfshop.malloy/query", "reports%2Fsales.malloy/query")
+        ver = line(q).replace("perfshop.malloy/query", "sales.malloy/query?versionId=1.0.0")
+        got, skipped = self.go([enc, ver])
+        self.assertEqual(sorted(w["modelPath"] for w in got), ["reports/sales.malloy", "sales.malloy"])
+        self.assertEqual(skipped, {})
+
+    def test_one_package_name_in_two_environments_is_refused_or_kept_apart(self):
+        import contextlib
+        import io
+        import tempfile
+        q = {"query": "run: o -> x"}
+        other = line(q).replace("environments/bench/", "environments/prod/")
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
+            f.write(line(q) + other)
+        self.addCleanup(pathlib.Path(f.name).unlink)
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = wl.main(["--package", "perfshop", "--publisher-log", f.name])
+        self.assertEqual(code, 2)
+        self.assertIn("Fix: add --environment bench", err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            code = wl.main(["--package", "perfshop", "--environment", "prod", "--publisher-log", f.name])
+        self.assertEqual((code, [json.loads(l)["count"] for l in out.getvalue().splitlines()]), (0, [1]))
+
     def test_givens_are_part_of_what_makes_a_query_the_same(self):
         got, _ = self.go([line({"query": "run: o -> x", "givens": {"REGION": "West"}}),
                           line({"query": "run: o -> x", "givens": {"REGION": "East"}})])

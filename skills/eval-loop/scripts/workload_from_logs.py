@@ -37,12 +37,13 @@ import argparse
 import json
 import re
 import sys
+import urllib.parse
 from typing import Any, Iterable
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 QUERY_LINE = re.compile(
     r"POST /api/v0/environments/(?P<env>[^/\s]+)/packages/(?P<pkg>[^/\s]+)"
-    r"/models/(?P<model>\S+?)/query\s+(?P<json>\{.*\})\s*$")
+    r"/models/(?P<model>[^\s?]+?)/query(?:\?\S*)?\s+(?P<json>\{.*\})\s*$")
 
 
 def query_text(payload: dict[str, Any]) -> str | None:
@@ -56,10 +57,16 @@ def query_text(payload: dict[str, Any]) -> str | None:
     return f"run: {src} -> {name}" if isinstance(src, str) and src else f"run: {name}"
 
 
-def from_publisher_log(lines: Iterable[str], package: str) -> Iterable[dict[str, Any]]:
+def from_publisher_log(lines: Iterable[str], package: str,
+                       environment: str | None = None) -> Iterable[dict[str, Any]]:
+    """A query line's model path is URL-encoded (`reports%2Fsales.malloy`) and
+    may carry a query string (`?versionId=1.0.0`); both are read as the path."""
     for raw in lines:
         m = QUERY_LINE.search(ANSI.sub("", raw).rstrip("\n"))
-        if not m or m["pkg"] != package:
+        if not m or urllib.parse.unquote(m["pkg"]) != package:
+            continue
+        env = urllib.parse.unquote(m["env"])
+        if environment is not None and env != environment:
             continue
         try:
             rec = json.loads(m["json"])
@@ -72,23 +79,26 @@ def from_publisher_log(lines: Iterable[str], package: str) -> Iterable[dict[str,
         if not 200 <= int(rec.get("statusCode") or 0) < 300:
             yield {"skip": "the query failed"}
             continue
-        yield {"query": query_text(payload), "modelPath": m["model"],
-               "givens": payload.get("givens") or None, "count": 1}
+        yield {"query": query_text(payload), "modelPath": urllib.parse.unquote(m["model"]),
+               "givens": payload.get("givens") or None, "count": 1, "environment": env}
 
 
-def from_rows(lines: Iterable[str], package: str) -> Iterable[dict[str, Any]]:
+def from_rows(lines: Iterable[str], package: str,
+              environment: str | None = None) -> Iterable[dict[str, Any]]:
     for raw in lines:
         if not raw.strip():
             continue
         r = json.loads(raw)
         if r.get("package") != package:
             continue
+        if environment is not None and r.get("environment") not in (None, environment):
+            continue
         if r.get("givenKeys") and not r.get("givens"):
             yield {"skip": "names givens without their values"}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
                "givens": r.get("givens") or None, "count": int(r.get("count") or 1),
-               "surface": r.get("surface") or None}
+               "surface": r.get("surface") or None, "environment": r.get("environment") or None}
 
 
 def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -104,11 +114,13 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             skipped["no query text or model path"] = skipped.get("no query text or model path", 0) + 1
             continue
         key = (it["query"], it["modelPath"], json.dumps(it.get("givens"), sort_keys=True),
-               it.get("surface") or "")
+               it.get("surface") or "", it.get("environment") or "")
         if key in merged:
             merged[key]["count"] += it["count"]
         else:
-            merged[key] = {k: v for k, v in it.items() if v is not None}
+            # The environment keeps two packages of one name apart; it is not
+            # a field the replay reads.
+            merged[key] = {k: v for k, v in it.items() if v is not None and k != "environment"}
     out = sorted(merged.values(), key=lambda w: (-w["count"], w["query"]))
     return out, skipped
 
@@ -116,14 +128,26 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--package", required=True, help="the package whose queries to keep")
+    ap.add_argument("--environment", default=None,
+                    help="the environment whose package that is. Required when the logs hold "
+                         "a package of that name in more than one environment")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--publisher-log", help="a Publisher server log at debug level")
     src.add_argument("--rows", help="a JSONL file of executed queries")
     a = ap.parse_args(argv)
     path = a.publisher_log or a.rows
     with open(path, encoding="utf-8", errors="replace") as f:
-        items = (from_publisher_log(f, a.package) if a.publisher_log else from_rows(f, a.package))
-        lines, skipped = workload(items)
+        items = list(from_publisher_log(f, a.package, a.environment) if a.publisher_log
+                     else from_rows(f, a.package, a.environment))
+    # Two packages of one name in two environments are two packages: their
+    # queries are not one workload.
+    envs = sorted({it["environment"] for it in items if it.get("environment")})
+    if a.environment is None and len(envs) > 1:
+        print(f"Invalid --package {a.package!r}: the logs hold it in {len(envs)} environments "
+              f"({', '.join(envs)}), which are different packages. Fix: add --environment {envs[0]}",
+              file=sys.stderr)
+        return 2
+    lines, skipped = workload(items)
     for w in lines:
         print(json.dumps(w))
     total = sum(w["count"] for w in lines)

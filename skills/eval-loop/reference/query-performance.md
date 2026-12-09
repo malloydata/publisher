@@ -110,7 +110,9 @@ days' replays compare query by query. A host's logs are the usual source:
 `scripts/workload_from_logs.py` writes the file from a Publisher log at debug
 level (the request body holds the query text; the access record never does),
 or from any JSONL of executed queries, such as a host's request logs. A query
-that names givens without their values is left out, not guessed.
+that names givens without their values is left out, not guessed. A package
+name logged in more than one environment is refused until `--environment`
+names one.
 
 Every replay reports `weighted_ms` beside `total_ms`: each query's time by its
 count, in total and per source. That is the number to rank on. A 90 ms query
