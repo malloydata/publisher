@@ -28,6 +28,7 @@ merged to `main`.
 | #2392 | Annotation routes decided as the compiler decides them | **Pending** |
 | #2372 | Schema drift: a published version refuses only its broken parts | **Pending** |
 | #2400 | One name, one casing and one status per API value: renames and deletions | **Pending** |
+| Branch `agent-hidden-no-effect` | `#(agent-hidden)` has no effect | **Pending**: no pull request yet |
 
 When a pending pull request merges, drop its **Pending** markers here and move its row in the table
 above to Merged. Where #2400 renames a code a merged row cites, the row gives both: the code on
@@ -77,6 +78,7 @@ same table name, so nothing rebuilds. The full mapping is in
 | --- | --- | --- | --- | --- |
 | `#@ name="t" -persist` or `#\|@ -persist \|#` on a source | Served from its stored table | Opts out of `#@ persist`, served live, as Malloy deletes `persist` wherever it is written on the `@` route | Remove the `-persist` if you want the table served | **Pending #2392** |
 | `#@-persist` (glued) on a source | Opted out | No longer an opt-out: Malloy routes it nowhere, so the source is served from its stored table; the load keeps warning the prefix is malformed | Write `#@ -persist` | **Pending #2392** |
+| `#(agent-hidden)`, `##(agent-hidden)` | Hid the source from agent retrieval and the agent catalog | **No effect.** The note is parsed and warns `deprecated-agent-hidden`; nothing else reads it, so the source is retrieved and listed like any other | Where a source must stay out of agents' view, leave it out of `index.malloy`'s `export { … }` (it then answers 404 by name). Otherwise remove the note | **Pending** (branch `agent-hidden-no-effect`) |
 
 ### Deprecated: still read, warns
 
@@ -86,7 +88,7 @@ These load on 0.23.0 with a warning. Move off them now.
 | --- | --- | --- | --- | --- |
 | `storage=` on a source | `storage-rewritten` | The `#(extract)` line the warning prints | "This will fail the load in a future release." | #2383 |
 | `#@ persist` with a Publisher key on a source (`name=`, `refresh=`, …) | `deprecated-persist-keys` | The `#(materialize)` line the warning prints | "This will fail the load in a future release." | #2383 |
-| `#(agent-hidden)`, `##(agent-hidden)` | `deprecated-agent-hidden` (`agent-hidden-invalid` on a field or a query output, where nothing reads it) | Leave the source out of `index.malloy`'s `export { … }`, but only where answering 404 by name is acceptable: `#(agent-hidden)` keeps the source queryable by name, curation does not. Where it must stay queryable, keep the mark for now | Deprecated; no release is named | #2380 |
+| `#(agent-hidden)`, `##(agent-hidden)` | `deprecated-agent-hidden` (`agent-hidden-invalid` on a field or a query output, where nothing reads it) | Leave the source out of `index.malloy`'s `export { … }`, but only where answering 404 by name is acceptable: `#(agent-hidden)` keeps the source queryable by name, curation does not. Where it must stay queryable, keep the mark for now. **Pending** (branch `agent-hidden-no-effect`): the mark has no effect at all ([above](#changes-behaviour-without-failing)) | Deprecated; no release is named | #2380 |
 | `##(filters)` | `deprecated-filters` | Convert the notebook to a report, with a `given:` per filter ([givens.md](givens.md), [reports.md](reports.md)) | Deprecated; no release is named | #2380 |
 | `#(filter)` on a source | `deprecated-filter-annotation`, renamed `deprecated-filter` by #2400 (pending) (now also for a source a `.malloynb` declares) | A `given:` read in the source | Deprecated; no release is named | #2380, #2389 |
 
@@ -163,6 +165,7 @@ client with closed enums needs the new values (#2390).
 | `deprecated-rollup-namespace` (warning) | Not produced: `namespace=` fails as `rollup-invalid` | #2381 |
 | `filter-annotation-invalid`, `filter-annotation-not-read` | Not produced: `filter-unknown-key`, `filter-invalid` (error severity for a malformed `required` or `implicit` note, whose source refuses every query), `filter-unparseable`. A block `#\|(filter) … \|#` now warns `filter-invalid` that it is not read | #2380 |
 | n/a | New: `text-retired` (fails the load), `deprecated-agent-hidden`, `agent-hidden-invalid`, `deprecated-filters`, `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | #2380 |
+| `agentHidden` in responses, from `#(agent-hidden)` | Stays in responses but is always `false` until 0.24.0 or later. A host that stored the flag stops honouring it at the upgrade | **Pending** (branch `agent-hidden-no-effect`) |
 | `persist-reads-current-time` on a `#(materialize)` view or query | `materialize-reads-current-time` | #2373 |
 | A refused persisted view's or query's `*-not-built` `subject`: its build source (`<source>__<view>__view`, `<query>__query`) | `<source> -> <view>`, or the query's name | #2373 |
 | n/a | New, glued `#(secure)x` and other near-miss governance spellings: `annotation-near-miss` (a warning; it never refuses) | **Pending #2392** |
