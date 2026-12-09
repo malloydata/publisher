@@ -18,6 +18,7 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   DefinitionChangedError,
    UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
@@ -450,6 +451,15 @@ const CASES: Array<[string, () => unknown]> = [
          new ContractCaptureFailedError(
             "lake.orders_t",
             "its collations did not read",
+         ),
+   ],
+   [
+      "DefinitionChangedError",
+      () =>
+         new DefinitionChangedError(
+            "c_mat",
+            "c_mat__ead66b000000",
+            "c_mat__8cc09a000000",
          ),
    ],
    [

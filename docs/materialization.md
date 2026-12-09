@@ -1035,6 +1035,11 @@ the build reports the table to the drift handler, which reads the package's tabl
 derives the plan again from them, so the next build is proven over the table as it is, or refused
 at plan. One table generation never fails `schema_incompatible` twice in a row. A `#(materialize)`
 extension holds its parent's table to the parent's recorded columns as any chained build does.
+A host's instruction matched to its source by `sourceID` is built only at the `sourceEntityId` it
+was dispatched for: a source whose definition compiles to another address in the run (what it
+reads changed at its origin since the plan the host read, an upstream table gaining a column, say)
+builds nothing and fails `definition_changed` under the dispatched address, never moved to the new
+one; not `retryable` until the host reads the plan again and dispatches the address it names.
 
 A standalone run of named sources (`sourceNames`) also takes in every persisted upstream they read,
 through the plan's edges. It carries each upstream whose table it can serve and rebuilds the rest:

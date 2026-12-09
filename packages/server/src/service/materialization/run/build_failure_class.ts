@@ -24,6 +24,7 @@ import {
    ConnectionAuthError,
    ConnectionError,
    ContainerNotFoundError,
+   DefinitionChangedError,
    DestinationNotFoundError,
    MaterializationEligibilityError,
    ModelCompilationError,
@@ -290,6 +291,9 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    // An upstream entry that does not prove its connection: the same
    // references fail the same way until the host names it.
    if (err instanceof UpstreamConnectionUnprovenError) return err.retryable;
+   // Dispatched for an address its definition no longer compiles to: the
+   // same instruction fails the same way until the host reads the plan.
+   if (err instanceof DefinitionChangedError) return false;
    // A table's contract did not read back: a retry reads it again.
    if (err instanceof ContractCaptureFailedError) return true;
    // The plan was stale: the package derives it again, and a retry builds

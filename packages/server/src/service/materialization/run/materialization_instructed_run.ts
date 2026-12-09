@@ -19,6 +19,7 @@ import {
    MaterializationEligibilityError,
    TableOwnershipError,
    ContractCaptureFailedError,
+   DefinitionChangedError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
 } from "../../../errors";
@@ -641,6 +642,7 @@ export function recordInstructedBuildFailure(
       connectionName: persistSource.connectionName,
       // A bounded code beside the prose, for a refusal a client branches on.
       ...(buildErr instanceof TableOwnershipError ||
+      buildErr instanceof DefinitionChangedError ||
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
       buildErr instanceof UpstreamConnectionUnprovenError ||

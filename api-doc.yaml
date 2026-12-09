@@ -14781,6 +14781,15 @@ components:
             it (`upstream_table_unusable`); the source is `retryable`.
             `upstream_contract_insufficient` and `upstream_contract_unread`
             are retained, no longer produced.
+            `definition_changed` (an instruction matched to its source by
+            `sourceID` whose definition no longer compiles to the
+            `sourceEntityId` it was dispatched for: what it reads changed at
+            its origin, an upstream table gaining or losing a column, since
+            the plan the host read). Nothing is written, and the failure is
+            keyed by the dispatched `sourceEntityId`, never the address the
+            source compiles to now, which no entry ever names; not
+            `retryable` until the host reads the plan again and dispatches the
+            address it names.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
             `retryable` until the caller reads the plan again). Every
