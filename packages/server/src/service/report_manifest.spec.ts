@@ -782,6 +782,44 @@ describe("service/report_manifest manifest (composite form)", () => {
       ]);
    });
 
+   it("never gives a viewer control to a given only a gate reads", () => {
+      const manifest = build(
+         facts({
+            modelAnnotations: [
+               '## artifact { tiles=["orders -> by_brand", "orders -> plain + { where: x = $CAT }"] }\n',
+            ],
+            viewAnnotations: new Map([
+               ["orders -> by_brand", []],
+               ["orders -> plain", []],
+            ]),
+            compiledTileGivens: new Map([
+               [
+                  "orders -> by_brand",
+                  { reads: ["REGION", "BRAND", "SCOPE"], gateReads: ["ORG"] },
+               ],
+               [
+                  "orders -> plain + { where: x = $CAT }",
+                  { reads: ["CAT"], gateReads: [] },
+               ],
+            ]),
+            givens: new Map([
+               given("SCOPE", "string", []),
+               given("BRAND", "string", []),
+               given("REGION", "string", []),
+               given("CAT", "string", []),
+               given("ORG", "number[]", []),
+            ]),
+         }),
+      );
+      // ORG is read only by the gate: sent when a host injects it, never a viewer control.
+      expect(manifest?.givens.map((s) => s.name)).toEqual([
+         "REGION",
+         "BRAND",
+         "SCOPE",
+         "CAT",
+      ]);
+   });
+
    it("keeps a gate given a tile also reads on the row", () => {
       const manifest = build(
          facts({
