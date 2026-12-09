@@ -33,6 +33,11 @@ all", never "reachable by the words a question uses". A entity that answers only
 to its own identifier, and not to how people ask, is a documentation finding
 this check will happily pass -- that one shows up in a run as NOT-RETRIEVED.
 
+It reads a result the way score_retrieval.py scores one: an id is found when
+its exact id comes back, or the same kind and name on a sibling source; and a
+`requiredAnyOf` member that is not found is a note, not a failure, when another
+member of each of its groups is found.
+
 So: a failure here is a hard defect in the key or the index. A pass is a floor,
 not a verdict on the docs.
 
@@ -73,6 +78,7 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import config  # noqa: E402
 from mcp_payload import entity_hits, unavailable_state  # noqa: E402
+from score_retrieval import delivery, groups  # noqa: E402
 
 # An entity kind, and the target type that can return it. The inverse of the
 # server's KINDS_BY_TARGET; `score_retrieval.KINDS_BY_TARGET` is the forward map
@@ -466,10 +472,7 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
         for i, t in enumerate(c.get("searchTargets") or [], 1):
             if not isinstance(t, dict):
                 continue
-            exp = t.get("expectedEntities") or {}
-            req = [[r] for r in exp.get("required") or []] + [
-                list(g) for g in exp.get("requiredAnyOf") or []
-                if isinstance(g, list) and g]
+            req = groups(t.get("expectedEntities") or {})
             if not req:
                 continue
             sent = {"target_type": t.get("target_type")}
@@ -487,8 +490,10 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
                     f"get_context answered `{state}` for {c.get('qid')} "
                     f"searchTargets[{i}], so the server did not search.")
             got = {h["entity_id"] for h in entity_hits(payload)}
+            # Delivered as score_retrieval counts it: the exact id, or the
+            # same kind and name on a sibling source.
             missing = [" | ".join(g) for g in req
-                       if not any(e in got for e in g)]
+                       if not any(delivery(e, got, set()) != "missing" for e in g)]
             rows.append({"qid": c.get("qid"), "index": i, **sent,
                          "groups": len(req), "missing": missing})
             if missing:
@@ -512,6 +517,26 @@ def finding_id(message: str) -> str:
     return message.split(": ", 1)[0]
 
 
+def uncovered(cases: list[dict[str, Any]], found: set[str]) -> dict[str, list[str]]:
+    """For each id, the qids with a group holding it that no found member
+    satisfies: the cases that would score a retrieval miss for want of it.
+    An id every one of whose groups another member satisfies maps to []:
+    it is a route not taken, the way score_retrieval reads `requiredAnyOf`."""
+    out: dict[str, list[str]] = {}
+    for c in cases:
+        exps = [c.get("expectedEntities") or {}] + [
+            t.get("expectedEntities") or {}
+            for t in c.get("searchTargets") or [] if isinstance(t, dict)]
+        for exp in exps:
+            for g in groups(exp):
+                short = not any(e in found for e in g)
+                for e in g:
+                    qids = out.setdefault(e, [])
+                    if short and c.get("qid", "?") not in qids:
+                        qids.append(c.get("qid", "?"))
+    return out
+
+
 class Inconclusive(Exception):
     """The search could not run, so the check says nothing about the key."""
 
@@ -520,6 +545,7 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
           package: str) -> tuple[list[str], list[dict[str, Any]]]:
     findings: list[str] = []
     rows: list[dict[str, Any]] = []
+    unfound: list[tuple[str, str, str]] = []
     for eid, qids in sorted(required_ids(cases).items()):
         parts = eid.split(":", 2)
         if len(parts) < 3:
@@ -550,17 +576,27 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
                 f"get_context answered `{state}` for {eid}, so the server did "
                 f"not search. The check is inconclusive: it says nothing "
                 f"about the key.")
-        hit = next((h for h in entity_hits(payload)
-                    if h["entity_id"] == eid), None)
+        hits = entity_hits(payload)
+        route = delivery(eid, {h["entity_id"] for h in hits}, set())
+        hit = next((h for h in hits if h["entity_id"] == eid), None)
         rows.append({"entity_id": eid, "target": target, "search_text": phrase,
-                     "found": bool(hit),
+                     "found": route != "missing", "delivery": route,
                      "relevance": (hit or {}).get("relevance"),
                      "requiredBy": qids})
-        if not hit:
-            findings.append(
-                f"{eid}: a `{target}` search for {phrase!r} does not return it, "
-                f"so every case requiring it scores a retrieval miss forever "
-                f"(required by {', '.join(qids)})")
+        if route == "missing":
+            unfound.append((eid, target, phrase))
+    # A member of a `requiredAnyOf` group another member satisfies is a route
+    # not taken: no case scores a miss for it, so it is a note on its row,
+    # not a finding.
+    short = uncovered(cases, {r["entity_id"] for r in rows if r["found"]})
+    for eid, target, phrase in unfound:
+        if not short.get(eid):
+            next(r for r in rows if r["entity_id"] == eid)["coveredByGroup"] = True
+            continue
+        findings.append(
+            f"{eid}: a `{target}` search for {phrase!r} does not return it, "
+            f"so every case requiring it scores a retrieval miss forever "
+            f"(required by {', '.join(short[eid])})")
     return findings, rows
 
 
@@ -651,6 +687,18 @@ def main(argv: list[str] | None = None) -> int:
     # An id the compiled model already rejected is not also reported as
     # unretrievable: it is the same defect, and saying it twice reads as two.
     # The compiled message is the useful one, because it names the real kind.
+    # Nor is one no case scores a miss for, as score_retrieval counts: the
+    # same kind and name came back on a sibling source, or another member of
+    # each of its requiredAnyOf groups is retrievable. It is a note.
+    covered = {r["entity_id"]: ("the same name is delivered from a sibling source"
+                                if r.get("delivery") == "alias" else
+                                "another member of each of its requiredAnyOf groups is "
+                                "retrievable")
+               for r in rows if r.get("delivery") == "alias" or r.get("coveredByGroup")}
+    for f in declared_out:
+        if finding_id(f) in covered:
+            print(f"note: {f}; {covered[finding_id(f)]}, so no case scores a miss for it")
+    declared_out = [f for f in declared_out if finding_id(f) not in covered]
     already = {finding_id(f) for f in declared_out}
     findings = declared_out + [f for f in findings
                                if finding_id(f) not in already]

@@ -79,15 +79,34 @@ class Findable(unittest.TestCase):
         self.assertIn("unknown entity kind", f[0])
 
     def test_requiredanyof_members_are_checked_too(self):
-        # A group is satisfied by any member, so a dead member is not fatal to
-        # the case -- but it is still an id nothing can deliver, and a group
-        # whose every member is dead is a case that can never score.
+        # Every member is searched. A dead member of a group another member
+        # satisfies is a route not taken, as score_retrieval reads the group:
+        # a note on its row, not a finding. A group with every member dead
+        # is a case that can never score, and is one.
         f, rows = self.run_check([case("q", any_of=[
             ["measure:flights:flight_count", "measure:flights:gone"]])])
-        # Both members are searched; only the dead one is a finding.
         self.assertEqual(len(rows), 2)
+        self.assertEqual(f, [])
+        self.assertTrue(next(r for r in rows if r["entity_id"] == "measure:flights:gone")["coveredByGroup"])
+        f, _ = self.run_check([case("q", any_of=[["measure:flights:gone", "measure:flights:lost"]])])
+        self.assertEqual(len(f), 2)
+
+    def test_a_member_is_a_finding_only_for_the_cases_whose_group_it_leaves_short(self):
+        f, _ = self.run_check([
+            case("q1", any_of=[["measure:flights:flight_count", "measure:flights:gone"]]),
+            case("q2", ["measure:flights:gone"])])
         self.assertEqual(len(f), 1)
-        self.assertIn("gone", f[0])
+        self.assertIn("(required by q2)", f[0])
+
+    def test_the_same_name_on_a_sibling_source_is_delivered(self):
+        # The FeederWatch shape: checklist_count named on observations, served
+        # on checklists. score_retrieval counts that as delivered (`alias`).
+        f, rows = self.run_check([case("q", any_of=[
+            ["measure:observations:flight_count", "measure:flights:flight_count"]])])
+        self.assertEqual(f, [])
+        self.assertEqual({r["entity_id"]: r["delivery"] for r in rows},
+                         {"measure:observations:flight_count": "alias",
+                          "measure:flights:flight_count": "exact"})
 
     def test_one_entity_required_by_six_cases_is_searched_once(self):
         cases = [case(f"q{i}", ["measure:flights:flight_count"]) for i in range(6)]
@@ -156,6 +175,11 @@ class GoldenTargetsAsWritten(unittest.TestCase):
         self.assertEqual(len(f), 1)
         self.assertIn("'number of flights' does not return "
                       "measure:flights:flight_count", f[0])
+
+    def test_a_target_whose_key_comes_back_from_a_sibling_source_is_silent(self):
+        f, _ = self.targets({"target_type": "measure", "search_text": "flight count",
+                             "expectedEntities": {"required": ["measure:observations:flight_count"]}})
+        self.assertEqual(f, [])
 
     def test_a_target_with_no_key_is_not_searched(self):
         _, rows = self.targets({"target_type": "source", "search_text": "x"})
