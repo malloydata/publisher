@@ -225,40 +225,53 @@ async function printSummary(
   return summary;
 }
 
+/** One source a run failed to build, as its manifest reports it. */
+interface RunFailure {
+  sourceName?: string;
+  refused?: boolean;
+}
+
+/** A run record's manifest: what it built, and what it failed to build. */
+interface RunManifest {
+  entries?: Record<string, { error?: unknown; sourceName?: string }>;
+  failures?: Record<string, RunFailure>;
+}
+
 /**
- * The items a settled run failed to build: the named ones in state `failed`
- * (narrowed as {@link builtButNotServed} narrows), and how many off the
- * published surface are `failed`, from `counts` less the named ones. The
- * hidden count is the run's only when the run named no sources: a run of
- * named sources builds only those, so a hidden item's failure may be an
- * earlier run's, and is reported in `hiddenEarlier` instead.
+ * The sources a settled run failed to build, read off the run's own
+ * manifest: `failures`, or on a server that predates it the `entries`
+ * carrying an `error`. A refused source is left out: a refusal is the
+ * model's, reported in the summary, not a build failure. Each failure is
+ * named by the summary items it matches (by `sourceEntityId`, or by name
+ * when the server gives the item none); one that matches no item is off
+ * the package's published surface and only counted. Every failure here is
+ * this run's, the upstream sources a `--source` run pulled in included.
  */
 export function failedInRun(
   summary: Summary,
-  run: { manifest?: { entries?: Record<string, { error?: unknown }> } | null },
-  sourceNames?: readonly string[],
-): { named: SummaryItem[]; hidden: number; hiddenEarlier: number } {
-  const entries = run.manifest?.entries;
-  const named =
-    sourceNames && sourceNames.length > 0 ? new Set(sourceNames) : undefined;
-  const failedNamed = summary.items.filter((item) => item.state === "failed");
-  const hiddenFailed = Math.max(
-    0,
-    (summary.counts.failed ?? 0) - failedNamed.length,
-  );
-  return {
-    named: failedNamed.filter(
-      (item) =>
-        (entries === undefined ||
-          item.sourceEntityId === undefined ||
-          item.sourceEntityId in entries) &&
-        (named === undefined ||
-          named.has(item.name) ||
-          (item.source !== undefined && named.has(item.source))),
-    ),
-    hidden: named === undefined ? hiddenFailed : 0,
-    hiddenEarlier: named === undefined ? 0 : hiddenFailed,
-  };
+  run: { manifest?: RunManifest | null },
+): { named: SummaryItem[]; hidden: number } {
+  const manifest = run.manifest;
+  const failures: [string, RunFailure][] = manifest?.failures
+    ? Object.entries(manifest.failures)
+    : Object.entries(manifest?.entries ?? {})
+        .filter(([, entry]) => Boolean(entry?.error))
+        .map(([id, entry]) => [id, { sourceName: entry.sourceName }]);
+  const named = new Set<SummaryItem>();
+  let hidden = 0;
+  for (const [id, failure] of failures) {
+    if (failure?.refused) continue;
+    const matches = summary.items.filter((item) =>
+      item.sourceEntityId !== undefined
+        ? item.sourceEntityId === id
+        : failure?.sourceName !== undefined &&
+          (item.name === failure.sourceName ||
+            item.source === failure.sourceName),
+    );
+    if (matches.length === 0) hidden++;
+    for (const item of matches) named.add(item);
+  }
+  return { named: [...named], hidden };
 }
 
 // Each run records metadata.trigger (scheduler | on_demand; servers before
@@ -405,18 +418,11 @@ export async function materialize(
       );
       return BUILT_NOT_SERVED_EXIT_CODE;
     }
-    // The run settled, but items in it failed to build, named or off the
+    // The run settled, but sources in it failed to build, named or off the
     // published surface (counted, never named): a failed build, exit 1.
     if (summary) {
-      const failed = failedInRun(summary, current, options.sourceNames);
+      const failed = failedInRun(summary, current);
       const plural = (n: number) => (n === 1 ? "item" : "items");
-      if (failed.hiddenEarlier > 0) {
-        logWarning(
-          `${failed.hiddenEarlier} ${plural(
-            failed.hiddenEarlier,
-          )} off the package's published surface failed to build, in this run or an earlier one`,
-        );
-      }
       const parts = [
         ...failed.named.map((item) => item.name),
         ...(failed.hidden > 0
@@ -428,10 +434,27 @@ export async function materialize(
           : []),
       ];
       if (parts.length > 0) {
+        // A failed rebuild leaves an older table serving; say which is which.
+        const names = (items: SummaryItem[]) =>
+          items.map((item) => item.name).join(", ");
+        const live = failed.named.filter((item) => item.serves === "live");
+        const kept = failed.named.filter((item) => item.serves === "serves");
+        const after = [
+          ...(live.length > 0
+            ? [
+                ` Queries on ${names(live)} are answered live until a build succeeds.`,
+              ]
+            : []),
+          ...(kept.length > 0
+            ? [
+                ` Queries on ${names(kept)} are served from the last good build.`,
+              ]
+            : []),
+        ].join("");
         logWarning(
           `Materialization ${id} built, but ${parts.join(
             " and ",
-          )} failed to build. Queries on what failed are answered live until a build succeeds.`,
+          )} failed to build.${after}`,
         );
         return 1;
       }

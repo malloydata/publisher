@@ -94,9 +94,9 @@ Resource (CRUD) verbs:
 Action commands:
 
 - `malloy-pub materialize --environment <env> --package <pkg> [--force-refresh] [--reseed] [--source <name>]... [--wait] [--timeout <seconds>] [--poll-interval <seconds>]` - Create and start a materialization build. `--source <name>` builds only that persist source; repeat it to name several (sent as the build request's `sourceNames`; omit it to build every source). Without `--wait` it returns the id so you can check status with `get materialization`. With `--wait`, it polls until the run settles, then prints the package's materialization summary as the server computes it, one line per item: what it is, where its table lives, its state, whether queries are answered from it, and the reason and fix when it is not. It exits:
-  - `0`: built, and every item it built is served from its table;
+  - `0`: built, every source the run built is served from its table, and none failed;
   - `2`: built but not served: the run's manifest did not load into the package, or an item the run's manifest names (narrowed to `--source` when given) is answered live for a reason that is not by design (the summary's line for it says why). `unreachable` and `row_level_gate` are by design and do not count;
-  - `1`: the build failed, was cancelled or refused, or `--wait` timed out (the build keeps running).
+  - `1`: the build failed, was cancelled or refused, or `--wait` timed out (the build keeps running). Also when the run settled but any source in it failed to build, read from the run manifest's `failures`: a named item, an item off the package's published surface, or an upstream source a `--source` run pulled in. Before this release such a run exited `0`. A source the model refuses to materialize is not a failure here; the summary line for it says why.
 
   `--wait` defaults to a 900-second timeout and a 2-second poll interval; raise `--timeout` for longer builds.
 - `malloy-pub stop-materialization <id> --environment <env> --package <pkg>` - Stop a pending or running materialization.
