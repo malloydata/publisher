@@ -52,6 +52,17 @@ class Values(unittest.TestCase):
                 self.assertEqual([h["qid"] for h in gl.check(diff(f"  #(doc) it is {written}"), keys)],
                                  [qid])
 
+    def test_a_price_to_the_cent_is_not_a_whole_count(self):
+        # "$25.00" is a round 25 written to the cent: two significant digits,
+        # and a small decimal states only a value with a fractional part.
+        self.assertEqual(gl.check(diff("  #(doc) Orders of $25.00 or more ship free."),
+                                  {"q": [{"orders": 25}]}), [])
+        self.assertEqual(gl._sig("25.00"), 2)
+        self.assertEqual(gl._sig("48.20"), 3)
+        # Written to the cent and with a fraction, it is still found.
+        self.assertEqual([h["qid"] for h in gl.check(diff("  #(doc) it costs $48.20"),
+                                                     {"q": [{"price": 48.2}]})], ["q"])
+
     def test_a_five_digit_count_in_the_key_is_found(self):
         hits = gl.check(diff("  #(doc) there were 11,204 orders"), KEYS)
         self.assertEqual([h["qid"] for h in hits], ["year"])

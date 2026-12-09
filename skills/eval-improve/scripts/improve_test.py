@@ -492,13 +492,18 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
     def test_a_held_out_answer_is_reported_without_its_case_or_figure(self):
         self.cases["h1"] = {"qid": "h1", "split": "holdout", "question": "Held?",
                             "golden": {"kind": "scalar", "status": "verified", "value": {"n": 731942}}}
-        r = self.improve("  #(doc) Orders were about 731,942 last year")
-        self.assertEqual(r["goldenLeak"], [improve.HELD_OUT_LEAK])
+        r = self.improve("  #(doc) Orders were about 732K last year")
+        line = "#(doc) Orders were about 732K last year"
+        self.assertEqual(r["goldenLeak"], [{**improve.HELD_OUT_LEAK, "found": "732K", "line": line}])
         stored = (self.root / "run" / "artifacts" / "clusters" / "r:c1" / "result.json").read_text()
-        for secret in ("h1", "731"):
+        # Nothing from the held-out record: not its qid, not its key's value.
+        for secret in ("h1", "731942", "731,942"):
             self.assertNotIn(secret, json.dumps(r["goldenLeak"]))
             self.assertNotIn(secret, stored)
-        self.assertEqual(improve.leak_said(r["goldenLeak"][0]), "an edit states a held-out answer")
+        # The edit's own figure is named, so the conductor knows what to take out.
+        self.assertEqual(improve.leak_said(r["goldenLeak"][0]),
+                         f"an edit states a held-out answer: take out the figure '732K' the edit adds, "
+                         f"in the line {line!r}")
         # --leak-ok cannot pass it: there is no qid to name.
         with contextlib.redirect_stdout(io.StringIO()):
             improve.record_overrides(r, argparse.Namespace(leak_ok={"h1"}, repeat_ok=set(), why="x"),

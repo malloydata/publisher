@@ -288,10 +288,11 @@ with `--why`), stored on the cluster's result.
   number some case accepts, at the precision written and by its size, the
   sign ignored: one of three or more significant digits and at least 100 (a
   year is not one), a decimal of three or more significant digits ("$48.23",
-  "12.34%" for 0.1234), or a figure scaled by a suffix or a word (489K, "1.23
+  "12.34%" for 0.1234; a trailing zero is not one, and "$25.00" never states
+  a whole count of 25), or a figure scaled by a suffix or a word (489K, "1.23
   million"). Or a golden query pasted whole. When the case is held out, the
-  report says only "an edit states a held-out answer", with no case or
-  figure, and `--leak-ok` cannot pass it: take the figures out. A doc says what a field MEANS and how it is computed. It
+  report names no case and nothing from its key. It quotes the figure and
+  line your edit added, and `--leak-ok` cannot pass it: take that figure out. A doc says what a field MEANS and how it is computed. It
   does not say what it currently adds up to. A value in a doc passes the case
   that asks for it and teaches the model nothing, and it is wrong by next
   month.

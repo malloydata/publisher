@@ -647,18 +647,34 @@ HELD_OUT_LEAK = {"qid": None, "heldOut": True, "kind": "value", "found": None, "
 
 def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[str, Any]]:
     """The leaks as the conductor may see them. A hit on a holdout or test
-    case names neither the case, the figure nor the line: any of them would
-    tell the conductor a held-out answer. It becomes one entry, `heldOut`,
-    which --leak-ok cannot pass: the edit has to drop the figure."""
+    case names neither the case nor anything from its record: not its key, not
+    its value, not its golden query. It may quote the EDIT's own text, the
+    figure and the line the conductor wrote, so the conductor knows which
+    number to take out. One entry per figure in the edit, `heldOut`, which
+    --leak-ok cannot pass: the edit has to drop the figure."""
     out = [x for x in leak if x.get("qid") not in held_out]
-    if len(out) < len(leak):
-        out.append(dict(HELD_OUT_LEAK))
-    return out
+    seen = []
+    for x in leak:
+        if x.get("qid") not in held_out:
+            continue
+        # A pasted query's text is the held-out record's, so it is not quoted.
+        edit = ({"found": x.get("found"), "line": x.get("line")} if x.get("kind") == "value"
+                else {"kind": x.get("kind")})
+        entry = {**HELD_OUT_LEAK, **edit}
+        if entry not in seen:
+            seen.append(entry)
+    return out + seen
 
 
 def leak_said(x: dict[str, Any]) -> str:
-    """One leak in words, never a held-out case's qid or figure."""
+    """One leak in words, never a held-out case's qid or anything from its
+    record. A held-out hit quotes the edit's own figure and line."""
     if x.get("heldOut"):
+        if x.get("found"):
+            return (f"an edit states a held-out answer: take out the figure {x['found']!r} the edit "
+                    f"adds, in the line {x.get('line')!r}")
+        if x.get("kind") == "query":
+            return "an edit pastes a held-out case's golden query"
         return "an edit states a held-out answer"
     return f"the edit states {x['qid']}'s answer ({x['kind']}: {x['found']})"
 
@@ -1021,10 +1037,9 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
             print(f"  {r['issue_id']}")
             for x in open_leaks(r):
                 if x.get("heldOut"):
-                    print(f"    {leak_said(x)}. Which case and which figure are not shown, "
-                          f"since either would tell you a held-out answer. Take out the "
-                          f"figures the edit adds and run improve again; --leak-ok "
-                          f"cannot pass a held-out key")
+                    print(f"    {leak_said(x)}. Which case is not shown, since it would "
+                          f"tell you a held-out answer. Take it out of the edit and run "
+                          f"improve again; --leak-ok cannot pass a held-out key")
                     continue
                 print(f"    {leak_said(x)}. "
                       f"Re-asking that case would pass it for nothing. Take the value out "

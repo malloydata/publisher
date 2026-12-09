@@ -21,7 +21,10 @@ This looks at the lines an edit ADDS, and reports:
           definition, plus a figure scaled by a word ("1.23 million") and a
           small decimal of three or more significant digits ("$48.23", and
           "12.34%" for a key of 0.1234): years, small counts and short
-          rates are not figures, because they appear in honest docs.
+          rates are not figures, because they appear in honest docs. A
+          trailing zero after the point is not significant ("$25.00" is a
+          round 25), and a small decimal is matched only against key values
+          with a fractional part, so "$25.00" never states a count of 25.
   query   a case's golden query, or its verifying query, pasted whole.
 
 Every case of the set is checked, not only the cluster's: an edit for one
@@ -80,7 +83,16 @@ _SMALL_DECIMAL = re.compile(r"(?<![\w.,])(\d{1,2}\.\d{2,})(\s?%)?(?![\w])")
 
 
 def _sig(tok: str) -> int:
+    """Significant digits as written, trailing zeros after the point left
+    out: "25.00" is 25, two digits, and "48.20" is three."""
+    if "." in tok:
+        tok = tok.rstrip("0").rstrip(".")
     return len(re.sub(r"\D", "", tok).lstrip("0"))
+
+
+def _small_decimal(f: Figure) -> bool:
+    """Is `f` one of leak_figures' small decimals ("48.23", "12.34%")?"""
+    return bool(_SMALL_DECIMAL.fullmatch(f.text))
 
 
 def leak_figures(text: str) -> list[Figure]:
@@ -126,6 +138,10 @@ def targets(key: Any, text: str = "") -> tuple[list[float], list[tuple[float, fl
 
 def leaks(f: Figure, values: list[float], ranges: list[tuple[float, float]]) -> bool:
     v = abs(f.value)
+    if _small_decimal(f):
+        # A price or a rate written to the cent states a value with a
+        # fractional part; a whole count of 25 is not "$25.00".
+        values = [x for x in values if not float(x).is_integer()]
     return (figure_matches(f._replace(value=v), values)
             or any(lo - f.tol <= v <= hi + f.tol for lo, hi in ranges))
 
