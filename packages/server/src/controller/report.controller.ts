@@ -93,8 +93,10 @@ function outcomeOf(error: Error): {
    if (error instanceof WriteRolledBackError)
       return { outcome: "rolled_back", reason: "reload_failed" };
    const reason: ReportWriteReason =
-      error instanceof InstalledFromLocationError
-         ? "installed_from_location"
+      error instanceof InstalledFromLocationError ||
+      (error instanceof PackageVersionError &&
+         error.reason === "PACKAGE_IS_VERSIONED")
+         ? "versioned"
          : error instanceof ReportWriteRefusedError
            ? error.reason
            : error instanceof InvalidModelPathError

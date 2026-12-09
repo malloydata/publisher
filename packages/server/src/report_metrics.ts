@@ -198,6 +198,8 @@ export type ReportWriteOutcome =
  * - `not_found` — the environment or package does not exist.
  * - `reload_failed` — it was written and the package would not serve it
  *   (`rolled_back` and `rollback_failed`).
+ * - `versioned` — the package's files cannot change in place: it has
+ *   published versions, or a reload fetches it again from its location.
  * - `bad_request` — any other 400.
  * - `other` — anything else, a server fault included.
  */
@@ -213,12 +215,12 @@ export type ReportWriteReason =
    | "not_found"
    | "reload_failed"
    | "bad_request"
-   | "installed_from_location"
+   | "versioned"
    | "other";
 
 const writeCounter = lazyCounter(
    "publisher_report_writes_total",
-   "Report write attempts. Labels: outcome ('created'|'replaced'|'conflict'|'compile_failed'|'refused'|'rolled_back'|'rollback_failed'), layout ('grid'|'linear'), reason ('none'|'frozen_config'|'invalid_path'|'missing_source'|'untagged'|'not_a_report'|'conflict'|'compile_failed'|'not_found'|'reload_failed'|'bad_request'|'installed_from_location'|'other').",
+   "Report write attempts. Labels: outcome ('created'|'replaced'|'conflict'|'compile_failed'|'refused'|'rolled_back'|'rollback_failed'), layout ('grid'|'linear'), reason ('none'|'frozen_config'|'invalid_path'|'missing_source'|'untagged'|'not_a_report'|'conflict'|'compile_failed'|'not_found'|'reload_failed'|'bad_request'|'versioned'|'other').",
 );
 
 const writeDuration = lazyHistogram(
