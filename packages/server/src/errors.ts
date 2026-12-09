@@ -768,6 +768,8 @@ export interface ExtractDeclarationFinding {
     * `extract-destination-unconfigured`, the connection `into=` names.
     */
    connection?: string;
+   /** The target the declaration's `into=` names, when it has one. */
+   into?: { connection: string; table: string };
    /**
     * For an operator, what the message leaves out, in full: for an origin
     * that could not describe the extract's query, the connection, the

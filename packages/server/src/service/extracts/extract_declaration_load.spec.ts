@@ -103,6 +103,7 @@ describe("a package whose extract declarations cannot be bound", () => {
          message:
             "lake.orders: lake is not a connection this environment configures (it may still be being created): configure the managed database lake, or name one this environment has in into=",
          connection: "lake",
+         into: { connection: "lake", table: "orders" },
       };
       const refused = await env
          .installPackage("pkg", async (stagingPath) =>

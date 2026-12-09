@@ -13,6 +13,7 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
+import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -1783,6 +1784,33 @@ export class Model {
    private declaresSource(name: string): boolean {
       return this.sources?.some((s) => s.name === name) ?? false;
    }
+
+   /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= {
+         indexed: indexedFieldsOf(this.sourceInfos ?? []),
+         declarationOf: (name) => {
+            const def = this.modelDef?.contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            // `<declared name>@<declaring file URL>`, whatever name an
+            // import gives the source here.
+            const at = def?.sourceID?.indexOf("@") ?? -1;
+            if (!def?.sourceID || at < 0) return undefined;
+            return {
+               name: def.sourceID.slice(0, at),
+               url: def.location?.url ?? def.sourceID.slice(at + 1),
+            };
+         },
+      };
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
 
    /**
     * Stable identity of the definition `name` resolves to IN THIS MODEL's
