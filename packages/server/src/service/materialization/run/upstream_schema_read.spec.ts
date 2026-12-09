@@ -185,6 +185,30 @@ describe("R-13: reading the upstream tables' column types", () => {
          readings[upstreamTableKey({ connectionName: "gone", table: "t" })],
       ).toMatchObject({ unread: "read_failed" });
    });
+
+   it("F-61: keeps a failed connection's error, its credentials and storage URLs redacted", async () => {
+      const readings = await readUpstreamSchemas({
+         tables: [{ connectionName: "gone", table: "t" }],
+         connection: async () => {
+            throw new Error(
+               "postgres://admin:hunter2pg@h/db refused; password=hunter2kw; https://bucket.example.com/x?token=tokzzz",
+            );
+         },
+         refresh: true,
+      });
+      const reading = readings[
+         upstreamTableKey({ connectionName: "gone", table: "t" })
+      ] as { detail?: string };
+      expect(reading.detail).toContain("refused");
+      for (const leak of [
+         "hunter2pg",
+         "hunter2kw",
+         "tokzzz",
+         "bucket.example",
+      ]) {
+         expect(reading.detail).not.toContain(leak);
+      }
+   });
 });
 
 describe("R-13: an upstream table's path, resolved as the warehouse resolves SQL", () => {

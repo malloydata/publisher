@@ -84,6 +84,7 @@ import {
 } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
+import { redactDriverText } from "../../../pg_helpers";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 import {
    createGateClassificationDeps,
@@ -3468,7 +3469,7 @@ function upstreamUnread(
       const errors = unread.flatMap((t) => {
          const reading = readings[upstreamTableKey(t)];
          return reading && "unread" in reading && reading.detail
-            ? [`"${t.table}": ${reading.detail}`]
+            ? [`"${t.table}": ${redactDriverText(reading.detail)}`]
             : [];
       });
       const overExtract = unread.some((t) => namesExtractAddress(t.table));

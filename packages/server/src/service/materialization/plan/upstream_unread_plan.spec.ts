@@ -71,6 +71,20 @@ describe("R-13: a source whose upstream table has no reading", () => {
       expect(refusal.message).toContain(`("t": ${detail})`);
    });
 
+   it("F-61: redacts credentials and storage URLs from the catalog error it names", async () => {
+      const plan = await planWith({
+         unread: "read_failed",
+         detail:
+            "postgres://admin:hunter2pg@h/db; password=hunter2kw; gs://bucket/org/x?token=tokzzz",
+      });
+      const [refusal] = (plan.annotationFindings ?? []).filter(
+         (f) => f.refused?.reason === "upstream_unread",
+      );
+      for (const leak of ["hunter2pg", "hunter2kw", "tokzzz", "gs://bucket"]) {
+         expect(refusal.message).not.toContain(leak);
+      }
+   });
+
    for (const unread of ["no_catalog", "not_found", "ambiguous"] as const)
       it(`is planned, at a stable address, for a ${unread} reading of what the catalog holds`, async () => {
          const first = await planWith({ unread });

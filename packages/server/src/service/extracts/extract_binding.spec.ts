@@ -3766,6 +3766,64 @@ query: mb_gone is pg.table('main.no_such_table') -> { select: id }
       expect(gone.finding!.detail).toContain("no_such_table");
    });
 
+   it("F-58: redacts credentials and storage URLs from an undescribed origin's finding, its detail and a declaration refusal", async () => {
+      const secret =
+         "connect to postgres://admin:hunter2pg@db.internal:5432/prod failed; " +
+         "dsn host=db.internal password=hunter2kw user=admin; " +
+         "reading https://bucket.s3.amazonaws.com/org/f.parquet?X-Amz-Signature=sigzzz&token=tokzzz";
+      const leaks = ["hunter2pg", "hunter2kw", "sigzzz", "tokzzz", "bucket.s3"];
+      const dir = writePackage("redacted", {
+         "a.malloy": `#(extract) into="credible.red_a"
+query: red_a is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const binder = new ExtractBinder(
+         { packageName: "redacted", packagePath: dir },
+         {
+            ...env,
+            describe: async () => {
+               throw new Error(secret);
+            },
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      const warn = spyOn(logger, "warn");
+      try {
+         binder.adopt(await binder.scan());
+         const bound = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         const [status] = await bound.statuses();
+         const shown = JSON.stringify(status);
+         expect(status.finding?.message).toContain("could not describe red_a");
+         for (const leak of leaks) expect(shown).not.toContain(leak);
+         const logged = JSON.stringify(warn.mock.calls);
+         for (const leak of leaks) expect(logged).not.toContain(leak);
+      } finally {
+         warn.mockRestore();
+      }
+      // A finding that fails a load: its 400 body and /status record.
+      const refused = new ExtractDeclarationError([
+         {
+            code: "extract-origin-incompatible",
+            modelPath: "a.malloy",
+            line: 0,
+            message: secret,
+            detail: secret,
+         },
+      ]);
+      const body = JSON.stringify(
+         internalErrorToHttpError(refused, { log: false }).json,
+      );
+      expect(body).toContain("extractFindings");
+      for (const leak of leaks) expect(body).not.toContain(leak);
+      expect(JSON.stringify(refused.findings)).not.toContain("hunter2");
+   });
+
    it("describes a load's hand-written extracts at most four at once, each timed from its own start", async () => {
       const names = ["a", "b", "c", "d", "e", "f"];
       const dir = writePackage(

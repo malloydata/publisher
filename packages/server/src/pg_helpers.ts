@@ -360,3 +360,14 @@ export function initFailedLine(message: string): string {
       redactSignedUrlParams(redactPgSecrets(message)),
    )}\n`;
 }
+
+/**
+ * Driver or warehouse text made safe for a response body, a stored record or
+ * a log: every credential shape a connection can carry
+ * ({@link redactConnectionSecretShapes}, the Postgres URL and keyword
+ * passwords included), then every object-store or HTTP URL
+ * ({@link redactStorageUrls}), signed or not.
+ */
+export function redactDriverText(s: string): string {
+   return redactStorageUrls(redactConnectionSecretShapes(s));
+}

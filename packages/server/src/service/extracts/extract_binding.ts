@@ -83,6 +83,7 @@ import * as nodePath from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
 import { errorCodeOf } from "../../error_code";
+import { redactDriverText } from "../../pg_helpers";
 import { logger } from "../../logger";
 import {
    confinedPackagePath,
@@ -325,14 +326,18 @@ interface ExtractPackage {
 export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
    constructor(findings: Parameters<typeof formatExtractFindings>[0]) {
       super(
-         `${EXTRACT_DECLARATIONS_HEADER}\n${formatExtractFindings(findings)}`,
+         redactDriverText(
+            `${EXTRACT_DECLARATIONS_HEADER}\n${formatExtractFindings(findings)}`,
+         ),
          findings.map((f) => ({
             code: f.code,
             modelPath: f.modelPath,
             ...(f.line !== undefined ? { line: f.line + 1 } : {}),
-            message: f.message,
+            message: redactDriverText(f.message),
             ...(f.connection !== undefined ? { connection: f.connection } : {}),
-            ...(f.detail !== undefined ? { detail: f.detail } : {}),
+            ...(f.detail !== undefined
+               ? { detail: redactDriverText(f.detail) }
+               : {}),
          })),
       );
    }
@@ -2154,7 +2159,7 @@ export class ExtractBoundConnection implements Connection {
          // A catalog that cannot be read says nothing of what it holds:
          // never "not found". A generation served here before keeps
          // serving; with none, readers are told to retry.
-         const problem = `the destination's catalog could not be read: ${this.asWritten(errMessage(error))}`;
+         const problem = `the destination's catalog could not be read: ${redactDriverText(this.asWritten(errMessage(error)))}`;
          // Once per failure, not per statement: logged again only after a
          // read succeeds, or with another error.
          if (this.catalogUnreadableLogged !== problem) {
@@ -2164,7 +2169,7 @@ export class ExtractBoundConnection implements Connection {
                {
                   destination: d?.name,
                   code: errorCodeOf(error),
-                  error: this.asWritten(errMessage(error)),
+                  error: redactDriverText(this.asWritten(errMessage(error))),
                   targets: wanted.length,
                },
             );
@@ -2849,6 +2854,11 @@ function compileErrorsOf(error: unknown): string {
  * line of its message ("SQL compilation error:" first).
  */
 function failureTextOf(error: unknown): string {
+   return redactDriverText(unredactedFailureText(error));
+}
+
+/** {@link failureTextOf} before its redaction. */
+function unredactedFailureText(error: unknown): string {
    const problems = (error as { problems?: unknown })?.problems;
    if (Array.isArray(problems) && problems.length > 0) {
       const messages = problems
@@ -2877,7 +2887,9 @@ function describeFailureDetail(
    sql: string | undefined,
    error: unknown,
 ): string {
-   return `connection: ${connection}; query: ${sql ?? "(not sent: it did not compile)"}; error: ${failureTextOf(error)}`;
+   return redactDriverText(
+      `connection: ${connection}; query: ${sql ?? "(not sent: it did not compile)"}; error: ${failureTextOf(error)}`,
+   );
 }
 
 /**

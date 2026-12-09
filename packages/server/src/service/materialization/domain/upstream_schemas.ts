@@ -52,8 +52,9 @@ export type UpstreamSchemaReading =
          */
         unread: "no_catalog" | "not_found" | "ambiguous" | "read_failed";
         /**
-         * With `read_failed`: the catalog read's error, redacted, for the
-         * plan's refusal to name. Never folded into an address.
+         * With `read_failed`: the catalog read's error, its credentials and
+         * storage URLs redacted, for the plan's refusal to name. Never folded
+         * into an address.
          */
         detail?: string;
      };
