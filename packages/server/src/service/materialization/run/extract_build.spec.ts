@@ -963,6 +963,8 @@ describe("a destination's configured metadata schema", () => {
       );
       expect(g1.failure).toBeUndefined();
       expect(typeof g1.entry.extract?.snapshot).toBe("number");
+      // Not incremental: it records no boundary, so names no rule.
+      expect(g1.entry.extract?.markRule).toBeUndefined();
    });
 
    it("extends a generation, its head read in that schema", async () => {
@@ -984,6 +986,10 @@ describe("a destination's configured metadata schema", () => {
       );
       expect(g2.failure).toBeUndefined();
       expect(g2.entry.extract?.base).toEqual({ generation: 1 });
+      // A zone-less timestamp's boundary, full or delta, is capped twelve
+      // hours behind the build's clock.
+      expect(g1.extract?.markRule).toBe("zoneless_clock_minus_12h");
+      expect(g2.entry.extract?.markRule).toBe("zoneless_clock_minus_12h");
       // The range from the mark (row 2's) is replaced by what the stubbed
       // origin answers: row 3 alone.
       expect(await ids(`${ADDRESS}__g1`, g2.entry.extract!.snapshot!)).toEqual([

@@ -10,8 +10,8 @@
  * It carries the `#@ persist name=` values the raw model text refuses, every
  * `malformed` finding, two sources an author's `name=` puts on one table
  * the invalid incremental
- * declarations, and each model's invalid `#@ preaggregate` declarations and
- * misspelled routes, each line with its code.
+ * declarations, and each model's invalid annotations and misspelled routes,
+ * each line with its code.
  */
 
 import type { AnnotationFields } from "../domain/types";
@@ -312,7 +312,7 @@ export function collisionGateLines(
 /**
  * The load-failure text of a derived plan, or "" when it is valid: the raw
  * text's `name=` problems, its invalid findings, its collisions and its invalid incremental declarations, then the models'
- * invalid `#@ preaggregate` declarations and near misses. The one text the
+ * invalid annotations and near misses. The one text the
  * load, a run's guard, a re-derivation and a package compile read.
  */
 export function loadGateText(

@@ -18,6 +18,7 @@ import {
 import { withAnnotationFacts } from "./annotation_facts";
 import { recordConnectionsAsForTests } from "./connection_type";
 import { toApiEntities } from "./entities/to_api";
+import { ExtractDeclarationError } from "./extracts/extract_binding";
 import { judgeExtractColumns } from "./extracts/extract_types";
 import {
    extractFindingOf,
@@ -234,6 +235,32 @@ describe("materialization read from a plan entry", () => {
       expect(other.materialization).toBeUndefined();
    });
 
+   it("reports a stored source refused over an extract's reader as extract, with no refresh, and another refusal as live", () => {
+      const refused = (
+         name: string,
+         reason: NonNullable<BuildPlan["refusedSources"]>[string]["reason"],
+      ): NonNullable<BuildPlan["refusedSources"]>[string] => ({
+         name,
+         sourceID: `${name}@m.malloy`,
+         modelPath: "m.malloy",
+         tier: "database",
+         reason,
+         message: "m",
+      });
+      const plan: BuildPlan = {
+         graphs: [],
+         sources: {},
+         refusedSources: {
+            "s@m.malloy": refused("s", "extract_reader_stored"),
+            "other@m.malloy": refused("other", "authorize"),
+         },
+      };
+      const [q, s, other] = withAnnotationFacts(model, plan).sources!;
+      expect(q.materialization).toBeUndefined();
+      expect(s.materialization).toEqual({ origin: "extract" });
+      expect(other.materialization).toBeUndefined();
+   });
+
    it("reports nothing for an entry another model declares, or with no plan", () => {
       const plan: BuildPlan = {
          graphs: [],
@@ -336,6 +363,30 @@ describe("ExtractFinding.into", () => {
          connection: "lake",
          table: "Orders",
       });
+   });
+
+   it("rides a load's declaration findings that have a target, and not those that do not", () => {
+      const error = new ExtractDeclarationError([
+         {
+            code: "extract-destination-unconfigured",
+            modelPath: "a.malloy",
+            line: 2,
+            message:
+               "lake.Orders: no storage destination builds extracts for lake",
+            connection: "lake",
+            into: { connection: "lake", table: "Orders" },
+         },
+         {
+            code: "extract-into-invalid",
+            modelPath: "a.malloy",
+            line: 5,
+            message: "#(extract) on q: into= must name …",
+         },
+      ]);
+      expect(error.findings.map((f) => f.into)).toEqual([
+         { connection: "lake", table: "Orders" },
+         undefined,
+      ]);
    });
 
    it("is absent on a describe's finding, which names no declared target", () => {

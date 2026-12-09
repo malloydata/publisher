@@ -83,7 +83,7 @@ describe("the Snowflake read's SQL", () => {
          `SELECT q."id", q."n10", ` +
             `DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), q."created_at"::TIMESTAMP_NTZ)::NUMBER(18,0) AS "created_at", ` +
             `(DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), q."seen_at"::TIMESTAMP_NTZ) - ` +
-            `IFF(LEFT(TO_VARCHAR(q."seen_at", 'TZH'), 1) = '-', -1, 1) * (ABS(TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZH'))) * 60 + ABS(TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZM')))) * 60000000)::NUMBER(18,0) AS "seen_at", `,
+            `IFF(LEFT(TO_VARCHAR(q."seen_at", 'TZH:TZM'), 1) = '-', -1, 1) * (TO_NUMBER(SUBSTR(TO_VARCHAR(q."seen_at", 'TZH:TZM'), 2, 2)) * 60 + TO_NUMBER(SUBSTR(TO_VARCHAR(q."seen_at", 'TZH:TZM'), 5, 2))) * 60000000)::NUMBER(18,0) AS "seen_at", `,
       );
       expect(sql).toContain(`FROM (\n${planned().sql}\n) AS q`);
       expect(sql).not.toContain("EPOCH_MICROSECOND");
@@ -193,32 +193,44 @@ describe("the Snowflake read's SQL", () => {
       }
    });
 
-   it("reads a TZ offset signed from TZH whatever the sign TZM carries, so -03:30 is -210 minutes", async () => {
+   it("F-59: reads a TZ offset from its TZH:TZM text, never from a TZM format alone, which Snowflake refuses (100038)", () => {
+      // Every format mask the read hands TO_VARCHAR is one Snowflake reads:
+      // TZM is a format element only after TZH.
+      const masks = [...sql.matchAll(/TO_VARCHAR\([^()]*, '([^']*)'\)/g)].map(
+         (m) => m[1],
+      );
+      expect(masks.length).toBeGreaterThan(0);
+      for (const mask of masks) {
+         expect(mask.replaceAll("TZH:TZM", "")).not.toMatch(/TZ[HM]/);
+      }
+   });
+
+   it("F-59: reads a TZ offset signed from its TZH:TZM text, so -03:30 is -210 minutes and -00:30 is -30", async () => {
       const minutes =
          /\) - (IFF\(.*\)\)) \* 60000000\)::NUMBER\(18,0\) AS "seen_at"/.exec(
             sql,
          )?.[1];
-      expect(minutes).toContain(
-         `ABS(TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZM')))`,
-      );
-      // The same arithmetic in DuckDB, for the texts Snowflake may give
-      // TZH and TZM at -03:30, +05:45 and -00:30.
+      expect(minutes).toContain(`TO_VARCHAR(q."seen_at", 'TZH:TZM')`);
+      // The same arithmetic in DuckDB, for the texts Snowflake gives
+      // TZH:TZM at -03:30, +05:45, -00:30 and +00:00.
       const session = new DuckDBConnection("sf_offsets", ":memory:");
       try {
-         const at = async (tzh: string, tzm: string) => {
+         const at = async (offset: string) => {
             const expr = minutes!
-               .replaceAll(`TO_VARCHAR(q."seen_at", 'TZH')`, `'${tzh}'`)
-               .replaceAll(`TO_VARCHAR(q."seen_at", 'TZM')`, `'${tzm}'`)
-               .replaceAll("TO_NUMBER(", "TRY_CAST_INT(")
-               .replace(/TRY_CAST_INT\(('[^']*')\)/g, "CAST($1 AS INTEGER)")
+               .replaceAll(`TO_VARCHAR(q."seen_at", 'TZH:TZM')`, `'${offset}'`)
+               .replace(
+                  /TO_NUMBER\(([^()]*\([^()]*\))\)/g,
+                  "CAST($1 AS INTEGER)",
+               )
+               .replaceAll("SUBSTR(", "substr(")
                .replaceAll("IFF(", "if(");
             const [row] = (await session.runSQL(`SELECT ${expr} AS m`)).rows;
             return Number(row.m);
          };
-         expect(await at("-03", "30")).toBe(-210);
-         expect(await at("-03", "-30")).toBe(-210);
-         expect(await at("+05", "45")).toBe(345);
-         expect(await at("-00", "30")).toBe(-30);
+         expect(await at("-03:30")).toBe(-210);
+         expect(await at("+05:45")).toBe(345);
+         expect(await at("-00:30")).toBe(-30);
+         expect(await at("+00:00")).toBe(0);
       } finally {
          await session.close();
       }

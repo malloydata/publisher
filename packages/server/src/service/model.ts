@@ -103,11 +103,6 @@ import {
    parseFilterNotes,
 } from "./filter";
 import { assertFilterGivensParse, gateGivenSource } from "./given";
-import {
-   deprecatedPersistAnnotations,
-   type DeprecatedPersistAnnotation,
-} from "./deprecated/persist_annotations";
-import { preaggregateLines } from "./materialization/plan/preaggregate_synonym";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -390,10 +385,6 @@ export class Model {
    private modelDef: ModelDef | undefined;
    /** See {@link ModelState.modelFile}. */
    private modelFile: string | undefined;
-   /** See {@link declaredDeprecatedPersistAnnotations}. */
-   private deprecatedPersistAnnotationsMemo:
-      | DeprecatedPersistAnnotation[]
-      | undefined;
    private modelInfo: Malloy.ModelInfo | undefined;
    /**
     * Bindings this model serves in place of its package's (see
@@ -488,8 +479,8 @@ export class Model {
       | Parameters<ServedCopyServe["setContext"]>
       | undefined;
    /**
-    * The rollup leg: a router candidate when this model sees a rollup,
-    * `#(rollup)` or its synonym `#@ preaggregate`.
+    * The rollup leg: a router candidate when this model sees a `#(rollup)`
+    * rollup.
     */
    private rollupVariants = new RollupVariantServe({
       modelPath: () => this.modelPath,
@@ -697,7 +688,8 @@ export class Model {
 
    /**
     * The sources THIS file declares deprecated `#(filter)` annotations on: the
-    * annotation is written in this file, on the source's own statement. Unlike
+    * annotation is written in this file (a `.malloynb`'s cells included), on
+    * the source's own statement. Unlike
     * `filterMap`, which also holds every source that inherits a filter (an
     * `extend` of a filtered source) and every filtered source an import brings
     * in, this names each declaration exactly once, in the file to change.
@@ -712,7 +704,7 @@ export class Model {
             (note) =>
                isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
          if (declares) names.push(entry.as || entry.name);
       }
@@ -757,11 +749,6 @@ export class Model {
    }
 
    /**
-    * Whether a document URL is this model's own file. Compared as resolved
-    * paths: a suffix match on {@link modelPath} would take
-    * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
-    */
-   /**
     * Whether a note at `url` is this file's own: written in the file, or in
     * one of its `.malloynb` cells, each compiled as an `internal://`
     * document, as the annotation scan reads it (`authoredNotes`).
@@ -770,6 +757,11 @@ export class Model {
       return this.declaredHere(url) || url.startsWith("internal://");
    }
 
+   /**
+    * Whether a document URL is this model's own file. Compared as resolved
+    * paths: a suffix match on {@link modelPath} would take
+    * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
+    */
    private declaredHere(url: string): boolean {
       if (this.modelFile === undefined) return false;
       try {
@@ -777,21 +769,6 @@ export class Model {
       } catch {
          return false;
       }
-   }
-
-   /**
-    * The deprecated v1 `#@ preaggregate` annotations THIS file declares, each
-    * once, at the measure it is written on.
-    */
-   public declaredDeprecatedPersistAnnotations(): DeprecatedPersistAnnotation[] {
-      if (!this.modelDef) return [];
-      // Read per package request, and the model never changes: walk it once.
-      return (this.deprecatedPersistAnnotationsMemo ??=
-         deprecatedPersistAnnotations(
-            this.modelDef,
-            (url) => this.declaredHere(url),
-            preaggregateLines,
-         ));
    }
 
    /** The parsed filter definitions for a source; empty when none. */
@@ -1435,7 +1412,11 @@ export class Model {
       if (this.nearMissFindings === undefined) {
          const findings =
             this.workerAnnotationFindings ??
-            (this.modelDef ? modelAnnotationFindings(this.modelDef) : []);
+            (this.modelDef
+               ? modelAnnotationFindings(this.modelDef, {
+                    notebook: this.isNotebook(),
+                 })
+               : []);
          this.nearMissFindings = findings.map((finding) =>
             atFileLine(finding, this.runnableNotebookCells),
          );
@@ -3206,43 +3187,9 @@ export class Model {
     */
    private servedCopyEnabled(): boolean {
       // A notebook or report is not a model file the served copy can load.
-      // Nor is a model an extract target is re-rooted in: the copy compiles
-      // its files as written, which would answer the target live.
-      return (
-         this.modelType === "model" &&
-         !this.isNotebook() &&
-         !this.readsRerootedExtracts()
-      );
-   }
-
-   /** Whether this model compiled any file the extracts compile re-roots. */
-   private readsRerootedExtracts(): boolean {
-      const rewritten =
-         extractBinderOf(this.servedCopyContext?.[1])?.rerootedModelPaths() ??
-         [];
-      if (rewritten.length === 0 || !this.modelDef) return false;
-      // Every file the compile read: this one, and every import, however deep.
-      const read = new Set<string>([this.modelDef.modelID ?? ""]);
-      const walk = (tree: Record<string, unknown> | undefined) => {
-         for (const [url, inner] of Object.entries(tree ?? {})) {
-            if (read.has(url)) continue;
-            read.add(url);
-            walk(inner as Record<string, unknown>);
-         }
-      };
-      walk(
-         (this.modelDef as { dependencies?: Record<string, unknown> })
-            .dependencies,
-      );
-      return [...read].some((url) => {
-         let decoded: string;
-         try {
-            decoded = decodeURI(url);
-         } catch {
-            decoded = url;
-         }
-         return rewritten.some((p) => decoded.endsWith(`/${p}`));
-      });
+      // A model an extract target is re-rooted in is: the copy starts from
+      // each such file as the package's compile reads it.
+      return this.modelType === "model" && !this.isNotebook();
    }
 
    /**
@@ -3253,7 +3200,6 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         // v1 `#@ preaggregate` rollups are read here too.
          this.rollupVariants.hasRollups()
       );
    }

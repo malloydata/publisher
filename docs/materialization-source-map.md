@@ -123,8 +123,8 @@ One node per declaration, keyed by `sourceID`:
   inherited it from its base, and whether the target is on a different origin
   connection.
 - **Annotations:** which annotations apply on this segment, read through the
-  annotation reader (`annotation_reader.ts`): `#@ persist`,
-  `#@ preaggregate`, `#(authorize)`, `#(access_filter)`, `#(carries)`,
+  annotation reader (`annotation_reader.ts`): `#@ persist`, `#(rollup)`,
+  `#(authorize)`, `#(access_filter)`, `#(carries)`,
   `#(classification)`. Each records whether the node wrote it or inherited it.
   `#@ persist` is inherited along `extend` and renames, never across a
   query-shaped segment, so a persisted source's extension shares its table.
@@ -257,8 +257,8 @@ verdict tests stay green.
 1. **One listing per rollup.** Resolved for `#(rollup)` (phase 4 PR 1):
    a rollup is planned only in the model that declares its base, keyed by its
    own `sourceID` (`<rollup>@<declaring model>.preaggregate.malloy`), so the
-   build plan lists it once. `#@ preaggregate` keeps its per-model companions,
-   and their duplicate listings, until its reader is removed.
+   build plan lists it once. `#@ preaggregate`, which kept per-model
+   companions and their duplicate listings, is retired.
 2. **Pipeline references and inheritance.** `#@ persist` is not inherited
    across a query-shaped segment; a pipeline reference reads another source's
    table but never inherits its annotations. The map records the reference

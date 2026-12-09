@@ -492,6 +492,7 @@ describe("a built generation's manifest entry", () => {
          builtAt: "2026-12-03T10:01:00.000Z",
          snapshot: 42,
          watermark: "9",
+         markRule: "newest_value",
          upstreams: [{ kind: "extract", target: "credible.up", generation: 4 }],
          schema: [{ name: "id", type: "BIGINT" }],
          rowCount: 3,
@@ -509,6 +510,7 @@ describe("a built generation's manifest entry", () => {
             snapshot: 42,
             base: { generation: 1 },
             watermark: "9",
+            markRule: "newest_value",
             upstreams: [
                { kind: "extract", target: "credible.up", generation: 4 },
             ],

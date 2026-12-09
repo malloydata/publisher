@@ -55,7 +55,11 @@ function noteOn(route: string): string {
    return route === "@" ? "#@ persist" : `#(${route})`;
 }
 
-const ROUTES = Object.keys(PUBLISHER_ROUTES).filter(checksStatementNotes);
+// `#(preaggregate)` is retired: a note on it has its one finding, with the
+// `#(rollup)` rewrite (retired_preaggregate.ts), wherever it is written.
+const ROUTES = Object.keys(PUBLISHER_ROUTES)
+   .filter(checksStatementNotes)
+   .filter((route) => route !== "preaggregate");
 
 /**
  * Each statement, declaring one field and two, with where the note sits:

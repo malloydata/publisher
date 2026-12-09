@@ -6,8 +6,7 @@
  * `freshness.fallback=` as on `#@ persist` and `#(materialize)`, where a key
  * outside the group or a value the publisher cannot read is a malformed
  * declaration, which fails the publish and the load (the load-vs-refused
- * policy). Read by both rollup spellings, `#(rollup)` and
- * `#@ preaggregate`.
+ * policy). Read by `#(rollup)`.
  *
  * Pure.
  */
@@ -28,8 +27,7 @@ type FreshnessGroupRead =
    | { invalid: string };
 
 /**
- * The `freshness` group at `path` (`["freshness"]`, or
- * `["preaggregate", "freshness"]` for the nested form): nothing when it is
+ * The `freshness` group at `path` (`["freshness"]`): nothing when it is
  * not written; its unknown keys; or why a value is unusable (a window that is
  * not a whole number greater than zero and one unit of `s`, `m`, `h`, `d`,
  * `w`, a fallback

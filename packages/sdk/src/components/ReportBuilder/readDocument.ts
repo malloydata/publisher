@@ -43,6 +43,7 @@ import {
    tagAnnotation,
    tileSteps,
 } from "../../utils/malloyText";
+import { routeOfNote } from "../../utils/annotationRoute";
 
 /**
  * Read a report file (either layout, anywhere in the package) into a {@link DashboardDocument}.
@@ -146,8 +147,14 @@ export function blockAbove(
    return { start, tags, prose };
 }
 
-/** Just the text of a block's tags, which is what `parseAnnotation` takes. */
-const tagText = (tags: Array<{ text: string }>) => tags.map((t) => t.text);
+/**
+ * The text of a block's MOTLY tags (`# drill { … }`, `# label="…"`), which is
+ * what `parseAnnotation` takes. A note on any other route (`#(doc) Click to
+ * drill into region`, `#"`, `#(index)`) is not a tag: `parseAnnotation` reads
+ * a line whatever its prefix, so it would set `drill` or `label` from prose.
+ */
+const tagText = (tags: Array<{ text: string }>) =>
+   tags.map((t) => t.text).filter((text) => routeOfNote(text) === "");
 
 /** The tile's `chart` property, absent when its wrapper carries no chart line; a custom one also carries the lines. */
 function chartField(tags: Array<{ text: string }>): {

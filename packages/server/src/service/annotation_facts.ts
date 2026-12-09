@@ -18,6 +18,7 @@ type CompiledModel = components["schemas"]["CompiledModel"];
 type Source = components["schemas"]["Source"];
 type BuildPlan = components["schemas"]["BuildPlan"];
 type PlanEntry = NonNullable<BuildPlan["sources"]>[string];
+type RefusedEntry = NonNullable<BuildPlan["refusedSources"]>[string];
 type SourceMaterialization = components["schemas"]["SourceMaterialization"];
 type AnnotatedField = components["schemas"]["AnnotatedField"];
 type FieldRollup = components["schemas"]["FieldRollup"];
@@ -31,6 +32,11 @@ export function withAnnotationFacts(
    const entries = Object.values(plan?.sources ?? {}).filter(
       (entry) => entry.modelPath === model.path,
    );
+   const overExtracts = new Set(
+      Object.values(plan?.refusedSources ?? {})
+         .filter((refused) => readsExtractCopy(refused, model.path))
+         .map((refused) => refused.name),
+   );
    const infos = new Map<string, Malloy.SourceInfo>();
    for (const text of model.sourceInfos ?? []) {
       const info = JSON.parse(text) as Malloy.SourceInfo;
@@ -39,7 +45,12 @@ export function withAnnotationFacts(
    return {
       ...model,
       sources: model.sources.map((source) =>
-         withSourceFacts(source, infos.get(source.name ?? ""), entries),
+         withSourceFacts(
+            source,
+            infos.get(source.name ?? ""),
+            entries,
+            overExtracts,
+         ),
       ),
    };
 }
@@ -48,8 +59,11 @@ function withSourceFacts(
    source: Source,
    info: Malloy.SourceInfo | undefined,
    entries: readonly PlanEntry[],
+   overExtracts: ReadonlySet<string>,
 ): Source {
-   const materialization = materializationOf(source.name, entries);
+   const materialization: SourceMaterialization | undefined =
+      materializationOf(source.name, entries) ??
+      (overExtracts.has(source.name ?? "") ? { origin: "extract" } : undefined);
    const annotatedFields = info
       ? annotatedFieldsOf(
            info.schema?.fields ?? [],
@@ -61,6 +75,19 @@ function withSourceFacts(
       ...(materialization && { materialization }),
       ...(annotatedFields.length > 0 && { annotatedFields }),
    };
+}
+
+/**
+ * Whether the plan refuses `refused` as a stored source over an extract's
+ * reader (`extract_reader_stored`): it has no table of its own, and its
+ * queries are answered from the extract's copy, never live (its serve verdict
+ * is `extract`).
+ */
+function readsExtractCopy(refused: RefusedEntry, modelPath?: string): boolean {
+   return (
+      refused.reason === "extract_reader_stored" &&
+      refused.modelPath === modelPath
+   );
 }
 
 /** The tier of the plan entry that stores `name` itself, when one does. */

@@ -16,8 +16,8 @@
  *   a measure that reads a time (an hour extracted in the build's zone), and either read through a join.
  *
  * Each runs in four zones (one with a 45-minute offset), with the joining
- * source live and stored by `#@ persist`, for `#(rollup)` and
- * `#@ preaggregate`, and every answer equals live.
+ * source live and stored by `#@ persist`, for `#(rollup)`, and every answer
+ * equals live.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -53,8 +53,6 @@ const seedSql = [
 const ROUTES = {
    "#(rollup)": (grain: string[]) =>
       `#(rollup) grain=[${grain.map((g) => `"${g}"`).join(", ")}]`,
-   "#@ preaggregate": (grain: string[]) =>
-      `#@ preaggregate grain="${grain.join(",")}"`,
 };
 
 function model(route: keyof typeof ROUTES, stored: boolean): string {

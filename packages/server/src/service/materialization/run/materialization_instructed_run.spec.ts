@@ -1261,6 +1261,56 @@ describe("executeInstructedBuild", () => {
       }
    });
 
+   it("F-60: a source dispatched at one address whose definition now compiles to another is reported at the dispatched address, refused, never moved", async () => {
+      const runSQL = sinon.stub().resolves();
+      const connection = { runSQL } as unknown as MalloyConnection;
+      // The plan the host read addressed c_mat at A; an upstream column
+      // added since makes this run's compile give it B.
+      const dispatched = "c_mat__ead66b000000";
+      const recomputed = "c_mat__8cc09a000000";
+      const c_mat = fakeSource({ name: "c_mat", sourceEntityId: recomputed });
+      const compiled = compiledWith(
+         { c_mat },
+         [["c_mat"]],
+         new Map([["duckdb", connection]]),
+      );
+      const { entries, failures } = (await callExecute(
+         compiled,
+         [
+            {
+               sourceEntityId: dispatched,
+               sourceID: "c_mat",
+               materializedTableId: "mt-c",
+               physicalTableName: `${dispatched}__fdc420`,
+               realization: "COPY",
+            },
+         ],
+         {},
+         undefined,
+         true,
+      ).catch((error: unknown) => {
+         const manifest = failedRunManifestOf(error);
+         if (!manifest) throw error;
+         return { entries: {}, ...manifest } as unknown as ExecuteResult;
+      })) as ExecuteResult & {
+         failures: Record<string, { code?: string; retryable?: boolean }>;
+      };
+      expect(Object.keys(entries)).not.toContain(recomputed);
+      expect(Object.keys(failures)).toEqual([dispatched]);
+      expect(failures[dispatched]).toMatchObject({
+         sourceEntityId: dispatched,
+         sourceName: "c_mat",
+         physicalTableName: `${dispatched}__fdc420`,
+         code: "definition_changed",
+         retryable: false,
+      });
+      expect(failures[dispatched].reason).toContain(
+         "its definition changed underneath it at its origin",
+      );
+      // Nothing was written.
+      expect(createsFrom(runSQL)).toEqual([]);
+   });
+
    it("seeds a downstream build with the QUOTED upstream reference (case-folding dialect)", async () => {
       // A carried/seeded upstream (built in a prior run or unit, e.g. via
       // referenceManifest) must reach the downstream's SQL generation as the

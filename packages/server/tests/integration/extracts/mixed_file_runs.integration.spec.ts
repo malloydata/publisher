@@ -10,6 +10,9 @@
  * the `#@ persist` companion is that file's blanked text with build sources
  * appended, served at the file's own URL, and must compile there as the
  * load worker compiles it, never refused as an edit the scan did not read.
+ * Bound, the stored source answers from its table through the served copy,
+ * whether it shares the declaring file or the declaring file reads it, and
+ * the extract's target still answers from its stored copy there, never live.
  * Over a Postgres origin and a DuckDB origin, into a DuckLake destination
  * whose catalog is in Postgres.
  *
@@ -47,7 +50,14 @@ const ENV = "e";
  */
 const PACKAGES: Record<
    string,
-   { text: string; extract: string; destination: string; stored: string }
+   {
+      text: string;
+      extract: string;
+      destination: string;
+      stored: string;
+      /** Other files of the package, by name. */
+      files?: Record<string, string>;
+   }
 > = {
    rewritten_persist: {
       text: `#@ persist storage="lake"
@@ -89,6 +99,21 @@ query: a is pg.table('public.orders') -> { select: id, amount }
 #(materialize)
 source: b is pg2.table('public.amounts') -> { select: id, amount }
 `,
+      extract: "a",
+      destination: "lake",
+      stored: "b",
+   },
+   extract_reads_materialize: {
+      text: `import "stored.malloy"
+
+#(extract) into="credible.erm_a"
+query: a is b -> { select: id, amount }
+`,
+      files: {
+         "stored.malloy": `#(materialize)
+source: b is pg2.table('public.amounts') -> { select: id, amount }
+`,
+      },
       extract: "a",
       destination: "lake",
       stored: "b",
@@ -234,10 +259,13 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
       await w.run("CREATE SCHEMA lake.extracts");
       w.closeSync();
       instance.closeSync();
-      for (const [name, { text }] of Object.entries(PACKAGES)) {
+      for (const [name, { text, files }] of Object.entries(PACKAGES)) {
          const dir = tempDir(`mixed-file-${name}-`);
          cleanups.push(dir.cleanup);
          fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         for (const [file, fileText] of Object.entries(files ?? {})) {
+            fs.writeFileSync(path.join(dir.dir, file), fileText);
+         }
          fs.mkdirSync(path.join(dir.dir, "data"));
          fs.writeFileSync(
             path.join(dir.dir, "data", "orders.csv"),
@@ -315,50 +343,140 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
       for (const cleanup of cleanups) cleanup();
    });
 
-   for (const [pkg, spec] of Object.entries(PACKAGES)) {
+   /**
+    * One run of `pkg` building its extract and its stored source, as a host
+    * instructs it: run once, whichever test asks first.
+    */
+   const builds = new Map<
+      string,
+      Promise<{ extractAddress: string; storedAddress: string; settled: Run }>
+   >();
+   function buildOnce(pkg: string) {
+      let pending = builds.get(pkg);
+      if (!pending) {
+         pending = (async () => {
+            const spec = PACKAGES[pkg];
+            const plan = (await (
+               await fetch(`${api(pkg)}/build-plan`)
+            ).json()) as { sources: Record<string, Record<string, unknown>> };
+            const extract = plan.sources[`${spec.extract}@${pkg}.malloy`];
+            // A stored source is keyed by its file's URL.
+            const stored = Object.values(plan.sources).find(
+               (s) => s.name === spec.stored && !s.extract,
+            )!;
+            expect(extract?.extract).toBeDefined();
+            expect(stored).toBeDefined();
+            expect(stored.extract).toBeUndefined();
+            const extractAddress = String(extract.sourceEntityId);
+            const storedAddress = String(stored.sourceEntityId);
+            const settled = await run(pkg, {
+               buildInstructions: {
+                  sources: [
+                     {
+                        sourceEntityId: extractAddress,
+                        materializedTableId: "a1",
+                        physicalTableName: `${extractAddress}__g1`,
+                        destination: spec.destination,
+                        extract: { generation: 1 },
+                     },
+                     {
+                        sourceEntityId: storedAddress,
+                        materializedTableId: "b1",
+                        physicalTableName: `${pkg}_b_t1`,
+                     },
+                  ],
+               },
+            });
+            return { extractAddress, storedAddress, settled };
+         })();
+         builds.set(pkg, pending);
+      }
+      return pending;
+   }
+
+   for (const pkg of Object.keys(PACKAGES)) {
       it(`${pkg}: one run builds the extract and the stored source`, async () => {
-         const plan = (await (
-            await fetch(`${api(pkg)}/build-plan`)
-         ).json()) as { sources: Record<string, Record<string, unknown>> };
-         const extract = plan.sources[`${spec.extract}@${pkg}.malloy`];
-         // A stored source is keyed by its file's URL.
-         const stored = Object.values(plan.sources).find(
-            (s) => s.name === spec.stored && !s.extract,
-         )!;
-         expect(extract?.extract).toBeDefined();
-         expect(stored).toBeDefined();
-         expect(stored.extract).toBeUndefined();
-         const extractAddress = String(extract.sourceEntityId);
-         const storedAddress = String(stored.sourceEntityId);
-         const built = await run(pkg, {
-            buildInstructions: {
-               sources: [
-                  {
-                     sourceEntityId: extractAddress,
-                     materializedTableId: "a1",
-                     physicalTableName: `${extractAddress}__g1`,
-                     destination: spec.destination,
-                     extract: { generation: 1 },
-                  },
-                  {
-                     sourceEntityId: storedAddress,
-                     materializedTableId: "b1",
-                     physicalTableName: `${pkg}_b_t1`,
-                  },
-               ],
-            },
-         });
+         const { extractAddress, storedAddress, settled } =
+            await buildOnce(pkg);
          expect({
-            status: built.status,
-            error: built.error ?? null,
-            failures: built.manifest?.failures ?? {},
-            entries: Object.keys(built.manifest?.entries ?? {}).sort(),
+            status: settled.status,
+            error: settled.error ?? null,
+            failures: settled.manifest?.failures ?? {},
+            entries: Object.keys(settled.manifest?.entries ?? {}).sort(),
          }).toEqual({
             status: "MANIFEST_FILE_READY",
             error: null,
             failures: {},
             entries: [extractAddress, storedAddress].sort(),
          });
+      });
+   }
+
+   for (const pkg of ["extract_materialize", "extract_reads_materialize"]) {
+      it(`F-56: ${pkg}: bound, the stored source answers from its table, and the extract from its copy`, async () => {
+         const file = path.join(dirs[pkg], `manifest-${Date.now()}.json`);
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               builtAt: new Date().toISOString(),
+               strict: false,
+               entries: (await buildOnce(pkg)).settled.manifest?.entries ?? {},
+            }),
+         );
+         const bound = await fetch(api(pkg), {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: pkg, manifestLocation: file }),
+         });
+         expect(bound.status).toBe(200);
+         const query = async (q: string) => {
+            const res = await fetch(`${api(pkg)}/models/${pkg}.malloy/query`, {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({ query: q, compactJson: true }),
+            });
+            const body = (await res.json()) as {
+               result?: string;
+               message?: string;
+               path?: {
+                  servedBy: { kind: string; origin?: string };
+                  considered: { outcome: string }[];
+               };
+            };
+            expect([res.status, body.message ?? null]).toEqual([200, null]);
+            return { rows: JSON.parse(String(body.result)), path: body.path! };
+         };
+         // Rows the databases gain after the build: the stored table and the
+         // extract's copy hold the build's rows, so the copy reads both from
+         // them, never a database live.
+         const seed = (db: string) =>
+            new PostgresConnection({
+               name: "seed",
+               connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${db}`,
+            });
+         for (const [db, table, row] of [
+            [warehouseDb, "amounts", "(100, 9.99)"],
+            [originDb, "orders", "(3, 3.30)"],
+         ]) {
+            const conn = seed(db);
+            await conn.runSQL(
+               `INSERT INTO public.${table} VALUES ${row} ON CONFLICT DO NOTHING`,
+            );
+            await conn.close();
+         }
+         const stored = await query("run: b -> { aggregate: n is count() }");
+         expect(stored.rows).toEqual([{ n: 3 }]);
+         expect(stored.path.servedBy).toMatchObject({
+            kind: "materialized",
+            origin: "materialize",
+         });
+         expect(stored.path.considered).toEqual([
+            expect.objectContaining({ outcome: "used" }),
+         ]);
+         const extracted = await query("run: a -> { aggregate: n is count() }");
+         expect(extracted.rows).toEqual([
+            { n: pkg === "extract_materialize" ? 2 : 3 },
+         ]);
       });
    }
 });

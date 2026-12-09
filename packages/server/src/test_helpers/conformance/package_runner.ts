@@ -349,7 +349,7 @@ export interface LoadedFixture {
 /** How {@link loadFixture}'s `bind` builds the plan. */
 export interface BindOptions {
    /**
-    * Build the `#(rollup)` and `#@ preaggregate` rollups too (default
+    * Build the `#(rollup)` rollups too (default
     * false: most callers serve no rollup, so they build none).
     */
    includeRollups?: boolean;
@@ -938,7 +938,7 @@ async function buildAll(
    const seen = new Set<string>();
    // The declaring source first, so a table is recorded under it rather than
    // an extension that inherits its annotation.
-   // Rollups only when asked (`#@ preaggregate`, `#(rollup)`), each
+   // Rollups only when asked (`#(rollup)`), each
    // recorded with its origin, as a build records it.
    const entries = Object.entries(pkg.getBuildPlan()?.sources ?? {})
       .map(([sourceID, e]) => ({ ...e, sourceID }))

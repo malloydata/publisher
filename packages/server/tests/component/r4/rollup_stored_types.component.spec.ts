@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for the types a rollup reads its stored table with (v1
- * `#@ preaggregate` and v2 `#(rollup)`), against live:
+ * R4 for the types a `#(rollup)` rollup reads its stored table with,
+ * against live:
  *
  *  - a BIGINT sum past 2^53, stored as a HUGEINT partial: read through its
  *    native type, so every digit comes back;
@@ -39,8 +39,7 @@ const SEED = [
 ];
 
 const ROUTES = {
-   v2: (grain: string) => `#(rollup) grain=["${grain}"]`,
-   v1: (grain: string) => `#@ preaggregate grain="${grain}"`,
+   "#(rollup)": (grain: string) => `#(rollup) grain=["${grain}"]`,
 };
 
 const BIG_SUM =

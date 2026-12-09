@@ -49,6 +49,7 @@ import {
 import {
    deltaPredicate,
    markCap,
+   type MarkRule,
    rangeSql,
    type DeltaRange,
 } from "../domain/watermark";
@@ -1248,6 +1249,7 @@ export type RecordedBoundary = Pick<
    | "sourceEntityId"
    | "coveredThroughValue"
    | "coveredThroughType"
+   | "markRule"
    | "watermarkDimension"
    | "mergeKeyDimensions"
    | "derivedStrategy"
@@ -1392,6 +1394,8 @@ export type IncrementalStep =
          * reported on the manifest entry like an advanced one.
          */
         coveredThrough?: WatermarkBound;
+        /** The rule that placed the recorded boundary; absent when unknown. */
+        markRule?: MarkRule;
      }
    | {
         mode: "delta";
@@ -1791,6 +1795,7 @@ export async function planIncrementalStep(inputs: {
             ? `the watermark frontier could not be read (${end.error})`
             : "the source has no rows with a non-null watermark",
          coveredThrough: recorded,
+         ...(ledgerEntry.markRule ? { markRule: ledgerEntry.markRule } : {}),
       };
    }
    if (compareBounds(end.bound, start) < 0) {
@@ -1801,6 +1806,7 @@ export async function planIncrementalStep(inputs: {
             `the watermark has not reached ${start.value} ` +
             `(frontier: ${end.bound.value})`,
          coveredThrough: recorded,
+         ...(ledgerEntry.markRule ? { markRule: ledgerEntry.markRule } : {}),
       };
    }
 
