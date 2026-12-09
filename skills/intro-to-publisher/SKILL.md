@@ -31,7 +31,7 @@ A facilitator says the same lines in the room, so use these words when you offer
 | Step | The line | Skills | Board task |
 |---|---|---|---|
 | 1 | "Run the intro to Publisher." | malloy-getting-started | `setup` |
-| 2 | "Build me a data app on this data." | malloy-modeling (and what it routes to), malloy-html-data-apps | `build-app` |
+| 2 | "Build me a data app on this data." | malloy-modeling (and what it routes to), malloy-html-data-apps, malloy-reports | `build-app` |
 | 3 | "How was this built?" | malloy-modeling | `how-built` |
 | 4 | "Ask it things." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
 | 5 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
@@ -64,13 +64,34 @@ what?" Then stop. The person says yes, says the line, or asks something else.
   at the wrap-up. Read malloy-html-data-apps once the model compiles, not before.
   The person waits through step 2, so tell them in one line when each half is done. Step 3 says
   where those defaults are recorded, and the person can ask to change any of them at any point.
+- **Explain the data before the numbers.** The person does not know FeederWatch. As step 2
+  starts, before you build anything, say what a checklist, a count, a site and a season are, in
+  the words of "What the data is" in `labs.md`, in four or five lines. The app's first page
+  says the same in a sentence or two, so a reader who did not hear you can read it there.
 - **Say where to look: Publisher's own pages only.** A Console page, named exactly, the board, a
-  report, or the data app. Open the person's app in a new browser tab, never in the board's tab,
+  report, or the data app. Give each as its full address, so the person can click it, never a
+  page's name alone. A file you point at, such as `modeling-notes.md`, gets its full path. The
+  addresses, for a package named `feederwatch` in the `default` environment:
+
+  | Page | Address |
+  |---|---|
+  | The board | http://localhost:4000/environments/default/packages/feederwatch/board.html |
+  | The package page: data files, models, reports, app | http://localhost:4000/default/feederwatch |
+  | The model page for one source | http://localhost:4000/default/feederwatch/index.malloy?source=<source> |
+  | The app | http://localhost:4000/environments/default/packages/feederwatch/ |
+
+  Use a source name `list_packages` or `get_context` returned.  Open the person's app in a new browser tab, never in the board's tab,
   so the board stays open. Never send the person to the server's log or to an `/api/` address.
   When a log line or an API answer matters, such as what a query read in step 4 or who was
   refused in step 5, read it yourself and say what it means in one plain sentence or a small
   table. Once Publisher's logs package ships, the board can link to it instead. When a save fails
   to compile, the board's banner shows it; explain it in one sentence only when it happens.
+- **Checking a page yourself.** When a step asks you to load a page and check it, such as the
+  data app's `?check=1` banner in step 2, use the host's browser tool if it has one (in Claude
+  Code, Claude in Chrome), in a new tab. Without one, run the headless check in
+  malloy-html-data-apps' `reference/verification-harness.md`: Playwright, or Chrome over the
+  DevTools protocol when Playwright is not installed. Install nothing without asking. Never ask
+  the person to install a browser extension for the tour.
 - **Talk about their data, never about the tour.** Never speak of the tour as a thing that wants
   or ships something. Talk about the person's data, their package and Publisher. If you need a
   file, name it; if you need a decision, ask the person.
@@ -136,7 +157,16 @@ The Console shows it, so keep the message to two or three lines, with no tables:
 - Say in one sentence where your assumptions are recorded: each field's description, which the
   Console shows, and "Open decisions" in `modeling-notes.md`. A definition is a decision, and the
   person can ask to change any of them.
+- The Console shows no Malloy code, so show the few lines that define one published source and
+  one of its measures, from the person's files, with the file's full path, and say in a sentence
+  what each part does.
 - Then answer what they ask, from the model.
+
+## Step 5: who sees what, the links
+
+When you report what each person may see, link the model page of every source you name
+(`…/index.malloy?source=<source>`) and the app as each person (the app's persona picker sets it
+in the address), so the person can check every row of your table themselves.
 
 ## Rules that hold throughout
 

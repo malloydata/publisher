@@ -46,6 +46,19 @@ Claude Code asks two things when it starts:
 - "New MCP server found in this project: malloy". Choose **Use this MCP server**. The default,
   "Continue without using this MCP server", leaves the tour without its Malloy tools.
 
+## What the data is
+
+Project FeederWatch volunteers count the birds that visit their feeders, from November to April,
+across the US and Canada. Four words come up all the time:
+
+- **Checklist:** one count, by one person at one site, over two days in a row.
+- **Count:** on a checklist, the most birds of one species seen at once. "Birds counted" adds the
+  counts up, so a bird that comes back on the next checklist is counted again.
+- **Site:** the place the person counts, usually their yard. They describe it once a season:
+  feeders, cats, how built-up it is.
+- **Season:** one winter, November to April, named by the year it starts (2023 is the winter of
+  2023-24).
+
 ## Step 1: "Run the intro to Publisher."
 
 **Goal:** the data downloaded, your own package, and Publisher running with the Console and the
@@ -137,6 +150,8 @@ http://localhost:4000/environments/default/packages/feederwatch-reference/.
 - The agent says, in a sentence, where its assumptions are written down: in each field's
   description, which the Console shows, and under "Open decisions" in `modeling-notes.md`. A
   definition is a decision, so ask it to change any of them.
+- The Console shows fields, not code, so the agent shows you the few lines of Malloy that define
+  one source and one measure, from your files, and says what each line does.
 - Ask it anything about how it works.
 
 Skills: malloy-modeling. Look at: the Console's model page (the board's "Open your model"), the
