@@ -1962,7 +1962,10 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             409,
             reason,
          ]);
-         const extract = answer.json.extract as Record<string, unknown>;
+         const extract = answer.json.extract as unknown as Record<
+            string,
+            unknown
+         >;
          for (const key of Object.keys(extract)) {
             expect(declared).toContain(key);
          }
