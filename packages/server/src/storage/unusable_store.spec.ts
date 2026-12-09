@@ -11,6 +11,7 @@ import {
    UNUSABLE_DIR,
    SET_ASIDE_JOURNAL,
    SET_ASIDE_LOCK,
+   SetAsideJournalError,
    SetAsideRefusedError,
    setAsideStore,
    recoverInterruptedSetAside,
@@ -135,11 +136,10 @@ describe("setting the store aside", () => {
       expect(fs.existsSync(path.join(root, "publisher.db.wal"))).toBe(false);
       // publisher_data can be a mount point, which cannot be renamed or removed: it stays, emptied.
       expect(fs.readdirSync(path.join(root, "publisher_data"))).toEqual([]);
-      // The transition is closed: no journal, no lock.
+      // The transition is closed: no journal. The lock file stays, released.
       expect(fs.readdirSync(unusableRoot())).toEqual([
          "2026-12-08T10-00-00-000Z",
       ]);
-      expect(fs.existsSync(path.join(root, SET_ASIDE_LOCK))).toBe(false);
    });
 
    it("moves only what is there", async () => {
@@ -172,6 +172,7 @@ describe("setting the store aside", () => {
 
       expect(fs.readdirSync(root).sort()).toEqual([
          UNUSABLE_DIR,
+         SET_ASIDE_LOCK,
          "publisher.config.json",
          "publisher_data",
       ]);
@@ -196,8 +197,8 @@ describe("setting the store aside", () => {
       );
    });
 
-   it("refuses, moving nothing, while another process has the store open", async () => {
-      const db = path.join(root, "publisher.db");
+   /** Another process holding `file` with a DuckDB write lock, until killed. */
+   async function holdInAnotherProcess(file: string) {
       const script = `
          const { DuckDBInstance } = await import("@duckdb/node-api");
          const instance = await DuckDBInstance.create(process.argv[1]);
@@ -206,47 +207,95 @@ describe("setting the store aside", () => {
          console.log("holding");
          await new Promise((resolve) => setTimeout(resolve, 30_000));
       `;
-      const holder = Bun.spawn(["bun", "-e", script, db], {
+      const holder = Bun.spawn(["bun", "-e", script, file], {
          cwd: path.join(import.meta.dir, "..", ".."),
          stdout: "pipe",
          stderr: "ignore",
       });
-      try {
-         const reader = holder.stdout.getReader();
-         const { value } = await reader.read();
-         expect(new TextDecoder().decode(value)).toContain("holding");
+      const { value } = await holder.stdout.getReader().read();
+      expect(new TextDecoder().decode(value)).toContain("holding");
+      return {
+         /** SIGKILL: the holder dies without releasing anything itself. */
+         kill: async () => {
+            holder.kill("SIGKILL");
+            await holder.exited;
+         },
+      };
+   }
 
+   it("refuses, moving nothing, while another process has the store open", async () => {
+      const db = path.join(root, "publisher.db");
+      const holder = await holdInAnotherProcess(db);
+      try {
          const refused = setAsideStore(root, "too_new", storeIdentity(root));
 
          await expect(refused).rejects.toMatchObject({ refusal: "store_held" });
          expect(fs.existsSync(db)).toBe(true);
          expect(fs.existsSync(unusableRoot())).toBe(false);
-         expect(fs.existsSync(path.join(root, SET_ASIDE_LOCK))).toBe(false);
       } finally {
-         holder.kill();
-         await holder.exited;
+         await holder.kill();
       }
    });
 
-   it("refuses while a live process holds the root's set-aside lock", async () => {
+   it("refuses, moving nothing, while another process holds the root's set-aside lock", async () => {
       writeStore();
-      fs.writeFileSync(path.join(root, SET_ASIDE_LOCK), String(process.pid));
-
-      await expect(setAside()).rejects.toMatchObject({
-         refusal: "set_aside_busy",
-      });
-      expect(fs.existsSync(path.join(root, "publisher.db"))).toBe(true);
+      const holder = await holdInAnotherProcess(
+         path.join(root, SET_ASIDE_LOCK),
+      );
+      try {
+         await expect(setAside()).rejects.toMatchObject({
+            refusal: "set_aside_busy",
+         });
+         expect(fs.existsSync(path.join(root, "publisher.db"))).toBe(true);
+         expect(fs.existsSync(unusableRoot())).toBe(false);
+      } finally {
+         await holder.kill();
+      }
    });
 
-   it("takes over a lock its holder left behind", async () => {
+   it("takes the lock once its holder has died, whatever process id comes next", async () => {
       writeStore();
-      // A pid no process has: the holder is gone.
-      fs.writeFileSync(path.join(root, SET_ASIDE_LOCK), "2147483646");
+      // A holder killed outright: the operating system drops its lock, and a
+      // replacement (in a container, often PID 1 again) is not mistaken for it.
+      const holder = await holdInAnotherProcess(
+         path.join(root, SET_ASIDE_LOCK),
+      );
+      await holder.kill();
 
       const moved = await setAside();
 
       expect(moved.moved).toContain("publisher.db");
-      expect(fs.existsSync(path.join(root, SET_ASIDE_LOCK))).toBe(false);
+   });
+
+   it("replaces a lock file that is not a DuckDB file", async () => {
+      writeStore();
+      fs.writeFileSync(path.join(root, SET_ASIDE_LOCK), "12345");
+
+      const moved = await setAside();
+
+      expect(moved.moved).toContain("publisher.db");
+   });
+
+   it("does not report a completed move as refused when an older set-aside cannot be removed", async () => {
+      writeStore();
+      const first = await setAside("2026-12-08T10:00:00Z");
+      // An older set-aside whose contents cannot be removed.
+      const stuck = path.join(first.dir, "publisher_data");
+      fs.chmodSync(stuck, 0o500);
+      writeStore();
+      try {
+         const second = await setAside("2026-12-08T11:00:00Z");
+
+         expect(second.moved).toContain("publisher.db");
+         expect(fs.existsSync(path.join(second.dir, "publisher.db"))).toBe(
+            true,
+         );
+         expect(
+            fs.existsSync(path.join(unusableRoot(), SET_ASIDE_JOURNAL)),
+         ).toBe(false);
+      } finally {
+         fs.chmodSync(stuck, 0o700);
+      }
    });
 
    describe("a set-aside a boot started and did not finish", () => {
@@ -288,24 +337,64 @@ describe("setting the store aside", () => {
          expect(fs.existsSync(path.join(root, "publisher.db.wal"))).toBe(false);
       });
 
-      it("is finished even when its journal cannot be read", async () => {
-         interruptedAfterTheDatabase();
+      /** Every file of the interrupted store, by path, to show nothing moved. */
+      const everything = () =>
+         fs
+            .readdirSync(root, { recursive: true })
+            .map(String)
+            .filter((p) => !p.startsWith(SET_ASIDE_LOCK))
+            .sort();
+
+      it("stops, moving nothing, when its journal is not valid JSON", async () => {
+         const dir = interruptedAfterTheDatabase();
          fs.writeFileSync(
             path.join(unusableRoot(), SET_ASIDE_JOURNAL),
             "{not json",
          );
+         const before = everything();
 
-         const recovered = await recoverInterruptedSetAside(
-            root,
-            at("2026-12-08T12:00:00Z"),
+         await expect(recoverInterruptedSetAside(root)).rejects.toBeInstanceOf(
+            SetAsideJournalError,
          );
-
-         expect(recovered?.reason).toBe("unreadable");
-         expect(recovered?.moved).toEqual([
-            "publisher.db.wal",
-            "publisher_data/env1",
-         ]);
+         // The only copy of publisher.db, in the folder the journal would have named, is kept.
+         expect(fs.existsSync(path.join(dir, "publisher.db"))).toBe(true);
+         expect(everything()).toEqual(before);
       });
+
+      it("stops, moving nothing, when its journal names no folder that exists", async () => {
+         interruptedAfterTheDatabase();
+         fs.writeFileSync(
+            path.join(unusableRoot(), SET_ASIDE_JOURNAL),
+            JSON.stringify({
+               dir: "2026-01-01T00-00-00-000Z",
+               reason: "too_new",
+            }),
+         );
+         const before = everything();
+
+         await expect(recoverInterruptedSetAside(root)).rejects.toThrow(
+            "does not name a set-aside folder that exists",
+         );
+         expect(everything()).toEqual(before);
+      });
+
+      it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+         "stops, moving nothing, when its journal cannot be read",
+         async () => {
+            interruptedAfterTheDatabase();
+            const journal = path.join(unusableRoot(), SET_ASIDE_JOURNAL);
+            fs.chmodSync(journal, 0o000);
+            const before = everything();
+            try {
+               await expect(recoverInterruptedSetAside(root)).rejects.toThrow(
+                  "cannot be read (EACCES)",
+               );
+               expect(everything()).toEqual(before);
+            } finally {
+               fs.chmodSync(journal, 0o600);
+            }
+         },
+      );
 
       it("is nothing to do without a journal", async () => {
          writeStore();

@@ -58,6 +58,7 @@ import {
    recordRecreation,
    recoverInterruptedSetAside,
    setAsideRefusalCode,
+   SetAsideJournalError,
    setAsideStore,
    storeIdentity,
    StoreUnusableError,
@@ -1288,9 +1289,21 @@ export class EnvironmentStore
     */
    private async openStore(reInit: boolean): Promise<void> {
       const root = this.serverRootPath;
-      const recovered = hasInterruptedSetAside(root)
-         ? await recoverInterruptedSetAside(root)
-         : undefined;
+      let recovered;
+      try {
+         recovered = hasInterruptedSetAside(root)
+            ? await recoverInterruptedSetAside(root)
+            : undefined;
+      } catch (error) {
+         // A journal that cannot be used, or another process finishing it:
+         // stop before any store opens, with nothing moved.
+         if (error instanceof SetAsideJournalError) {
+            logger.error(error.message, {
+               code: "store_set_aside_journal_unusable",
+            });
+         }
+         throw error;
+      }
       if (recovered) recordRecreation(recovered);
       try {
          await this.storageManager.initialize(reInit);

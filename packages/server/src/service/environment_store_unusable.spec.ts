@@ -182,20 +182,29 @@ describe("a boot that cannot use publisher.db", () => {
          path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL),
          JSON.stringify({ dir: path.basename(dir), reason: "unreadable" }),
       );
-      // The earlier boot stopped after moving publisher_data's entries, before the database.
-      fs.mkdirSync(path.join(dir, "publisher_data"));
-      fs.renameSync(
-         path.join(root, "publisher_data", "env1"),
-         path.join(dir, "publisher_data", "env1"),
-      );
+      // The earlier boot stopped where the mover can stop: publisher.db moved
+      // (it goes first), the package tree still at the root.
       const damaged = fs.readFileSync(db);
+      fs.renameSync(db, path.join(dir, "publisher.db"));
 
       const booted = await boot();
 
+      // Finished before the new store opened: the tree joined the database,
+      // and the root holds a new, empty store.
       expect(booted.isInitialized).toBe(true);
       expect(
          fs.readFileSync(path.join(dir, "publisher.db")).equals(damaged),
       ).toBe(true);
+      expect(
+         fs.readFileSync(
+            path.join(dir, "publisher_data", "env1", "kept"),
+            "utf8",
+         ),
+      ).toBe("x");
+      expect(fs.existsSync(path.join(root, "publisher_data", "env1"))).toBe(
+         false,
+      );
+      expect(fs.readFileSync(db).equals(damaged)).toBe(false);
       expect(fs.readdirSync(path.join(root, UNUSABLE_DIR))).toEqual([
          path.basename(dir),
       ]);

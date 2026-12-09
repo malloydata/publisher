@@ -213,13 +213,17 @@ describe.skipIf(process.platform === "win32")(
       }
 
       for (const damage of DAMAGES) {
-         it(`with store.onUnusable=recreate, moves it aside and boots on an empty store: ${damage.name}`, async () => {
+         it(`with store.onUnusable=recreate, says why, sets it aside and boots on an empty store: ${damage.name}`, async () => {
             fs.rmSync(root, { recursive: true, force: true });
             fs.cpSync(pristine, root, { recursive: true });
             const db = path.join(root, "publisher.db");
             await damage.prepare?.(db);
             damage.apply(db);
             const damagedDb = sha(db);
+            // The case that damages the log is only proven kept if the log is.
+            const damagedWal = fs.existsSync(wal(db))
+               ? sha(wal(db))
+               : undefined;
 
             const server = await boot(root, {
                env: { PUBLISHER_STORE_ON_UNUSABLE: "recreate" },
@@ -259,6 +263,11 @@ describe.skipIf(process.platform === "win32")(
             expect(
                sha(path.join(root, ".unusable", moved, "publisher.db")),
             ).toBe(damagedDb);
+            if (damagedWal !== undefined) {
+               expect(
+                  sha(path.join(root, ".unusable", moved, "publisher.db.wal")),
+               ).toBe(damagedWal);
+            }
             expect(
                fs.existsSync(
                   path.join(root, ".unusable", moved, "publisher_data"),

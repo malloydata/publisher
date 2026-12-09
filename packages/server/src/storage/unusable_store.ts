@@ -17,7 +17,7 @@
  * ones that failed, and holds DuckDB's lock on the file for the move.
  */
 
-import { DuckDBInstance } from "@duckdb/node-api";
+import { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import fs from "fs";
 import path from "path";
 import { PUBLISHER_DATA_DIR } from "../constants";
@@ -30,7 +30,7 @@ export const UNUSABLE_DIR = ".unusable";
 /** Written before the first move and removed after the last, under {@link UNUSABLE_DIR}. */
 export const SET_ASIDE_JOURNAL = "in-progress.json";
 
-/** One set-aside at a time per root, across processes. */
+/** One set-aside at a time per root, across processes: a DuckDB file whose lock is the mutex. */
 export const SET_ASIDE_LOCK = ".unusable.lock";
 
 const DB = "publisher.db";
@@ -134,45 +134,59 @@ interface Journal {
    reason: UnusableStoreReason;
 }
 
-function isAlive(pid: number): boolean {
-   try {
-      process.kill(pid, 0);
-      return true;
-   } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "EPERM";
-   }
-}
-
 /**
- * Run `fn` holding the root's set-aside lock: a file created exclusively,
- * naming this process. A lock whose holder is gone (a crash) is taken over
- * once; one a live process holds refuses.
+ * Run `fn` holding the root's set-aside lock: DuckDB's own file lock on
+ * `.unusable.lock`, a small DuckDB file. DuckDB takes it exclusively with the
+ * first write, refuses it to any other process while it is held, and the
+ * operating system drops it when the holder exits, however it exits, so a
+ * crashed holder never blocks the next boot and there is no takeover to
+ * race. A process id would not do: a replacement container is often PID 1
+ * again. A damaged lock file is replaced once.
  */
 async function withRootLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
    const lockPath = path.join(root, SET_ASIDE_LOCK);
-   const acquire = () =>
-      fs.promises.writeFile(lockPath, String(process.pid), { flag: "wx" });
-   try {
-      await acquire();
-   } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const holder = Number(
-         (await fs.promises.readFile(lockPath, "utf8").catch(() => "")).trim(),
-      );
-      if (Number.isInteger(holder) && holder > 0 && isAlive(holder)) {
-         throw new SetAsideRefusedError("set_aside_busy");
+   const acquire = async (): Promise<() => void> => {
+      const instance = await DuckDBInstance.create(lockPath);
+      let connection: DuckDBConnection | undefined;
+      try {
+         connection = await instance.connect();
+         await connection.run(
+            "CREATE OR REPLACE TABLE held AS SELECT now() AS since",
+         );
+      } catch (error) {
+         connection?.closeSync();
+         instance.closeSync();
+         throw error;
       }
+      const held = connection;
+      return () => {
+         held.closeSync();
+         instance.closeSync();
+      };
+   };
+   let release: () => void;
+   try {
+      release = await acquire();
+   } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (LOCKED.test(message))
+         throw new SetAsideRefusedError("set_aside_busy");
+      if (!UNREADABLE.test(message)) throw error;
+      await fs.promises.rm(`${lockPath}.wal`, { force: true });
       await fs.promises.rm(lockPath, { force: true });
       try {
-         await acquire();
-      } catch {
-         throw new SetAsideRefusedError("set_aside_busy");
+         release = await acquire();
+      } catch (retry) {
+         const again = retry instanceof Error ? retry.message : String(retry);
+         if (LOCKED.test(again))
+            throw new SetAsideRefusedError("set_aside_busy");
+         throw retry;
       }
    }
    try {
       return await fn();
    } finally {
-      await fs.promises.rm(lockPath, { force: true });
+      release();
    }
 }
 
@@ -249,29 +263,68 @@ export function hasInterruptedSetAside(root: string): boolean {
    return fs.existsSync(path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL));
 }
 
+/**
+ * A journal that exists but cannot be used. An earlier boot started setting
+ * the store aside and recorded where; without that record the move cannot be
+ * finished safely, so the boot stops before any store opens and nothing moves.
+ */
+export class SetAsideJournalError extends Error {
+   constructor(
+      readonly journal: string,
+      readonly problem: string,
+   ) {
+      super(
+         `An earlier boot started setting publisher.db aside and its journal ${journal} ${problem}, so the move cannot be finished safely; nothing was moved. Look in ${path.dirname(journal)} for the store set aside so far and at the server root for the rest, put publisher.db, its .wal and publisher_data where they belong, and remove the journal.`,
+      );
+      this.name = "SetAsideJournalError";
+   }
+}
+
+/**
+ * The journal an earlier boot left, or undefined when there is none. Only a
+ * missing file is "none": one that cannot be read, or that does not name an
+ * existing destination, throws {@link SetAsideJournalError}.
+ */
 async function readJournal(root: string): Promise<Journal | undefined> {
    const file = path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL);
    let text: string;
    try {
       text = await fs.promises.readFile(file, "utf8");
-   } catch {
-      return undefined;
+   } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return undefined;
+      throw new SetAsideJournalError(
+         file,
+         `cannot be read (${code ?? "error"})`,
+      );
    }
-   let parsed: Partial<Journal> = {};
+   let parsed: Partial<Journal>;
    try {
       parsed = JSON.parse(text) as Partial<Journal>;
    } catch {
-      // Still a decided move: finish it into a new folder.
+      throw new SetAsideJournalError(file, "is not valid JSON");
+   }
+   const dir = typeof parsed.dir === "string" ? path.basename(parsed.dir) : "";
+   if (!dir || !fs.existsSync(path.join(root, UNUSABLE_DIR, dir))) {
+      throw new SetAsideJournalError(
+         file,
+         "does not name a set-aside folder that exists",
+      );
    }
    return {
-      dir: typeof parsed.dir === "string" ? path.basename(parsed.dir) : "",
+      dir,
       reason: REASONS.includes(parsed.reason as UnusableStoreReason)
          ? (parsed.reason as UnusableStoreReason)
          : "unreadable",
    };
 }
 
-/** Close the transition: drop the journal, then every set-aside store but `dir`. */
+/**
+ * Close the transition: drop the journal (a failure here throws, since a
+ * journal left behind would move the next boot's new store), then remove
+ * every other set-aside store, best-effort: the move is complete either way,
+ * and a store left behind is removed by the next set-aside.
+ */
 async function finish(root: string, dir: string): Promise<void> {
    const unusableRoot = path.join(root, UNUSABLE_DIR);
    await fs.promises.rm(path.join(unusableRoot, SET_ASIDE_JOURNAL), {
@@ -279,10 +332,21 @@ async function finish(root: string, dir: string): Promise<void> {
    });
    for (const entry of await fs.promises.readdir(unusableRoot)) {
       if (entry === path.basename(dir)) continue;
-      await fs.promises.rm(path.join(unusableRoot, entry), {
-         recursive: true,
-         force: true,
-      });
+      try {
+         await fs.promises.rm(path.join(unusableRoot, entry), {
+            recursive: true,
+            force: true,
+         });
+      } catch (error) {
+         logger.warn(
+            "Could not remove an older publisher.db set aside; the next set-aside tries again",
+            {
+               code: "store_set_aside_prune_failed",
+               entry,
+               cause: (error as NodeJS.ErrnoException).code ?? "error",
+            },
+         );
+      }
    }
 }
 
@@ -328,19 +392,18 @@ export async function setAsideStore(
  * Finish a set-aside an earlier boot started and did not complete (it
  * stopped between the journal and the last move), before any store opens on
  * the root. Runs whatever `store.onUnusable` now says: the move was decided.
- * Undefined when there is none.
+ * Undefined when there is none. A journal that cannot be read, or that names
+ * no existing folder, throws {@link SetAsideJournalError}, and nothing moves.
  */
 export async function recoverInterruptedSetAside(
    root: string,
-   now: Date = new Date(),
 ): Promise<SetAside | undefined> {
    if (!(await readJournal(root))) return undefined;
    return withRootLock(root, async () => {
       // Read again under the lock: another process may have finished it.
       const journal = await readJournal(root);
       if (!journal) return undefined;
-      const dir = path.join(root, UNUSABLE_DIR, journal.dir || stamp(now));
-      await fs.promises.mkdir(dir, { recursive: true });
+      const dir = path.join(root, UNUSABLE_DIR, journal.dir);
       const moved = await moveStoreInto(root, dir);
       await finish(root, dir);
       return { reason: journal.reason, dir, moved, recovered: true };
