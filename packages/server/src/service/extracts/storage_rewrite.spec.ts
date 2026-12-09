@@ -377,7 +377,7 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "other",
-            message: `m.malloy:8: [storage-rewritten] a rollup on other: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:8: [storage-rewritten] a rollup on other: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
    });
@@ -405,7 +405,7 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
       expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
@@ -436,13 +436,13 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
          {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:6: [storage-rewritten] a rollup on orders: \`storage="other"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:6: [storage-rewritten] a rollup on orders: \`storage="other"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
       const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
@@ -1117,14 +1117,14 @@ describe("the storage-rewritten warning", () => {
       notApplied: ["#@ -persist on fresh is not applied: fresh reads the copy"],
    };
 
-   it("pins the exact wording: the #(extract) to write, that it is served as that extract, and that it fails the load in the next release", () => {
+   it("pins the exact wording: the #(extract) to write, that it is served as that extract, and that it will fail the load in a future release", () => {
       expect(
          storageRewrittenWarning(
             { ...rewritten, notApplied: [] },
             { exact: [], casts: [], orderings: [] },
          ),
       ).toBe(
-         'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.',
+         'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.',
       );
    });
 
@@ -1138,7 +1138,7 @@ describe("the storage-rewritten warning", () => {
          }),
       ).toBe(
          [
-            'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.',
+            'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.',
             'compare="exact" is inferred on name, code: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "city orders by code point in the copy, not by the origin's collation.",
             "amount is cast to numeric(38,9): the origin gives it no fixed scale.",
