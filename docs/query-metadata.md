@@ -68,7 +68,7 @@ Most specific wins, property by property:
 4. **Source** — `#@ query_metadata.<name>="<value>"`.
 5. **Request** — `queryMetadata` on a query or SQL request, plus `queryClass` to set `class`.
 
-Every value is a string, quoted or a bare word, on every layer. A number, a boolean or a date (`## query_metadata.cost_center=0042`, `query_metadata.billable=@true`, `"cost_center": 42` in publisher.json), or a property name that is not plain, fails the load as `query-metadata-invalid`: `` `query_metadata.<name>` must be a plain name with a string value ``. On a `##` or `#@` line the rewrite quotes the value exactly as written (`query_metadata.cost_center="0042"`). The same code and message apply on `#(materialize)` and `#(extract)`, and to a `storage=` declaration rewritten to an extract.
+Every value is a string, quoted or a bare word, on every layer. A number, a boolean or a date (`## query_metadata.cost_center=0042`, `query_metadata.billable=@true`, `"cost_center": 42` in publisher.json), or a property name that is not plain, fails the load as `query-metadata-invalid`: `` `query_metadata.<name>` must be a plain name with a string value ``. On a `##` or `#@` line the rewrite quotes the value exactly as written (`query_metadata.cost_center="0042"`), a boolean as its word (`"true"`). The same code and message apply on `#(materialize)` and `#(extract)`, and to a `storage=` declaration rewritten to an extract.
 
 `queryClass` is attribution, with one exception: a model query of class `index` on a source that
 declares a stored table of its own is answered only from that table, and refused with 409

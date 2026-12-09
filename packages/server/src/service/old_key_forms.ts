@@ -5,9 +5,9 @@
  * Old key forms: spellings of a Publisher annotation key or value that the
  * key/value style rule replaced, each of which fails the load with its exact
  * rewrite: a comma string where a list goes, the camelCase `queryMetadata`,
- * a key inside `#@ persist { }`, a number written as a string, a
- * `## query_metadata` or `#@ query_metadata` value written as a number or a
- * boolean, and a duration in word units.
+ * a key inside `#@ persist { }`, a number written as a string, and a
+ * duration in word units; and a `## query_metadata` or `#@ query_metadata`
+ * property that is not a plain name with a string value.
  *
  * Read from the note's text with MOTLY's own statement parser, because the
  * tag the readers see cannot tell `lookback=100` from `lookback="100"`: only
@@ -19,6 +19,7 @@
  */
 
 import {
+   PLAIN_PROPERTY,
    QUERY_METADATA_INVALID_CODE,
    queryMetadataValueProblem,
 } from "./materialization/domain/query_metadata_group";
@@ -313,26 +314,44 @@ function queryMetadataForm(a: Assignment, at: number): OldKeyForm | undefined {
 }
 
 /**
- * A `query_metadata.<name>` written as a number or a boolean: query
- * metadata holds strings, as on `#(materialize)` and `#(extract)`, so it is
- * rewritten quoted.
+ * A `query_metadata.<name>` that is not a plain name with a string value:
+ * a name that is not plain (`cost-center`, `1abc`) or nested (`a.b`), a
+ * list, or a number, a boolean or a date, as on `#(materialize)` and
+ * `#(extract)`. A scalar is rewritten quoted as written (`0042` stays
+ * `"0042"`, a long id keeps every digit a number would round away), a
+ * boolean as its word.
  */
-function typedQueryMetadata(a: Assignment): OldKeyForm | undefined {
-   if (a.path[0] !== "query_metadata" || a.path.length !== 2) return undefined;
+function invalidQueryMetadata(a: Assignment): OldKeyForm | undefined {
+   if (a.path[0] !== "query_metadata" || a.path.length < 2) return undefined;
+   const name = a.path[1];
+   const invalid = (rewrite: string, written = shownAssignment(a)) => ({
+      written,
+      rewrite,
+      line: a.line,
+      code: QUERY_METADATA_INVALID_CODE,
+      message: queryMetadataValueProblem(name),
+   });
+   if (a.path.length > 2 || !PLAIN_PROPERTY.test(name)) {
+      return invalid(
+         "rename it to a plain name: a letter or underscore, then letters, digits and underscores",
+      );
+   }
    const v = a.value;
+   if (v.kind === "list") return invalid("write one string value");
    if (v.kind !== "number" && v.kind !== "boolean" && v.kind !== "date") {
       return undefined;
    }
-   // Quoted exactly as written: `0042` stays `"0042"`, and a long id keeps
-   // every digit a number would round away.
+   const text = v.kind === "boolean" ? String(v.value) : v.raw;
    const path = a.path.join(".");
-   return {
-      written: `${path}=${v.raw}`,
-      rewrite: `write \`${path}=${JSON.stringify(v.raw)}\``,
-      line: a.line,
-      code: QUERY_METADATA_INVALID_CODE,
-      message: queryMetadataValueProblem(a.path[1]),
-   };
+   return invalid(
+      `write \`${path}=${JSON.stringify(text)}\``,
+      `${path}=${v.raw}`,
+   );
+}
+
+/** `path=value` as written, for a finding. */
+function shownAssignment(a: Assignment): string {
+   return `${a.path.join(".")}=${shown(a.value)}`;
 }
 
 /**
@@ -343,7 +362,7 @@ function persistForms(note: ReadNote): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    const preaggregate = note.flags.has("preaggregate");
    for (const a of note.assignments) {
-      const typed = typedQueryMetadata(a);
+      const typed = invalidQueryMetadata(a);
       if (typed) {
          out.push(typed);
          continue;
@@ -422,7 +441,7 @@ function modelForms(note: ReadNote): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    for (const a of note.assignments) {
       const [head, second] = a.path;
-      const typed = typedQueryMetadata(a);
+      const typed = invalidQueryMetadata(a);
       if (typed) {
          out.push(typed);
       } else if (head === "queryMetadata") {

@@ -436,18 +436,14 @@ describe("service/package_manifest", () => {
          });
       });
 
-      it("keeps a contract-violating property so publish can report it", () => {
-         // Filtering here would make the author's typo disappear with nothing
-         // to point at; the validator warns and the runtime clamps instead.
-         expect(
-            parsePackageMaterialization({
-               queryMetadata: { "team.name": "finance" },
-            }),
-         ).toEqual({
-            schedule: null,
-            freshness: null,
-            queryMetadata: { "team.name": "finance" },
-         });
+      it("refuses a property whose name is not plain, as query-metadata-invalid", () => {
+         for (const name of ["team.name", "cost-center", "1abc"]) {
+            expect(() =>
+               parsePackageMaterialization({
+                  queryMetadata: { [name]: "finance" },
+               }),
+            ).toThrow("[query-metadata-invalid]");
+         }
       });
 
       it("refuses a non-string value, and reads a non-object as none", () => {

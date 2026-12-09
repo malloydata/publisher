@@ -14,6 +14,7 @@ import {
 import { PackageManifestError } from "../errors";
 import { codedLine } from "./annotation_reader";
 import {
+   PLAIN_PROPERTY,
    QUERY_METADATA_INVALID_CODE,
    queryMetadataValueProblem,
 } from "./materialization/domain/query_metadata_group";
@@ -261,8 +262,9 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
 
 /**
  * String-valued `queryMetadata` properties verbatim; null when there are none.
- * A value that is not a string fails the load (`query-metadata-invalid`), as
- * one in a model's `query_metadata` does: it is refused, never dropped.
+ * A name that is not plain or a value that is not a string fails the load
+ * (`query-metadata-invalid`), as one in a model's `query_metadata` does: it
+ * is refused, never dropped.
  */
 function parseQueryMetadata(
    raw: unknown,
@@ -271,7 +273,7 @@ function parseQueryMetadata(
    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
    const out: Record<string, string> = {};
    for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof value !== "string") {
+      if (typeof value !== "string" || !PLAIN_PROPERTY.test(name)) {
          throw new PackageManifestError(
             codedLine(
                `${label} in ${PACKAGE_MANIFEST_NAME}: ${queryMetadataValueProblem(name)}`,

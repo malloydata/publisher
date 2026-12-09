@@ -24,7 +24,7 @@ describe("a model's or a source's query_metadata that is not a string", () => {
          .map((f) => [f.outcome, f.message, f.rewrite]);
 
    it("fails the load, quoting the value exactly as written", () => {
-      for (const [text, placement, property, written] of [
+      for (const [text, placement, property, rewritten] of [
          ["## query_metadata.cost_center=0042", "model", "cost_center", "0042"],
          [
             "## query_metadata.account=12345678901234567890",
@@ -32,7 +32,7 @@ describe("a model's or a source's query_metadata that is not a string", () => {
             "account",
             "12345678901234567890",
          ],
-         ["#@ query_metadata.billable=@true", "source", "billable", "@true"],
+         ["#@ query_metadata.billable=@true", "source", "billable", "true"],
          [
             "## query_metadata.since=@2024-01-01",
             "model",
@@ -47,7 +47,47 @@ describe("a model's or a source's query_metadata that is not a string", () => {
                [
                   "malformed",
                   `\`query_metadata.${property}\` must be a plain name with a string value`,
-                  `write \`query_metadata.${property}=${JSON.stringify(written)}\``,
+                  `write \`query_metadata.${property}=${JSON.stringify(rewritten)}\``,
+               ],
+            ],
+         ]);
+      }
+   });
+
+   it("fails the load for a name that is not plain, a nested name or a list", () => {
+      for (const [text, placement, property, rewrite] of [
+         [
+            '## query_metadata.`cost-center`="a"',
+            "model",
+            "cost-center",
+            "rename it to a plain name: a letter or underscore, then letters, digits and underscores",
+         ],
+         [
+            '#@ query_metadata.`1abc`="a"',
+            "source",
+            "1abc",
+            "rename it to a plain name: a letter or underscore, then letters, digits and underscores",
+         ],
+         [
+            '## query_metadata.a.b="x"',
+            "model",
+            "a",
+            "rename it to a plain name: a letter or underscore, then letters, digits and underscores",
+         ],
+         [
+            '#@ query_metadata.teams=["a", "b"]',
+            "source",
+            "teams",
+            "write one string value",
+         ],
+      ] as const) {
+         expect([text, findings(text, placement)]).toEqual([
+            text,
+            [
+               [
+                  "malformed",
+                  `\`query_metadata.${property}\` must be a plain name with a string value`,
+                  rewrite,
                ],
             ],
          ]);

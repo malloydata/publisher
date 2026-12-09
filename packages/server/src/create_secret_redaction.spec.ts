@@ -48,6 +48,16 @@ describe("a credential statement's option values", () => {
       });
    }
 
+   it("masks only an option's own value, never another literal after the statement", () => {
+      expect(
+         redactCredentials(
+            "ATTACH 'x' AS pg (TYPE postgres, PASSWORD 'pw'); SELECT 'secret' AS kind, 'Token''s' AS t",
+         ),
+      ).toBe(
+         "ATTACH 'x' AS pg (TYPE postgres, PASSWORD '***'); SELECT 'secret' AS kind, 'Token''s' AS t",
+      );
+   });
+
    it("leaves a word that only reads like an option alone outside such a statement", () => {
       const prose = "could not find secret 'my_secret' for the scope";
       expect(redactCredentials(prose)).toBe(prose);

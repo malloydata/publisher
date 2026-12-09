@@ -366,7 +366,7 @@ the file's `## query_metadata` and the package's `queryMetadata`, property by pr
 connection's enforced layer and the run's context still winning
 ([query-metadata.md](query-metadata.md)). They label the declaring package's own build only. A
 `query_metadata` with no properties or a value on `query_metadata` itself fails the load as `extract-invalid`; a nested property, a list,
-a value that is not a string or a name that is not plain fails it as `query-metadata-invalid` (`extract-invalid`), with the problem `#(materialize)`
+a value that is not a string or a name that is not plain fails it as `query-metadata-invalid`, with the problem `#(materialize)`
 reports for it.
 
 ## Origins
