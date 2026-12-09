@@ -666,8 +666,9 @@ export function recordScheduledFire(
 
 /**
  * Why a query an extract would answer was refused at serve time: its
- * extract's state (`awaiting_build`, `expired`, `refused`, the 409s) or what
- * the query asked of the copy (`refinement`, `timezone`, the 400s).
+ * extract's state (`awaiting_build`, `expired`, `refused`, the 409s), what
+ * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
+ * destination catalog that could not be read (`catalog_unreadable`, a 503).
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
@@ -675,6 +676,7 @@ export const EXTRACT_REFUSAL_REASONS = [
    "refused",
    "refinement",
    "timezone",
+   "catalog_unreadable",
 ] as const;
 export type ExtractRefusalReason = (typeof EXTRACT_REFUSAL_REASONS)[number];
 
@@ -683,7 +685,8 @@ const extractRefusalsCounter = lazyCounter(
    "Queries an extract would answer, refused at serve time. Label: reason " +
       "('awaiting_build'|'expired'|'refused': the extract's state, a 409; " +
       "'refinement'|'timezone': what the query asked of the copy, " +
-      "a 400).",
+      "a 400; 'catalog_unreadable': the destination's catalog could not " +
+      "be read, a 503).",
 );
 
 /** Record a query an extract would answer, refused at serve time. */

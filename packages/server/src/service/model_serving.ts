@@ -68,6 +68,7 @@ import { getMaxQueryRows, getMaxResponseBytes } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
+   ExtractCatalogUnreadableError,
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
@@ -1929,6 +1930,9 @@ function extractRefusalReasonOf(
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
+   if (error instanceof ExtractCatalogUnreadableError) {
+      return "catalog_unreadable";
+   }
    return undefined;
 }
 
