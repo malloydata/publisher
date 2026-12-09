@@ -952,7 +952,7 @@ export function readRouteTag(
                // (`nmae=`) would otherwise build under a defaulted name.
                outcome: "malformed",
                code: `${routeCodeWord(route)}-unknown-key`,
-               message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+               message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${didYouMean(route, near)}`,
             });
          }
       }
@@ -982,7 +982,7 @@ export function readRouteTag(
             route,
             outcome: "malformed",
             code: `${routeCodeWord(route)}-unknown-key`,
-            message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
+            message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${didYouMean(route, near && `freshness.${near}`)}`,
          });
       }
    }
@@ -1193,12 +1193,29 @@ function nestedPersistKeyFindings(nested: Tag): AnnotationFinding[] {
             route: "@",
             outcome: "malformed",
             code: "persist-unknown-key",
-            message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+            message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${didYouMean("@", near)}`,
             nested: true,
          });
       }
    }
    return out;
+}
+
+/**
+ * The likely intended key, as an unknown-key finding suggests it. On the
+ * `#@` route Publisher's keys are written on `#(materialize)`, so the
+ * suggestion names that line, never a deprecated `#@ persist` key.
+ */
+function didYouMean(route: string, near: string | undefined): string {
+   if (!near) return "";
+   // `storage=` is retired on `#@`: its replacement is an extract.
+   if (route === "@" && near === "storage") {
+      return ' (to copy the result into a managed database, write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line)';
+   }
+   if (route === "@" && PERSIST_PUBLISHER_KEYS.has(near.split(".")[0])) {
+      return ` (did you mean \`#(materialize) ${near}=\`? Publisher's keys are written on \`#(materialize)\`, in place of the \`#@ persist\` line)`;
+   }
+   return ` (did you mean \`${near}=\`?)`;
 }
 
 /**

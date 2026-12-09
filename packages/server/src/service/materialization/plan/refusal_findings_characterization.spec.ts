@@ -106,7 +106,7 @@ describe("refusal findings, byte for byte", () => {
    }
 
    const MAT_GIVEN =
-      "Source 'm_baked' cannot be materialized (database '#@ persist'): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.";
+      "Source 'm_baked' cannot be materialized (database): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.";
    const VIEW_GIVEN =
       '#@ persist on view "by_region" of source "viewed" is not built, so the view is served live: its result reads a given, so it differs per caller and a table holds one caller\'s result.';
    const QUERY_GIVEN =

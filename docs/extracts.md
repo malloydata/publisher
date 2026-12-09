@@ -720,7 +720,9 @@ its place. On a view or a named query `storage=` already fails the load, as
     it builds in <conn> itself`.
   - `extract-not-query`, for a source whose compiled root is a table, directly or through other
     sources: `<q>'s storage="<dest>" is retired, and <q> is not a query: write it as a query, e.g.
-    source: <name> is <connection>.table('x') -> { select: * } extend { … }, or drop storage=`, the
+    source: <name> is <connection>.table('x') -> { select: id, amount } extend { … }, naming the
+    columns it needs (select: * also copies a column an extract cannot hold, such as a GEOGRAPHY),
+    or drop storage=`, the
     example's read the root's own (`<connection>.table('<path>')`) when the compile names it. And
     for a source built on a head whose compiled definition holds what a copy of its rows cannot
     carry: `<q>'s storage="<dest>" is retired, and <q> builds on <head>, whose <what> a copy of its
@@ -1237,8 +1239,10 @@ after a restart included, and on a running server alike, a generation bound ther
 above; with nothing bound, that extract alone is refused and the load succeeds. A generated
 extract's hold also needs its decision digest to match. Two cases give no address:
 
-- a connection the environment's configuration does not have: that extract is refused alone
-  (`extract-origin-unreachable`, 409 `EXTRACT_REFUSED`) whatever is bound, and the load succeeds;
+- a connection the environment's configuration does not have: `extract-origin-unconfigured`, a
+  declaration finding, which fails the load whatever is bound. Only a connection removed from the
+  configuration after the load leaves that extract refused alone (`extract-origin-unreachable`, 409
+  `EXTRACT_REFUSED`), until the next load fails;
 - a configuration that does not say which dataset it reaches (`extract-connection-identity-incomplete`):
   an author's or configuration's finding, which fails the load.
 
@@ -1335,7 +1339,7 @@ extract's copy, never the origin.
 
 | Code | Class | v0 / v1 `reason` | Message |
 |---|---|---|---|
-| the mechanism's `*-not-built` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)` or `#@ persist` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read. A rollup on a source rewritten from `storage=`: `<q> stores a table over <q>, which reads the extract into <target>: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from <q>` |
+| the mechanism's `*-not-built` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Query <reader> itself, which is answered from the extract, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)` or `#@ persist` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read. A rollup on a source rewritten from `storage=`: `<q> stores a table over <q>, which reads the extract into <target>: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from <q>` |
 
 ### The path report
 

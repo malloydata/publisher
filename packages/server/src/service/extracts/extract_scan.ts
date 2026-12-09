@@ -3115,7 +3115,7 @@ function declarationsOf(
             modelPath: file.file.modelPath,
             sourceName: def.name,
             line: (def.node.start?.line ?? 1) - 1,
-            message: `${def.name} stores a table over ${read.reader}, which reads the extract into ${read.target.connection}.${read.target.target}: an extract's refresh would not rebuild it. Read ${read.reader} live, or store over the extract query's own source`,
+            message: `${def.name} stores a table over ${read.reader}, which reads the extract into ${read.target.connection}.${read.target.target}: an extract's refresh would not rebuild it. Query ${read.reader} itself, which is answered from the extract, or store over the extract query's own source`,
          });
       }
    }

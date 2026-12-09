@@ -62,7 +62,8 @@ import {
    indexRuleFindings,
    authoredNotes,
 } from "./annotation_near_miss";
-import { findingSeverity } from "./annotation_reader";
+import { findingSeverity, routeOfNote } from "./annotation_reader";
+import { readColumnNote } from "./column_note";
 import { assertNoCallerAuthorizeAnnotation, gateNearMissOf } from "./authorize";
 import type { CallerRegion } from "./caller_joins";
 import { compileDocument, type CompiledDocument } from "./compile_document";
@@ -1946,8 +1947,9 @@ function warningAsProblem(
 }
 
 /**
- * The index rule's findings on the caller's appended text only, as errors:
- * the saved model's own notes are its load's to report.
+ * The index rule's and the `#(column)` check's findings on the caller's
+ * appended text only, as errors, outputs included, as the load reports
+ * them: the saved model's own notes are its load's to report.
  */
 function appendedIndexProblems(
    modelDef: ModelDef,
@@ -1959,7 +1961,12 @@ function appendedIndexProblems(
          note.at?.url === region.url &&
          note.at.range.start.line >= region.fromLine,
    );
-   return indexRuleFindings(appended).map(
+   const columnFindings = appended.flatMap((note) =>
+      routeOfNote(note.text.trimStart()) === "column"
+         ? readColumnNote(note.text, note.at).findings
+         : [],
+   );
+   return [...indexRuleFindings(appended), ...columnFindings].map(
       (finding) =>
          ({
             message: `${finding.message}; ${finding.rewrite}`,

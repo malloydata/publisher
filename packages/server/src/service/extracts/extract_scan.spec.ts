@@ -1153,7 +1153,7 @@ source: x is pg.table('public.t') -> { select: id, name } extend {
       expect(dv.compileText).toContain("credible.table('va')");
    });
 
-   it("refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {
+   it("wording (extract_reader_stored says live): refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "a.malloy": `#(extract) into="credible.st_q"
@@ -1220,7 +1220,7 @@ source: joined_many is credible.table('customers') extend {
          }),
       });
       const message = (name: string, reader: string) =>
-         `${name} stores a table over ${reader}, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read ${reader} live, or store over the extract query's own source`;
+         `${name} stores a table over ${reader}, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Query ${reader} itself, which is answered from the extract, or store over the extract query's own source`;
       // Each refused alone, never a load-failing finding.
       expect(scan.findings).toEqual([]);
       expect(
