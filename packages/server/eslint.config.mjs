@@ -679,6 +679,23 @@ const RUN_SQL_RESULT_USED =
    `:not([arguments.0.quasis.length=1][arguments.0.quasis.0.value.raw=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])`;
 const ROW_LIMIT_KEY =
    ":matches(Property[key.name='rowLimit'][computed=false], Property[key.value='rowLimit'])";
+// A file URL spelled by hand keeps `#`, `%` and `?` as written, so it never
+// equals the `pathToFileURL` spelling Malloy and the package compile record.
+const HAND_BUILT_FILE_URL_MESSAGE =
+   'Spell a file URL with pathToFileURL (node:url), never by concatenating "file://" with a path.';
+const HAND_BUILT_FILE_URL = [
+   {
+      selector:
+         "BinaryExpression[operator='+'][left.type='Literal'][left.value=/^file:/]",
+      message: HAND_BUILT_FILE_URL_MESSAGE,
+   },
+   {
+      selector:
+         "TemplateLiteral[expressions.length>0][quasis.0.value.raw=/^file:/]",
+      message: HAND_BUILT_FILE_URL_MESSAGE,
+   },
+];
+
 const UNBOUNDED_RUN_SQL_MESSAGE =
    "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
@@ -875,7 +892,8 @@ export default [
       // A `runSQL` whose rows are used names its `rowLimit` (see
       // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
       // their first 10 rows, without error. Selected by
-      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt.
+      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
+      // refuses a hand-built file URL (HAND_BUILT_FILE_URL).
       files: ["src/**/*.ts"],
       ignores: [
          "src/**/*.spec.ts",
@@ -883,7 +901,11 @@ export default [
          "src/package_load/test_fixtures/**",
       ],
       rules: {
-         "no-restricted-syntax": ["error", ...UNBOUNDED_RUN_SQL],
+         "no-restricted-syntax": [
+            "error",
+            ...UNBOUNDED_RUN_SQL,
+            ...HAND_BUILT_FILE_URL,
+         ],
       },
    },
    {
