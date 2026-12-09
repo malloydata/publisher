@@ -494,6 +494,8 @@ export class Model {
    private sourceChainCache:
       | {
            modelDef: ModelDef | undefined;
+           /** The declaration lookup the cross-file chains were read with. */
+           declarationOf: ((sourceID: string) => unknown) | undefined;
            chains: ReadonlyMap<string, readonly string[]>;
         }
       | undefined;
@@ -3135,6 +3137,12 @@ export class Model {
       malloyConfig: ModelConnectionInput,
       materializePlans: Readonly<Record<string, MaterializePlan>> = {},
       declarationOf?: (sourceID: string) => unknown,
+      /**
+       * The compiled model a declaration's rollups are planned in, by its
+       * `sourceID`: how the rollup leg plans a base this model reaches only
+       * across files.
+       */
+      declaringModelOf?: (sourceID: string) => unknown,
    ): void {
       // The same context again (a rebind, a republish) keeps the served
       // copy: its compile is keyed on its bindings, and this model's own text
@@ -3156,7 +3164,10 @@ export class Model {
       if (!unchanged) this.servedCopy.setContext(...this.servedCopyContext);
       this.persistedViews.setContext(packagePath, malloyConfig);
       this.persistedQueries.setContext(packagePath, malloyConfig);
-      this.rollupVariants.setContext(packagePath, malloyConfig);
+      this.rollupVariants.setContext(packagePath, malloyConfig, {
+         ...(declarationOf ? { declarationOf } : {}),
+         ...(declaringModelOf ? { declaringModelOf } : {}),
+      });
    }
 
    /**
@@ -3376,6 +3387,15 @@ export class Model {
       return modelDef
          ? this.servedCopy.declaredAncestorReach(SourceMap.of(modelDef))
          : new Map();
+   }
+
+   /**
+    * `sourceID` and the sources it refines, nearest first, across the
+    * package's files: the chain the rollup leg tries rollups along, which
+    * the serve verdict reads so the two agree.
+    */
+   public refinementChain(sourceID: string): readonly string[] {
+      return this.rollupVariants.refinementChain(sourceID);
    }
 
    public servedCopySourceIDs():
@@ -3835,15 +3855,29 @@ export class Model {
     */
    private sourceChains(): ReadonlyMap<string, readonly string[]> {
       const modelDef = this.modelDef;
+      const declarationOf = this.servedCopyContext?.[3];
       const cached = this.sourceChainCache;
-      if (cached && cached.modelDef === modelDef) return cached.chains;
+      if (
+         cached &&
+         cached.modelDef === modelDef &&
+         cached.declarationOf === declarationOf
+      ) {
+         return cached.chains;
+      }
       const chains = new Map<string, readonly string[]>();
       for (const entry of Object.values(modelDef?.contents ?? {})) {
          if (!isSourceDef(entry)) continue;
          const chain = sourceChain(entry, modelDef);
-         if (chain[0] && !chains.has(chain[0])) chains.set(chain[0], chain);
+         if (!chain[0] || chains.has(chain[0])) continue;
+         // And each source it refines across files that this model's own
+         // compile holds no node for (a base a curated index reaches only
+         // through another file): the chain the rollup leg tries.
+         const across = this.refinementChain(chain[0]).filter(
+            (id) => !chain.includes(id),
+         );
+         chains.set(chain[0], [...chain, ...across]);
       }
-      this.sourceChainCache = { modelDef, chains };
+      this.sourceChainCache = { modelDef, declarationOf, chains };
       return chains;
    }
 

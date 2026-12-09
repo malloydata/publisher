@@ -389,12 +389,46 @@ async function namesDeclaredIn(
 }
 
 /**
- * The author files that import `declaringURL` directly, by the model's import
- * edges, the declaring file itself left out.
+ * The author files that import `declaringURL` directly, at any depth of the
+ * compile, the declaring file itself left out: the model's own import edges,
+ * and each file's in its dependency tree. A curated `index.malloy` records
+ * only its own imports, so a file it reaches through another (one that
+ * extends the redeclared source and reads a column its stored table lacks)
+ * is found in the tree.
  */
 function importersOf(modelDef: ModelDef, declaringURL: URL): URL[] {
    const to = overlayKey(declaringURL);
    const out = new Map<string, URL>();
+   const keyOf = (url: string): string | undefined => {
+      try {
+         return overlayKey(url);
+      } catch {
+         return undefined;
+      }
+   };
+   const walk = (tree: unknown, depth: number) => {
+      if (!tree || typeof tree !== "object" || depth > 64) return;
+      for (const [from, imported] of Object.entries(
+         tree as Record<string, unknown>,
+      )) {
+         const fromKey = keyOf(from);
+         if (
+            fromKey !== undefined &&
+            fromKey !== to &&
+            imported &&
+            typeof imported === "object" &&
+            Object.keys(imported).some((url) => keyOf(url) === to)
+         ) {
+            try {
+               out.set(fromKey, new URL(from));
+            } catch {
+               // Not a URL: not a file the overlay can rewrite.
+            }
+         }
+         walk(imported, depth + 1);
+      }
+   };
+   walk((modelDef as { dependencies?: unknown }).dependencies, 0);
    const imports =
       (
          modelDef as {

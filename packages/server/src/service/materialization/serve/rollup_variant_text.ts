@@ -26,7 +26,6 @@ import type {
 import { fieldNotes, noteSource } from "../text/field_notes";
 import { TIMEFRAMES } from "../text/inlined_join_text";
 import { emitMeasureExpr } from "../text/read_text";
-import { SourceMap } from "../text/source_map";
 import { authorNameImports, type AuthorImportOptions } from "./author_imports";
 import { storedTypedSource } from "./stored_typed_source";
 
@@ -37,7 +36,8 @@ import { storedTypedSource } from "./stored_typed_source";
  */
 export function databaseRollupSource(
    plan: RollupVariantPlan,
-   modelDef: unknown,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
    servedName: string,
    from: string | undefined,
    /** Stored columns the served source drops ({@link withoutLeftOut}). */
@@ -49,7 +49,7 @@ export function databaseRollupSource(
          ? ` include { *; except: ${dropped.map((g) => identifier(g)).join(", ")} }`
          : "";
    return `import { ${identifier(built)} is ${identifier(plan.rollupSourceName)} } from ${doubleQuotedString(from ?? "")}
-source: ${identifier(servedName)} is ${identifier(built)}${except} extend {${rollupStatements(plan, modelDef)}
+source: ${identifier(servedName)} is ${identifier(built)}${except} extend {${rollupStatements(plan, baseDef)}
 }`;
 }
 
@@ -67,7 +67,8 @@ export function storedRollupDeclaration(
    binding: Binding,
    reads: StoredRollupReads,
    servedName: string,
-   modelDef: unknown,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
    /** Stored columns not declared ({@link withoutLeftOut}). */
    dropped: readonly string[] = [],
 ): string {
@@ -85,7 +86,7 @@ export function storedRollupDeclaration(
       stored: servedName,
    });
    // malloy-text: storedTypedSource's text; rollupStatements re-emits the grammar's parse through malloy_text
-   return `${typeText} extend {${timeframes}${rollupStatements(plan, modelDef)}
+   return `${typeText} extend {${timeframes}${rollupStatements(plan, baseDef)}
 }`;
 }
 
@@ -137,8 +138,8 @@ source: ${identifier(use.localName)} is ${identifier(parentAlias(plan))}${kept} 
  * a measure's notes are its own, kept on the result column, so a query's
  * result carries what live's does.
  */
-function rollupStatements(plan: RollupVariantPlan, modelDef: unknown): string {
-   const notes = baseFieldNotes(plan, modelDef);
+function rollupStatements(plan: RollupVariantPlan, baseDef: unknown): string {
+   const notes = baseFieldNotes(baseDef);
    // malloy-text: the author's own notes, then each merged measure re-emitted from the grammar's parse through malloy_text
    const measures = plan.rollupMeasures
       .map(
@@ -153,11 +154,8 @@ function rollupStatements(plan: RollupVariantPlan, modelDef: unknown): string {
 }
 
 /** The base's fields' annotation lines, by name. */
-function baseFieldNotes(
-   plan: RollupVariantPlan,
-   modelDef: unknown,
-): Map<string, string[]> {
-   const base = SourceMap.of(modelDef).node(plan.baseSourceID)?.def as
+function baseFieldNotes(baseDef: unknown): Map<string, string[]> {
+   const base = baseDef as
       | { fields?: { name?: unknown; as?: unknown }[] }
       | undefined;
    return new Map(
@@ -258,9 +256,10 @@ function reappliedTerms(plan: RollupVariantPlan): string {
  */
 export function grainColumns(
    plan: RollupVariantPlan,
-   modelDef: unknown,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
 ): { name: string; timeframe?: string; notes: string[] }[] {
-   const base = SourceMap.of(modelDef).node(plan.baseSourceID)?.def as
+   const base = baseDef as
       | { fields?: { name?: unknown; as?: unknown; timeframe?: unknown }[] }
       | undefined;
    const timeframes = new Map<string, string>();
@@ -269,7 +268,7 @@ export function grainColumns(
          timeframes.set(String(f.as ?? f.name), f.timeframe);
       }
    }
-   const notes = baseFieldNotes(plan, modelDef);
+   const notes = baseFieldNotes(baseDef);
    // A path grain is stored under its column's name, with the joined
    // dimension's timeframe; a record's field carries no notes.
    for (const p of plan.pathColumns ?? []) {

@@ -110,10 +110,16 @@ interface LiveVerdicts {
 
 /** Each entry point a caller may query, and what it reads. */
 interface EntryPointIndex {
-   /** Each entry point: the sourceIDs it reads, and whether a row-level gate sits on it. */
-   roots: { gated: boolean; ids: Set<string> }[];
+   /**
+    * Each entry point: the sourceIDs it reads, the ones a query on it can
+    * read a rollup of (`rollupIds`), and whether a row-level gate sits on
+    * it.
+    */
+   roots: { gated: boolean; ids: Set<string>; rollupIds: Set<string> }[];
    /** Every sourceID an entry point reads; undefined when the package curates nothing. */
    reached: Set<string> | undefined;
+   /** Every sourceID a query on an entry point can read a rollup of; as `reached`. */
+   rollupReached: Set<string> | undefined;
 }
 
 export class ServeVerdicts {
@@ -291,12 +297,16 @@ export class ServeVerdicts {
             : [...ids].some((id) => id.startsWith(`${sourceName}@`));
       const verdicts = computeServeVerdicts({
          plan: buildPlan,
-         reachable: (sourceID, sourceName) =>
+         reachable: (sourceID, sourceName, rollup) =>
             index?.reached === undefined ||
-            reads(index.reached, sourceID, sourceName),
-         gated: (sourceID, sourceName) => {
+            reads(
+               (rollup ? index.rollupReached : index.reached) ?? new Set(),
+               sourceID,
+               sourceName,
+            ),
+         gated: (sourceID, sourceName, _modelPath, rollup) => {
             const reaching = (index?.roots ?? []).filter((root) =>
-               reads(root.ids, sourceID, sourceName),
+               reads(rollup ? root.rollupIds : root.ids, sourceID, sourceName),
             );
             return reaching.length > 0 && reaching.every((root) => root.gated);
          },
@@ -685,6 +695,19 @@ export class ServeVerdicts {
             }
             return ids;
          };
+         // What the rollup leg tries for a query on a source: the rollups
+         // of each source it refines, across files, and of each source it
+         // joins, by the router's own chain (`RefinementChains`). A source
+         // reached only as a query's input is not one: its rows are not the
+         // query's.
+         const map = SourceMap.of(modelDef);
+         const rollupIdsOf = (sourceID: unknown): Set<string> =>
+            typeof sourceID === "string"
+               ? new Set([
+                    ...(model.refinementChain?.(sourceID) ?? [sourceID]),
+                    ...map.joinsOf(sourceID).flatMap((j) => j.sourceID ?? []),
+                 ])
+               : new Set();
          for (const name of names) {
             const entry = modelDef.contents?.[name];
             if (!entry || !isSourceDef(entry)) continue;
@@ -696,6 +719,7 @@ export class ServeVerdicts {
                      modelDef,
                   ),
                ),
+               rollupIds: rollupIdsOf(entry.sourceID),
             });
          }
          // A published named query reads its source, and whatever its
@@ -723,6 +747,7 @@ export class ServeVerdicts {
             roots.push({
                gated: !!source && gated(source),
                ids: withDeclared(ids),
+               rollupIds: rollupIdsOf(source?.sourceID),
             });
          }
       }
@@ -730,7 +755,11 @@ export class ServeVerdicts {
          surface === undefined
             ? undefined
             : new Set(roots.flatMap((root) => [...root.ids]));
-      return { roots, reached };
+      const rollupReached =
+         surface === undefined
+            ? undefined
+            : new Set(roots.flatMap((root) => [...root.rollupIds]));
+      return { roots, reached, rollupReached };
    }
 }
 

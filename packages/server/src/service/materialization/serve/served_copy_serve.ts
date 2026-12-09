@@ -128,6 +128,7 @@ import {
    ZONED_TRUNCATION_REASON,
 } from "./served_copy_checks";
 import { reportQueryWalk } from "./query_walks";
+import { RefinementChains } from "./refinement_chains";
 import { carryJoinedAnnotationsByName } from "../../governance/ir/joined_field_output";
 import type { ScopeLane } from "./scope_facts";
 import { compileStarted } from "./compile_timing";
@@ -1555,6 +1556,11 @@ export class ServedCopyServe {
          map.model(),
          compiledTextReader(map.model(), this.packagePath),
       );
+      const chains = RefinementChains.of(
+         map,
+         this.packagePath,
+         this.declarationOf,
+      );
       for (const node of map.nodes()) {
          if (node.name === undefined) continue;
          const url = (node.def as { location?: { url?: unknown } }).location
@@ -1573,7 +1579,12 @@ export class ServedCopyServe {
                (u) => lift.fileText(u),
                this.declarationOf,
             );
-         const chain = chainOf(node.sourceID, url);
+         // The sources it refines, across files: the chain the rollup leg
+         // and the serve verdict read too.
+         const chain = chains
+            .chain(node.sourceID)
+            .slice(1)
+            .map((sourceID) => ({ sourceID }));
          for (const a of chain) add(a.sourceID);
          // The source the chain's first query stage reads (`d is q -> { … }`),
          // and the ancestors of it this model holds: what `d` reads of `q`
