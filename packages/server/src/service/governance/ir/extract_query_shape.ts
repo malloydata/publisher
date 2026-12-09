@@ -46,10 +46,11 @@ export interface ExtractDescribeColumn {
       readonly operand?: ExtractColumnRef;
    };
    /**
-    * The window calculation (a `calculate:` output) the output is, and the
-    * window function at its head (`lead`), when one is.
+    * The window calculation (a `calculate:` output) the output is: the window
+    * function it calls (`lead`), when one is, and whether that call is inside
+    * another expression (`round(lead(x), 2)`).
     */
-   readonly calculation?: { readonly fn?: string };
+   readonly calculation?: { readonly fn?: string; readonly wrapped?: true };
 }
 
 interface IrNode {
@@ -236,7 +237,41 @@ function codeAt(struct: IrField, path: readonly string[]): string | undefined {
    return undefined;
 }
 
-/** A `calculate:` output's window calculation, and the function at its head. */
+/** Whether `e` is a call of a window function (`lead`, `rank`). */
+function isWindowCall(e: {
+   node?: unknown;
+   name?: unknown;
+   overload?: unknown;
+}): e is { node: "function_call"; name: string } {
+   const returnType = (
+      e.overload as { returnType?: { expressionType?: unknown } } | undefined
+   )?.returnType;
+   return (
+      e.node === "function_call" &&
+      typeof e.name === "string" &&
+      typeof returnType?.expressionType === "string" &&
+      returnType.expressionType.endsWith("_analytic")
+   );
+}
+
+/** The first window function call in `e`, outermost first. */
+function windowCallIn(e: unknown, hops = 0): string | undefined {
+   if (!e || typeof e !== "object" || hops > MAX_HOPS) return undefined;
+   const n = e as { node?: unknown; name?: unknown; kids?: unknown };
+   if (isWindowCall(n)) return n.name;
+   for (const kid of Object.values(n.kids ?? {})) {
+      for (const k of Array.isArray(kid) ? kid : [kid]) {
+         const found = windowCallIn(k, hops + 1);
+         if (found) return found;
+      }
+   }
+   return undefined;
+}
+
+/**
+ * A `calculate:` output's window calculation: the window function it calls,
+ * and whether that call is inside another expression (`round(lead(x), 2)`).
+ */
 function calculationOf(
    field: IrField,
 ): ExtractDescribeColumn["calculation"] | undefined {
@@ -246,10 +281,10 @@ function calculationOf(
    ) {
       return undefined;
    }
-   const e = field.e as { node?: unknown; name?: unknown } | undefined;
-   return e?.node === "function_call" && typeof e.name === "string"
-      ? { fn: e.name }
-      : {};
+   const fn = windowCallIn(field.e);
+   if (fn === undefined) return {};
+   const head = isWindowCall((field.e ?? {}) as { node?: unknown });
+   return { fn, ...(head ? {} : { wrapped: true }) };
 }
 
 interface Stage {

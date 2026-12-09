@@ -6999,7 +6999,10 @@ components:
           properties:
             fn:
               type: string
-              description: The window function at the calculation's head (`lead`), when one is.
+              description: The window function the calculation calls (`lead`), when one is.
+            wrapped:
+              type: boolean
+              description: True when that call is inside another expression (`round(lead(x), 2)`).
 
     ExtractColumnRef:
       type: object

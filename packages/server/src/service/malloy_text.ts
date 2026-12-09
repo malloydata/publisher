@@ -256,15 +256,25 @@ export function annotationValue(value: string): string {
 }
 
 /**
- * A note as Malloy source, from its text as Malloy reads it back
- * (`Annotations.texts()`): a line note as it is, without its line break; a
- * block note (`#|…`) closed again, since its text is its opening line and
- * its dedented body without the `|#` that ended it. No body line can close
- * it early: one that reads as a close would have ended the note it came from.
+ * A note as Malloy source, written at the start of a line, from its text as
+ * Malloy reads it back (`Annotations.texts()`): a line note as it is,
+ * without its line break; a block note (`#|…`, `##|…`) as its opening line,
+ * its body and its closer (`|#`, `|##`) on a line of its own. Malloy closes
+ * a block only on a closer at its opener's column, here the first, so every
+ * body line but an empty one is indented two spaces: no body text can close
+ * the note or be read as anything but the note. The indent is the body's
+ * common indent, which Malloy strips, so the note reads back as its text.
  */
 export function noteSource(text: string): string {
-   const note = text.replace(/\r?\n$/, "");
-   return /^##?\|/.test(note) ? `${note}\n|#` : note;
+   const block = /^(##?)\|/.exec(text);
+   if (!block) return text.replace(/\r?\n$/, "");
+   const [opener, ...body] = text.replace(/\r\n/g, "\n").split("\n");
+   const closer = block[1] === "##" ? "|##" : "|#";
+   return [
+      opener,
+      ...body.map((line) => (line === "" ? "" : `  ${line}`)),
+      closer,
+   ].join("\n");
 }
 
 /**

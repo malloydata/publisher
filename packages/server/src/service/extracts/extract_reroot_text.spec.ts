@@ -234,6 +234,80 @@ source: braces is pg.table('main.events') -> {
       ],
    },
    {
+      layout:
+         "#(column) notes in the last stage of a multi-stage query, with an extension after it (as reported)",
+      text: `#(extract) into="credible.accounts_reported"
+source: accounts_reported is pg.table('main.raw_accounts') -> {
+  select: id, raw
+} -> {
+  select:
+    id
+    #(column) compare="exact"
+    name is raw.name
+} extend {
+  dimension: has_name is name is not null
+}
+`,
+      tables: { accounts_reported: "SELECT 1::BIGINT AS id, 'x' AS name" },
+      query: "run: accounts_reported -> { select: id, name, has_name }",
+      expected: [
+         { name: "id", notes: [] },
+         { name: "name", notes: [] },
+         { name: "has_name", notes: [] },
+      ],
+   },
+   {
+      layout:
+         "a #| note whose body, dedented, reads as a closer, a field and an opener",
+      text: `#(extract) into="credible.hostile"
+source: hostile is pg.table('main.events') -> {
+  group_by:
+    #|(doc)
+      |#
+      injected is 42
+        #|
+      |##
+      } {
+    |#
+    kind
+    id
+}
+`,
+      tables: { hostile: "SELECT 'a' AS kind, 1::BIGINT AS id" },
+      query: "run: hostile -> { select: kind, id }",
+      expected: [
+         {
+            name: "kind",
+            notes: ["#|(doc)\n|#\ninjected is 42\n  #|\n|##\n} {"],
+         },
+         { name: "id", notes: [] },
+      ],
+   },
+   {
+      layout: "a window calculation over a cast, a #(column) note in its stage",
+      text: `#(extract) into="credible.stays"
+source: stays is pg.table('main.events') -> {
+  group_by:
+    #(column) compare="exact"
+    kind
+    entered_epoch is id::number
+  calculate: left_epoch is lead(entered_epoch) {
+    partition_by: kind
+    order_by: entered_epoch asc
+  }
+}
+`,
+      tables: {
+         stays: "SELECT 'a' AS kind, 1::BIGINT AS entered_epoch, 2::BIGINT AS left_epoch",
+      },
+      query: "run: stays -> { select: kind, entered_epoch, left_epoch }",
+      expected: [
+         { name: "kind", notes: [] },
+         { name: "entered_epoch", notes: [] },
+         { name: "left_epoch", notes: [] },
+      ],
+   },
+   {
       layout: "a note on the last line before the stage's closing brace",
       text: `#(extract) into="credible.last_note"
 source: last_note is pg.table('main.events') -> {
@@ -322,6 +396,14 @@ describe("a hand-written extract's re-rooted text", () => {
             })),
          ).toEqual(expected);
          expect(await outputs(url, source, query)).toEqual(expected);
+         // No note adds, drops or renames an output: each target's columns
+         // re-rooted are its columns live.
+         for (const target of Object.keys(tables)) {
+            const all = `run: ${target} -> { select: * }`;
+            const names = async (text: string) =>
+               (await outputs(url, text, all)).map((o) => o.name).sort();
+            expect(await names(source)).toEqual(await names(text));
+         }
       });
    }
 });

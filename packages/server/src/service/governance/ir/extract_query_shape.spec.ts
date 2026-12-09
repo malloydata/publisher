@@ -30,7 +30,8 @@ query: staged is orders -> { group_by: account_id; aggregate: total } -> { selec
 query: over_sql is by_sql -> { aggregate: s is v.sum(); group_by: v }
 query: windowed is orders -> {
   group_by: account_id, amt
-  calculate: next_amt is lead(amt) { order_by: amt }, doubled_next is lead(amt) * 2
+  calculate: next_amt is lead(amt) { order_by: amt }, doubled_next is lead(amt) * 2,
+    rounded_next is round(lead(amt), 1), ranked is rank()
 }
 `;
 
@@ -121,7 +122,7 @@ describe("extractColumnShapes", () => {
       expect(s.t3.projection).toBeUndefined();
    });
 
-   it("reads a calculate: output as a window calculation, with the function at its head", async () => {
+   it("reads a calculate: output as a window calculation, naming the window function it calls, inside another expression or not", async () => {
       const s = await shapes("windowed");
       expect(s.next_amt).toEqual({
          name: "next_amt",
@@ -131,8 +132,10 @@ describe("extractColumnShapes", () => {
       expect(s.doubled_next).toEqual({
          name: "doubled_next",
          code: "lead(amt) * 2",
-         calculation: {},
+         calculation: { fn: "lead", wrapped: true },
       });
+      expect(s.rounded_next.calculation).toEqual({ fn: "lead", wrapped: true });
+      expect(s.ranked.calculation).toEqual({ fn: "rank" });
       expect(s.amt.calculation).toBeUndefined();
    });
 

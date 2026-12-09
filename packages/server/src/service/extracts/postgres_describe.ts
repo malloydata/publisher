@@ -563,6 +563,17 @@ const WINDOW_RESULT_FIX: OriginCast = {
    note: "casts the calculation's result, the whole window expression, rounding to 9 decimal places at the origin; pick the scale the values need (a lead, lag, first_value or last_value of a numeric(p,s) takes its scale)",
 };
 
+/** What a window calculation is, as a finding names it. */
+function windowWhat(
+   calculation: NonNullable<ExtractDescribeColumn["calculation"]>,
+): string {
+   if (calculation.fn === undefined) return "a window calculation's result";
+   const fn = `the window function ${calculation.fn}()`;
+   return calculation.wrapped
+      ? `a calculation containing ${fn}`
+      : `${fn}'s result`;
+}
+
 /** Aggregates that keep the scale of the column they read. */
 const SCALE_KEEPING = new Set(["sum", "min", "max"]);
 
@@ -587,7 +598,7 @@ async function aggregateNumeric(
    if (calculation) {
       return {
          ...type,
-         reason: `${calculation.fn ? `the window function ${calculation.fn}()'s result` : "a window calculation's result"}, which is a bare numeric whatever it reads,`,
+         reason: `${windowWhat(calculation)}, which is a bare numeric whatever it reads,`,
          fix: WINDOW_RESULT_FIX,
       };
    }

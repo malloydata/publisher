@@ -93,6 +93,48 @@ source: accounts is duckdb.sql("SELECT 1::BIGINT AS id, {'name': 'x'} AS raw UNI
          { id: 2, has_name: false },
       ],
    },
+   // As reported: `#(column)` notes alone in the last stage.
+   last_stage_column_note_reported: {
+      model: `#(extract) into="credible.accounts_reported"
+source: accounts_reported is duckdb.sql("SELECT 1::BIGINT AS id, {'name': 'x'} AS raw UNION ALL SELECT 2, {'name': NULL}") -> {
+  select: id, raw
+} -> {
+  select:
+    id
+    #(column) compare="exact"
+    name is raw.name
+} extend {
+  dimension: has_name is name is not null
+}
+`,
+      query: "run: accounts_reported -> { group_by: id, has_name; order_by: id }",
+      rows: [
+         { id: 1, has_name: true },
+         { id: 2, has_name: false },
+      ],
+   },
+   // A window calculation over a computed numeric, a `#(column)` note in its
+   // stage.
+   window_over_cast: {
+      model: `#(extract) into="credible.stays"
+source: stays is duckdb.table('${EVENTS}') -> {
+  group_by:
+    #(column) compare="exact"
+    kind
+    entered_epoch is id * 1.5
+  calculate: left_epoch is lead(entered_epoch) {
+    partition_by: kind
+    order_by: entered_epoch asc
+  }
+}
+`,
+      query: "run: stays -> { group_by: kind, entered_epoch, left_epoch; order_by: entered_epoch }",
+      rows: [
+         { kind: "a", entered_epoch: 1.5, left_epoch: 3 },
+         { kind: "a", entered_epoch: 3, left_epoch: null },
+         { kind: "b", entered_epoch: 4.5, left_epoch: null },
+      ],
+   },
 };
 
 interface Run {
