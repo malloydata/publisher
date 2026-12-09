@@ -1722,7 +1722,10 @@ paths:
           description: "An extract the query reads cannot answer. `reason`:
             `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
             `EXTRACT_REFUSED`: the extract was refused when the version loaded.
-            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
+            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`.
+            `STORED_DATA_MISSING`: a data file of a stored table or an extract the query read is gone from its database's
+            storage; the query is fine, a retry fails the same way, and it answers once the table is rebuilt. The body
+            names the source read and no storage path."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
@@ -6034,6 +6037,9 @@ components:
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
+        STORED_DATA_MISSING (409) means a data file of a stored table or an extract the query read is gone from its
+        database's storage (deleted under it): the query and the model are fine, a retry on any replica fails the same
+        way, and the same query succeeds once the table is rebuilt. The message names the source read, never a path.
         A call of an extract's target (a named query, `<source> -> <view>`, or a query on a query-shaped source) is
         answered from its stored copy, never live. EXTRACT_REFINEMENT_REFUSED (400) means a
         refinement of the call that the copy cannot answer: it does not compile against the copy, its `where:` reads an
@@ -6063,6 +6069,7 @@ components:
         - EXTRACT_DESCRIBE_ORIGIN_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
+        - STORED_DATA_MISSING
         - READ_ONLY
         - NOT_FOUND
         - CONFLICT
@@ -6077,6 +6084,7 @@ components:
         - UNAVAILABLE
         - ADMISSION_REFUSED
         - CONNECTION_REPLACING
+        - EXTRACT_CATALOG_UNREADABLE
         - CONNECTION_UNRECOVERABLE
         - STORE_UNRECOVERABLE
         - CONNECTION_CRASHED_BY_QUERY
@@ -6517,6 +6525,20 @@ components:
             timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
             dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. A string watermark is compared bytewise at the origin: Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB's code-point order, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`). Publisher's own
             rendering: a host echoes it unchanged and never parses it.
+        markRule:
+          type: string
+          enum: [zoned_clock, zoneless_clock_minus_12h, newest_value]
+          description: >-
+            For an extract declared `refresh="incremental"`: the rule that
+            placed the boundary this generation recorded in its snapshot's
+            tag, where the next delta starts (less `lookback=`), which is not
+            `watermark`: `zoned_clock`, a timestamptz watermark's newest value
+            at or below the build's UTC clock; `zoneless_clock_minus_12h`, a
+            date or zone-less timestamp watermark's newest value at or below
+            twelve hours behind it; `newest_value`, a number or string
+            watermark's newest value, which no clock caps. Absent on a
+            generation that is not incremental, and on one an earlier release
+            built, whose rule is unknown. A host echoes it unchanged.
         upstreams:
           type: array
           description: >-
@@ -6720,6 +6742,15 @@ components:
             Why the extract was refused: present when `state` is `refused`,
             and on a `bound` extract kept serving past a finding from the
             origin's state.
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractFinding"
+          description: >-
+            Every finding of the kind `finding` is, `finding` first: present
+            with `finding`. An origin's describe may find several (one per
+            column it cannot copy exactly, each with its own `fix`), so an
+            author can fix them all in one publish.
         problem:
           type: string
           description: >-
@@ -6844,6 +6875,18 @@ components:
         why:
           type: string
           description: Why it matters.
+        detail:
+          type: string
+          description: >-
+            Operator-facing, not for end users: what `message` leaves out, in
+            full. On `extract-origin-unreachable` and
+            `extract-origin-incompatible` from an origin that could not
+            describe the extract's query: the connection, the query as sent
+            (or that it did not compile) and the warehouse's error, never cut
+            short. It may hold the SQL sent to the warehouse, its literals and
+            physical table and schema names; credentials and storage URLs are
+            redacted. Publisher does not decide who reads `/status`: the
+            gateway in front of it does. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
@@ -7418,6 +7461,12 @@ components:
             - number
             - string
           description: The Malloy type of `coveredThrough`.
+        markRule:
+          $ref: "#/components/schemas/MarkRule"
+          description: "Which rule placed `coveredThrough`. Set on every boundary this server reports. Optional on an
+            `IncrementalBoundaryInput`, where absent or a value this server does not know reads as `unknown`; a delta or
+            a rebuild records its own rule, and a refresh that applies nothing reports the rule of the boundary it keeps.
+            v0's `LedgerEntry.markRule`."
         watermark:
           type: string
           description: The source's `watermark=` dimension, which the boundary measures.
@@ -7582,6 +7631,22 @@ components:
           type: string
           description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
       readOnly: true
+
+    MarkRule:
+      type: string
+      enum:
+        - zoned_clock
+        - zoneless_clock_minus_12h
+        - newest_value
+        - unknown
+      description: "Which rule placed an incremental table's recorded mark, the value its next delta starts from, so an
+        operator can tell why it sits where it does. `zoneless_clock_minus_12h`: a date or zone-less timestamp
+        watermark's newest value at or below twelve hours behind the run's UTC clock (the widest any zone runs behind
+        UTC), which for a stored table may be the cap itself. `zoned_clock`: a zoned timestamp's newest value at or below
+        the run's UTC clock. `newest_value`: a number or string watermark's newest value, which no clock caps. A stored
+        extension's mark is also never past its parent's. `unknown`: a mark an earlier release recorded, which named no
+        rule; one recorded before 0.22.0 has no twelve-hour margin, so the first delta from it can miss rows stamped
+        late, and a rebuild once clears it if that refresh reports `lateRows`. A closed list."
 
     ManifestBinding:
       type: object
@@ -7764,6 +7829,25 @@ components:
                   type: string
                   description: "Where it ends (inclusive): the delta's lower bound, spelled as `from` is. The delta reads that
                     value itself, so no row at it is counted."
+            mergeKeyNotUnique:
+              type: object
+              readOnly: true
+              required:
+                - mergeKeys
+              description: "For a source refreshed incrementally with `merge_key=`: present when this run's newest check
+                found one key on more than one row of the source. A delta that read a repeated key was rolled back and
+                the table rebuilt in full (`refreshed: full`), or a rebuilt table held a key twice, so no boundary was
+                recorded (`incremental` is absent) and the next refresh rebuilds in full again; on Snowflake, a delta
+                that committed and left a key repeated reports it beside `refreshed: delta`. The finding the version's
+                warning `persist-incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
+                replica. Absent when the key held, when the check could not run, and for a source with no `merge_key=`.
+                The same field as v0's."
+              properties:
+                mergeKeys:
+                  type: array
+                  items:
+                    type: string
+                  description: The source's `merge_key=` dimensions, in declared order.
 
     MaterializationConfig:
       type: object
@@ -8454,6 +8538,11 @@ components:
         sourceName:
           type: string
           description: The source the problem is about, when it is about one.
+        connection:
+          type: string
+          description: "The connection the problem is about, when it names one: on `extract-destination-unconfigured`, the
+            connection an `#(extract)` declaration's `into=` names, which the environment does not configure (or is still
+            creating), or for which no storage destination builds extracts."
         subject:
           type: string
           description: "What a finding that is not about one source is about: the query or view a render finding sits on, a
@@ -10867,7 +10956,13 @@ components:
                   - serves
                   - after_build
                   - live
+                  - extract
                   - not_judged
+                description: "How queries on it are answered right now: `serves`, from its table; `after_build`, live
+                  until a build binds one; `live`, live for `reason`; `extract`, a refused item with no table of its
+                  own whose queries are answered from the extract it reads, never live (`reason`
+                  `extract_reader_stored`); `not_judged`, no serve verdict was computed. v0's
+                  `MaterializationItem.serves`."
               reason:
                 type: string
                 description: A refusal's reason, `build_failed`, or the serve verdict's reason; absent for an item simply

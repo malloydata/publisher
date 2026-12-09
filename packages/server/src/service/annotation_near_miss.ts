@@ -644,8 +644,8 @@ function oldKeyFormFindings(
       }).map((form) => ({
          route,
          outcome: "malformed" as const,
-         code: ANNOTATION_OLD_KEY_FORM_CODE,
-         message: oldKeyFormMessage(form),
+         code: form.code ?? ANNOTATION_OLD_KEY_FORM_CODE,
+         message: form.message ?? oldKeyFormMessage(form),
          rewrite: form.rewrite,
          ...(note.subject ? { subject: note.subject } : {}),
          ...(note.at ? { at: atLine(note.at, form.line) } : {}),

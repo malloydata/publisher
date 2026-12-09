@@ -180,7 +180,9 @@ export interface ExtractDeclaration {
     * the first finding, once its binder described it. The outcome rule
     * decides it as a generated extract's (extract_origin_state.ts).
     */
-   originFinding?: { code: string; message: string };
+   originFinding?: { code: string; message: string; detail?: string };
+   /** Every finding that describe found, {@link originFinding} first. */
+   originFindings?: OriginFinding[];
    /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
@@ -193,6 +195,8 @@ export interface ExtractDeclaration {
       projects: { connection: string; table: string; project: string }[];
       /** A finding from the origin's state its bound generation outlasts. */
       originFinding?: { code: string; message: string; why?: string };
+      /** Every finding its inference found, {@link originFinding} first. */
+      originFindings?: OriginFinding[];
       /** Outputs whose annotations (`#(doc)` and the like) its copy does not carry. */
       annotationsDropped?: string[];
       /** Why it is refused alone, whatever generation is bound. */
@@ -276,12 +280,25 @@ export interface ExtractDeclaration {
    generatedQuery?: string;
 }
 
+/** One finding an extract's describe found of its origin, with its fixes. */
+export interface OriginFinding {
+   code: string;
+   message: string;
+   why?: string;
+   detail?: string;
+   fix?: unknown[];
+}
+
 /** Why a declaration cannot be bound: each one fails the package's load. */
 export interface ExtractFinding {
    code: string;
    modelPath: string;
    message: string;
    line?: number;
+   /** For an operator: what the message leaves out, in full. */
+   detail?: string;
+   /** The connection the finding is about, when it names one. */
+   connection?: string;
 }
 
 /**
@@ -492,6 +509,18 @@ export function noteOpenersIn(text: string): string[] | undefined {
    return file.tokens
       .filter((token) => NOTE_OPENERS.has(file.symbol(token)))
       .map((token) => token.text ?? "");
+}
+
+/**
+ * Whether Malloy text has a syntax error. Its compile then fails with that
+ * error, so nothing in it is ever compiled: a guard refusing an unbound
+ * extract note in it lets the compile report the author's own errors.
+ */
+export function hasSyntaxError(text: string): boolean {
+   return (
+      parseFile("internal://extract.malloy", "extract.malloy", text)
+         ?.syntaxError === true
+   );
 }
 
 /** A file's text digest, as {@link boundExtractFiles} names it. */
@@ -3555,14 +3584,16 @@ function readDeclaration(
       ok = false;
       finding(code, message);
    };
-   for (const { path, group } of unreadRouteKeys(tag, "extract", {
+   for (const { path, group, under } of unreadRouteKeys(tag, "extract", {
       countOldForms: true,
    })) {
       fail(
          "extract-unknown-key",
-         group !== undefined
-            ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
-            : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
+         under !== undefined
+            ? `${path}= is not read on #(extract): ${under}= takes one value, not keys of its own`
+            : group !== undefined
+              ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
+              : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
       );
    }
    const into = tag.text("into");
@@ -3600,7 +3631,7 @@ function readDeclaration(
       ? readQueryMetadataGroup(tag.tag("query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
-      fail("extract-invalid", metadata.problem);
+      fail(metadata.code ?? "extract-invalid", metadata.problem);
    }
    if (!ok || into === undefined) return undefined;
    return {

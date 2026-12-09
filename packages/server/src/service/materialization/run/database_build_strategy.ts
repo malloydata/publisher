@@ -22,6 +22,7 @@ import { storedColumnsOfOutput } from "../stored_column_types";
 import { capturedNativeSchema } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
+import { markRule } from "../domain/watermark";
 import type {
    DatabaseBuildRequest,
    DatabaseSite,
@@ -35,6 +36,7 @@ import {
    advanceLedgerAfterSeed,
    ledgerExtensionKeys,
    ledgerFields,
+   mergeKeyNotUniqueFields,
    refreshFields,
    resetLedger,
 } from "./incremental_build";
@@ -310,6 +312,7 @@ export class DatabaseTier {
          ...ledgerFields(
             incrementalRefresh?.lineage,
             seededThrough,
+            seededThrough ? markRule(seededThrough.malloyType) : "unknown",
             ledgerExtensionKeys(
                incrementalRefresh,
                instruction.reseed,
@@ -320,6 +323,10 @@ export class DatabaseTier {
          // Reported for any incremental source that rebuilt, so a full rebuild
          // is distinguishable from a delta.
          ...refreshFields(incrementalRefresh ? "full" : undefined),
+         ...mergeKeyNotUniqueFields(
+            incrementalRefresh?.context,
+            incrementalRefresh?.lineage,
+         ),
          rowCount: null,
          buildDurationMs: durationMs,
          // The recurring warehouse cost of keeping this source materialized.
