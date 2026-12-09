@@ -2347,7 +2347,7 @@ query: q_extract is src.table('${path}') -> { select: * }
       for (const path of ['"my.db"."s.x".ORDERS', 'D.S."a/b.parquet"']) {
          expect([path, await errorFor("snowflake", path)]).toEqual([
             path,
-            "credible.q: its extract query q_extract does not compile on its own (no such table)",
+            "credible.q: its extract query q_extract does not compile on its own (no such table; '*' did not match any fields)",
          ]);
       }
    });
@@ -3508,6 +3508,64 @@ query: w_hangs is pg.table('main.src_orders') -> { select: ${select} }
          WHAT_IF_DESCRIBE_TIMEOUT_MS * 2,
       );
    }, 60_000);
+
+   it("F-58: an origin that cannot describe its extracts fails the load listing every finding in full, each with its connection, query and warehouse error", async () => {
+      const dir = writePackage("undescribed", {
+         "a.malloy": `#(extract) into="credible.und_a"
+query: und_a is pg.table('main.src_orders') -> { select: id }
+
+#(extract) into="credible.und_b"
+query: und_b is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      // A warehouse's errors as drivers give them: its heading first, the
+      // cause on a later line, and long.
+      const tail = "x".repeat(5000);
+      const errors: Record<string, string> = {
+         und_a: `SQL compilation error:\nObject 'DB.S.MISSING' does not exist or not authorized. ${tail}`,
+         und_b: "Access Denied: Table proj:ds.t: User does not have permission to query table proj:ds.t.",
+      };
+      const binder = new ExtractBinder(
+         { packageName: "undescribed", packagePath: dir },
+         {
+            ...env,
+            describe: async (_connection, _query, options) => {
+               const name = (options.target as { queryName: string }).queryName;
+               throw new Error(errors[name]);
+            },
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      // Refused alone (the package loads), each with its finding on /status.
+      binder.adopt(await binder.scan());
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const statuses = (await bound.statuses()).sort((x, y) =>
+         x.target < y.target ? -1 : 1,
+      );
+      expect(statuses.map((st) => [st.state, st.finding?.code])).toEqual([
+         ["refused", "extract-origin-incompatible"],
+         ["refused", "extract-origin-incompatible"],
+      ]);
+      const [a, b] = statuses.map((st) => st.finding!);
+      expect(a.message).toBe(
+         `pg could not describe und_a: SQL compilation error: Object 'DB.S.MISSING' does not exist or not authorized. ${tail}`,
+      );
+      expect(b.message).toBe(`pg could not describe und_b: ${errors.und_b}`);
+      for (const [f, name] of [
+         [a, "und_a"],
+         [b, "und_b"],
+      ] as const) {
+         expect(f.detail).toStartWith("connection: pg; query: SELECT");
+         expect(f.detail).toContain("src_orders");
+         expect(f.detail).toEndWith(
+            `; error: ${errors[name].replace("\n", " ")}`,
+         );
+      }
+   });
 
    it("describes a load's hand-written extracts at most four at once, each timed from its own start", async () => {
       const names = ["a", "b", "c", "d", "e", "f"];

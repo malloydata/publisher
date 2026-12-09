@@ -1174,6 +1174,8 @@ export interface GeneratedDescription {
       readonly code: string;
       readonly message: string;
       readonly why: string;
+      /** For an operator: the connection, the query and the warehouse's error, in full. */
+      readonly detail?: string;
       readonly location: { readonly column?: string };
       readonly fix: readonly {
          readonly edits: readonly {

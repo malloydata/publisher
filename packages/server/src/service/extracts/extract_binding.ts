@@ -332,6 +332,7 @@ export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
             ...(f.line !== undefined ? { line: f.line + 1 } : {}),
             message: f.message,
             ...(f.connection !== undefined ? { connection: f.connection } : {}),
+            ...(f.detail !== undefined ? { detail: f.detail } : {}),
          })),
       );
    }
@@ -348,6 +349,8 @@ interface ExtractRefusal {
    code: string;
    message: string;
    why?: string;
+   /** For an operator: what the message leaves out, in full. */
+   detail?: string;
    /** The finding's fixes, when it offers an edit. */
    fix?: components["schemas"]["ExtractFix"][];
 }
@@ -1387,6 +1390,7 @@ export class ExtractBoundConnection implements Connection {
             },
             message: found.message,
             why: found.why ?? "",
+            ...(found.detail !== undefined ? { detail: found.detail } : {}),
             fix: found.fix ?? [],
          });
          const state = states?.get(target.address);
@@ -1811,7 +1815,7 @@ export class ExtractBoundConnection implements Connection {
          compiled = await this.args.compile(target.declaration);
       } catch (error) {
          return {
-            error: `${target.declared}: its extract query ${target.declaration.queryName} does not compile on its own (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`,
+            error: `${target.declared}: its extract query ${target.declaration.queryName} does not compile on its own (${failureTextOf(error)})`,
          };
       }
       const prediction = await this.args.predictor.predict(
@@ -2808,14 +2812,44 @@ function compileErrorsOf(error: unknown): string {
 }
 
 /** An error's first line that says something: a compile's header and file lines dropped. */
-function firstLineOf(error: unknown): string {
-   return (
-      (error instanceof Error ? error.message : String(error))
-         .split("\n")
-         .map((l) => l.trim())
-         .find((l) => l && !/^(Error\(s\) compiling|FILE:)/.test(l)) ?? ""
-   );
+/**
+ * Everything `error` says, on one line: each compile problem's message, or
+ * its message's lines, less a compile error's own headings and the source
+ * lines it echoes. Never cut short: a warehouse's error is often the second
+ * line of its message ("SQL compilation error:" first).
+ */
+function failureTextOf(error: unknown): string {
+   const problems = (error as { problems?: unknown })?.problems;
+   if (Array.isArray(problems) && problems.length > 0) {
+      const messages = problems
+         .map((p) => (p as { message?: unknown })?.message)
+         .filter((m): m is string => typeof m === "string" && m.trim() !== "")
+         .map((m) => m.replace(/\s+/g, " ").trim());
+      if (messages.length > 0) return [...new Set(messages)].join("; ");
+   }
+   const text = error instanceof Error ? error.message : String(error);
+   const lines = text
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(
+         (l) =>
+            l !== "" &&
+            !/^(Error\(s\) compiling|FILE:)/.test(l) &&
+            !/^\|/.test(l) &&
+            !/^line \d+:$/.test(l),
+      );
+   return lines.join(" ") || text;
 }
+
+/** An origin's failure to describe a query, for an operator: the connection, the query as sent and the error. */
+function describeFailureDetail(
+   connection: string,
+   sql: string | undefined,
+   error: unknown,
+): string {
+   return `connection: ${connection}; query: ${sql ?? "(not sent: it did not compile)"}; error: ${failureTextOf(error)}`;
+}
+
 
 /**
  * Whether `error` says an origin could not be reached (a refused or lost
@@ -2867,7 +2901,7 @@ function readsRecorded(
 ): Connection {
    const record = (error: unknown) =>
       (unreachableError(error) ? reads.unreachable : reads.incompatible).push(
-         `${name}: ${firstLineOf(error)}`,
+         `${name}: ${failureTextOf(error)}`,
       );
    const failed = (result: unknown) => {
       for (const message of Object.values(
@@ -3713,7 +3747,7 @@ export class ExtractBinder {
                         // whatever its error says: unreachable.
                         if (!isUnknownConnection(error)) {
                            reads.unreachable.push(
-                              `${name}: ${firstLineOf(error)}`,
+                              `${name}: ${failureTextOf(error)}`,
                            );
                         }
                         throw error;
@@ -3770,7 +3804,7 @@ export class ExtractBinder {
                                ].join("; "),
                                error: compileErrorsOf(error),
                             }
-                          : { error: firstLineOf(error) },
+                          : { error: failureTextOf(error) },
                   );
                }
             }
@@ -3980,7 +4014,11 @@ export class ExtractBinder {
             ) ?? found[0];
          described.set(d, {
             ...d,
-            originFinding: { code: first.code, message: first.message },
+            originFinding: {
+               code: first.code,
+               message: first.message,
+               ...(first.detail !== undefined ? { detail: first.detail } : {}),
+            },
          });
       }
       if (described.size === 0) return scan;
@@ -4018,6 +4056,9 @@ export class ExtractBinder {
                modelPath: declaration.modelPath,
                line: declaration.at.line,
                message: finding.message,
+               ...(finding.detail !== undefined
+                  ? { detail: finding.detail }
+                  : {}),
             });
          }
       }
@@ -4272,8 +4313,9 @@ export class ExtractBinder {
                findings: [
                   {
                      code: "extract-origin-unreachable",
-                     message: `${c} could not describe ${d.queryName}: ${firstLineOf(opened) || String(opened)}`,
+                     message: `${c} could not describe ${d.queryName}: ${failureTextOf(opened)}`,
                      why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                     detail: describeFailureDetail(c, undefined, opened),
                      location: {},
                      fix: [],
                   },
@@ -4282,9 +4324,12 @@ export class ExtractBinder {
          }
       }
       const describe = this.env.describe;
+      /** The query as sent to its origin, once it compiled. */
+      let sent: { connection: string; sql: string } | undefined;
       try {
          const query = await this.compileGenerated(d, scan);
          const connection = query.getPreparedResult().connectionName;
+         sent = { connection, sql: query.getPreparedResult().sql };
          const asked = {
             sql: query.getPreparedResult().sql,
             columns: extractColumnShapes(query),
@@ -4328,8 +4373,13 @@ export class ExtractBinder {
                      unreachableError(error)
                         ? "extract-origin-unreachable"
                         : "extract-origin-incompatible",
-                  message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
+                  message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${failureTextOf(error)}`,
                   why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                  detail: describeFailureDetail(
+                     sent?.connection ?? d.readsConnections.join(", "),
+                     sent?.sql,
+                     error,
+                  ),
                   location: {},
                   fix: [],
                },
@@ -4360,7 +4410,7 @@ export class ExtractBinder {
          };
       } catch (error) {
          if (isUnknownConnection(error)) return { unknown: true };
-         return { outage: firstLineOf(error) || String(error) };
+         return { outage: failureTextOf(error) };
       }
    }
 

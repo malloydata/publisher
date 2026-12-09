@@ -184,7 +184,7 @@ export interface ExtractDeclaration {
     * the first finding, once its binder described it. The outcome rule
     * decides it as a generated extract's (extract_origin_state.ts).
     */
-   originFinding?: { code: string; message: string };
+   originFinding?: { code: string; message: string; detail?: string };
    /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
@@ -286,6 +286,8 @@ export interface ExtractFinding {
    modelPath: string;
    message: string;
    line?: number;
+   /** For an operator: what the message leaves out, in full. */
+   detail?: string;
    /** The connection the finding is about, when it names one. */
    connection?: string;
 }
