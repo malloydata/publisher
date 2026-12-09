@@ -176,6 +176,12 @@ const SECRET_FIELD_NAMES = [
    "password",
    "privateKey",
    "privateKeyPass",
+   // Snowflake's `private_key_passphrase=`.
+   "privateKeyPassphrase",
+   // ODBC's `PWD=` (SQL Server, Databricks), matched case-insensitively.
+   "pwd",
+   // `api_key=`, `apiKey`, `apikey`.
+   "apiKey",
    "serviceAccountKeyJson",
    "accessToken",
    "oauthClientSecret",
@@ -227,6 +233,13 @@ const SECRET_BARE_PATTERN = new RegExp(
    "gi",
 );
 
+// An HTTP credential a driver echoes: an `Authorization:` header's whole
+// value (whatever its scheme), and a bare `Bearer <token>`. Linear: each
+// character class stops at whitespace or a quote.
+const AUTHORIZATION_HEADER_PATTERN =
+   /(["']?\bAuthorization["']?\s*[:=]\s*["']?)(?:[A-Za-z]+\s+)?[^\s"',;}]+/gi;
+const BEARER_TOKEN_PATTERN = /(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi;
+
 // A PEM block is the one secret shape with no field name in front of it: a
 // driver reporting "could not parse key: -----BEGIN RSA PRIVATE KEY----- ..."
 // carries the whole key as prose. Matched by its own delimiters instead.
@@ -269,6 +282,8 @@ const PEM_UNTERMINATED_PATTERN =
 export function redactConnectionSecretShapes(s: string): string {
    return redactPgSecrets(
       s
+         .replace(AUTHORIZATION_HEADER_PATTERN, "$1***")
+         .replace(BEARER_TOKEN_PATTERN, "$1***")
          .replace(PEM_TERMINATED_PATTERN, "***")
          .replace(PEM_UNTERMINATED_PATTERN, "***")
          .replace(SECRET_QUOTED_PATTERN, "$1***")
