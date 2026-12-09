@@ -53,6 +53,18 @@ describe.skipIf(process.platform === "win32")("consistency scan", () => {
     expect(status).toBe(1);
   }, 60_000);
 
+  it("exits 2 from a scanner that cannot run, never 1 as though it found something", () => {
+    // A directory that is no Publisher checkout: the server's rules do not load.
+    for (const scanner of ["persist-keys.ts", "freshness.ts"]) {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(HERE, scanner), HERE, path.join(HERE, "fixtures")],
+        { encoding: "utf8" },
+      );
+      expect([scanner, result.status]).toEqual([scanner, 2]);
+    }
+  }, 60_000);
+
   it("finds the bundled examples clean, and exits 0", () => {
     const { status, report } = run(
       path.join(CHECKOUT, "examples"),

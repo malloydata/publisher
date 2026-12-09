@@ -31,14 +31,16 @@
  * Text only: nothing is compiled, and `node_modules`, `.git` and
  * `publisher_data` are skipped. It prints one line per finding
  * (`path:line: where: text`), or JSON with `--json`. It exits 1 when it finds
- * anything, 0 when it finds nothing, and 2 on a usage error.
+ * anything, 0 when it finds nothing, and 2 on a usage error or a crash.
  *
  * JSON is read as text, so recall comes before precision there.
  */
 
 import { readdirSync, readFileSync, statSync } from "fs";
 import { basename, extname, join } from "path";
-import { byTarget, openCheckout, type Checkout } from "./notes";
+import { byTarget, failLoudly, openCheckout, type Checkout } from "./notes";
+
+failLoudly();
 
 interface Finding {
   path: string;

@@ -12,14 +12,17 @@
 //
 // --md also scans the fenced code blocks of .md files (documentation).
 //
-// Exit code 1 when any old form is found, 0 otherwise, 2 on a usage error.
+// Exit code 1 when any old form is found, 0 otherwise, 2 on a usage error or
+// a crash.
 //
 // Notes are placed from Malloy's parse-step tokens (notes.ts), so a given's
 // note is checked as a given's and a block note is read like a line note.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { malloyFiles, openCheckout } from "./notes";
+import { failLoudly, malloyFiles, openCheckout } from "./notes";
+
+failLoudly();
 
 const args = process.argv.slice(2);
 const json = args.includes("--json");

@@ -12,7 +12,7 @@
 // block note, a deletion (`-storage`) and a key on a later line mean what
 // they mean to the server. The rules are the server's own, imported from
 // the checkout. One JSON object per finding on stdout, then a summary on
-// stderr.
+// stderr. Exit code 0, or 2 on a usage error or a crash.
 //
 // Rules:
 //   `#@ persist` with a Publisher key (persistKeysRetiredFindings in
@@ -28,7 +28,15 @@
 // which runs the server's own check.
 
 import { readFileSync } from "fs";
-import { byTarget, malloyFiles, openCheckout, type PlacedNote } from "./notes";
+import {
+  byTarget,
+  failLoudly,
+  malloyFiles,
+  openCheckout,
+  type PlacedNote,
+} from "./notes";
+
+failLoudly();
 
 interface Finding {
   file: string;

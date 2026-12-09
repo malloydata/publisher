@@ -28,11 +28,14 @@
 // Every .malloy file under <packages-dir> is read. A package is the directory holding the nearest
 // publisher.json. A .malloynb notebook's code cells are read, each at its line in the file;
 // its markdown cells are prose and never read.
-// Exit code: 0 when nothing would fail, 1 when something would, 2 on a usage error.
+// Exit code: 0 when nothing would fail, 1 when something would, 2 on a usage
+// error or a crash.
 
 import * as fs from "fs";
 import * as path from "path";
-import { malloyFiles, openCheckout } from "./notes";
+import { failLoudly, malloyFiles, openCheckout } from "./notes";
+
+failLoudly();
 
 const [checkout, root, ...flags] = process.argv.slice(2);
 if (!checkout || !root) {

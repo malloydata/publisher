@@ -45,6 +45,20 @@ export interface PlacedNote {
   target: string;
 }
 
+/**
+ * Makes a scanner that throws exit 2, which the runner reads as one that
+ * could not run: Bun's own exit on a crash is 1, a scanner's "found
+ * something".
+ */
+export function failLoudly(): void {
+  const fail = (err: unknown) => {
+    console.error(err);
+    process.exit(2);
+  };
+  process.on("uncaughtException", fail);
+  process.on("unhandledRejection", fail);
+}
+
 /** The server modules the scanners read their rules from. */
 export async function openCheckout(checkout: string) {
   const server = path.resolve(checkout, "packages/server");
