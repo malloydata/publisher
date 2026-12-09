@@ -5599,7 +5599,7 @@ components:
             the pod. A scope nothing live owns (a deleted environment, a package
             version not loaded, a connection test, a build session) is in
             neither; the server log
-            names it (`duckdb_connection_unrecoverable`).
+            names it (`duckdb_instance_unrecoverable`).
           items:
             type: object
             required:
