@@ -14,7 +14,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { logger } from "../logger";
-import { QUARANTINE_DIR } from "../storage/quarantine";
+import { QUARANTINE_DIR, QUARANTINE_JOURNAL } from "../storage/quarantine";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
    startMetricsHarness,
@@ -143,7 +143,7 @@ describe("a boot that cannot use publisher.db", () => {
          await harness.collectCounter(QUARANTINES, { reason: "too_new" }),
       ).toBe(0);
       expect(warn).toHaveBeenCalledWith(
-         "publisher.db could not be used; moved it aside and started on an empty store",
+         "publisher.db could not be used; moved it aside",
          expect.objectContaining({
             code: "store_quarantined",
             reason: "unreadable",
@@ -163,6 +163,36 @@ describe("a boot that cannot use publisher.db", () => {
          await harness.collectCounter(QUARANTINES, { reason: "too_new" }),
       ).toBe(1);
       expect(fs.readdirSync(path.join(root, QUARANTINE_DIR))).toHaveLength(1);
+   });
+
+   it("finishes a quarantine an earlier boot left half done, before it opens a store, even with the default", async () => {
+      writeDamagedStore();
+      const dir = path.join(root, QUARANTINE_DIR, "2026-12-08T10-00-00-000Z");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+         path.join(root, QUARANTINE_DIR, QUARANTINE_JOURNAL),
+         JSON.stringify({ dir: path.basename(dir), reason: "unreadable" }),
+      );
+      // The earlier boot stopped after moving publisher_data's entries, before the database.
+      fs.mkdirSync(path.join(dir, "publisher_data"));
+      fs.renameSync(
+         path.join(root, "publisher_data", "env1"),
+         path.join(dir, "publisher_data", "env1"),
+      );
+      const damaged = fs.readFileSync(db);
+
+      const booted = await boot();
+
+      expect(booted.isInitialized).toBe(true);
+      expect(
+         fs.readFileSync(path.join(dir, "publisher.db")).equals(damaged),
+      ).toBe(true);
+      expect(fs.readdirSync(path.join(root, QUARANTINE_DIR))).toEqual([
+         path.basename(dir),
+      ]);
+      expect(
+         await harness.collectCounter(QUARANTINES, { reason: "unreadable" }),
+      ).toBe(1);
    });
 
    it("refuses a too-new store by default", async () => {

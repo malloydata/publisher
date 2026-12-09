@@ -45,12 +45,16 @@ A refusal stops startup with `PUBLISHER_INIT_FAILED` and the code in its message
 `200`, and `publisher.db` is not changed by the refusal. The server stays up, not ready, with `publisher.db`
 closed, until it is restarted.
 
-That is the default, `store.onUnusable: refuse`. A deployment whose store is a projection an orchestrator
-rebuilds (a worker pool whose control plane places packages again) can set `store.onUnusable: quarantine`
-(`PUBLISHER_STORE_ON_UNUSABLE`). A refused store, or one DuckDB cannot read, is then moved whole into
-`<root>/.quarantine/<time>/`, and the boot starts on an empty store, logging `store_quarantined` and counting
-`publisher_store_quarantines_total{reason}`. What was created through the API is gone from the running server,
-so a standalone server keeps `refuse` ([configuration.md](configuration.md)).
+That is the default, `store.onUnusable: refuse`. The refusal writes nothing, but a
+`PUBLISHER_STORE_SCHEMA_MISMATCH` comes after this release has applied the migrations the store lacked, which
+stay applied. A deployment whose store is a projection an orchestrator rebuilds (a worker pool whose control
+plane places packages again) can set `store.onUnusable: quarantine` (`PUBLISHER_STORE_ON_UNUSABLE`). A refused
+store, or one DuckDB cannot read, is then moved into `<root>/.quarantine/<time>/` (`publisher.db`, its `.wal`
+and the entries of `publisher_data/`), and the boot starts on an empty store. The move is journalled, so a boot
+that stops partway is finished by the next. It logs `store_quarantined` and counts
+`publisher_store_quarantines_total{reason}`. A store another process holds or has replaced is never moved
+(`store_quarantine_refused`). What was created through the API is gone from the running server, so a
+standalone server keeps `refuse` ([configuration.md](configuration.md)).
 
 | Code | Means | What to do |
 |---|---|---|

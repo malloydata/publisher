@@ -59,6 +59,9 @@ import {
    countQuarantine,
    quarantineStore,
    recordQuarantine,
+   recordQuarantineRefused,
+   recoverInterruptedQuarantine,
+   storeIdentity,
    unusableStoreReason,
 } from "../storage/quarantine";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
@@ -1256,22 +1259,36 @@ export class EnvironmentStore
    }
 
    /**
-    * Open publisher.db. With `store.onUnusable: quarantine`, a store the
-    * migration runner refuses or DuckDB cannot read is moved aside and an
-    * empty one opened, once; a second failure is the boot's. Anything else
-    * (a lock, a permission, a full disk) refuses as before.
+    * Open publisher.db. First finish any quarantine an earlier boot started
+    * and did not complete. With `store.onUnusable: quarantine`, a store the
+    * migration runner refuses or DuckDB cannot read is then moved aside and an
+    * empty one opened, once; a second failure is the boot's. Anything else (a
+    * lock, a permission, a full disk), or a quarantine that cannot be done
+    * safely, refuses with the original error.
     */
    private async openStore(reInit: boolean): Promise<void> {
+      const root = this.serverRootPath;
+      const recovered = await recoverInterruptedQuarantine(root);
+      if (recovered) recordQuarantine(recovered);
       try {
          await this.storageManager.initialize(reInit);
-         countQuarantine();
+         if (!recovered) countQuarantine();
       } catch (error) {
          const reason =
             settings.get("store.onUnusable") === "quarantine"
                ? unusableStoreReason(error)
                : undefined;
          if (!reason) throw error;
-         recordQuarantine(reason, await quarantineStore(this.serverRootPath));
+         // After the failed open closed its handle: what failed, as it is now.
+         const failed = storeIdentity(root);
+         let quarantine;
+         try {
+            quarantine = await quarantineStore(root, reason, failed);
+         } catch (refusal) {
+            recordQuarantineRefused(refusal);
+            throw error;
+         }
+         recordQuarantine(quarantine);
          await this.storageManager.initialize(reInit);
       }
    }
