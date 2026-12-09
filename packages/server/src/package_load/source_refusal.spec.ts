@@ -10,8 +10,9 @@ import {
 } from "../service/refusal_text";
 import { jobFiles } from "./job_files";
 import { compileWithRefusal } from "./source_refusal";
+import { testFileURL } from "../test_helpers/test_file_url";
 
-const URL_ = new URL("file:///pkg/a.malloy");
+const URL_ = new URL(testFileURL("pkg", "a.malloy"));
 
 function problem(line: number, message: string, code = "source-not-found") {
    return {
