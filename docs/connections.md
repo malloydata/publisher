@@ -301,7 +301,10 @@ there, and one bad entry must not take an environment offline.
 A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
 connection is built inside that connection's catalog, where the connection reads it:
 a bare `name=` in the catalog's `main`, a qualified one in `main` or a
-`readableSchemas` schema. The connection's serve attach is read-only, so its build,
+`readableSchemas` schema. Publisher builds into `main` when asked, but a host may
+refuse `main` as a build target. Credible does: it keeps built tables in its
+`materialized` schema, and `main` holds users' own tables, so a `name=` there names
+that schema (`name="materialized.<table>"`). The connection's serve attach is read-only, so its build,
 the ownership mark that follows it and a drop of its tables run on a session of
 their own that holds the catalog read-write. That session attaches with the
 **catalog and storage credentials of the storage destination over the same
