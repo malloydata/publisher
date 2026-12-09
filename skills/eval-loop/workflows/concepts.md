@@ -185,7 +185,9 @@ run's files for you.
 **What you write.** Never write a key's value, rows or query into the
 model, a dev key included: describe how to compute the answer. An edit
 made through `eval-improve`'s `improve.py` is checked by `golden_leak.py`
-against every key, held-out included, and refused when it pastes one. An
+against every key, held-out included, and stopped when it states one
+(`--leak-ok <qid> --why "business constant: ..."` goes on, for a figure that
+is not the answer). An
 edit you write yourself is not checked by a script, so the rule is yours to
 keep.
 
@@ -389,8 +391,11 @@ when it asks for judgement. Read `../reference/keep-rule.md` before your first
 
 **Before the first candidate, check the judge.** `R judge-check` judges every
 baseline answer 3 times. Mixed verdicts on one answer are a rubric problem.
-While more than 10% of answers get them, `R candidate` refuses: fix those
-rubrics, then `R judge-check --again`.
+While more than 10% of answers get them, `R candidate` refuses: usually fix
+those rubrics, then `R judge-check --again`. When repairs cannot get it under,
+`R candidate --why "..."` goes ahead and leaves those questions out of its
+targets. Every gate `R` lets you past with `--why` stores the reason on the
+row: the candidate's, or the repaired key's.
 
 ## Latency
 
@@ -414,7 +419,8 @@ confirm replay records one of these three, and the latest is the
 candidate's status. A candidate is
 not measured before it is published: an editable copy cannot build tables.
 
-An improve loop tries at most 3 candidates. A kept candidate is the base of
+An improve loop usually tries at most 3 candidates; a fourth needs
+`--max-tries` and `--why`. A kept candidate is the base of
 the next one. Before each, read the rejected candidates for this target in
 the history, and do not repeat one unless you can say what is different. An
 inconclusive one is no reason to avoid an edit.
@@ -491,12 +497,12 @@ person (or an agent a person asks) retires one.
 | Stuck on | How you know | What you do | Give up when |
 | --- | --- | --- | --- |
 | The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs it was in, and the verdicts `R` printed. It reads the judge's reason and the answers itself, from the run's files, which hold every split's keys, so you do not open them. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
-| A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Try a model fix first (`improve-quality.md`, step 2.1): an unstable question usually has two fair readings, or a doc the data contradicts, and a doc that picks the default or corrects the line makes it stable. A question that reads two ways stays as it is: the model names a default, or, with no default, a right answer gives each version labelled and asks which was meant. Start the repair agent when the key or rubric may be wrong, such as a rubric that accepts only one of the model's versions. Not when diagnose names `agent-skill` as its owner: the answering agent's shared skill is at fault, which neither the repair agent nor a model edit fixes. List it in your reply with diagnose's evidence and confidence, and do not target it | as above; for `agent-skill`, never: report it |
+| A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Try a model fix first (`improve-quality.md`, step 2.1): an unstable question usually has two fair readings, or a doc the data contradicts, and a doc that picks the default or corrects the line makes it stable. A question that reads two ways stays as it is: the model names a default, or, with no default, a right answer gives each version labelled and asks which was meant. Start the repair agent when the key or rubric may be wrong, such as a rubric that accepts only one of the model's versions. Not when diagnose names `agent-skill` as its owner: the answering agent's shared skill is at fault, which the repair agent never fixes and a model edit rarely does. Target it only if you can say how the model misled the agent; otherwise list it in your reply with diagnose's evidence and confidence | as above; for `agent-skill`, usually never: report it |
 | A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the key or rubric may be wrong, start the repair agent. If the question reads two ways, that is a model fix | the repair agent holds it |
 | The model does not define a term the answers depend on | diagnose writes an `UNDEFINED-TERM` issue from the judge's `model_gap`, whatever the verdict | A model fix: a candidate that defines the term (a dimension, a filter, or a doc that names the default). Once the model defines it, the question has one reading | never: it is ordinary improve work |
 | A model doc says something the data contradicts | diagnose quotes the doc line, and a query you run shows otherwise | This is a model fix: a candidate whose edit corrects the line | never: it is ordinary improve work |
 | A rule lives only in views, so a measure used on its own counts the wrong rows | the wrong answer used the measure directly; the view filters | A model fix: state the rule on the measure, or put it in the measure | never |
-| The harness failed, but it looks like a result: a package on 0 workers, a refused replay, every query erroring, a cutoff no stored table answered | a check is INVALID, a replay is aborted or undecided, or nearly every answer failed the same way | Find the cause (the host's status, the server's log), fix what is yours to fix (wait for workers, reload, start the server again) and measure again. Never record it as the model's number | the same failure twice in a row: stop, `R end --status stopped --reason blocked`, and report the cause |
+| The harness failed, but it looks like a result: a package on 0 workers, a refused replay, every query erroring, a cutoff no stored table answered | a check is INVALID, a replay is aborted or undecided, or nearly every answer failed the same way | Find the cause (the host's status, the server's log), fix what is yours to fix (wait for workers, reload, start the server again) and measure again. Never record it as the model's number | usually the same failure twice in a row: stop, `R end --status stopped --reason blocked`, and report the cause. Go on when you know the cause and have fixed it |
 | The budget runs out | `R` or the host says so | Finish the step in hand, `R end --status stopped --reason budget_reached` | always: say how far you got |
 
 **Give up with evidence.** A blocker you cannot clear is a finding, not a

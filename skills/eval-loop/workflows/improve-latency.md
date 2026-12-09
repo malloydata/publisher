@@ -36,7 +36,8 @@ effect is measured after a person publishes.
    `max_build_ms_per_day`; reference/query-performance.md). Say which you
    used. Set `serving` to where your host builds tables, and `source_bytes` for
    each source whose size the catalog reports, so stored size is known.
-3. **Loop**, at most 3 candidates:
+3. **Loop**, usually at most 3 candidates (`R candidate --max-tries N --why
+   "..."` goes past):
    1. **Options.** `R exec -- EVAL simulate --set <set> --from <baseline
       replay> --count-rows`, then `R options --simulation <its folder>`
       (it stores each option, and each option's forecast for each query,

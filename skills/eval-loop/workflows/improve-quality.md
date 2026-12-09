@@ -3,7 +3,8 @@
 Read `concepts.md` first.
 
 **Goal:** one pull request with every model edit `R decide` kept, or a record
-of up to 3 candidates and what became of each. Candidates are screened on
+of the candidates and what became of each: usually up to 3 (`R candidate
+--max-tries N --why "..."` goes past, with the reason stored). Candidates are screened on
 `focus` and the kept edits confirmed on every question (`concepts.md`,
 "Selection").
 
@@ -15,19 +16,24 @@ of up to 3 candidates and what became of each. Candidates are screened on
    `R check` (no `--select`: a baseline is `all`). If it is
    INVALID, the harness failed and the number measures nothing: find the
    cause and clear it ("When something is stuck" in `concepts.md`), then
-   measure again. If it is INVALID a second time, stop: `R end --status
-   stopped --reason check_invalid`, rebuild the history app (step 6), and
-   report the test that failed. Flips do not stop you: they are often what
+   measure again. If it is INVALID a second time, usually stop: `R end
+   --status stopped --reason check_invalid`, rebuild the history app (step
+   6), and report the test that failed. Go on only when you know the cause
+   and have fixed it. Flips do not stop you: they are often what
    the loop is for. A doubted key does not stop you either: start the
    repair agent for it (`../reference/repair-agent.md`) and carry on; the keep rule
    holds that question aside until it is repaired. Then `R judge-check`: it
    judges every answer of run b 3 times. `R candidate` refuses while more
-   than 10% of the answers got mixed verdicts; it names them. Start the
-   repair agent for each to fix its rubric, then `R judge-check --again`.
-   Under the limit, a question it names is still not a target until its
-   rubric is fixed: start the repair agent for it too, and carry on.
-2. **Loop** until 3 candidates are tried, every question passed both runs of
-   the base's check (nothing is left to fix: a finding on a passing answer
+   than 10% of the answers got mixed verdicts; it names them. Usually start
+   the repair agent for each to fix its rubric, then `R judge-check
+   --again`. When that cannot get under the limit (repairs run out on a
+   large set), `R candidate --why "..."` goes ahead and leaves the mixed
+   questions out of its targets. Under the limit, a question it names is
+   usually not a target until its rubric is fixed: start the repair agent
+   for it, and carry on. To target it anyway, `--target-ok <qid> --why
+   "..."`.
+2. **Loop** until 3 candidates are tried (or the number you chose), every
+   question passed both runs of the base's check (nothing is left to fix: a finding on a passing answer
    can never be kept), or diagnose finds no cluster whose owner is `model`
    or `package-skill`:
    1. **Diagnose.** Read the rejected candidates for this target (the
@@ -67,19 +73,23 @@ of up to 3 candidates and what became of each. Candidates are screened on
         reading, labelled, and the rubric accepts one. Widen the rubric to
         accept the labelled reading.
       - **Consistently wrong**: every try fails the same way. Fix the model.
-      An unstable question whose diagnosed owner is `agent-skill` is not
-      yours to fix: the answering agent's shared skill is at fault, which no
-      model edit and no repair settles. Do not target it, and do not start
-      the repair agent for it. List it in your reply with diagnose's
+      An unstable question whose diagnosed owner is `agent-skill` is usually
+      not yours to fix: the answering agent's shared skill is at fault, and a
+      model edit rarely settles it. Do not start the repair agent for it.
+      Target it only if you can say how the model misled the agent, and put
+      that in `--what`. Otherwise list it in your reply with diagnose's
       evidence and its confidence.
       Then the stable failures, the largest cluster first. Never repeat a
-      rejected candidate unless you can say what is different. Diagnose's owner decides, not the flip's class: a
+      rejected candidate unless you can say what is different (with
+      `improve.py`, `--repeat-ok <issue> --why "<what differs>"`). Diagnose's owner decides, not the flip's class: a
       flip classed `answerer_slip` is still the model's to fix when diagnose
       finds that a doc line would have prevented the wrong query (for
       example, a source doc that never says the source misses some rows).
-      Name the dev questions the candidate targets, one or more, never a
-      question held for repair: `R candidate` refuses one the judge doubted
-      in the baseline check. With fewer
+      Name the dev questions the candidate targets, one or more, usually not
+      a question held for repair: `R candidate` leaves out one the judge
+      doubted in the baseline check, with a warning, unless `--target-ok
+      <qid> --why "..."` keeps it. The keep rule still does not count it as
+      fixed. With fewer
       than 3, `focus` falls back to `all` (`few_targets`). Each target needs
       3 tries on each side, 5 with a single target, and a check gives 2, so
       expect `R decide` to answer **more runs needed** and rerun the targets.
@@ -147,6 +157,8 @@ of up to 3 candidates and what became of each. Candidates are screened on
    kept candidate: say so, and there is no pull request. An INVALID confirm check decides nothing: measure it again,
    or stop and report it. Skip this step when no candidate was screened on
    `focus`: each kept candidate's own check already answered every question.
+   A candidate opened after the confirm check started is allowed, with a
+   warning: the confirm check runs again once it is decided.
 4. **Pull request.** If an edit was kept (and confirmed, after step 3), and
    your host's setup allows a pull request for the target, open one from the
    editable copy with every kept edit: the diff, the targeted questions, and

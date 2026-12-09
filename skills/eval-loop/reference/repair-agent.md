@@ -130,10 +130,12 @@ something to check, not a fact.
    The reason is one paragraph a person reads when reviewing: what was
    doubted, what you found in the data, what changed. `R` refuses a changed
    value without an independent derivation that agrees, a rubric with no
-   reading or one that passes a wrong answer, a repair while a candidate is
-   open, a second repair of one question in a workflow run, and a third
-   repair in one workflow run. Do not work around a refusal: hold the
-   question. Do not load the rows yourself: the conductor's `R push` at
+   reading or one that passes a wrong answer, and a repair while a candidate
+   is open. Do not work around those: hold the question. A second repair of
+   one question, or a third repair in one workflow run, also stops, unless
+   `--why "..."` says why this run needs it; the reason is stored with the
+   key. Use it when the conductor asks, for example when the judge check
+   cannot get under its limit otherwise. Else hold the question. Do not load the rows yourself: the conductor's `R push` at
    the end of the run loads every batch in `<out>`, yours included.
 
    A repair is scored from the next measurement on, and a person approves it
