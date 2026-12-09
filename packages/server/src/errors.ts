@@ -159,10 +159,12 @@ export type ErrorReason =
    // 422: a valid materialization declaration this server will not build;
    // the body's `refusalReason` is its `RefusedSource.reason`.
    | "MATERIALIZATION_REFUSED"
-   // 400: a build's `name=` is held by a table this package does not own.
+   // 409: a build's `name=`, or a caller's drop of a materialized table
+   // (MaterializedTableDropRefusedError), names a table this package does
+   // not own.
    | "TABLE_OWNED_ELSEWHERE"
-   // 400: who holds a build's `name=` could not be read. Both answer 409
-   // instead on a caller's drop of a materialized table (MaterializedTableDropRefusedError).
+   // 409: who holds that table could not be read, so nothing proves it is
+   // this package's.
    | "TABLE_OWNERSHIP_UNVERIFIED"
    // 409: a caller's drop of a materialized table refused because a
    // committed run of the package, or a loaded package's binding, names it.
@@ -274,7 +276,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_IS_LATEST: 409,
       VERSION_IS_LAST_ACTIVE: 409,
       VERSION_BUILDING: 409,
-      VERSION_NOT_LATEST: 400,
+      VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
    };
 
@@ -779,9 +781,10 @@ export class ExtractDeclarationsRefusedError extends BadRequestError {
 /**
  * A build refused before it wrote, because its table's `name=` is held by
  * something that is not this package's (`table_owned_elsewhere`), or by
- * something it cannot read (`table_ownership_unverified`). 400 with
- * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`. `code` is
- * the snake_case code a run's failure record carries (an open string).
+ * something it cannot read (`table_ownership_unverified`). 409 with
+ * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`, as a
+ * drop refused for the same reasons answers. `code` is the snake_case code a
+ * run's failure record carries (an open string).
  */
 /**
  * A package-scoped read of a table's columns, collations or stats on a
@@ -2257,8 +2260,8 @@ export class MaterializationConflictError extends Error {
  * A caller's drop of a materialized table, refused: the table is in use
  * (`TABLE_IN_USE`), another's (`TABLE_OWNED_ELSEWHERE`), or not provably the
  * package's (`TABLE_OWNERSHIP_UNVERIFIED`). 409 with that `reason`: the
- * table's state, not the request, refuses it. A build refused for the same
- * ownership reasons answers 400 instead ({@link TableOwnershipError}).
+ * table's state, not the request, refuses it, as it does a build refused for
+ * the same ownership reasons ({@link TableOwnershipError}).
  */
 export class MaterializedTableDropRefusedError extends Error {
    get kind(): "materialized_table_drop_refused" {
@@ -3336,7 +3339,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    table_ownership: {
-      status: 400,
+      status: 409,
       reason: (error) =>
          error.code === "table_ownership_unverified"
             ? "TABLE_OWNERSHIP_UNVERIFIED"

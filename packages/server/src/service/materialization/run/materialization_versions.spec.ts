@@ -735,7 +735,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                versionId: VersionRef.parse("1.0.0"),
             }),
          ),
-      ).toEqual({ status: 400, reason: "VERSION_NOT_LATEST" });
+      ).toEqual({ status: 409, reason: "VERSION_NOT_LATEST" });
       expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
 
       const latest = await build({});

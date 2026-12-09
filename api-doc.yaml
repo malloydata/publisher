@@ -12019,12 +12019,12 @@ components:
             refusal) is in `metadata.refusedSources` instead, with its own
             reason, on a FAILED run too.
 
-            TABLE_OWNED_ELSEWHERE and TABLE_OWNERSHIP_UNVERIFIED, on a 400,
+            TABLE_OWNED_ELSEWHERE and TABLE_OWNERSHIP_UNVERIFIED, on a 409,
             mean a build was refused before it wrote because its `name=` is
             held by a table this package does not own, or because who holds
-            it could not be read. On a 409 from dropping a materialized table
-            (`drop-materialized-table`), they mean the drop was refused for
-            the same reasons: the table is another's, or nothing proves it is
+            it could not be read; from dropping a materialized table
+            (`drop-materialized-table`), that the drop was refused for the
+            same reasons: the table is another's, or nothing proves it is
             this package's.
 
             TABLE_IN_USE, on a 409 from dropping a materialized table
@@ -12118,7 +12118,7 @@ components:
                 running, so it cannot be archived or deleted yet.
               * VERSION_ID_INVALID (400): a requested `versionId` is not a
                 semantic version.
-              * VERSION_NOT_LATEST (400): an auto-run of a version other than
+              * VERSION_NOT_LATEST (409): an auto-run of a version other than
                 `latest`, in a package whose versions share their tables. A
                 package with no `latest` yet refuses none.
               * VERSION_NOT_FOUND (404): the package has no such version.
@@ -12618,7 +12618,7 @@ components:
             version builds the same table. Under
             `scope: "package"` (the default) the versions share the package's
             tables, so an auto-run (no `buildInstructions`) of a version other
-            than `latest` is refused with 400 (`reason` VERSION_NOT_LATEST): it
+            than `latest` is refused with 409 (`reason` VERSION_NOT_LATEST): it
             would rebuild the table `latest` serves. While the package has no
             `latest` (`explicit` promotion, before the first `PUT …/latest`),
             an auto-run of any named version builds. Pass `buildInstructions`

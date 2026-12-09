@@ -362,9 +362,9 @@
   "PackageVersionError VERSION_NOT_LATEST": {
     "class": "PackageVersionError",
     "http": {
-      "status": 400,
+      "status": 409,
       "json": {
-        "code": 400,
+        "code": 409,
         "message": "version refused: VERSION_NOT_LATEST",
         "reason": "VERSION_NOT_LATEST"
       },
@@ -3132,9 +3132,9 @@
   "TableOwnershipError owned elsewhere": {
     "class": "TableOwnershipError",
     "http": {
-      "status": 400,
+      "status": 409,
       "json": {
-        "code": 400,
+        "code": 409,
         "message": "another package holds analytics.orders",
         "reason": "TABLE_OWNED_ELSEWHERE"
       },
@@ -3167,9 +3167,9 @@
   "TableOwnershipError unverified": {
     "class": "TableOwnershipError",
     "http": {
-      "status": 400,
+      "status": 409,
       "json": {
-        "code": 400,
+        "code": 409,
         "message": "who holds analytics.orders could not be read",
         "reason": "TABLE_OWNERSHIP_UNVERIFIED"
       },

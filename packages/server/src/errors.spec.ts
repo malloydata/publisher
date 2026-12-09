@@ -113,13 +113,13 @@ describe("internalErrorToHttpError", () => {
       });
    });
 
-   it("names which table-ownership refusal a 400 is", () => {
+   it("answers a build's table-ownership refusal 409, naming which", () => {
       expect(
          internalErrorToHttpError(
             new TableOwnershipError("table_owned_elsewhere", "held"),
          ).json,
       ).toEqual({
-         code: 400,
+         code: 409,
          message: "held",
          reason: "TABLE_OWNED_ELSEWHERE",
       });
@@ -128,7 +128,7 @@ describe("internalErrorToHttpError", () => {
             new TableOwnershipError("table_ownership_unverified", "unknown"),
          ).json,
       ).toEqual({
-         code: 400,
+         code: 409,
          message: "unknown",
          reason: "TABLE_OWNERSHIP_UNVERIFIED",
       });
@@ -787,7 +787,7 @@ describe("PackageVersionError", () => {
          VERSION_IS_LATEST: 409,
          VERSION_IS_LAST_ACTIVE: 409,
          VERSION_BUILDING: 409,
-         VERSION_NOT_LATEST: 400,
+         VERSION_NOT_LATEST: 409,
          VERSION_ARCHIVED: 410,
       } as const;
       for (const [name, status] of Object.entries(expected)) {
