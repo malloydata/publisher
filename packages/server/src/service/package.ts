@@ -138,6 +138,7 @@ import { REFUSAL_BOUND } from "../package_load/source_refusal";
 import {
    changedCollations,
    columnRecordOf,
+   gatedTables,
    readCollations,
    type ColumnRecord,
 } from "./column_record";
@@ -2388,9 +2389,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const { types } = columnRecordOf(
          [...this.models.values()].map((model) => model.getModelDef()),
       );
-      const collations = await readCollations(types, (name) =>
-         this.malloyConfig.connections.lookupConnection(name),
+      const gated = [...this.models.values()].flatMap((model) =>
+         gatedTables(model.getModelDef(), model.getIndexedSourceText()),
       );
+      const collations =
+         gated.length > 0
+            ? await readCollations(gated, (name) =>
+                 this.malloyConfig.connections.lookupConnection(name),
+              )
+            : {};
       return Object.keys(collations).length > 0
          ? { types, collations }
          : { types };

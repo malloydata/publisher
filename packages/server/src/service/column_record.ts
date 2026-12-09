@@ -207,39 +207,81 @@ interface CollationConnection {
 }
 
 /**
- * Each column's collation, for every Postgres table `types` holds, read from
- * the catalog (`pg_attribute`, which needs no privilege on the table): `null`
- * for a column with none. A table whose read fails, or on another dialect, is
- * left out, and a load then compares only its types.
+ * The tables the gated sources of a model read: a source whose own
+ * statement carries a gate note (`#(access_filter)`, `#(authorize)`), and
+ * its joins. Only their columns' collations are recorded, since only a gate's
+ * comparison refuses on a collation change.
+ */
+export function gatedTables(
+   modelDef: unknown,
+   text: string | undefined,
+): string[] {
+   const statements = text !== undefined ? topLevelStatements(text) : undefined;
+   if (!statements) return [];
+   const gated = new Set(
+      statements
+         .filter((st) => gateNotes(text!.slice(st.from, st.head)).length > 0)
+         .flatMap((st) => st.names),
+   );
+   return sourcesOf(modelDef)
+      .filter(([name]) => gated.has(name))
+      .flatMap(([, source]) => [...tablesOf(source).keys()]);
+}
+
+/**
+ * Each column's collation, for every Postgres table among `tables`, read
+ * from the catalog (`pg_attribute`, which needs no privilege on the table)
+ * in one statement per connection: `null` for a column with none. A
+ * connection whose read fails, or on another dialect, is left out, and a
+ * load then compares only its types.
  */
 export async function readCollations(
-   types: ColumnRecord["types"],
+   tables: readonly string[],
    lookupConnection: (name: string) => Promise<unknown>,
 ): Promise<NonNullable<ColumnRecord["collations"]>> {
    const collations: NonNullable<ColumnRecord["collations"]> = {};
-   for (const table of Object.keys(types)) {
+   const byConnection = new Map<string, string[]>();
+   for (const table of new Set(tables)) {
       const [connectionName, ...rest] = table.split(":");
+      byConnection.set(connectionName, [
+         ...(byConnection.get(connectionName) ?? []),
+         rest.join(":"),
+      ]);
+   }
+   for (const [connectionName, names] of byConnection) {
       try {
          const connection = (await lookupConnection(
             connectionName,
          )) as CollationConnection;
          if (connection.dialectName !== "postgres") continue;
-         const literal = `'${rest.join(":").replace(/'/g, "''")}'`;
+         const values = names
+            .map((name) => `('${name.replace(/'/g, "''")}')`)
+            .join(", ");
          // Malloy's Postgres connection reads each row from a `row` column.
          const { rows } = await connection.runSQL(
-            `SELECT json_build_object('column', a.attname, 'collation', c.collname) AS row ` +
-               `FROM pg_attribute a LEFT JOIN pg_collation c ON c.oid = a.attcollation ` +
-               `WHERE a.attrelid = to_regclass(${literal}) AND a.attnum > 0 AND NOT a.attisdropped`,
+            `SELECT json_build_object('table', v.name, 'column', a.attname, 'collation', c.collname) AS row ` +
+               `FROM (VALUES ${values}) v(name) ` +
+               `JOIN pg_attribute a ON a.attrelid = to_regclass(v.name) AND a.attnum > 0 AND NOT a.attisdropped ` +
+               `LEFT JOIN pg_collation c ON c.oid = a.attcollation`,
          );
-         const columns: Record<string, string | null> = {};
-         for (const row of rows as { column?: string; collation?: string }[]) {
-            if (typeof row?.column === "string") {
-               columns[row.column] = row.collation ?? null;
-            }
+         for (const row of rows as {
+            table?: string;
+            column?: string;
+            collation?: string;
+         }[]) {
+            if (
+               typeof row?.table !== "string" ||
+               typeof row.column !== "string"
+            )
+               continue;
+            const key = `${connectionName}:${row.table}`;
+            collations[key] = {
+               ...collations[key],
+               [row.column]: row.collation ?? null,
+            };
          }
-         if (Object.keys(columns).length > 0) collations[table] = columns;
       } catch {
-         // Unread: this table's collations are not compared.
+         // Unread: this connection's collations are not compared.
       }
    }
    return collations;
@@ -251,10 +293,10 @@ export async function changedCollations(
    lookupConnection: (name: string) => Promise<unknown>,
 ): Promise<string[]> {
    if (!record.collations) return [];
-   const recordedTables = Object.fromEntries(
-      Object.keys(record.collations).map((t) => [t, record.types[t] ?? {}]),
+   const now = await readCollations(
+      Object.keys(record.collations),
+      lookupConnection,
    );
-   const now = await readCollations(recordedTables, lookupConnection);
    const changed: string[] = [];
    for (const [table, columns] of Object.entries(record.collations)) {
       const current = now[table];
