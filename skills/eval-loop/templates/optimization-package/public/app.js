@@ -19,12 +19,12 @@ const pct = (v) => (has(v) ? `${Math.round(v * 100)}%` : "n/a");
 const num = (v, d = 0) => (has(v) ? Number(v).toLocaleString("en-US", { maximumFractionDigits: d }) : "");
 const ms = (v) => (!has(v) ? "" : v >= 10000 ? `${num(v / 1000, 1)} s` : `${num(v)} ms`);
 const secs = (v) => (has(v) ? `${num(v, Math.abs(v) < 10 ? 1 : 0)} s` : "");
-// Bytes as BigQuery counts them (decimal units). Unknown is said, never 0.
+// Bytes in decimal units, as warehouses bill them. Unknown is said, never 0.
 const bytes = (v) => (!has(v) ? "unknown" : Math.abs(v) >= 1e12 ? `${num(v / 1e12, 2)} TB`
   : Math.abs(v) >= 1e9 ? `${num(v / 1e9, 2)} GB` : `${num(v / 1e6, 1)} MB`);
 // Bytes a day with a warning when some queries reported none.
 const scanned = (v, unknown) => (unknown ? `${bytes(v)} + ${unknown} unknown` : bytes(v));
-// BigQuery bytes a day for queries and builds, or null when either is unknown.
+// Warehouse bytes a day for queries and builds, or null when either is unknown.
 const scanDay = (x) => (has(x.live_bytes_per_day) && has(x.build_bytes_per_day)
   ? Number(x.live_bytes_per_day) + Number(x.build_bytes_per_day) : null);
 const when = (v) => String(v || "").slice(0, 16).replace("T", " ");
@@ -63,6 +63,23 @@ function rowsOr(body, res, empty, build) {
   if (res.error) return body.replaceChildren(el("div", "is-error", `Could not load: ${res.error}`));
   if (!res.rows.length) return body.replaceChildren(note(empty));
   body.replaceChildren(...[].concat(build(res.rows)));
+}
+
+// The line over a list cut to its first rows: "Showing the newest 100 of 140 eval runs." `total` is a count
+// measure, never the number of rows. Nothing when every row is shown.
+function shown(n, total, what, which = "newest") {
+  return has(total) && Number(total) > n ? [note(`Showing the ${which} ${n} of ${num(total)} ${what}; the rest are not listed.`)] : [];
+}
+// The same line from a count query's result `res`, reading `field`. A count that failed says the list may be cut.
+function shownOf(n, res, field, what) {
+  if (res.error) return [note(`Showing the newest ${n} ${what}. Could not count them all, so there may be more: ${res.error}`)];
+  return shown(n, res.rows[0] && res.rows[0][field], what);
+}
+
+// A headline tile from one query: the error when it failed, `none` when it has no row, else `make(row)`.
+function tile(slot, res, label, make, none) {
+  if (res.error) return slot.replaceWith(kpi(label, "could not load", res.error));
+  slot.replaceWith(res.rows.length ? make(res.rows[0]) : none);
 }
 
 // cols: [heading, row => value or Node, right-aligned?]
@@ -159,7 +176,7 @@ const STEPS = [
   ["Ingest", "Collect what happened.",
    "Each question, the agent's answer and its tool calls.", "Each query's time, bytes and what answered it."],
   ["Model", "Turn it into one Malloy model, so every number is defined once.",
-   "Pass rate, by run, split and tag.", "Seconds and BigQuery bytes a day, by replay."],
+   "Pass rate, by run, split and tag.", "Seconds and warehouse bytes a day, by replay."],
   ["Simulate", "Try changes before making them.",
    "Answer the eval set against an edited copy.", "Price each set of stored tables against the workload."],
   ["Strategy", "Pick the change worth making.",
@@ -189,34 +206,29 @@ function overview(root) {
   root.append(kp);
   const k1 = el("div", "skeleton"), k2 = el("div", "skeleton"), k3 = el("div", "skeleton"), k4 = el("div", "skeleton");
   kp.append(k1, k2, k3, k4);
-  q("run: answers -> by_run").then((r) => {
-    const last = r.rows[r.rows.length - 1];
-    k1.replaceWith(last
-      ? kpi("Answers right, latest eval run", `${last.right_count} of ${last.decided}`,
-            `${pct(last.pass_rate)} in ${last.run_id}` + (last.holdout_decided ? `; holdout ${last.holdout_right} of ${last.holdout_decided}` : ""),
-            go("quality", "run", last.run_id))
-      : kpi("Answers right", "no eval run yet", "Run the quality routine to get a number.", "#quality"));
-  });
+  // The newest full run on the main line that completed: a slice, an experiment or an aborted run is not the score.
+  q("run: answers -> latest_full_run").then((r) => tile(k1, r, "Answers right, latest full eval run",
+    (last) => kpi("Answers right, latest full eval run", `${last.right_count} of ${last.decided}`,
+      `${pct(last.pass_rate)} in ${last.run_id}` + (last.holdout_decided ? `; holdout ${last.holdout_right} of ${last.holdout_decided}` : ""),
+      go("quality", "run", last.run_id)),
+    kpi("Answers right", "no full eval run yet", "Run the quality routine on the whole set to get a number.", "#quality")));
   Promise.all([q("run: replays -> today"), q("run: replays -> best_change")]).then(([t, c]) => {
-    const base = t.rows[0], best = c.rows[0];
-    k2.replaceWith(base
-      ? kpi("Query time today, measured", `${secs(base.seconds_per_day)} a day`,
-            `${base.workload_size} stored queries, weighted by how often each runs`, go("cost", "replay", base.run_id))
-      : kpi("Query time", "no replay yet", "Run the speed routine to time the queries.", "#cost"));
-    k3.replaceWith(best
-      ? kpi("Best measured change", `${secs(best.seconds_saved)} a day faster`,
-            `Version line ${best.line} (${best.run_id}); BigQuery scans ${scanned(best.warehouse_bytes_per_day, best.bytes_unknown)} a day. Some lines change the model's shape: see Speed and cost.`,
-            go("cost", "replay", best.run_id))
-      : kpi("Best measured change", "none measured yet", "No replay of a built change.", "#cost"));
+    tile(k2, t, "Query time today, measured",
+      (base) => kpi("Query time today, measured", `${secs(base.seconds_per_day)} a day`,
+        `${base.workload_size} stored queries, weighted by how often each runs`, go("cost", "replay", base.run_id)),
+      kpi("Query time", "no replay yet", "Run the speed routine to time the queries.", "#cost"));
+    tile(k3, c, "Best measured change",
+      (best) => kpi("Best measured change", `${secs(best.seconds_saved)} a day faster`,
+        `Version line ${best.line} (${best.run_id}); the warehouse scans ${scanned(best.warehouse_bytes_per_day, best.bytes_unknown)} a day. Some lines change the model's shape: see Speed and cost.`,
+        go("cost", "replay", best.run_id)),
+      kpi("Best measured change", "none measured yet", "No replay of a built change.", "#cost"));
   });
-  q("run: options -> named_setpoints + { where: is_latest and setpoint = 'fastest' }").then((r) => {
-    const f = r.rows[0];
-    k4.replaceWith(f
-      ? kpi("Forecast: fastest within today's cost", `${secs(f.seconds_saved)} a day faster`,
-            `${has(f.scan_ratio) ? `scans ${pct(f.scan_ratio)} of today's BigQuery bytes` : "BigQuery bytes unknown"}; simulation ${f.simulation}${f.model_change ? ", changes the model" : ""}`,
-            go("cost", "option", f.simulation, f.option))
-      : kpi("Forecast", "no simulation yet", "Simulate options to forecast a saving.", "#cost"));
-  });
+  q("run: options -> named_setpoints + { where: is_latest and setpoint = 'fastest' }").then((r) => tile(k4, r,
+    "Forecast: fastest within today's cost",
+    (f) => kpi("Forecast: fastest within today's cost", `${secs(f.seconds_saved)} a day faster`,
+      `${has(f.scan_ratio) ? `scans ${pct(f.scan_ratio)} of today's warehouse bytes` : "warehouse bytes unknown"}; simulation ${f.simulation}${f.model_change ? ", changes the model" : ""}`,
+      go("cost", "option", f.simulation, f.option)),
+    kpi("Forecast", "no simulation yet", "Simulate options to forecast a saving.", "#cost")));
 
   panel(root, "What the optimizer did", "Each line links to the work behind it.", async (body) => {
     const r = await q("run: work_done -> totals");
@@ -248,9 +260,9 @@ function quality(root, path) {
   if (path[0] === "answer" && path[2]) return qualityAnswer(root, path[1], path[2]);
   root.append(el("h2", null, "Quality: is the agent right?"),
     note("An agent answers every question in the eval set. A judge compares each answer with a verified key. Click a run to see every question, then a question to see what the agent did."));
-  panel(root, "Score by run", "Right answers over answers the judge could decide. The holdout column is the score on questions kept back from tuning.", async (body) => {
-    const r = await q("run: answers -> by_run");
-    rowsOr(body, r, "No eval run yet.", (rows) => [
+  panel(root, "Score by run", "Right answers over answers the judge could decide, newest run first. The holdout column is the score on questions kept back from tuning.", async (body) => {
+    const [r, t] = await Promise.all([q("run: answers -> by_run"), q("run: answers -> run_total")]);
+    rowsOr(body, r, "No eval run yet.", (rows) => [...shownOf(rows.length, t, "eval_run_count", "eval runs"),
       bars(rows, (x) => x.run_id, (x) => x.pass_rate || 0, (x) => `${x.right_count}/${x.decided} ${pct(x.pass_rate)}`,
            (x) => go("quality", "run", x.run_id)),
       table(rows, [["Run", (x) => x.run_id], ["Right", (x) => `${x.right_count} of ${x.decided}`, 1],
@@ -261,17 +273,17 @@ function quality(root, path) {
   });
   const two = el("div", "two");
   root.append(two);
-  panel(two, "Where it goes wrong", "Every diagnosed cause, newest first. The owner is who fixes it: the model, a package skill, the agent's skill, or the test question itself.", async (body) => {
+  panel(two, "Where it goes wrong", "Each diagnosed cause, the one that explains the most questions first. The owner is who fixes it: the model, a package skill, the agent's skill, or the test question itself.", async (body) => {
     const r = await q("run: issues -> by_issue");
-    rowsOr(body, r, "No wrong answers diagnosed yet.", (rows) => table(rows.slice(0, 12), [
+    rowsOr(body, r, "No wrong answers diagnosed yet.", (rows) => [...shown(12, rows.length, "causes", "first"), table(rows.slice(0, 12), [
       ["Cause", (x) => x.issue_id.split(":").pop()], ["Owner", (x) => pill(x.owner || "?", "blue")],
-      ["Questions", (x) => x.questions, 1]], (x) => go("quality", "run", x.run_id)));
+      ["Questions", (x) => x.questions, 1]], (x) => go("quality", "run", x.run_id))]);
   });
-  panel(two, "Hardest questions", "Each question across every run.", async (body) => {
+  panel(two, "Hardest questions", "Each question across every run, the least often right first.", async (body) => {
     const r = await q("run: answers -> by_question");
-    rowsOr(body, r, "No answers yet.", (rows) => table(rows.slice(0, 12), [
+    rowsOr(body, r, "No answers yet.", (rows) => [...shown(12, rows.length, "questions", "first"), table(rows.slice(0, 12), [
       ["Question", (x) => x.question], ["Right", (x) => `${x.right_count} of ${x.decided}`, 1]],
-      (x) => go("questions", "q", x.qid)));
+      (x) => go("questions", "q", x.qid))]);
   });
   panel(root, "Edits tried", "Each change to the model the loop measured. It is kept only if the target questions flip to right in two fresh runs and nothing else breaks.", async (body) => {
     const r = await q("run: attempts -> recent");
@@ -432,13 +444,13 @@ function cost(root, path) {
   if (path[0] === "replay" && path[1]) return costReplay(root, path[1]);
   if (path[0] === "query" && path[1]) return costQuery(root, path[1]);
   root.append(el("h2", null, "Speed and cost: how long queries take, and what they use"),
-    note("A table (a summary, a copy, or an extract of the columns the queries use) can answer a query in place of the warehouse. Each option is a set of such tables. A simulation forecasts each option's seconds a day, the bytes BigQuery scans, and the seconds the lake spends, without building anything; a replay builds an option and measures it. Forecasts are amber, measurements blue."));
-  panel(root, "Measured: every replay of the stored queries", "Each replay times the same queries. Saved is against the first replay of those queries; positive is better. BigQuery bytes are what the queries served live scanned; building tables is not in a replay.", async (body) => {
+    note("A table (a summary, a copy, or an extract of the columns the queries use) can answer a query in place of the warehouse. Each option is a set of such tables. A simulation forecasts each option's seconds a day, the bytes the warehouse scans, and the seconds the lake spends, without building anything; a replay builds an option and measures it. Forecasts are amber, measurements blue."));
+  panel(root, "Measured: every replay of the stored queries", "Each replay times the same queries. Saved is against the first replay of those queries; positive is better. Warehouse bytes are what the queries served live scanned; building tables is not in a replay.", async (body) => {
     const r = await q("run: replays -> measured");
     rowsOr(body, r, "No replay yet.", (rows) => table(rows, [
       ["Replay", (x) => x.run_id], ["What it ran", (x) => x.line || ""], ["Queries", (x) => x.workload_size, 1],
       ["Seconds a day", (x) => secs(x.seconds_per_day), 1], ["Saved", (x) => (x.is_baseline ? pill("baseline", "blue") : secs(x.seconds_saved)), 1],
-      ["BigQuery bytes a day", (x) => scanned(x.warehouse_bytes_per_day, x.bytes_unknown), 1],
+      ["Warehouse bytes a day", (x) => scanned(x.warehouse_bytes_per_day, x.bytes_unknown), 1],
       ["Lake seconds a day", (x) => secs(x.lake_seconds_per_day), 1],
       ["Live", (x) => x.live_queries, 1], ["From a table", (x) => x.table_answered, 1]], (x) => go("cost", "replay", x.run_id)));
   });
@@ -460,7 +472,7 @@ function cost(root, path) {
 }
 
 function frontier(root, sim) {
-  panel(root, "Forecast: BigQuery bytes against time for every option", "Each dot is an option: further left scans fewer BigQuery bytes a day (queries and builds), lower is faster. An option whose bytes are unknown is left off the chart. Ringed dots are on the frontier (nothing else scans as little and is as fast). Named setpoints: today, the cheapest, and the fastest within today's cost (fastest-100), 110% and 150% of it. Red dots change the model's shape and are never picked without approval. Click a dot or a row.", async (body) => {
+  panel(root, "Forecast: warehouse bytes against time for every option", "Each dot is an option: further left scans fewer warehouse bytes a day (queries and builds), lower is faster. An option whose bytes are unknown is left off the chart. Ringed dots are on the frontier (nothing else scans as little and is as fast). Named setpoints: today, the cheapest, and the fastest within today's cost (fastest-100), 110% and 150% of it. Red dots change the model's shape and are never picked without approval. Click a dot or a row.", async (body) => {
     const r = await q(`run: options -> frontier + { where: simulation = ${lit(sim)} }`);
     rowsOr(body, r, "No options in this simulation.", (rows) => {
       const pts = rows.filter((x) => has(scanDay(x)) && has(x.seconds_per_day));
@@ -474,7 +486,7 @@ function frontier(root, sim) {
       out.push(table(named, [["Option", (x) => x.option], ["Setpoint", (x) => [x.setpoint, x.setpoints].filter(Boolean).join(", ")],
         ["Seconds a day", (x) => `${secs(x.seconds_per_day)} (${secs(x.seconds_low)} to ${secs(x.seconds_high)})`, 1],
         ["Time saved", (x) => secs(x.seconds_saved), 1],
-        ["BigQuery bytes a day", (x) => bytes(scanDay(x)), 1], ["Scan ratio", (x) => (has(x.scan_ratio) ? pct(x.scan_ratio) : "unknown"), 1],
+        ["Warehouse bytes a day", (x) => bytes(scanDay(x)), 1], ["Scan ratio", (x) => (has(x.scan_ratio) ? pct(x.scan_ratio) : "unknown"), 1],
         ["Lake seconds a day", (x) => secs(x.lake_compute_seconds_per_day), 1],
         ["Live, failing", (x) => `${x.queries_served_live ?? "unknown"}, ${x.queries_failing ?? "unknown"}`, 1],
         ["", (x) => (x.model_change ? pill("changes the model", "bad") : !x.feasible ? pill("over a limit", "grey") : x.on_frontier ? pill("frontier", "blue") : "")]],
@@ -495,7 +507,7 @@ function scatter(rows, sim) {
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("class", "chart");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "BigQuery bytes a day against seconds a day for each option");
+  svg.setAttribute("aria-label", "Warehouse bytes a day against seconds a day for each option");
   const line = (a, b, c, d) => { const l = document.createElementNS(NS, "line");
     l.setAttribute("x1", a); l.setAttribute("y1", b); l.setAttribute("x2", c); l.setAttribute("y2", d); l.setAttribute("class", "axis"); svg.append(l); };
   const text = (x, y, s, anchor) => { const t = document.createElementNS(NS, "text"); t.setAttribute("x", x); t.setAttribute("y", y);
@@ -505,7 +517,7 @@ function scatter(rows, sim) {
     const xv = x0 + ((x1 - x0) * i) / 4, yv = y0 + ((y1 - y0) * i) / 4;
     text(sx(xv), H - B + 16, bytes(xv), "middle"); text(L - 6, sy(yv) + 4, secs(yv), "end");
   }
-  text((L + W) / 2, H - 4, "BigQuery bytes a day, queries and builds", "middle");
+  text((L + W) / 2, H - 4, "Warehouse bytes a day, queries and builds", "middle");
   const css = getComputedStyle(document.documentElement);
   for (const r of rows) {
     const c = document.createElementNS(NS, "circle");
@@ -534,9 +546,9 @@ function costOption(root, sim, option) {
       const x = rows[0];
       return [el("h2", null, option), facts([["Tables it stores", x.tables || "none (today)"],
         ["Forecast", `${secs(x.seconds_per_day)} a day (range ${secs(x.seconds_low)} to ${secs(x.seconds_high)})`],
-        ["Today", `${secs(x.baseline_seconds)} a day; BigQuery scans ${bytes(x.baseline_live_bytes)} a day`],
+        ["Today", `${secs(x.baseline_seconds)} a day; the warehouse scans ${bytes(x.baseline_live_bytes)} a day`],
         ["Time saved, forecast", `${secs(x.seconds_saved)} a day`],
-        ["BigQuery bytes a day", `${bytes(x.live_bytes_per_day)} for queries, ${bytes(x.build_bytes_per_day)} for builds`],
+        ["Warehouse bytes a day", `${bytes(x.live_bytes_per_day)} for queries, ${bytes(x.build_bytes_per_day)} for builds`],
         ["Scan ratio", has(x.scan_ratio) ? `${pct(x.scan_ratio)} of today's bytes` : "unknown: some bytes were not reported"],
         ["Lake seconds a day", secs(x.lake_compute_seconds_per_day)],
         ["Stored", has(x.stored_bytes) ? bytes(x.stored_bytes) : "unknown"],
@@ -582,20 +594,20 @@ function costQuery(root, qid) {
 // ------------------------------------------------------------------ runs
 function runs(root) {
   root.append(el("h2", null, "Every run"), note("Each routine is one scheduled pass of a loop; each run is one eval run or one replay inside it."));
-  panel(root, "Routines", "Exit says whether its number can be used.", async (body) => {
-    const r = await q("run: routines -> latest");
-    rowsOr(body, r, "No routine has run yet.", (rows) => table(rows, [
+  panel(root, "Routines", "Newest first. Exit says whether its number can be used.", async (body) => {
+    const [r, t] = await Promise.all([q("run: routines -> latest"), q("run: routines -> total")]);
+    rowsOr(body, r, "No routine has run yet.", (rows) => [...shownOf(rows.length, t, "routine_count", "routines"), table(rows, [
       ["Started", (x) => when(x.started)], ["Loop", (x) => `${x.kind} ${x.mode || ""}`], ["Result", (x) => x.outcome],
       ["Number", (x) => (has(x.decided) ? `${x.passed} of ${x.decided}` : has(x.total_ms) ? ms(x.total_ms) : "")],
       ["Edits", (x) => (has(x.edits_tried) ? `${x.edits_accepted} of ${x.edits_tried} kept` : "")]],
-      (x) => (x.run ? (x.kind === "speed" ? go("cost", "replay", x.run) : go("quality", "run", x.run)) : null)));
+      (x) => (x.run ? (x.kind === "speed" ? go("cost", "replay", x.run) : go("quality", "run", x.run)) : null))]);
   });
-  panel(root, "Runs", "Eval runs score answers; replays time queries.", async (body) => {
-    const r = await q("run: runs -> timeline");
-    rowsOr(body, r, "No run yet.", (rows) => table(rows.slice().reverse(), [
+  panel(root, "Runs", "Newest first. Eval runs score answers; replays time queries.", async (body) => {
+    const [r, t] = await Promise.all([q("run: runs -> newest"), q("run: runs -> total")]);
+    rowsOr(body, r, "No run yet.", (rows) => [...shownOf(rows.length, t, "run_count", "runs"), table(rows, [
       ["Started", (x) => when(x.started)], ["Run", (x) => x.run], ["Kind", (x) => (x.kind === "perf" ? "replay" : "eval run")],
       ["Line", (x) => x.line], ["Result", (x) => (x.kind === "perf" ? ms(x.total_ms) : has(x.decided) ? `${x.passed} of ${x.decided}` : "")]],
-      (x) => (x.kind === "perf" ? go("cost", "replay", x.run) : go("quality", "run", x.run))));
+      (x) => (x.kind === "perf" ? go("cost", "replay", x.run) : go("quality", "run", x.run)))]);
   });
 }
 

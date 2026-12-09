@@ -194,6 +194,70 @@ class Scenarios(unittest.TestCase):
         self.assertAlmostEqual(f["total_usd"], f["build_usd"] + 2 * 0.05 / 3600 * 3.6)
 
 
+APP = op.TEMPLATE / "public" / "app.js"
+
+
+class AppLists(unittest.TestCase):
+    """What the optimization app shows as a headline, and what it says when a
+    query fails. The Malloy views are checked on their text (compiling Malloy
+    needs a server); the SQL under tag_scores runs in DuckDB."""
+
+    @unittest.skipUnless(shutil.which("duckdb"), "the duckdb command line is not installed")
+    def test_by_tag_reads_only_the_newest_full_main_line_run(self):
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        data = op.install(out, {})
+        run = lambda name, day, **kw: {"run": name, "kind": "run", "version": "1", "experiment": "",  # noqa: E731
+                                        "started": f"2026-12-0{day} 00:00:00", "full": "true", "status": "complete", **kw}
+        runs = [run("old", 1), run("aborted", 2, status="aborted"), run("slice", 3, kind="slice", full="false"),
+                run("experiment", 4, experiment="exp")]
+        op.append(data / "runs.csv", tuple(op.REBUILT["runs"]), runs)
+        op.append(data / "tag_scores.csv", tuple(op.REBUILT["tag_scores"]),
+                  [{"run": r["run"], "tag": "t", "passed": 1, "decided": 2} for r in runs])
+        sql = model_sql((out / "optimization.malloy").read_text(), "tag_scores")
+        got = subprocess.run(["duckdb", "-json", "-c", f"select run from ({sql}) where latest_full"],
+                             cwd=out, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual([r["run"] for r in json.loads(got.stdout)], ["old"])
+        model = (op.TEMPLATE / "optimization.malloy.tmpl").read_text()
+        by_tag = model[model.index("view: by_tag is {"):]
+        self.assertIn("where: latest_full", by_tag[:by_tag.index("}")])
+
+    def test_the_headline_score_is_the_newest_full_main_line_run(self):
+        model = (op.TEMPLATE / "optimization.malloy.tmpl").read_text()
+        view = model[model.index("view: latest_full_run is {"):]
+        view = view[:view.index("}")]
+        for want in ("run.`full` = true", "run.line = 'main'", "run.status = 'complete'", "order_by: started desc",
+                     "limit: 1"):
+            self.assertIn(want, view)
+        self.assertIn('q("run: answers -> latest_full_run")', APP.read_text())
+
+    def test_every_query_result_is_checked_for_an_error_before_its_rows(self):
+        # A failed query must show its error, never read as "nothing yet".
+        app = APP.read_text()
+        unchecked = [app[max(0, m.start() - 60):m.end()].splitlines()[-1].strip()
+                     for m in re.finditer(r"\b(\w+)\.rows\b", app)
+                     if m.group(1) != "rows" and f"{m.group(1)}.error" not in app[max(0, m.start() - 400):m.start()]]
+        self.assertEqual(unchecked, [])
+
+    def test_the_app_and_model_name_no_one_warehouse(self):
+        # The package serves any warehouse the cost model prices.
+        for f in (APP, op.TEMPLATE / "optimization.malloy.tmpl", op.TEMPLATE / "public" / "index.html"):
+            with self.subTest(file=f.name):
+                self.assertNotIn("BigQuery", f.read_text())
+
+    def test_a_list_the_model_cuts_says_so(self):
+        model = (op.TEMPLATE / "optimization.malloy.tmpl").read_text()
+        app = APP.read_text()
+        for view, total in (("answers -> by_run", "answers -> run_total"), ("runs -> newest", "runs -> total"),
+                            ("routines -> latest", "routines -> total")):
+            with self.subTest(view=view):
+                self.assertIn(f'q("run: {view}")', app)
+                self.assertIn(f'q("run: {total}")', app)
+        self.assertNotIn('q("run: runs -> timeline")', app)
+        self.assertIn("limit: 100", model[model.index("view: by_run is {"):][:600])
+
+
 class SharedPriceCard(unittest.TestCase):
     def test_a_set_that_prices_nothing_keeps_the_card(self):
         out = pathlib.Path(tempfile.mkdtemp())

@@ -18,7 +18,7 @@ import "optimization.malloy"
 ##|(markdown) routines_intro
 ## What each routine did
 
-One row per `eval.py routine`, newest first. `outcome` says whether its
+One row per `eval.py routine`, the newest 30, newest first. `outcome` says whether its
 number can be used. An improve routine leaves each accepted edit on `branch`,
 ready for a pull request; nothing is pushed or published. `reason` is the
 routine's own one-line account, from its result file.
@@ -36,13 +36,15 @@ only. Rebuilt from the runs by `eval.py history`, so it is never edited.
 ##|(markdown) tags
 ## 2. By tag
 
-Pass rate per tag across the answer runs here. The lowest tags are where a
-slice is worth working on: fix the slice, then confirm on the whole set.
+Pass rate per tag in the newest full answer run on the main line, so no
+rate pools two versions. The lowest tags are where a slice is worth working
+on: fix the slice, then confirm on the whole set. Every run's tags are in
+the last table.
 |##
 
 ##|(markdown) recent_runs
 ## 3. Recent runs
 
-Every run, newest first, with the experiment it belongs to. "main" is the
+The newest 30 runs, newest first, with the experiment each belongs to. "main" is the
 package itself; an experiment is served beside it (`eval.py experiment`).
 |##

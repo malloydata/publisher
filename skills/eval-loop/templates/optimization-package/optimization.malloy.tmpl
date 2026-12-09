@@ -15,7 +15,10 @@ source: routines is duckdb.sql("""
       pick 'done, needs a look' when exit = 4
       pick 'no number' when exit = 5
       else 'unknown'
-  #(doc) Every routine, newest first: its number, what it cost, the edits it left and where.
+  measure: routine_count is count()
+  #(doc) How many routines there are, beside `latest`'s newest 30.
+  view: total is { aggregate: routine_count }
+  #(doc) The newest 30 routines, newest first: each one's number, what it cost, the edits it left and where.
   view: latest is {
     group_by: started, label, kind, mode, outcome, passed, decided, total_ms, cost_usd,
       edits_tried, edits_accepted, branch, reason
@@ -41,6 +44,15 @@ source: runs is duckdb.sql("""
     aggregate: passed is passed.sum(), decided is decided.sum(), total_ms is total_ms.max()
     order_by: started desc
     limit: 30
+  }
+  #(doc) How many runs there are, beside `newest`'s newest 200.
+  view: total is { aggregate: run_count }
+  #(doc) The newest 200 runs, newest first: an answer run with passed of decided, a query replay with its total time.
+  view: newest is {
+    group_by: run, kind, line, version, started, slice, `full`, cases
+    aggregate: passed is passed.sum(), decided is decided.sum(), total_ms is total_ms.max()
+    order_by: started desc
+    limit: 200
   }
   #(doc) Every run in order, oldest first, for one timeline of both loops: an answer run (`kind` run) carries passed of decided, a query replay (`kind` perf) its median and total time over `cases` queries. Compare replays only over the same number of queries.
   view: timeline is {
@@ -68,15 +80,20 @@ source: versions is duckdb.sql("""
   }
 }
 
-#(doc) One tag in one answer run: how many of the run's cases carrying that tag passed.
+#(doc) One tag in one answer run: how many of the run's cases carrying that tag passed. `latest_full` marks the rows of the newest full run on the main line that completed.
 source: tag_scores is duckdb.sql("""
-  select * from {{read:tag_scores}}
+  select t.*, t.run is not distinct from (
+    select r.run from {{read:runs}} r
+    where r."full" and nullif(r.experiment, '') is null and r.status = 'complete'
+    order by r.started desc limit 1) as latest_full
+  from {{read:tag_scores}} t
 """) extend {
   dimension: line is coalesce(experiment, 'main')
   measure:
     pass_rate is passed.sum() / nullif(decided.sum(), 0)
-  #(doc) Pass rate per tag, in the newest runs first: where a slice to work on is.
+  #(doc) Pass rate per tag in the newest full run on the main line, lowest first: where a slice to work on is. One run, so a tag's rate is never pooled across versions.
   view: by_tag is {
+    where: latest_full
     group_by: tag
     aggregate: pass_rate, passed is passed.sum(), decided is decided.sum()
     order_by: pass_rate
@@ -264,12 +281,25 @@ source: answers is duckdb.sql("""
     answer_cost_usd is cost_usd.sum()
     searches_per_answer is n_get_context.avg()
     queries_per_answer is n_execute.avg()
-  #(doc) Each eval run's score, overall and on dev and holdout, oldest first.
+    #(doc) Eval runs with an answer.
+    eval_run_count is count(run_id)
+  #(doc) Each eval run's score, overall and on dev and holdout, the newest 100, newest first.
   view: by_run is {
     group_by: run_id, started is run.started, line is run.line
     aggregate: pass_rate, right_count, decided, dev_pass_rate, dev_right, dev_decided,
       holdout_pass_rate, holdout_right, holdout_decided, mean_recall, answer_cost_usd
-    order_by: started
+    order_by: started desc
+    limit: 100
+  }
+  #(doc) How many eval runs there are, beside `by_run`'s newest 100.
+  view: run_total is { aggregate: eval_run_count }
+  #(doc) The newest full eval run on the main line that completed: every question answered, no experiment, no slice. The overview's headline number.
+  view: latest_full_run is {
+    where: run.`full` = true and run.line = 'main' and run.status = 'complete'
+    group_by: run_id, started is run.started
+    aggregate: pass_rate, right_count, decided, holdout_right, holdout_decided
+    order_by: started desc
+    limit: 1
   }
   #(doc) Every question in one run with its verdict. Filter on run_id.
   view: run_questions is {
@@ -319,7 +349,7 @@ source: timings is duckdb.sql("""
     seconds_per_day is seconds_a_day.sum()
     usd_per_day is usd_a_day.sum()
     table_answered is count() { where: answered_by_table }
-    #(doc) Bytes BigQuery scanned a day for the queries that ran in the warehouse. Read it with `bytes_unknown`: a query that reported no bytes is left out of the sum, not counted as 0.
+    #(doc) Bytes the warehouse scanned a day for the queries that ran in the warehouse. Read it with `bytes_unknown`: a query that reported no bytes is left out of the sum, not counted as 0.
     warehouse_bytes_per_day is warehouse_bytes_a_day.sum()
     #(doc) Queries that ran in the warehouse and reported no bytes scanned. When it is above 0, `warehouse_bytes_per_day` is too low.
     bytes_unknown is count() { where: ran_on = 'warehouse' and query_cost_bytes is null }
@@ -400,13 +430,13 @@ source: option_queries is duckdb.sql("""
     lake_count is count() { where: ran_on = 'lake' }
     #(doc) Queries that would fail under the option, because an extract cannot answer them. They never run live.
     failing_count is count() { where: fails = true }
-    #(doc) Bytes BigQuery scans a day for these queries today, all live. A query with no known bytes is left out.
+    #(doc) Bytes the warehouse scans a day for these queries today, all live. A query with no known bytes is left out.
     bytes_before is sum(before_bytes * runs_a_day)
-    #(doc) Bytes BigQuery scans a day for these queries under the option.
+    #(doc) Bytes the warehouse scans a day for these queries under the option.
     bytes_after is sum(bytes * runs_a_day) { where: ran_on = 'warehouse' }
     seconds_before is sum(before_ms * runs_a_day) / 1000
     seconds_after is sum(predicted_ms * runs_a_day) / 1000
-  #(doc) Per source, side by side: today, every query live from BigQuery, against the option, where an extract or stored copy may answer in the lake. Filter on option_key (simulation | option).
+  #(doc) Per source, side by side: today, every query live from the warehouse, against the option, where an extract or stored copy may answer in the lake. Filter on option_key (simulation | option).
   view: by_source is {
     group_by: `source`
     aggregate: query_count, live_count, lake_count, failing_count, bytes_before, bytes_after,
