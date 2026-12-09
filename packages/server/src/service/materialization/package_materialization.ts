@@ -28,6 +28,7 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
+import { parseSourceID } from "../source_id";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -50,7 +51,6 @@ import {
    type MaterializationSummaryInput,
 } from "./materialization_summary";
 import type { Model } from "../model";
-import { splitSourceId } from "../source_id";
 import type { PackageModelPolicy } from "../model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {
@@ -905,7 +905,7 @@ export class PackageMaterialization {
             const def = contents?.[name] as
                | { sourceID?: string; location?: { url?: string } }
                | undefined;
-            const declared = splitSourceId(def?.sourceID);
+            const declared = parseSourceID(def?.sourceID);
             const url = declared?.url ?? def?.location?.url;
             let file = modelPath;
             if (url?.startsWith("file:")) {
@@ -918,7 +918,7 @@ export class PackageMaterialization {
                   // Not a file this package holds: named by its model.
                }
             }
-            exported.add(`${declared?.source ?? name}@${file}`);
+            exported.add(`${declared?.name ?? name}@${file}`);
          }
       }
       return exported;

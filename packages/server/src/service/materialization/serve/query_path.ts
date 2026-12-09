@@ -29,6 +29,7 @@
  * on real compiled queries.
  */
 
+import { parseSourceID } from "../../source_id";
 import { recordedTimezoneOf } from "../../governance/ir/compiled_model";
 import type { components } from "../../../api";
 import type { ConsideredVariant } from "../../query_router";
@@ -36,7 +37,6 @@ import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
-import { splitSourceID } from "../domain/table_plans";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -1244,7 +1244,7 @@ function nearestFirst(
 
 /** A `sourceID`'s declared name (`name@<url>`). */
 function nameOf(sourceID: string): string {
-   return splitSourceID(sourceID)?.name ?? sourceID;
+   return parseSourceID(sourceID)?.name ?? sourceID;
 }
 
 // --- Reading the compiled IR ---------------------------------------------

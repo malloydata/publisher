@@ -74,6 +74,7 @@
  * readers are `governance/ir/source_graph.ts`'s single walk).
  */
 
+import { parseSourceID } from "../../source_id";
 import { refusalKey } from "./refusal_key";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {
@@ -159,7 +160,6 @@ import {
    type Reaggregate,
 } from "../domain/rollup_measures";
 import {
-   splitSourceID,
    type GrainJoinKeyCheck,
    type ParentKeyCheck,
    type RollupKeyCheck,
@@ -306,7 +306,7 @@ export function measureRefusalKey(
    reason: RefusedReason,
    table?: { grain: readonly string[] },
 ): RefusalKey {
-   const url = splitSourceID(baseSourceID)?.url ?? "";
+   const url = parseSourceID(baseSourceID)?.url ?? "";
    const name = measure !== undefined ? `${baseName}.${measure}` : baseName;
    const at = table ? `[${[...table.grain].sort().join(",")}]` : "";
    // The tier its table would live in; a refusal of every rollup on a
@@ -606,7 +606,7 @@ export function planSourceRollups(
    ctx: RollupPlanContext,
 ): { plans: RollupVariantPlan[]; refused: RollupRefusal[] } {
    const def = node.def as SourceLike;
-   const sourceName = node.name ?? splitSourceID(node.sourceID)?.name ?? "";
+   const sourceName = node.name ?? parseSourceID(node.sourceID)?.name ?? "";
    const fields = (def.fields ?? []) as FieldLike[];
    const byName = new Map<string, FieldLike>();
    for (const f of fields) {
@@ -861,7 +861,7 @@ function rollupFactsOf(
 ): RollupFacts {
    const joins = new Map(map.joinsOf(node.sourceID).map((j) => [j.name, j]));
    const joinUsage = map.fieldJoinsOf(node.sourceID);
-   const declaredName = splitSourceID(node.sourceID)?.name ?? sourceName;
+   const declaredName = parseSourceID(node.sourceID)?.name ?? sourceName;
    const gate = gateFieldNames(
       def,
       byName,
@@ -1923,7 +1923,7 @@ export function planModelRollups(
       byCodepoint(a.sourceID, b.sourceID),
    );
    for (const node of nodes) {
-      const declaredIn = splitSourceID(node.sourceID)?.url;
+      const declaredIn = parseSourceID(node.sourceID)?.url;
       if (declaredHere && declaredIn && !declaredHere(declaredIn)) continue;
       const planned = planSourceRollups(map, node, ctx);
       plans.push(...planned.plans);

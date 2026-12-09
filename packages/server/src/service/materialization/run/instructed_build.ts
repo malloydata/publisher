@@ -14,6 +14,7 @@
  * committer does.
  */
 
+import { parseSourceID } from "../../source_id";
 import { rollupLabel } from "../domain/rollup_measures";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { errorCodeOf } from "../../../error_code";
@@ -152,7 +153,6 @@ import {
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
-import { splitSourceID } from "../domain/table_plans";
 
 /** The tier a key check runs through, where its table lives. */
 const DATABASE = new DatabaseTier();
@@ -1475,7 +1475,7 @@ function recordUnresolvedInstructions(
             sourceEntityId: key,
             sourceName:
                (instruction.sourceID !== undefined
-                  ? (splitSourceID(instruction.sourceID)?.name ??
+                  ? (parseSourceID(instruction.sourceID)?.name ??
                     instruction.sourceID)
                   : undefined) ?? key,
             method: "full",

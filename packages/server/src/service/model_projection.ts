@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { parseSourceID } from "./source_id";
+
 /** Whether a top-level `run:` reads a source named in `published`. */
 export function runReadsPublished(
    query: unknown,
@@ -32,7 +34,7 @@ const SOURCE_IDENTITY_KEYS = new Set(["extends", "sourceID", "referenceID"]);
  */
 export function scrubHiddenIds<T>(def: T, published: ReadonlySet<string>): T {
    const hidden = (id: unknown) =>
-      typeof id === "string" && !published.has(id.split("@")[0]);
+      typeof id === "string" && !published.has(parseSourceID(id)?.name ?? id);
    const walk = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(walk);
       if (!value || typeof value !== "object") return value;

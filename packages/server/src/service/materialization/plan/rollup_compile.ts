@@ -34,6 +34,7 @@
  * the build source, not the rollup, against the plan's addresses.
  */
 
+import { parseSourceID } from "../../source_id";
 import type {
    Model as MalloyModel,
    ModelMaterializer,
@@ -98,7 +99,6 @@ import { plannedSources } from "./addressing";
 import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
 import {
-   splitSourceID,
    type GrainJoinKeyCheck,
    type OverStoredBase,
    type ParentKeyCheck,
@@ -651,7 +651,7 @@ async function compileOverStoredBases(args: {
          const found = sources.find(
             (s) =>
                s.name === base.plan.buildSourceName &&
-               overlayKey(splitSourceID(s.sourceID)?.url ?? "") ===
+               overlayKey(parseSourceID(s.sourceID)?.url ?? "") ===
                   overlayKey(declaring),
          );
          if (found) buildSources.set(name, found);

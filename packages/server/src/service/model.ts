@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { parseSourceID } from "./source_id";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -1798,12 +1799,9 @@ export class Model {
                | undefined;
             // `<declared name>@<declaring file URL>`, whatever name an
             // import gives the source here.
-            const at = def?.sourceID?.indexOf("@") ?? -1;
-            if (!def?.sourceID || at < 0) return undefined;
-            return {
-               name: def.sourceID.slice(0, at),
-               url: def.location?.url ?? def.sourceID.slice(at + 1),
-            };
+            const id = parseSourceID(def?.sourceID);
+            if (!id) return undefined;
+            return { name: id.name, url: def?.location?.url ?? id.url };
          },
       };
       return this.annotationFactsMemo;
@@ -4093,7 +4091,7 @@ export class Model {
          ),
          sourceRegistry: Object.fromEntries(
             Object.entries(this.modelDef.sourceRegistry ?? {}).filter(([key]) =>
-               published.has(key.split("@")[0]),
+               published.has(parseSourceID(key)?.name ?? key),
             ),
          ),
          queryList: (this.modelDef.queryList ?? []).filter(runsPublished),
