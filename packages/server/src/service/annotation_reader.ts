@@ -338,7 +338,7 @@ export function isIndexFamilyNote(text: string): boolean {
 }
 
 /** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
-const AGENT_HIDDEN_ROUTE = "agent-hidden";
+export const AGENT_HIDDEN_ROUTE = "agent-hidden";
 
 /**
  * Every spelling of the mark that hides, past Malloy's own route: a malformed
@@ -455,6 +455,19 @@ export interface RouteSpec {
     * note on it fails the load, with the rewrite to the route it aliases.
     */
    retired?: true;
+   /**
+    * Whether the registry's own findings on this route fail the load
+    * (`"fail"`, the default) or warn (`"warn"`): the placement, parse,
+    * key and deprecation checks. A route warns while deployed packages still
+    * write it, and moves to `"fail"` once none would stop loading.
+    */
+   enforcement?: "warn" | "fail";
+   /**
+    * The route is deprecated as a whole, and this is what to write instead.
+    * Every note on it is one finding: `deprecated-<route>` while the route
+    * warns, `<route>-retired` once it fails the load ({@link enforcement}).
+    */
+   replacedBy?: string;
 }
 
 /**
@@ -758,6 +771,19 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
       keys: COLUMN_KEYS,
+   },
+   // Deprecated. Hides a source from agent retrieval and the agent catalog;
+   // it stays queryable by name (retrieval/model/catalog.ts,
+   // entities/source_extraction.ts). Read in every spelling
+   // `marksAgentHidden` lists, and each one warns.
+   "agent-hidden": {
+      payload: "none",
+      attachesTo: ["model", "source"],
+      grammar:
+         "None. On a source it keeps the source out of agent retrieval and the agent catalog; `##(agent-hidden)` on a model file does so for every source the file declares. The source stays queryable by name. Still read while it warns.",
+      replacedBy:
+         "where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now",
+      enforcement: "warn",
    },
    test: RESERVED,
    dbt: RESERVED,

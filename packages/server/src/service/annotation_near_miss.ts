@@ -70,8 +70,11 @@ import {
    type Placement,
 } from "./annotation_reader";
 import {
+   deprecatedRouteFinding,
+   enforced,
    invalidCode,
    misplacedRouteFindings,
+   readsAsAgentHidden,
    statementRouteFindings,
    unparseableRouteFindings,
    type NoteStatement,
@@ -119,7 +122,10 @@ export const ANNOTATION_GATE_NEAR_MISS_CODE = "annotation-gate-near-miss";
  * itself, and must not be what a near miss of `#(test)` is pointed at.
  */
 const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
-   .filter(([route, spec]) => !isReservedRoute(route) && !spec.aliasOf)
+   .filter(
+      ([route, spec]) =>
+         !isReservedRoute(route) && !spec.aliasOf && !spec.replacedBy,
+   )
    .map(([route]) => route)
    .sort();
 
@@ -433,6 +439,14 @@ export function annotationNearMisses(
          );
          continue;
       }
+      if (!note.output) {
+         const deprecated = deprecatedRouteFinding(note);
+         if (deprecated) {
+            findings.push(deprecated);
+            continue;
+         }
+         if (readsAsAgentHidden(note.text)) continue;
+      }
       if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
       const intended = intendedRoute(note.text);
       if (intended === undefined) continue;
@@ -518,14 +532,14 @@ export function annotationNearMisses(
    // An output field's notes are checked for `#(column)` above, and only
    // that: placement and parse are for what a model declares.
    const declared = notes.filter((note) => !note.output && !note.unread);
-   return [
+   return enforced([
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
       ...statementRouteFindings(notes.filter((note) => !note.unread)),
       ...oldKeyFormFindings(notes.filter((note) => !note.unread)),
-   ];
+   ]);
 }
 
 /**

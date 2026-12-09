@@ -19,6 +19,7 @@ import {
 } from "./annotation_reader";
 import {
    checksStatementNotes,
+   deprecatedRouteCode,
    invalidCode,
    listed,
    OWN_PARSE_CHECKS,
@@ -73,10 +74,17 @@ function attachesLine(route: string, spec: RouteSpec): string {
    const elsewhere = [
       ...(own ? [`${ownWhere}: ${own.reports}`] : []),
       ...(generic
-         ? [`Anywhere else: ${code(invalidCode(route))}, which fails the load`]
+         ? [`Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}`]
          : []),
    ];
    return elsewhere.length > 0 ? `${where} ${elsewhere.join(". ")}.` : where;
+}
+
+/** What a registry finding on the route does: fail the load, or warn while the route's `enforcement` is `warn`. */
+function outcome(spec: RouteSpec): string {
+   return spec.enforcement === "warn"
+      ? "which warns (the route's enforcement is `warn`)"
+      : "which fails the load";
 }
 
 function capitalize(text: string): string {
@@ -89,7 +97,7 @@ function keysLine(route: string, spec: RouteSpec): string {
    if (spec.reserved) return "None yet.";
    if (!spec.keys) return "Open: any key is read as written.";
    const keys = [...spec.keys].sort().map(code).join(", ");
-   return `${keys}. Closed: any other key is ${code(`${routeCodeWord(route)}-unknown-key`)}, which fails the load.`;
+   return `${keys}. Closed: any other key is ${code(`${routeCodeWord(route)}-unknown-key`)}, ${outcome(spec)}.`;
 }
 
 /** The retired keys, each with its rewrite, or undefined. */
@@ -97,7 +105,7 @@ function retiredLines(route: string, spec: RouteSpec): string[] {
    const retired = Object.entries(spec.retiredKeys ?? {});
    if (retired.length === 0) return [];
    return [
-      `- **Retired keys** (${code(`${routeCodeWord(route)}-retired-key`)}, which fails the load):`,
+      `- **Retired keys** (${code(`${routeCodeWord(route)}-retired-key`)}, ${outcome(spec)}):`,
       ...retired.map(([key, rewrite]) => `  - ${code(`${key}=`)}: ${rewrite}.`),
    ];
 }
@@ -110,7 +118,7 @@ function parseLine(route: string, spec: RouteSpec): string | undefined {
    if (own) return `${own.reports}, which fails the load.`;
    const generic = unparseableCode(route);
    return parseCodes().includes(generic)
-      ? `${code(generic)}, which fails the load.`
+      ? `${code(generic)}, ${outcome(spec)}.`
       : undefined;
 }
 
@@ -120,6 +128,15 @@ function routeSection(route: string, spec: RouteSpec): string {
    if (spec.aliasOf && spec.retired) {
       lines.push(
          `A retired spelling of \`#(${spec.aliasOf})\`, no longer read: any note on it fails the load as \`${routeCodeWord(route)}-invalid\`, with the rewrite to \`#(${spec.aliasOf})\`.`,
+      );
+      return lines.join("\n");
+   }
+   if (spec.replacedBy) {
+      lines.push(
+         `Deprecated: any note on it is ${code(deprecatedRouteCode(route))}, ${outcome(spec)}, with the rewrite: ${spec.replacedBy}.`,
+         "",
+         `- **Attaches to:** ${capitalize(listed(spec.attachesTo))}.`,
+         `- **Payload:** ${spec.grammar}`,
       );
       return lines.join("\n");
    }
@@ -139,7 +156,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    if (parse) lines.push(`- **Does not parse:** ${parse}`);
    if (checksStatementNotes(route)) {
       lines.push(
-         `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, which fails the load.`,
+         `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, ${outcome(spec)}.`,
       );
    }
    return lines.join("\n");
@@ -156,11 +173,16 @@ export function annotationReference(): string {
             ? "reserved"
             : spec.retired
               ? "retired"
-              : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
-                ? "anywhere"
-                : spec.attachesTo.join(", ");
+              : spec.replacedBy
+                ? "deprecated"
+                : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
+                  ? "anywhere"
+                  : spec.attachesTo.join(", ");
          const keys =
-            spec.payload !== "tag" || spec.reserved || spec.retired
+            spec.payload !== "tag" ||
+            spec.reserved ||
+            spec.retired ||
+            spec.replacedBy
                ? "none"
                : spec.keys
                  ? "closed"

@@ -19,11 +19,18 @@
  * check reports, so a note gets one finding: see {@link OWN_PLACEMENT_CHECKS}
  * and {@link OWN_PARSE_CHECKS}. A reserved route is read by nothing yet, and
  * is never checked.
+ *
+ * A route deprecated as a whole (`replacedBy`) gets one finding per note, its
+ * rewrite, in place of these ({@link deprecatedRouteFindings}). A route whose
+ * `enforcement` is `"warn"` has every malformed finding on it warn instead of
+ * failing the load ({@link enforced}).
  */
 
 import type { DocumentLocation } from "@malloydata/malloy";
 import {
+   AGENT_HIDDEN_ROUTE,
    EVERY_PLACEMENT,
+   marksAgentHidden,
    PUBLISHER_ROUTES,
    payloadsOnRoute,
    publisherRouteOf,
@@ -171,8 +178,90 @@ function ownedRoute(text: string) {
    const route = publisherRouteOf(text.trimStart());
    if (route === undefined || route === "" || route === "!") return undefined;
    const spec = PUBLISHER_ROUTES[route];
-   if (!spec || spec.reserved) return undefined;
+   if (!spec || spec.reserved || spec.replacedBy !== undefined)
+      return undefined;
    return { route, spec };
+}
+
+/**
+ * The deprecated route (`replacedBy`) a note is on, as its reader reads it:
+ * `#(agent-hidden)` in every spelling the retrieval reader hides on
+ * ({@link readsAsAgentHidden}), any other on its route.
+ */
+export function deprecatedRouteOf(text: string): string | undefined {
+   const route = publisherRouteOf(text.trimStart());
+   if (route !== undefined && PUBLISHER_ROUTES[route]?.replacedBy !== undefined)
+      return route;
+   return readsAsAgentHidden(text) &&
+      PUBLISHER_ROUTES[AGENT_HIDDEN_ROUTE]?.replacedBy !== undefined
+      ? AGENT_HIDDEN_ROUTE
+      : undefined;
+}
+
+/**
+ * Whether the retrieval reader hides on a note (`marksAgentHidden`), so it
+ * is read whatever its spelling: `#( agent-hidden )` is no near miss.
+ */
+export function readsAsAgentHidden(text: string): boolean {
+   const trimmed = text.trimStart();
+   return (
+      marksAgentHidden(trimmed, "source") || marksAgentHidden(trimmed, "file")
+   );
+}
+
+/** A deprecated route's code: `deprecated-<route>` while it warns, `<route>-retired` once it fails. */
+export function deprecatedRouteCode(route: string): string {
+   return PUBLISHER_ROUTES[route]?.enforcement === "warn"
+      ? `deprecated-${routeCodeWord(route)}`
+      : `${routeCodeWord(route)}-retired`;
+}
+
+/**
+ * The finding for a note on a route deprecated as a whole, with its
+ * rewrite, or undefined for a note on no such route. Malformed, so it fails
+ * the load unless the route warns ({@link enforced}).
+ */
+export function deprecatedRouteFinding(
+   note: PlacedNote,
+): AnnotationFinding | undefined {
+   const route = deprecatedRouteOf(note.text);
+   if (route === undefined) return undefined;
+   const shownLine = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
+   const warns = PUBLISHER_ROUTES[route]?.enforcement === "warn";
+   return {
+      route,
+      outcome: "malformed",
+      code: deprecatedRouteCode(route),
+      message: warns
+         ? `\`${shownLine}\` is deprecated: \`${spellingOf(note, route)}\` is still read, and a later release fails the load on it`
+         : `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`,
+      rewrite: PUBLISHER_ROUTES[route]?.replacedBy ?? "remove it",
+      ...whereOf(note),
+   };
+}
+
+/**
+ * `findings` with each malformed one on a route whose `enforcement` is
+ * `"warn"` made a warning: still reported, with its code and rewrite, and the
+ * package loads.
+ */
+export function enforced(
+   findings: readonly AnnotationFinding[],
+): AnnotationFinding[] {
+   return findings.map((finding) =>
+      finding.outcome === "malformed" &&
+      PUBLISHER_ROUTES[finding.route]?.enforcement === "warn"
+         ? { ...finding, outcome: "deprecated" }
+         : finding,
+   );
+}
+
+/** Every code {@link deprecatedRouteFinding} can write. */
+export function deprecatedRouteCodes(): string[] {
+   return Object.entries(PUBLISHER_ROUTES)
+      .filter(([, spec]) => spec.replacedBy !== undefined)
+      .map(([route]) => deprecatedRouteCode(route))
+      .sort();
 }
 
 /** How the note spells its route: `##(secure)` on the model, `#(secure)` elsewhere. */
@@ -327,7 +416,8 @@ export function unparseableRouteFindings(
 /** Every `<route>-invalid` code {@link misplacedRouteFindings} can write. */
 export function placementCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) => {
-      if (spec.reserved || route === "" || route === "!") return [];
+      if (spec.reserved || spec.replacedBy || route === "" || route === "!")
+         return [];
       const own = OWN_PLACEMENT_CHECKS[route];
       const ownCheck = own && !own.reads ? own.covers : [];
       const reported = EVERY_PLACEMENT.filter(
@@ -341,7 +431,13 @@ export function placementCodes(): string[] {
 /** Whether {@link statementRouteFindings} checks notes on `route`. */
 export function checksStatementNotes(route: string): boolean {
    const spec = PUBLISHER_ROUTES[route];
-   return spec !== undefined && !spec.reserved && route !== "" && route !== "!";
+   return (
+      spec !== undefined &&
+      !spec.reserved &&
+      !spec.replacedBy &&
+      route !== "" &&
+      route !== "!"
+   );
 }
 
 /**
@@ -359,6 +455,7 @@ export function invalidCodes(): string[] {
 export function parseCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) =>
       spec.reserved ||
+      spec.replacedBy ||
       spec.payload !== "tag" ||
       route === "" ||
       route === "!" ||

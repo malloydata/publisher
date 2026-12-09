@@ -66,6 +66,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | Route | Attaches to | Payload | Keys |
 | --- | --- | --- | --- |
 | `#(access_filter)` | source | expression | none |
+| `#(agent-hidden)` | deprecated | none | none |
 | `#(authorize)` | source | expression | none |
 | `#(carries)` | source, join | list | none |
 | `#(classification)` | dimension, measure, view, join | list | none |
@@ -95,6 +96,13 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `access-filter-invalid`, which fails the load.
+
+### `#(agent-hidden)`
+
+Deprecated: any note on it is `deprecated-agent-hidden`, which warns (the route's enforcement is `warn`), with the rewrite: where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now.
+
+- **Attaches to:** The model file (`##`) or a source.
+- **Payload:** None. On a source it keeps the source out of agent retrieval and the agent catalog; `##(agent-hidden)` on a model file does so for every source the file declares. The source stays queryable by name. Still read while it warns.
 
 ### `#(authorize)`
 
