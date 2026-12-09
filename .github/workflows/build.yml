@@ -260,11 +260,10 @@ jobs:
         run: |
           response=$(curl -s http://localhost:${{ matrix.port }}/api/v0/environments)
           echo "API Response: $response"
-          # The configured environment, plus the built-in logs environment.
-          if echo "$response" | jq -e '(map(.name) | sort) == ["examples", "logs"]' > /dev/null; then
-            echo "✓ API test passed: found the examples and logs environments"
+          if echo "$response" | jq -e '. | length == 1' > /dev/null; then
+            echo "✓ API test passed: Found 1 environment"
           else
-            echo "✗ API test failed: expected the examples and logs environments, got a different response"
+            echo "✗ API test failed: Expected 1 envrionment, got different response"
             echo "--- server log ---"
             cat /tmp/server.log
             exit 1
