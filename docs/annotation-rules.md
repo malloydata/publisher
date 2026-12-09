@@ -25,8 +25,8 @@ carries the code.
 ## The rules, one per decision
 
 Each row is one rule, with the code it reports and its outcome. `<route>` is the route's code word:
-its name with `_` written `-` (`access-filter`), `persist` for `#@`, `rollup` for `#(preaggregate)`
-and `markdown` for its alias `#(text)`.
+its name with `_` written `-` (`access-filter`), `persist` for `#@`, and the route an alias spells
+for an alias (`markdown` for `#(text)`, `rollup` for the retired `#(preaggregate)`).
 
 | Rule | Code | Outcome |
 |---|---|---|
@@ -41,7 +41,7 @@ and `markdown` for its alias `#(text)`.
 | A near miss of a materialization route or directive (`#(materialise)`, `#(extrct)`, `#@persist`, `#@ persits`) | `materialization-near-miss` | fails the load |
 | A near miss of another owned route (`#(clasification)`, `# (doc)`) | `annotation-near-miss` | warns |
 | A prefix Malloy cannot route (`#percent`) | `annotation-malformed-route` | warns |
-| An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), `#@ preaggregate grain="a, b"`, keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
+| An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; `#(index_values)`, a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
@@ -58,7 +58,7 @@ and `markdown` for its alias `#(text)`.
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
 | `#(extract)` beside `#(materialize)` or `#@ persist` on the same object | `extract-and-stored` | fails the load |
 | An annotation walk that ran out of budget, so some notes were not checked | `annotation-walk-incomplete` | fails the load |
-| `#@ preaggregate`, or `#(preaggregate)` | `deprecated-preaggregate-annotation`, with the `#(rollup)` rewrite | warns, and is read as that `#(rollup)` |
+| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `rollup-invalid`, with the exact `#(rollup)` rewrite | fails the load |
 
 **Held: renderer and report tags.** The quoting of report, given and drill values (`layout=grid`,
 `kind=text`, `control=select`, `drill given=X`), a boolean written `autorun=false`, and `break=false`
@@ -78,7 +78,7 @@ a `#(materialize)` note", and the annotation ratchet in `layer_rules.spec.ts` fa
 uses a regular expression of its own.
 
 Malloy's own sigil routes are not bare tags and keep their spelling: `#@` (persistence:
-`#@ persist`, `#@ -persist`, the deprecated `#@ preaggregate`), `##!` (compiler flags) and `#"`
+`#@ persist`, `#@ -persist`), `##!` (compiler flags) and `#"`
 (a doc string).
 
 Where it is enforced (`packages/server/src/service/annotation_near_miss.ts`):
