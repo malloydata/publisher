@@ -183,8 +183,6 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
    let pg: { host: string; port: number; userName: string; password: string };
    const cleanups: (() => void)[] = [];
    const dirs: Record<string, string> = {};
-   /** Each package's built manifest entries, by its name. */
-   const built: Record<string, Record<string, Record<string, unknown>>> = {};
    let server: SpawnedServer;
 
    const api = (pkg: string) =>
@@ -345,39 +343,61 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
       for (const cleanup of cleanups) cleanup();
    });
 
-   for (const [pkg, spec] of Object.entries(PACKAGES)) {
+   /**
+    * One run of `pkg` building its extract and its stored source, as a host
+    * instructs it: run once, whichever test asks first.
+    */
+   const builds = new Map<
+      string,
+      Promise<{ extractAddress: string; storedAddress: string; settled: Run }>
+   >();
+   function buildOnce(pkg: string) {
+      let pending = builds.get(pkg);
+      if (!pending) {
+         pending = (async () => {
+            const spec = PACKAGES[pkg];
+            const plan = (await (
+               await fetch(`${api(pkg)}/build-plan`)
+            ).json()) as { sources: Record<string, Record<string, unknown>> };
+            const extract = plan.sources[`${spec.extract}@${pkg}.malloy`];
+            // A stored source is keyed by its file's URL.
+            const stored = Object.values(plan.sources).find(
+               (s) => s.name === spec.stored && !s.extract,
+            )!;
+            expect(extract?.extract).toBeDefined();
+            expect(stored).toBeDefined();
+            expect(stored.extract).toBeUndefined();
+            const extractAddress = String(extract.sourceEntityId);
+            const storedAddress = String(stored.sourceEntityId);
+            const settled = await run(pkg, {
+               buildInstructions: {
+                  sources: [
+                     {
+                        sourceEntityId: extractAddress,
+                        materializedTableId: "a1",
+                        physicalTableName: `${extractAddress}__g1`,
+                        destination: spec.destination,
+                        extract: { generation: 1 },
+                     },
+                     {
+                        sourceEntityId: storedAddress,
+                        materializedTableId: "b1",
+                        physicalTableName: `${pkg}_b_t1`,
+                     },
+                  ],
+               },
+            });
+            return { extractAddress, storedAddress, settled };
+         })();
+         builds.set(pkg, pending);
+      }
+      return pending;
+   }
+
+   for (const pkg of Object.keys(PACKAGES)) {
       it(`${pkg}: one run builds the extract and the stored source`, async () => {
-         const plan = (await (
-            await fetch(`${api(pkg)}/build-plan`)
-         ).json()) as { sources: Record<string, Record<string, unknown>> };
-         const extract = plan.sources[`${spec.extract}@${pkg}.malloy`];
-         // A stored source is keyed by its file's URL.
-         const stored = Object.values(plan.sources).find(
-            (s) => s.name === spec.stored && !s.extract,
-         )!;
-         expect(extract?.extract).toBeDefined();
-         expect(stored).toBeDefined();
-         expect(stored.extract).toBeUndefined();
-         const extractAddress = String(extract.sourceEntityId);
-         const storedAddress = String(stored.sourceEntityId);
-         const settled = await run(pkg, {
-            buildInstructions: {
-               sources: [
-                  {
-                     sourceEntityId: extractAddress,
-                     materializedTableId: "a1",
-                     physicalTableName: `${extractAddress}__g1`,
-                     destination: spec.destination,
-                     extract: { generation: 1 },
-                  },
-                  {
-                     sourceEntityId: storedAddress,
-                     materializedTableId: "b1",
-                     physicalTableName: `${pkg}_b_t1`,
-                  },
-               ],
-            },
-         });
+         const { extractAddress, storedAddress, settled } =
+            await buildOnce(pkg);
          expect({
             status: settled.status,
             error: settled.error ?? null,
@@ -389,7 +409,6 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
             failures: {},
             entries: [extractAddress, storedAddress].sort(),
          });
-         built[pkg] = settled.manifest?.entries ?? {};
       });
    }
 
@@ -401,7 +420,7 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
             JSON.stringify({
                builtAt: new Date().toISOString(),
                strict: false,
-               entries: built[pkg],
+               entries: (await buildOnce(pkg)).settled.manifest?.entries ?? {},
             }),
          );
          const bound = await fetch(api(pkg), {
