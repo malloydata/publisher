@@ -24,6 +24,9 @@ before measuring, and say which and why:
       python3 <eval-loop>/scripts/workload_from_logs.py --package <target> \
         --rows <logs>/queries.jsonl > <logs>/workload.jsonl
 
+  `count` comes out as runs a day, from the rows' timestamps; rows with no
+  time need `--days <the window>`.
+
   The window is chosen as in `sample-logs` step 2.
 - **A written workload**: `workload.jsonl` in the history package, written by a
   person. Read its `workloadNote` in `set.json`; it may say the counts mean

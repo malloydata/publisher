@@ -110,7 +110,10 @@ days' replays compare query by query. A host's logs are the usual source:
 `scripts/workload_from_logs.py` writes the file from a Publisher log at debug
 level (the request body holds the query text; the access record never does),
 or from any JSONL of executed queries, such as a host's request logs. A query
-that names givens without their values is left out, not guessed. A package
+that names givens without their values is left out, not guessed, and a
+refused or failed one is left out and counted. `count` is runs a day: the
+window's runs over its days, from the rows' timestamps or `--days`, and with
+neither the file is refused. A package
 name logged in more than one environment is refused until `--environment`
 names one.
 

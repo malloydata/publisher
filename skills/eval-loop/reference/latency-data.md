@@ -40,7 +40,7 @@ One row per replayed query, per replay (`R measure` on a latency task, from
 |---|---|---|
 | `median_ms`, `min_ms`, `max_ms` | ms, the server's execution time over the timed repeats (the warm-up call is not timed). The round trip stands in on a server too old to report execution time | every call failed (`error` says why) |
 | `bytes` | bytes the warehouse scanned for the last timed call. 0: a result cache answered | the server did not report bytes (a host older than 0.18.12 behind a proxy, DuckDB) |
-| `times_run` | runs of this query in the workload's window | the workload gave no count. Readers count it once |
+| `times_run` | runs of this query a day, as the workload counts them | the workload gave no count. Readers count it once |
 | `served_from` | the tiers that answered the timed repeats, sorted and comma-joined (below) | never null on a query that ran |
 | `table_id` | the table the path report names for the last timed call | no table answered, or the server sent no path report |
 | `engine` | where it ran: `warehouse` (live, or a table in the warehouse) or `lake` (the managed lake) | what answered is unknown |

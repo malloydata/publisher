@@ -26,14 +26,22 @@ Two inputs:
   lines, so a replay can split its time by surface).
 
 A query that names givens without their values cannot be replayed as it ran:
-it is left out and counted, never guessed. Failed queries (status not 2xx)
-are left out. Identical queries (same text, model and givens) are counted
-once with their total. A summary goes to stderr.
+it is left out and counted, never guessed. A refused query (access denied, a
+source not queryable: 403 or 404, or an `outcome` of `denied_*` or
+`refused_*`) and a failed one (any other status not 2xx) are left out and
+counted apart. Identical queries (same text, model and givens) are one line.
+
+`count` is runs a day, which is how `simulate` reads it: the runs in the
+window divided by the window's days. The window is `--days`, else the span of
+the input's timestamps (`at` or `timestamp`), at least one day. Input with no
+timestamps and no `--days` is refused: a count over an unknown window cannot
+be made a rate. A summary goes to stderr.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
+import datetime as dt
 import json
 import re
 import sys
@@ -44,6 +52,51 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 QUERY_LINE = re.compile(
     r"POST /api/v0/environments/(?P<env>[^/\s]+)/packages/(?P<pkg>[^/\s]+)"
     r"/models/(?P<model>[^\s?]+?)/query(?:\?\S*)?\s+(?P<json>\{.*\})\s*$")
+
+
+DAY_S = 86_400.0
+
+
+def refusal(status: int | None, outcome: str | None) -> str | None:
+    """Why a query was left out, from its status and access-record outcome:
+    `refused (...)` when the server refused it, `the query failed` when it
+    ran and failed, None when it succeeded."""
+    if outcome is not None and outcome not in ("ok", ""):
+        if outcome.startswith(("denied", "refused")):
+            return f"refused ({outcome})"
+        return f"the query failed ({outcome})"
+    if status is None or 200 <= status < 300:
+        return None
+    if status in (403, 404):
+        return f"refused ({status})"
+    return "the query failed"
+
+
+def stamp(value: Any) -> float | None:
+    """A timestamp as epoch seconds, or None."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) / (1000.0 if value > 1e11 else 1.0)
+    try:
+        t = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+def window_days(items: Iterable[dict[str, Any]]) -> float | None:
+    """The span of the items' timestamps in days, at least 1; None when none
+    carries one."""
+    ts = [t for t in (it.get("at") for it in items) if t is not None]
+    if not ts:
+        return None
+    return max(1.0, (max(ts) - min(ts)) / DAY_S)
+
+
+def per_day(lines: list[dict[str, Any]], days: float) -> list[dict[str, Any]]:
+    """Each line's count as runs a day over a window of `days`."""
+    return [{**w, "count": round(w["count"] / days, 4)} for w in lines]
 
 
 def query_text(payload: dict[str, Any]) -> str | None:
@@ -76,11 +129,13 @@ def from_publisher_log(lines: Iterable[str], package: str,
         if not isinstance(payload, dict):
             yield {"skip": "no request body (the log is not at debug level)"}
             continue
-        if not 200 <= int(rec.get("statusCode") or 0) < 300:
-            yield {"skip": "the query failed"}
+        why = refusal(int(rec.get("statusCode") or 0), rec.get("outcome"))
+        if why:
+            yield {"skip": why}
             continue
         yield {"query": query_text(payload), "modelPath": urllib.parse.unquote(m["model"]),
-               "givens": payload.get("givens") or None, "count": 1, "environment": env}
+               "givens": payload.get("givens") or None, "count": 1, "environment": env,
+               "at": stamp(rec.get("timestamp"))}
 
 
 def from_rows(lines: Iterable[str], package: str,
@@ -93,12 +148,19 @@ def from_rows(lines: Iterable[str], package: str,
             continue
         if environment is not None and r.get("environment") not in (None, environment):
             continue
+        status = r.get("status")
+        why = refusal(int(status) if str(status or "").isdigit() else None,
+                      r.get("outcome") or (status if isinstance(status, str) and not status.isdigit() else None))
+        if why:
+            yield {"skip": why}
+            continue
         if r.get("givenKeys") and not r.get("givens"):
             yield {"skip": "names givens without their values"}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
                "givens": r.get("givens") or None, "count": int(r.get("count") or 1),
-               "surface": r.get("surface") or None, "environment": r.get("environment") or None}
+               "surface": r.get("surface") or None, "environment": r.get("environment") or None,
+               "at": stamp(r.get("at") or r.get("timestamp"))}
 
 
 def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -120,7 +182,8 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
         else:
             # The environment keeps two packages of one name apart; it is not
             # a field the replay reads.
-            merged[key] = {k: v for k, v in it.items() if v is not None and k != "environment"}
+            merged[key] = {k: v for k, v in it.items()
+                           if v is not None and k not in ("environment", "at")}
     out = sorted(merged.values(), key=lambda w: (-w["count"], w["query"]))
     return out, skipped
 
@@ -134,7 +197,14 @@ def main(argv: list[str] | None = None) -> int:
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--publisher-log", help="a Publisher server log at debug level")
     src.add_argument("--rows", help="a JSONL file of executed queries")
+    ap.add_argument("--days", type=float, default=None,
+                    help="the window the input covers, in days; `count` is runs over it a day. "
+                         "Default: the span of the input's timestamps, at least one day")
     a = ap.parse_args(argv)
+    if a.days is not None and not a.days > 0:
+        print(f"Invalid --days: expected a number of days above 0, got {a.days:g}. Fix: --days 7",
+              file=sys.stderr)
+        return 2
     path = a.publisher_log or a.rows
     with open(path, encoding="utf-8", errors="replace") as f:
         items = list(from_publisher_log(f, a.package, a.environment) if a.publisher_log
@@ -148,10 +218,19 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     lines, skipped = workload(items)
-    for w in lines:
-        print(json.dumps(w))
+    days = a.days or window_days(it for it in items if "skip" not in it)
+    if lines and days is None:
+        print("Invalid input: no query carries a timestamp, so the window it covers is unknown and "
+              "its counts cannot be made runs a day. Fix: pass --days <the window in days>",
+              file=sys.stderr)
+        return 2
     total = sum(w["count"] for w in lines)
-    print(f"{len(lines)} distinct queries ({total} runs) on {a.package}"
+    for w in per_day(lines, days or 1.0):
+        print(json.dumps(w))
+    refused = sum(n for why, n in skipped.items() if why.startswith("refused"))
+    print(f"{len(lines)} distinct queries ({total} runs over {days or 0:g} days"
+          + (", from --days" if a.days else ", from the timestamps") + f") on {a.package}"
+          + f"; {refused} refused"
           + "".join(f"; left out {n}: {why}" for why, n in sorted(skipped.items())), file=sys.stderr)
     if not lines and skipped.get("no request body (the log is not at debug level)"):
         print("Fix: restart Publisher with PUBLISHER_LOGGING_LEVEL=debug for the capture window",

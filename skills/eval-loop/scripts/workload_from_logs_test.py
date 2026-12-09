@@ -51,7 +51,8 @@ class PublisherLog(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("Fix: add --environment bench", err.getvalue())
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
-            code = wl.main(["--package", "perfshop", "--environment", "prod", "--publisher-log", f.name])
+            code = wl.main(["--package", "perfshop", "--environment", "prod", "--days", "1",
+                            "--publisher-log", f.name])
         self.assertEqual((code, [json.loads(l)["count"] for l in out.getvalue().splitlines()]), (0, [1]))
 
     def test_givens_are_part_of_what_makes_a_query_the_same(self):
@@ -75,6 +76,69 @@ class PublisherLog(unittest.TestCase):
         rec = {"durationMs": 5, "statusCode": 200}
         got, skipped = self.go([f"info: {URL} {json.dumps(rec)}\n"])
         self.assertEqual(skipped, {"no request body (the log is not at debug level)": 1})
+
+    def test_refused_queries_are_left_out_and_counted_apart_from_failed_ones(self):
+        # Trimmed from Publisher 0.22.1's log of a FeederWatch session: a
+        # refused query's line has a status and the server's reason, nothing
+        # else to replay.
+        base = ("\x1b[32minfo\x1b[39m: POST /api/v0/environments/default/packages/feederwatch/models/"
+                "index.malloy/query ")
+        def real(query, status, reason):
+            return base + json.dumps({"payload": {"compactJson": True, "query": query},
+                                      "response": {"code": status, "reason": reason},
+                                      "statusCode": status}) + "\n"
+        lines = [real("run: backyard_counts -> { where: season = 2023 aggregate: checklist_count }",
+                      403, "ACCESS_DENIED"),
+                 real("run: duckdb.table('data/sites.parquet') -> { aggregate: c is count() }",
+                      404, "NOT_QUERYABLE"),
+                 real("run: feederwatch -> { group_by: PROJ_PERIOD_ID aggregate: m is min(Year*100) }",
+                      400, "BAD_REQUEST"),
+                 base + json.dumps({"payload": {"query": "run: feederwatch -> { aggregate: record_count }"},
+                                    "statusCode": 200}) + "\n"]
+        got, skipped = wl.workload(wl.from_publisher_log(lines, "feederwatch"))
+        self.assertEqual([w["query"] for w in got], ["run: feederwatch -> { aggregate: record_count }"])
+        self.assertEqual(skipped, {"refused (403)": 1, "refused (404)": 1, "the query failed": 1})
+
+
+class PerDay(unittest.TestCase):
+    def run_main(self, rows, *flags):
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+        self.addCleanup(pathlib.Path(f.name).unlink)
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = wl.main(["--package", "p", "--rows", f.name, *flags])
+        return code, [json.loads(l) for l in out.getvalue().splitlines()], err.getvalue()
+
+    ROW = {"package": "p", "modelPath": "m.malloy", "query": "run: a -> b"}
+
+    def test_a_week_of_logs_is_counted_as_runs_a_day(self):
+        rows = [{**self.ROW, "at": f"2026-11-{d:02d}T10:00:00Z"} for d in (1, 2, 3, 4, 5, 6, 8)]
+        code, got, err = self.run_main(rows)
+        self.assertEqual((code, got[0]["count"]), (0, 1.0))
+        self.assertIn("7 runs over 7 days, from the timestamps", err)
+
+    def test_days_overrides_the_timestamps(self):
+        rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z"}] * 14
+        code, got, _ = self.run_main(rows, "--days", "7")
+        self.assertEqual((code, got[0]["count"]), (0, 2.0))
+
+    def test_no_timestamps_and_no_days_is_refused(self):
+        code, got, err = self.run_main([self.ROW, self.ROW])
+        self.assertEqual((code, got), (2, []))
+        self.assertIn("Fix: pass --days", err)
+
+    def test_a_refused_row_is_left_out_and_said(self):
+        rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z"},
+                {**self.ROW, "query": "run: s -> x", "outcome": "denied_filter", "status": 403},
+                {**self.ROW, "query": "run: s -> y", "outcome": "bad_request", "status": 400}]
+        code, got, err = self.run_main(rows)
+        self.assertEqual([w["query"] for w in got], ["run: a -> b"])
+        self.assertIn("1 refused", err)
+        self.assertIn("left out 1: refused (denied_filter)", err)
+        self.assertIn("left out 1: the query failed (bad_request)", err)
 
 
 class Rows(unittest.TestCase):

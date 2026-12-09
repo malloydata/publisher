@@ -59,7 +59,7 @@ sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 import ledger  # noqa: E402
 from optimization_package import install_for, read, read_actual  # noqa: E402
-from workload_from_logs import workload  # noqa: E402
+from workload_from_logs import per_day, stamp, window_days, workload  # noqa: E402
 import attempts  # noqa: E402
 
 MAX_CHAIN = 3
@@ -297,16 +297,24 @@ def main(argv: list[str] | None = None) -> int:
     if left:
         print("  left out: " + ", ".join(f"{n} {why}" for why, n in sorted(left.items())))
 
-    rows = [{"query": q["query_text"], "modelPath": q["model_path"], "package": q["package"]}
+    rows = [{"query": q["query_text"], "modelPath": q["model_path"], "package": q["package"],
+             "at": stamp(q.get("at"))}
             for q in queries
             if q.get("package") == package and q.get("status") in ("ok", "200", "")]
-    items = ({"query": r["query"], "modelPath": r["modelPath"], "count": 1} for r in rows)
+    items = [{"query": r["query"], "modelPath": r["modelPath"], "count": 1, "at": r["at"]} for r in rows]
     lines, skipped = workload(items)
+    # simulate reads a count as runs a day, so the window's runs are divided
+    # by its days; with no time on any row the window is unknown.
+    days = window_days(items)
     wl = out / "workloads" / f"{a.label}.jsonl"
-    wl.parent.mkdir(parents=True, exist_ok=True)
-    wl.write_text("".join(json.dumps(w) + "\n" for w in lines))
-    print(f"workload: {len(lines)} distinct queries from {len(rows)} that succeeded -> {wl}"
-          + (f"; left out {skipped}" if skipped else ""))
+    if lines and days is None:
+        print(f"workload: not written: none of the {len(rows)} queries carries a time, so runs a "
+              f"day is unknown")
+    else:
+        wl.parent.mkdir(parents=True, exist_ok=True)
+        wl.write_text("".join(json.dumps(w) + "\n" for w in per_day(lines, days or 1.0)))
+        print(f"workload: {len(lines)} distinct queries from {len(rows)} that succeeded, as runs a day "
+              f"over {days or 0:g} days -> {wl}" + (f"; left out {skipped}" if skipped else ""))
     print(f"next: python3 eval.py run --set {out} --label <run>")
     print(out)
     return 0
