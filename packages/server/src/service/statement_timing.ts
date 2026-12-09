@@ -27,6 +27,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { externalEnv } from "../settings";
 import { duckDBInstanceId } from "./duckdb_lockdown";
+import { destinationThreadsOf } from "./duckdb_session_setup";
 
 /** What the gate observed while one metered statement ran. */
 export interface StatementTiming {
@@ -40,10 +41,158 @@ export interface StatementTiming {
    nativeInFlight?: number;
    /** The native instance of the first session granted. */
    instance?: number;
+   /**
+    * The thread count of the instance of the first session asked for, when
+    * it is a storage destination's with its own (`duckdb.destinationThreads`);
+    * undefined otherwise. Read at request, so a run cancelled while it waits
+    * for that session has it too.
+    */
+   threads?: number;
    /** The first session granted. */
    session?: number;
    /** Statements queued or running on a session when this run asked for it, the most seen. */
    sessionInFlight?: number;
+   /**
+    * Each hold of a session's gate the run took, in grant order: the session
+    * and the wall-clock span it held the gate for ({@link wallClockMs}, so
+    * it compares with DuckDB's log timestamps, to the microsecond). Only this run's statement runs on
+    * that session inside the span, so a per-session log read can be cut to it
+    * (storage_read.ts).
+    */
+   holds?: SessionHold[];
+   /**
+    * Run as each of this run's holds ends, while the gate is still held and
+    * before the next statement queued on the session is granted it, so work
+    * on the session here waits for nothing. The statement's result has
+    * already gone back to its caller, which does not wait for it: the next
+    * statement on the session does. `inHold` runs its argument as part of
+    * the hold: a statement it runs on the session passes the gate. Runs
+    * after a statement that failed as well as one that succeeded. Called
+    * synchronously by the gate as the statement settles. Must not throw.
+    */
+   beforeRelease?: (
+      hold: SessionHold,
+      inHold: <T>(fn: () => Promise<T>) => Promise<T>,
+   ) => Promise<void>;
+}
+
+/** `Date.now()` minus `performance.now()`, found at a tick of `Date.now()`. */
+let clockOffset: number | undefined;
+
+/** The widest window, in milliseconds, a tick is accepted through: 5 µs. */
+const SYNC_WINDOW_MS = 0.005;
+
+/**
+ * The offset at the moment `Date.now()` ticks, so it is exact to the loop's
+ * few microseconds rather than to a whole millisecond. A tick is known only
+ * to lie between the monotonic reads either side of the `Date.now()` that
+ * saw it, so a thread descheduled inside the loop widens that window and
+ * leaves the offset off by the whole stall (tens of microseconds seen on a
+ * CI runner). A tick found through a window wider than {@link SYNC_WINDOW_MS}
+ * is passed over for the next one; the narrowest seen is used if none is
+ * narrow enough. Spins for 5 ms at most, once a minute; a frozen `Date.now()`
+ * spins the whole 5 ms and settles for the whole millisecond.
+ */
+function syncClock(): number {
+   let seen = Date.now();
+   let before = performance.now();
+   const deadline = before + 5;
+   let best = NaN;
+   let bestWindow = Infinity;
+   for (;;) {
+      const wall = Date.now();
+      const after = performance.now();
+      if (wall !== seen) {
+         const window = after - before;
+         if (window < bestWindow) {
+            bestWindow = window;
+            best = wall - (before + after) / 2;
+         }
+         if (window <= SYNC_WINDOW_MS) return best;
+         seen = wall;
+      }
+      // A frozen Date.now() (a test's fake clock) never ticks: settle for
+      // the whole millisecond rather than spin forever.
+      if (after > deadline) {
+         return Number.isNaN(best) ? wall + 0.5 - after : best;
+      }
+      before = after;
+   }
+}
+
+/** When the offset was last synced, in `performance.now()` time. */
+let clockSyncedAt = 0;
+
+/**
+ * Times the wall clock was seen to step: `Date.now()` moved at least
+ * {@link CLOCK_STEP_MS} from where the monotonic clock put it. An NTP step or
+ * a VM resume does that; the slow drift between the two clocks, which a
+ * resync absorbs, stays far below it. A hold that saw one has no span a log
+ * read can trust.
+ */
+let clockSteps = 0;
+
+/**
+ * How far `Date.now()` must move from the estimate to count as a step. Drift
+ * between two reads of the clock stays under it unless no statement read the
+ * clock for 20 s at NTP's fastest slew (500 ppm); a step smaller than it can
+ * cut that much off the end of a hold's span.
+ */
+const CLOCK_STEP_MS = 10;
+
+/** The count of wall-clock steps seen so far ({@link wallClockMs}). */
+export function clockStepCount(): number {
+   return clockSteps;
+}
+
+/** Synced again this often, so a slow drift between the two clocks stays small. */
+const CLOCK_RESYNC_MS = 60_000;
+
+/**
+ * The wall-clock time in milliseconds with a microsecond fraction: the clock
+ * DuckDB stamps its log with, which `Date.now()` gives only to the whole
+ * millisecond. Synced to a tick of `Date.now()` on first use, after a step
+ * (the estimate leaving the millisecond `Date.now()` reports), and each
+ * minute.
+ */
+export function wallClockMs(): number {
+   const wall = Date.now();
+   const p = performance.now();
+   let now = clockOffset === undefined ? NaN : clockOffset + p;
+   // The tolerance covers a tick between the two reads. A drift inside the
+   // millisecond passes the check, so the offset is also synced each minute.
+   if (Math.abs(now - wall) >= CLOCK_STEP_MS) clockSteps++;
+   if (
+      !(now >= wall - 0.05 && now < wall + 1.05) ||
+      p - clockSyncedAt > CLOCK_RESYNC_MS
+   ) {
+      clockOffset = syncClock();
+      clockSyncedAt = performance.now();
+      now = clockOffset + clockSyncedAt;
+   }
+   return now;
+}
+
+/**
+ * Syncs the clock to `Date.now()` now. The two clocks drift apart by a few
+ * parts per million (about 4.5 ppm, 270 microseconds a minute, measured on
+ * macOS, where the monotonic clock is not slewed with the wall clock), so a
+ * test that compares {@link wallClockMs} with another clock to the
+ * microsecond starts from a fresh sync rather than one up to a minute old.
+ */
+export function resyncWallClockForTesting(): void {
+   clockOffset = syncClock();
+   clockSyncedAt = performance.now();
+}
+
+/** One hold of a session's statement gate. */
+export interface SessionHold {
+   readonly connection: object;
+   readonly grantedAt: number;
+   /** {@link clockStepCount} at the grant. */
+   readonly clockStepsAtGrant: number;
+   /** Unset while the gate is held. */
+   releasedAt?: number;
 }
 
 /** The split a usage record carries; absent when the run took no gate. */
@@ -53,6 +202,7 @@ export interface StatementTimingFields {
    nativeInFlight?: number;
    nativePool: number;
    instance?: number;
+   threads?: number;
    session?: number;
    sessionInFlight?: number;
 }
@@ -102,6 +252,7 @@ export function timingFields(
       nativeInFlight: timing.nativeInFlight,
       nativePool: nativePoolSize(),
       instance: timing.instance,
+      threads: timing.threads,
       session: timing.session,
       sessionInFlight: timing.sessionInFlight,
    };
@@ -138,6 +289,14 @@ function maxOf(a: number | undefined, b: number): number {
 /** One gate acquire, from its request: the gate calls exactly one of `granted` or `abandoned`, then `released` after a grant. */
 export interface GateTicket {
    granted(): void;
+   /**
+    * The run's {@link StatementTiming.beforeRelease} for this hold, or
+    * undefined when there is none to run, so the gate releases at once as it
+    * always has. Never rejects.
+    */
+   finishing(
+      inHold: <T>(fn: () => Promise<T>) => Promise<T>,
+   ): Promise<void> | undefined;
    abandoned(): void;
    released(): void;
 }
@@ -155,11 +314,18 @@ export function gateRequested(connection: object): GateTicket {
    if (timing) {
       timing.firstRequestAt ??= requestedAt;
       timing.sessionInFlight = maxOf(timing.sessionInFlight, ahead);
+      // Read at request, not grant, so a statement cancelled while it waits
+      // for a destination's session still reports the destination's pool.
+      if (timing.session === undefined && timing.threads === undefined) {
+         timing.threads = destinationThreadsOf(connection);
+      }
    }
    let done = false;
+   let hold: SessionHold | undefined;
    const leave = () => {
       if (done) return;
       done = true;
+      if (hold) hold.releasedAt = wallClockMs();
       sessionLoad.set(
          connection,
          Math.max(0, (sessionLoad.get(connection) ?? 1) - 1),
@@ -176,10 +342,34 @@ export function gateRequested(connection: object): GateTicket {
             timing.session = sessionId(connection);
             timing.instance = instanceOf(connection);
          }
+         // Only a run that reads its holds back records them: the clock
+         // they are timed by costs a sync now and then.
+         if (timing.beforeRelease) {
+            hold = {
+               connection,
+               grantedAt: wallClockMs(),
+               clockStepsAtGrant: clockSteps,
+            };
+            (timing.holds ??= []).push(hold);
+         }
+      },
+      finishing(inHold) {
+         if (done || !hold || !timing?.beforeRelease) return undefined;
+         try {
+            // Its own failure is its own to record; the statement stands.
+            return timing.beforeRelease(hold, inHold).catch(() => {});
+         } catch {
+            return undefined;
+         }
       },
       abandoned: leave,
       released: leave,
    };
+}
+
+/** The timing of the metered run the calling context is part of, if any. */
+export function currentStatementTiming(): StatementTiming | undefined {
+   return current.getStore();
 }
 
 function instanceOf(connection: object): number | undefined {

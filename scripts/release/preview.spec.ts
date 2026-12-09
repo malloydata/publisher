@@ -2,20 +2,146 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { gatedLine } from "./preview.mjs";
+import { gateStates, HOLD, previewBody } from "./preview.mjs";
 
-const plan = { sha: "aaaaaaa1111111111111111111111111111111111", releases: [] };
+const sha = (c: string) => c.repeat(40);
+const commit = (c: string, ships = true) => ({
+  sha: sha(c),
+  subject: `change ${c}`,
+  ships,
+});
+const marks = (cross: string, main: string) =>
+  new Map([
+    [
+      "publisher/cross-platform",
+      { state: cross, target_url: `https://runs/${cross}` },
+    ],
+    ["publisher/main-thread", { state: main, target_url: "https://runs/mt" }],
+  ]);
 
-describe("the preview's gated line", () => {
-  it("says so when main's head has passed the gates", () => {
-    expect(gatedLine(plan, plan.sha)).toContain("Every change below");
+describe("the gate state of each commit since the last release", () => {
+  it("stops at the newest commit that passed, the one a release takes", async () => {
+    const byCommit = new Map([
+      [sha("c"), new Map()],
+      [sha("b"), marks("failure", "success")],
+      [sha("a"), marks("success", "success")],
+    ]);
+    const states = await gateStates(
+      [commit("c"), commit("b"), commit("a"), commit("0")],
+      async (s: string) => byCommit.get(s) ?? new Map(),
+      (s: string) =>
+        s === sha("c")
+          ? { status: "in_progress", url: "https://runs/c" }
+          : null,
+    );
+    expect(states.map((s) => [s.sha[0], s.gate])).toEqual([
+      ["c", "running"],
+      ["b", "failed"],
+      ["a", "passed"],
+    ]);
+    expect(states[1]).toMatchObject({
+      failures: ["publisher/cross-platform"],
+      url: "https://runs/failure",
+    });
   });
 
-  it("names the newest gated commit when it is behind main's head", () => {
-    expect(gatedLine(plan, "bbbbbbb2222")).toContain("bbbbbbb:");
+  it("reads a finished run that left no mark as no run", async () => {
+    const [state] = await gateStates(
+      [commit("c")],
+      async () => new Map(),
+      () => ({ status: "completed", url: "https://runs/c" }),
+    );
+    expect(state.gate).toBe("none");
+  });
+});
+
+describe("the Next release issue", () => {
+  const base = {
+    head: sha("c"),
+    since: "v0.18.12",
+    plan: null,
+    notes: "",
+    held: false,
+    repoUrl: "https://github.com/o/r",
+  };
+
+  it("says nothing can release when no commit has passed, and names the failed run", () => {
+    const body = previewBody({
+      ...base,
+      states: [
+        {
+          ...commit("c"),
+          gate: "failed",
+          failures: ["publisher/cross-platform"],
+          url: "https://runs/x",
+        },
+      ],
+    });
+    expect(body).toContain("**Nothing can release.**");
+    expect(body).toContain("**failed** cross-platform ([run](https://runs/x))");
+    expect(body).not.toContain("[!TIP]");
   });
 
-  it("says when nothing since the last release has passed", () => {
-    expect(gatedLine(plan, null)).toContain("No commit since the last release");
+  it("splits what ships from what waits", () => {
+    const body = previewBody({
+      ...base,
+      states: [
+        { ...commit("c"), gate: "running", url: "https://runs/c" },
+        { ...commit("a"), gate: "passed" },
+      ],
+      plan: {
+        releases: [
+          {
+            line: "publisher",
+            packages: ["@malloy-publisher/server"],
+            previous: "v0.18.12",
+            version: "0.18.13",
+            level: "patch",
+          },
+        ],
+      },
+      notes: "### Fixes\n\n- change a",
+    });
+    const [ships, waits] = body.split("## Waiting on the release gates");
+    expect(ships).toContain("A release now tags **aaaaaaa**");
+    expect(ships).toContain("**0.18.13** (patch)");
+    expect(ships).toContain("- change a");
+    expect(waits).toContain("change c");
+    expect(waits).toContain("**running** ([run](https://runs/c))");
+    expect(waits).not.toContain("change a");
+  });
+
+  it("asks for a gate run when nothing is testing main's head", () => {
+    const body = previewBody({
+      ...base,
+      states: [
+        { ...commit("c", false), gate: "none" },
+        {
+          ...commit("b"),
+          gate: "failed",
+          failures: ["publisher/cross-platform"],
+          url: "https://runs/b",
+        },
+      ],
+    });
+    expect(body).toContain("change c _(ships nothing)_");
+    expect(body).toContain("[!TIP]");
+    expect(body).toContain("actions/workflows/release-gates.yml");
+  });
+
+  it("does not ask while a gate run is queued", () => {
+    const body = previewBody({
+      ...base,
+      states: [
+        { ...commit("c"), gate: "none" },
+        { ...commit("b"), gate: "queued", url: "https://runs/b" },
+      ],
+    });
+    expect(body).not.toContain("[!TIP]");
+  });
+
+  it("says when releases are held", () => {
+    const body = previewBody({ ...base, held: true, states: [] });
+    expect(body).toContain(`carries \`${HOLD}\``);
   });
 });

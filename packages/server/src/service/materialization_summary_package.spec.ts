@@ -171,7 +171,7 @@ source: dup is ${ROWS} -> { select: id }
          loaded.pkg.getBuildPlan()?.sources ?? {},
       ).find((source) => source.name === "staging")?.sourceEntityId;
       loaded.pkg.noteRunOutcome([], { [address!]: { reason: "boom" } });
-      mz.bind({
+      await mz.bindCompiled({
          database: {
             [address!]: {
                tableName: "staging_t",

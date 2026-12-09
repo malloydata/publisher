@@ -13,10 +13,10 @@
  *  - built in a run that rebuilds only the rollup, it reads the base's table
  *    carried from the run before;
  *  - a run of the rollup alone builds its base first and reads that table;
- *  - a host's reference to the base at another tier refuses the rollup,
- *    never builds it from the warehouse;
- *  - a rollup in a `storage=` destination, or over a base that is not
- *    persisted, is never offered the base's table.
+ *  - a host's reference to the base that names a storage destination is
+ *    refused at create, never built from the warehouse;
+ *  - a rollup over a base that is not persisted is never offered the base's
+ *    table.
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
@@ -33,6 +33,9 @@ import type {
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
+import { logger } from "../../src/logger";
+import { resetInstrumentsForTesting } from "../../src/telemetry";
+import { startMetricsHarness } from "../../src/test_helpers/metrics_harness";
 import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -44,17 +47,6 @@ import { serviceOverEnvironment } from "../../src/test_helpers/materialization_s
 
 const ENV = "e1";
 const ENV_ID = "env-1";
-/** The destination a wrong-tier reference names: configured, never written. */
-const LAKE_DESTINATION = {
-   name: "lake",
-   type: "ducklake",
-   ducklakeConnection: {
-      catalog: {
-         postgresConnection: { host: "h", databaseName: "d", userName: "u" },
-      },
-      storage: { bucketUrl: "/nonexistent-lake" },
-   },
-} as never;
 const PKG = "pkg";
 
 /** The raw rows, read only through `raw`, so a build that reads them names RAW_MARK. */
@@ -68,7 +60,7 @@ const RAW = `duckdb.sql("""
 """)`;
 
 function modelOf(
-   rollupLine = '#@ preaggregate grain="cat"',
+   rollupLine = '#(rollup) grain=["cat"]',
    persistLine = "#@ persist",
 ): string {
    return `##! experimental.persistence
@@ -88,7 +80,7 @@ source: daily is raw -> {
 }
 
 source: plain is raw extend {
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: plain_total is amt.sum()
 }
 `;
@@ -129,7 +121,7 @@ describe("a database rollup over a database #@ persist base", () => {
       );
       // A storage destination the host's references may name (the
       // wrong-tier test); nothing here builds into it.
-      env = await Environment.create(ENV, envPath, [], [LAKE_DESTINATION]);
+      env = await Environment.create(ENV, envPath, []);
       await env.addPackage(PKG);
       service = serviceOverEnvironment(
          () => repo,
@@ -194,6 +186,19 @@ describe("a database rollup over a database #@ persist base", () => {
          if (Date.now() > deadline) throw new Error("run never settled");
          await new Promise((resolve) => setTimeout(resolve, 20));
       }
+   }
+
+   /** Strips `name`'s `dataAsOf` from a committed run, as an earlier release left it. */
+   async function withoutAnchor(m: Materialization, name: string) {
+      const manifest = structuredClone(m.manifest) as {
+         entries: Record<string, { sourceName?: string; dataAsOf?: string }>;
+      };
+      for (const e of Object.values(manifest.entries)) {
+         if (e.sourceName === name) delete e.dataAsOf;
+      }
+      await repo.updateMaterialization(m.id, {
+         manifest: manifest as never,
+      });
    }
 
    function entries(m: Materialization): Entry[] {
@@ -344,6 +349,34 @@ describe("a database rollup over a database #@ persist base", () => {
       expect(served.rows).toEqual(live.rows);
    });
 
+   it("binds an auto-run's database tables, and declines none of them as a storage table", async () => {
+      const harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      const warn = spyOn(logger, "warn");
+      try {
+         await setUp();
+         const m = await build();
+         expect(m.status).toBe("MANIFEST_FILE_READY");
+         expect(
+            warn.mock.calls.filter(([message]) =>
+               String(message).includes("in a storage destination"),
+            ),
+         ).toEqual([]);
+         expect(
+            await harness.collectCounter("publisher_served_copy_bind_total", {
+               scope: "source",
+               outcome: "declined",
+               reason: "missing_table",
+            }),
+         ).toBe(0);
+         expect((await answer(ROLLUP_QUERY)).servedBy).toBe("rollup");
+      } finally {
+         warn.mockRestore();
+         await harness.shutdown();
+         resetInstrumentsForTesting();
+      }
+   });
+
    it("reads the base's table carried from an earlier run when only the rollup is rebuilt", async () => {
       await setUp();
       const first = await build();
@@ -352,7 +385,7 @@ describe("a database rollup over a database #@ persist base", () => {
       // Another rollup at a new grain: the base is unchanged and carried.
       fs.writeFileSync(
          path.join(envPath, PKG, "m.malloy"),
-         modelOf('#@ preaggregate grain="sub"'),
+         modelOf('#(rollup) grain=["sub"]'),
       );
       await env.getPackage(parsePackageName(PKG), true);
       statements.length = 0;
@@ -420,14 +453,13 @@ describe("a database rollup over a database #@ persist base", () => {
          };
 
       it("rebuilds a carried base of unknown age for a windowed rollup, builds the rollup from it, and serves it", async () => {
-         await setUp(
-            modelOf('#@ preaggregate grain="cat" freshness.window="1h"'),
-         );
+         await setUp(modelOf('#(rollup) grain=["cat"] freshness.window="1h"'));
          const first = await build();
          expect(rollupOf(first, "daily").upstreamReuse).toBe("reused");
-         // The base declares nothing, so its carried entry has no anchor.
-         expect(entryOf(first, "daily").dataAsOf).toBeUndefined();
-         await regrain('#@ preaggregate grain="sub" freshness.window="1h"');
+         // An entry an earlier release committed carries no anchor.
+         expect(entryOf(first, "daily").dataAsOf).toBeDefined();
+         await withoutAnchor(first, "daily");
+         await regrain('#(rollup) grain=["sub"] freshness.window="1h"');
          const started = Date.now();
          const second = await build();
          // The rollup's edge to its base: a table of unknown age is rebuilt,
@@ -446,17 +478,14 @@ describe("a database rollup over a database #@ persist base", () => {
       it("rebuilds a carried base older than a rollup's narrower window, and builds the rollup from it, so it is served fresh rather than stale on arrival", async () => {
          const base = '#@ persist freshness.window="1h"';
          await setUp(
-            modelOf('#@ preaggregate grain="cat" freshness.window="8s"', base),
+            modelOf('#(rollup) grain=["cat"] freshness.window="8s"', base),
          );
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
          // The window is wide enough that the rebuilt rollup is still fresh
          // when it is queried on a loaded runner; the wait outlasts it.
          await until(baseAnchor, 8500);
-         await regrain(
-            '#@ preaggregate grain="sub" freshness.window="8s"',
-            base,
-         );
+         await regrain('#(rollup) grain=["sub"] freshness.window="8s"', base);
          const started = Date.now();
          const second = await build();
          // Past the rollup's window, so rebuilt for it.
@@ -477,14 +506,11 @@ describe("a database rollup over a database #@ persist base", () => {
       it("builds a windowed rollup from a carried base inside its window, anchored at the base", async () => {
          const base = '#@ persist freshness.window="1h"';
          await setUp(
-            modelOf('#@ preaggregate grain="cat" freshness.window="1h"', base),
+            modelOf('#(rollup) grain=["cat"] freshness.window="1h"', base),
          );
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
-         await regrain(
-            '#@ preaggregate grain="sub" freshness.window="1h"',
-            base,
-         );
+         await regrain('#(rollup) grain=["sub"] freshness.window="1h"', base);
          const second = await build();
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
@@ -507,6 +533,8 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
          await setUp(chained(""));
          const first = await build();
          expect(first.metadata).toMatchObject({ sourcesBuilt: 2 });
+         // An entry an earlier release committed carries no anchor.
+         await withoutAnchor(first, "daily");
          fs.writeFileSync(
             path.join(envPath, PKG, "m.malloy"),
             chained("where: cat != 'zz'; "),
@@ -527,7 +555,7 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       });
    });
 
-   it("refuses a rollup on a host's run whose reference to the base is at another tier", async () => {
+   it("reads a host's reference to the base, and refuses one that names a storage destination at create", async () => {
       await setUp();
       const first = await build();
       const base = entries(first).find((e) => e.sourceName === "daily")!;
@@ -560,13 +588,11 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       expect(createdBy(read.physicalTableName)).toContain(
          base.physicalTableName,
       );
-      // At another tier, it is not, and the rollup is refused as the
-      // host's: never built from the warehouse.
+      // One naming a storage destination names no table a run reads: the
+      // run is refused at create, never built from the warehouse.
       statements.length = 0;
-      const moved = await host({ storageDestinationName: "lake" });
-      expect(moved.status).toBe("FAILED");
-      expect(JSON.stringify(moved.manifest ?? moved.error)).toContain(
-         "supplied at the wrong tier",
+      await expect(host({ storageDestinationName: "lake" })).rejects.toThrow(
+         "names storageDestinationName 'lake', which is retired",
       );
       expect(statements.some((s) => s.includes(RAW_MARK))).toBe(false);
    });
@@ -574,7 +600,9 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       await setUp();
       const first = await build();
       const daily = entries(first).find((e) => e.sourceName === "daily")!;
-      expect((daily as { dataAsOf?: string }).dataAsOf).toBeUndefined();
+      // An entry an earlier release committed carries no anchor.
+      expect((daily as { dataAsOf?: string }).dataAsOf).toBeDefined();
+      await withoutAnchor(first, "daily");
       // The window does not move the address: the same table, now windowed.
       fs.writeFileSync(
          path.join(envPath, PKG, "m.malloy"),
@@ -614,7 +642,7 @@ source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum()
 } extend {
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: grand is total.sum()
 }
 `);

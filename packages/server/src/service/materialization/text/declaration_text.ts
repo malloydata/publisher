@@ -20,6 +20,7 @@ import { identifier, stringLiteral } from "../../malloy_text";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
 import {
    lexAll,
+   noteEnd,
    statementHead,
    statementStarts,
    type Token,
@@ -509,37 +510,31 @@ export function inverseRenameBlocks(
 }
 
 /**
- * Where a model file's statements begin: past its leading model annotations
- * (`##` lines), blank lines and comments, so text inserted there separates no
- * statement from its own annotations (`#@ persist`, `#(authorize)`).
+ * Where a model file's statements begin, at the start of a line: past its
+ * leading model annotations (`##` notes, a `##|` block whole), blank lines
+ * and comments, so text inserted there separates no statement from its own
+ * annotations (`#@ persist`, `#(authorize)`) and lands in no note's body.
  */
 export function afterModelHeader(text: string): number {
-   const lines = text.split("\n");
-   let offset = 0;
-   for (const line of lines) {
+   let at = 0;
+   while (at < text.length) {
+      const eol = text.indexOf("\n", at);
+      const next = eol === -1 ? text.length : eol + 1;
+      const line = text.slice(at, next);
       const t = line.trim();
-      if (
-         t === "" ||
-         t.startsWith("##") ||
-         t.startsWith("--") ||
-         t.startsWith("//")
-      ) {
-         offset += line.length + 1;
+      if (t.startsWith("##")) {
+         const end = noteEnd(text, at + line.indexOf("#"));
+         if (end < 0) break;
+         at = end;
+         continue;
+      }
+      if (t === "" || t.startsWith("--") || t.startsWith("//")) {
+         at = next;
          continue;
       }
       break;
    }
-   return Math.min(offset, text.length);
-}
-
-/** The `##!` lines of an author file, in order, trimmed. */
-export function documentFlagLines(text: string): string[] {
-   // Block comments first, so a `##!` quoted inside one is not a flag.
-   return text
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith("##!"));
+   return Math.min(at, text.length);
 }
 
 /** The statements of a source's blocks that define fields by name. */
@@ -616,9 +611,8 @@ export function hiddenIncludeNames(run: string): string[] | undefined {
  * In a run of `extend { … }` blocks, delete each `except:` item of a
  * top-level block's own statement that `removable` accepts, and an `except:`
  * statement left with no item. For a
- * stored table that never held an excluded column (a v1 `storage=` table
- * does not store one), `except: region` names nothing the re-rooted
- * source has, which Malloy refuses; with nothing to exclude, deleting it
+ * stored table that never held an excluded column, `except: region` names
+ * nothing the re-rooted source has, which Malloy refuses; with nothing to exclude, deleting it
  * leaves the surface as it was. An item whose name appears anywhere else in
  * the text (a field the text itself defines) is kept: it may hide something.
  * Returns the names it deleted, or undefined when the text does not lex.
@@ -812,34 +806,4 @@ export function importRewrites(
       });
    }
    return edits;
-}
-
-/**
- * The files `text` (the file at `url`) imports whole (`import "<file>"`), as
- * resolved URLs; a selective import (`import { a } from "<file>"`) is not one.
- * Undefined when the text does not lex or an import's path cannot be read.
- */
-export function wholeImportsOf(
-   text: string,
-   url: string,
-): string[] | undefined {
-   const tokens = lexAll(text);
-   if (!tokens) return undefined;
-   const out: string[] = [];
-   for (let k = 0; k < tokens.length; k++) {
-      const t = tokens[k];
-      if (t.kind !== "word" || t.text !== "import" || t.depth !== 0) continue;
-      const literal = tokens[k + 1];
-      // A selective import opens with `{`; only a path right after `import`
-      // is a whole one.
-      if (!literal || !/^["']/.test(literal.text)) continue;
-      const body = literal.text.slice(1, -1);
-      if (body.includes("\\")) return undefined;
-      try {
-         out.push(new URL(body, url).href);
-      } catch {
-         return undefined;
-      }
-   }
-   return out;
 }

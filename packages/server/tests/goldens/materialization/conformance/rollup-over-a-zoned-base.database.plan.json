@@ -5,6 +5,7 @@
         "code": "rollup-not-built",
         "message": "#(rollup) on measure \"total\" of source \"zoned\" is not built, so the measure is served live: the source sets its own time zone (`timezone: 'America/New_York'`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (no source in the same zone joins it), so its table would cost a build no query reads.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "zoned.total",
           "reason": "time_zone",
@@ -12,13 +13,13 @@
           "tier": "database"
         },
         "route": "rollup",
-        "subject": "zoned.total",
-        "tier": "unservable"
+        "subject": "zoned.total"
       },
       {
         "code": "rollup-not-built",
         "message": "#(rollup) on measure \"n\" of source \"zoned\" is not built, so the measure is served live: the source sets its own time zone (`timezone: 'America/New_York'`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (no source in the same zone joins it), so its table would cost a build no query reads.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "zoned.n",
           "reason": "time_zone",
@@ -26,8 +27,7 @@
           "tier": "database"
         },
         "route": "rollup",
-        "subject": "zoned.n",
-        "tier": "unservable"
+        "subject": "zoned.n"
       }
     ],
     "builds": [],
@@ -53,20 +53,6 @@
       "reason": "time_zone",
       "severity": "warn",
       "subject": "zoned.n"
-    },
-    {
-      "code": "deprecated-preaggregate-annotation",
-      "message": "Measure `total` on source `zoned` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"created_day\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "zoned"
-    },
-    {
-      "code": "deprecated-preaggregate-annotation",
-      "message": "Measure `n` on source `zoned` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"region\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "zoned"
     }
   ],
   "wirePlan": {

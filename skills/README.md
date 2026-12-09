@@ -42,7 +42,7 @@ Two rules make it work:
 ## Shared vs Publisher-specific
 
 - **Shared engine skills** (Credible serves these from the npm package): `malloy-model`, `malloy-model-as-you-go`, `malloy-materialization`, `malloy-analysis`, `malloy-charts`, `malloy-queries`, `malloy-define`, `malloy-define-workflow`, `malloy-discover`, `malloy-reports`, `malloy-review`, `malloy-gotchas-modeling`, `malloy-analysis-report`, `malloy-phrase-detection`, `malloy-html-data-apps`, `malloy-lookml-review`, `malloy-powerbi-review`, `malloy-excel-review`.
-- **Publisher-specific skills** (not shared): `malloy-modeling`, `malloy-publish`, `malloy-document`, `malloy-getting-started`, `malloy-run-workflow` (Publisher's own host/router entry points; `malloy-getting-started` also holds the catalogue of every skill). These name Publisher's own tools directly. Credible uses its own `credible-*` skills for the same roles (`credible-index`, `credible-modeling`, `credible-publish`, `credible-document`, `credible-dashboards`). The one exception is `malloy-getting-started`, which Credible's `modeling-ide` manifest also serves.
+- **Publisher-specific skills** (not shared): `malloy-modeling`, `malloy-publish`, `malloy-document`, `malloy-getting-started`, `malloy-run-workflow` (Publisher's own host/router entry points; `malloy-getting-started` also holds the catalogue of every skill), `dlt-sync` (names Publisher's admin API). These name Publisher's own tools directly. Credible uses its own `credible-*` skills for the same roles (`credible-index`, `credible-modeling`, `credible-publish`, `credible-document`, `credible-dashboards`). The one exception is `malloy-getting-started`, which Credible's `modeling-ide` manifest also serves.
 
 ## Evaluation skills
 
@@ -50,7 +50,9 @@ Two rules make it work:
 of questions with goldens computed from raw tables, a blind answerer over the model, a judge, a
 diagnosis of each failure, and one smallest model edit gated by a re-run. `eval-import` comes
 before all of it: it turns a question list, in whatever shape it arrived, into a set, and decides
-what each arriving key is actually worth. They ship in the `eval` group. Their Python scripts import each
+what each arriving key is actually worth. `eval-transcript-review` needs no key: it reviews a sample of chat
+transcripts against a rubric (faithful to the results, used what search returned, no wasted calls,
+recovered from errors, right package) and says who owns each failure. They ship in the `eval` group. Their Python scripts import each
 other by path from `skills/eval-answer/scripts`, so they run in place from a checkout, not from the
 pack. `manifests/publisher-local.json`'s groups are what the loop installs for the
 agents it spawns: the blind answerer, the agent under measurement, loads `analysis`, and the

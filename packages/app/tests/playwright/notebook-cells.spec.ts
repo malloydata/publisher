@@ -30,7 +30,7 @@ const PKG = "notebooks-malloyyo";
 const TOUR = "notebooks/browser_tour.malloy";
 
 const TOUR_SOURCE = `##! experimental.givens
-## artifact { layout=linear title="Browser tour" tiles=[first { kind=text }, second { kind=text }, third { kind=text }, "orders -> kpis", fourth { kind=text }, "orders -> by_month"] }
+## artifact { layout="linear" title="Browser tour" tiles=["first" { kind="text" }, "second" { kind="text" }, "third" { kind="text" }, "orders -> kpis", "fourth" { kind="text" }, "orders -> by_month"] }
 import "../models/orders.malloy"
 
 ##|(markdown) first
@@ -52,13 +52,13 @@ Fourth note.
 `;
 
 const AUTORUN_OFF = `##! experimental.givens
-##| artifact { layout=linear title="Autorun off" autorun=false givens { REGION=f'US' }
-  tiles=[intro { kind=text }, "orders_tiles -> by_month_in_region"]
+##| artifact { layout="linear" title="Autorun off" autorun=@false givens { REGION=f'US' }
+  tiles=["intro" { kind="text" }, "orders_tiles -> by_month_in_region"]
 }
 |##
 import "../models/orders.malloy"
 
-# label="Region" control=select suggest { source=orders dimension=region }
+# label="Region" control="select" suggest { source="orders" dimension="region" }
 given: REGION :: filter<string> is f''
 
 ##|(markdown) intro
@@ -109,7 +109,7 @@ test.describe("notebook tiles", () => {
    const fileOrder = (text: string) =>
       [
          ...text.matchAll(
-            /\b(first|second|third|fourth|text_\d+)\s*\{\s*kind=text/g,
+            /"(first|second|third|fourth|text_\d+)"\s*\{\s*kind="text"/g,
          ),
       ].map((m) => m[1]!);
 
@@ -177,7 +177,7 @@ test.describe("notebook tiles", () => {
       await saveChanges(page);
       let file = await pe.readSource(TOUR);
       expect(file).not.toContain("Second note");
-      expect(file).not.toContain("second { kind=text }");
+      expect(file).not.toContain('"second" { kind="text" }');
 
       // A new text tile goes at the end, and is written where it is shown.
       await addTextTile(page);
@@ -277,7 +277,7 @@ test.describe("notebook tiles", () => {
       });
    });
 
-   test("starting givens and autorun=false in the artifact tag reach the reader and the editor", async ({
+   test("starting givens and autorun=@false in the artifact tag reach the reader and the editor", async ({
       page,
    }) => {
       // The starting value is in the control. Reset is not offered beside it:

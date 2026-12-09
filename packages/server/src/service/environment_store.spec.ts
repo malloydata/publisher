@@ -18,7 +18,10 @@ import { components } from "../api";
 import { TEMP_DIR_PATH } from "../constants";
 import { BadRequestError, EnvironmentNotFoundError } from "../errors";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
-import { stubStorageManager } from "../test_helpers/storage_manager_stub";
+import {
+   emptyRepository,
+   stubStorageManager,
+} from "../test_helpers/storage_manager_stub";
 import { inMemoryVersionRegistry } from "../test_helpers/in_memory_version_registry";
 import { RetrievalService } from "../retrieval/service";
 import { Environment } from "./environment";
@@ -85,11 +88,8 @@ function managedDestination(name = "managed"): Connection {
 }
 
 // Recorder for the embeddings-cleanup wiring tests: every SQL statement
-// the store's cleanup path issues lands here. When `blocks` is true the
-// statements never resolve, which pins that the delete APIs do not await
-// the cleanup (it can queue for minutes behind a bulk embed).
+// the store's cleanup path issues lands here.
 const embeddingCleanupRuns: Array<{ sql: string; params: unknown[] }> = [];
-let embeddingCleanupBlocks = false;
 
 // The package rows and version registry the mock database holds. A configured
 // package is published as a version at boot, so the store records it here.
@@ -101,16 +101,20 @@ beforeEach(() => {
 });
 
 const storageManager = stubStorageManager({
-   getDuckDbConnection: () => ({
-      run: (sql: string, params?: unknown[]) => {
-         embeddingCleanupRuns.push({ sql, params: params ?? [] });
-         return embeddingCleanupBlocks
-            ? new Promise<void>(() => {})
-            : Promise.resolve();
-      },
-      all: async () => [],
-      get: async () => null,
-   }),
+   getDuckDbConnection: () => {
+      const queries = {
+         run: async (sql: string, params?: unknown[]) => {
+            embeddingCleanupRuns.push({ sql, params: params ?? [] });
+         },
+         all: async () => [],
+         get: async () => null,
+      };
+      return {
+         ...queries,
+         transaction: <T>(fn: (tx: typeof queries) => Promise<T>) =>
+            fn(queries),
+      };
+   },
 
    getRepository: () => ({
       // ===== PROJECT METHODS =====
@@ -218,6 +222,7 @@ const storageManager = stubStorageManager({
       }),
 
       deleteConnection: async (_id: string): Promise<void> => {},
+      deleteConnections: async (_ids: string[]): Promise<void> => {},
 
       // ===== STORAGE DESTINATION METHODS =====
       // Backed by `mockDbDestinations` rather than stubbed out, so a
@@ -264,6 +269,12 @@ const storageManager = stubStorageManager({
 
       deleteStorageDestination: async (id: string): Promise<void> => {
          mockDbDestinations = mockDbDestinations.filter((row) => row.id !== id);
+      },
+
+      deleteStorageDestinations: async (ids: string[]): Promise<void> => {
+         mockDbDestinations = mockDbDestinations.filter(
+            (row) => !ids.includes(row.id),
+         );
       },
 
       deleteStorageDestinationsByEnvironmentId: async (
@@ -3265,28 +3276,22 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       mockDbDestinations = [];
       failNextDestinationReads = 0;
       embeddingCleanupRuns.length = 0;
-      embeddingCleanupBlocks = false;
    });
 
    afterEach(() => {
-      embeddingCleanupBlocks = false;
       if (existsSync(serverRootPath)) {
          rmSync(serverRootPath, { recursive: true, force: true });
       }
    });
 
-   it("deletePackageFromDatabase fires cleanup without awaiting it, even with no metadata row", async () => {
+   it("deletePackageFromDatabase runs the cleanup, even with no metadata row", async () => {
       const store = storeWithCleanupHooks();
       await store.finishedInitialization;
 
-      // The cleanup's SQL never resolves: were the store awaiting it,
-      // this call would hang past the test timeout. The mock repository
-      // reports no environment row, so resolving promptly ALSO pins
-      // that the cleanup runs before the missing-row early return.
-      embeddingCleanupBlocks = true;
+      // The mock repository reports no environment row, so there is no row to
+      // delete: the cleanup still runs, and has run when the call returns.
       await store.deletePackageFromDatabase("wiring-env", "wiring-pkg");
 
-      // The first statement of the cleanup; it never resolves, so it is the only one.
       const deletes = embeddingCleanupRuns.filter((r) =>
          r.sql.includes("DELETE FROM catalog_nodes"),
       );
@@ -3294,11 +3299,10 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       expect(deletes[0].params).toEqual(["wiring-env", "wiring-pkg"]);
    });
 
-   it("deleteEnvironmentFromDatabase fires the env-wide cleanup without awaiting it", async () => {
+   it("deleteEnvironmentFromDatabase runs the env-wide cleanup, even with no metadata row", async () => {
       const store = storeWithCleanupHooks();
       await store.finishedInitialization;
 
-      embeddingCleanupBlocks = true;
       await store.deleteEnvironmentFromDatabase("wiring-env");
 
       const deletes = embeddingCleanupRuns.filter((r) =>
@@ -3306,5 +3310,105 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       );
       expect(deletes.length).toBe(1);
       expect(deletes[0].params).toEqual(["wiring-env"]);
+   });
+});
+
+describe("EnvironmentStore deletes a package's row and retrieval's rows together", () => {
+   const serverRootPath = path.join(TEMP_DIR_PATH, "purge-order-tests");
+   const FAKE_TX = {
+      run: async () => {},
+      all: async () => [],
+      get: async () => null,
+   };
+
+   /** A store whose repository holds one package, and records what runs in what order. */
+   function storeWithPackage(
+      events: string[],
+      deletePackage: (
+         id: string,
+         within?: (tx: never) => Promise<void>,
+      ) => Promise<string[]>,
+      purge: (tx?: unknown) => Promise<void>,
+   ): EnvironmentStore {
+      const repository = emptyRepository({
+         getEnvironmentByName: async () => ({ id: "env-id", name: "e" }),
+         getPackageByName: async () => ({ id: "pkg-id", name: "p" }),
+         deletePackage,
+      });
+      const store = startedStore(
+         new EnvironmentStore(serverRootPath, {
+            storageManager: stubStorageManager({
+               getRepository: () => repository,
+               getDuckDbConnection: () => ({}),
+            }),
+         }),
+      );
+      store.setPackageDeletedHook(async (_env, _pkg, tx) => {
+         events.push(tx ? "purge in the row's transaction" : "purge alone");
+         await purge(tx);
+      });
+      return store;
+   }
+
+   beforeEach(() => {
+      mkdirSync(serverRootPath, { recursive: true });
+   });
+   afterEach(() => {
+      rmSync(serverRootPath, { recursive: true, force: true });
+   });
+
+   it("does not run the purge when the package row's delete fails", async () => {
+      const events: string[] = [];
+      const store = storeWithPackage(
+         events,
+         async () => {
+            events.push("row delete fails");
+            throw new Error("row delete failed");
+         },
+         async () => {},
+      );
+      await store.finishedInitialization;
+      await expect(store.deletePackageFromDatabase("e", "p")).rejects.toThrow(
+         "row delete failed",
+      );
+      // The purge was never started, alone or on a transaction that held the row.
+      expect(events).toEqual(["row delete fails"]);
+   });
+
+   it("hands the purge to the transaction that deletes the row, and awaits both", async () => {
+      const events: string[] = [];
+      const store = storeWithPackage(
+         events,
+         async (_id, within) => {
+            await within?.(FAKE_TX as never);
+            events.push("row deleted");
+            return ["v1"];
+         },
+         async () => {},
+      );
+      await store.finishedInitialization;
+      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
+      expect(events).toEqual(["purge in the row's transaction", "row deleted"]);
+   });
+
+   it("a purge that fails is counted and logged, and the delete still goes through", async () => {
+      const events: string[] = [];
+      let attempts = 0;
+      const store = storeWithPackage(
+         events,
+         async (_id, within) => {
+            attempts++;
+            await within?.(FAKE_TX as never);
+            return ["v1"];
+         },
+         async () => {
+            throw new Error("purge failed");
+         },
+      );
+      await store.finishedInitialization;
+      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
+      // Once with the purge (it threw, rolling the delete back), once without.
+      expect(attempts).toBe(2);
+      expect(events).toEqual(["purge in the row's transaction"]);
    });
 });

@@ -154,6 +154,14 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       domain loads packages; retrieval indexes them. What package loading
 //       reads from a package's `retrieval` manifest block lives in
 //       service/package_retrieval_settings.ts, which retrieval imports.
+//   R5-R11  materialization's layers (service/materialization/README.md).
+//   R12 service/extracts and materialization: extracts enter materialization
+//       as everyone else does (R10), and read the declaration reader
+//       (plan/declaration.ts) besides, R10's one exception: through index.ts
+//       it is an import cycle (index.ts loads modules that load
+//       service/extracts, which would read index.ts before it initializes).
+//       Materialization imports only the extract modules a build or a served
+//       copy reads (MZ_MAY_IMPORT_EXTRACTS).
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -179,6 +187,31 @@ const MZ_RUN = /^service\/materialization\/run(\/|$)/;
 const MZ_SERVE = /^service\/materialization\/serve(\/|$)/;
 const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
+const MZ_DECLARATION = "service/materialization/plan/declaration";
+// The names of the declaration reader service/extracts may import (R10's
+// exception): the extract scan and the storage= rewrite read a declaration
+// with them.
+const EXTRACTS_DECLARATION_NAMES = new Set([
+   "readRoute",
+   "declares",
+   "storageOf",
+   "placedNameOf",
+]);
+const EXTRACTS = /^service\/extracts(\/|$)/;
+// The extract modules materialization reads: the described column types and
+// the staged origin rows a build loads, DuckDB's type grammar, the address
+// rename a chained build applies, the rerooter a served copy compiles
+// under, the query pin a bind's background work steps out of, and the
+// join of an extract to its stored upstreams the plan lifecycle makes.
+const MZ_MAY_IMPORT_EXTRACTS = new Set([
+   "service/extracts/extract_types",
+   "service/extracts/staged_origin_read",
+   "service/extracts/duckdb_type",
+   "service/extracts/extract_rename",
+   "service/extracts/extract_rerooter",
+   "service/extracts/extract_pin",
+   "service/extracts/extract_stored_upstreams",
+]);
 const MZ_FACADE = new Set([
    "service/materialization/index.ts",
    "service/materialization/binding_lifecycle.ts",
@@ -306,10 +339,27 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R10",
       from: (f) => !MZ.test(f),
-      to: (m) => MZ.test(m) && !MZ_DOMAIN.test(m) && m !== MZ_ENTRY,
+      to: (m, f, names) =>
+         MZ.test(m) &&
+         !MZ_DOMAIN.test(m) &&
+         m !== MZ_ENTRY &&
+         !(
+            EXTRACTS.test(f) &&
+            m === MZ_DECLARATION &&
+            names !== undefined &&
+            names.every((n) => EXTRACTS_DECLARATION_NAMES.has(n))
+         ),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares, storageOf and placedNameOf from the declaration reader plan/declaration.ts)",
+   },
+   {
+      id: "R12",
+      from: (f) => MZ.test(f),
+      to: (m) => EXTRACTS.test(m) && !MZ_MAY_IMPORT_EXTRACTS.has(m),
+      allowTypeImports: false,
+      message:
+         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, extract_rename, extract_rerooter, extract_pin and extract_stored_upstreams",
    },
    {
       id: "H5",
@@ -365,7 +415,10 @@ const importDirectionRule = {
       if (from.startsWith("..") || path.isAbsolute(from)) return {};
       const rules = IMPORT_DIRECTION_RULES.filter((r) => r.from(from));
       if (rules.length === 0) return {};
-      const check = (node, specifier, typeOnly) => {
+      // `names`: the names an import statement imports by name; undefined
+      // for any other form (a namespace or default import, a re-export, a
+      // dynamic import), which no name-limited exception admits.
+      const check = (node, specifier, typeOnly, names) => {
          if (typeof specifier !== "string" || !specifier.startsWith("."))
             return;
          const target = path.posix
@@ -373,7 +426,7 @@ const importDirectionRule = {
             .replace(/\.(ts|js|mjs|cjs)$/, "")
             .replace(/\/index$/, "");
          for (const r of rules) {
-            if (!r.to(target, from)) continue;
+            if (!r.to(target, from, names)) continue;
             if (typeOnly && r.allowTypeImports) continue;
             const key = `${from} -> ${target}`;
             if (Object.hasOwn(allow, key)) continue;
@@ -389,10 +442,20 @@ const importDirectionRule = {
             node.specifiers.every((s) => s[kindKey] === "type"));
       return {
          ImportDeclaration(node) {
+            const named = node.specifiers.every(
+               (s) => s.type === "ImportSpecifier",
+            );
             check(
                node,
                node.source.value,
                allTypeSpecifiers(node, "importKind"),
+               named
+                  ? node.specifiers.map((s) =>
+                       s.imported.type === "Identifier"
+                          ? s.imported.name
+                          : s.imported.value,
+                    )
+                  : undefined,
             );
          },
          ExportNamedDeclaration(node) {
@@ -580,6 +643,82 @@ const publisherPlugin = {
    },
 };
 
+// A `runSQL` call whose result is used must name its `rowLimit`: with none,
+// DuckDB and BigQuery return their first 10 rows, without error. Prefer
+// runSQLBounded, which refuses anything but one read (a limit wraps a
+// statement in a SELECT on Trino and Presto).
+//
+// Exempt: a bare statement, or one that only `.catch`es, whose rows nobody
+// reads; and SQL written as one literal, of one statement, that starts with
+// a DDL keyword (`SET`, `DROP`, `COMMENT`, …): `SET …; SELECT …` is two
+// statements, and must be split. Options passed as a parameter named
+// `options`, or spread from one, are a caller's own, forwarded; any other
+// options variable or spread must sit beside a `rowLimit` written out, and a
+// spread after `rowLimit` (which could override it) is refused.
+//
+// Caught as well: `x["runSQL"](…)`, `x.runSQL` or `x["runSQL"]` with
+// `.call/apply/bind`, a destructured `runSQL` (renamed or not: calls through
+// the new name cannot be checked, so a legitimate one takes a disable), and
+// `rowLimit: undefined` or `void 0`. Not caught statically: a `runSQL`
+// assigned to another name (`const run = x.runSQL`) or reached through
+// `any`; a computed `[key]: …` that is `rowLimit` at run time; a wrapper that
+// forwards a parameter named `options` whose caller set no `rowLimit`; a
+// `rowLimit` held in a variable that is undefined at run time; and SQL in a
+// variable, which runSQLBounded checks at run time instead.
+const RUN_SQL_CALLEE =
+   ":matches(CallExpression[callee.property.name='runSQL'], CallExpression[callee.property.value='runSQL'])";
+const NO_ROWS_KEYWORD =
+   "(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK)";
+const RUN_SQL_RESULT_USED =
+   RUN_SQL_CALLEE +
+   ":not(ExpressionStatement > CallExpression)" +
+   ":not(ExpressionStatement > AwaitExpression > CallExpression)" +
+   ":not(ExpressionStatement > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
+   ":not(ExpressionStatement > AwaitExpression > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
+   `:not([arguments.0.value=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])` +
+   `:not([arguments.0.quasis.length=1][arguments.0.quasis.0.value.raw=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])`;
+const ROW_LIMIT_KEY =
+   ":matches(Property[key.name='rowLimit'][computed=false], Property[key.value='rowLimit'])";
+const UNBOUNDED_RUN_SQL_MESSAGE =
+   "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
+const UNBOUNDED_RUN_SQL = [
+   {
+      selector: `${RUN_SQL_RESULT_USED}[arguments.length<2]`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      // An options object with no `rowLimit`, unless it spreads `options`.
+      selector:
+         `${RUN_SQL_RESULT_USED}[arguments.1.type='ObjectExpression']` +
+         `:not(:has(${ROW_LIMIT_KEY}))` +
+         ":not(:has(SpreadElement[argument.name='options']))",
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      // A spread after `rowLimit` can override it.
+      selector: `${RUN_SQL_CALLEE} > ObjectExpression > ${ROW_LIMIT_KEY} ~ SpreadElement`,
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (put the spread before rowLimit)`,
+   },
+   {
+      // Options in a variable, unless the caller's own `options`.
+      selector: `${RUN_SQL_RESULT_USED}[arguments.1.type='Identifier']:not([arguments.1.name='options'])`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector: `${ROW_LIMIT_KEY}:matches([value.type='Identifier'][value.name='undefined'], [value.type='UnaryExpression'][value.operator='void'])`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector:
+         "MemberExpression:matches([object.property.name='runSQL'], [object.property.value='runSQL'])[property.name=/^(call|apply|bind)$/]",
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it directly, so its options can be checked)`,
+   },
+   {
+      selector: "ObjectPattern > Property[key.name='runSQL']",
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it on its connection, so its options can be checked)`,
+   },
+];
+
 export default [
    {
       ignores: [
@@ -730,6 +869,21 @@ export default [
             "error",
             { allow: MATERIALIZATION_HISTORY_ALLOWLIST },
          ],
+      },
+   },
+   {
+      // A `runSQL` whose rows are used names its `rowLimit` (see
+      // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
+      // their first 10 rows, without error. Selected by
+      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt.
+      files: ["src/**/*.ts"],
+      ignores: [
+         "src/**/*.spec.ts",
+         "src/test_helpers/**",
+         "src/package_load/test_fixtures/**",
+      ],
+      rules: {
+         "no-restricted-syntax": ["error", ...UNBOUNDED_RUN_SQL],
       },
    },
    {

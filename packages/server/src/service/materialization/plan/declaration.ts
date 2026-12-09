@@ -3,36 +3,35 @@
 
 /**
  * The one reader of materialization's annotations: every `#@` line
- * (`persist`, a v1 `preaggregate`, a persisted view's), `#(materialize)`,
- * `#(rollup)` and a model's `##` and `##!` lines are parsed here and
- * nowhere else in materialization (the annotation ratchet,
- * `layer_rules.spec.ts`), and a declaration's place is decided by one rule,
- * {@link placementOf}.
+ * (`persist`, a persisted view's), `#(materialize)`,
+ * `#(rollup)`, `#(extract)` and a model's `##` and `##!` lines are parsed
+ * here and nowhere else in materialization or `service/extracts` (the
+ * annotation ratchet, `layer_rules.spec.ts`), and a declaration's place is
+ * decided by one rule, {@link placementOf}. Whether a note is on a route,
+ * and which key opens it, is `declaresRoute` (annotation_reader.ts), which
+ * serve and text read too.
  *
- * Internal to plan: a table plan carries what it resolved.
+ * Read by plan, and by `service/extracts` (the extract scan and the
+ * `storage=` rewrite, rule R12): a table plan carries what it resolved.
  *
- * The placement rule, for every route alike:
- *
- *  - `storage=` names the destination, written beside the route's key
- *    (`#@ persist storage="lake"`) or inside it (`#@ persist { storage="lake" }`);
- *    the form inside the key wins when both are written, as it is the more
- *    specific, and it wins even when it is unusable: a nested `storage=` that
- *    names nothing refuses the source, never falling through to a flat one;
- *  - `name=` is read the same two ways;
- *  - a `storage=` that names nothing refuses that source alone: one that is
- *    empty or only whitespace (`storage=""`), or not text at all (a list,
- *    `storage=["lake"]`, or a block, `storage { … }`). A destination left
- *    blank is a mistake to report, never a reason to build in the source's
- *    own warehouse or to fail the package. Any other text is a destination
- *    name, trimmed, and is looked up exactly: one no destination is
- *    configured under is not built, and the package warns that the source
- *    serves live;
- *  - no `storage=` builds in the database tier, in the source's own warehouse.
+ * The placement rule, for every route alike: a table builds in the
+ * database tier, in the source's own warehouse; `name=` names it, written
+ * beside the route's key (`#@ persist name="t"`). A key inside
+ * `#@ persist { … }` is never read here: it fails the load. A `storage=`
+ * refuses that source alone, never placing it: one that names a destination
+ * is rewritten into an extract at load (docs/extracts.md, "Rewritten
+ * `storage=` declarations") and so never reaches here, and one that names
+ * nothing (empty, only whitespace, or not text), or one a load did not
+ * rewrite, places nothing. A rollup reads only an empty one
+ * ({@link emptyStorageOf}): its named `storage=` is the rewrite's to drop or
+ * refuse.
  *
  * Pure: reads only the annotations it is handed.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import { Annotations } from "@malloydata/malloy";
+import { isQueryShaped } from "../domain/query_shaped";
 import { routeOfNote } from "../../annotation_reader";
 import { parseRouteTag, routeHasKey } from "../../motly";
 import {
@@ -46,12 +45,10 @@ export type RouteTag = ReturnType<typeof parseRouteTag>["tag"];
 /** A route's parse: its tag and the parser's log. */
 type RouteParse = ReturnType<typeof parseRouteTag>;
 
-/** Where a declaration asks its table to live. */
-type Placement =
-   | { tier: "database"; name?: string }
-   | { tier: "storage"; destination: string; name?: string };
+/** Where a declaration asks its table to live: its own warehouse, under `name=` when given. */
+type Placement = { tier: "database"; name?: string };
 
-/** Why a declaration's placement is refused: its `storage=` names nothing. */
+/** Why a declaration's placement is refused: it writes `storage=`. */
 const EMPTY_STORAGE_REFUSAL = "empty_storage";
 
 /**
@@ -59,8 +56,10 @@ const EMPTY_STORAGE_REFUSAL = "empty_storage";
  * route: the refusal and the package warning carry it.
  */
 export const EMPTY_STORAGE_REASON =
-   "its `storage=` names no destination: name the storage destination to " +
-   "build it into, or remove the key to build it in its own warehouse";
+   "its `storage=` places no table: a `storage=` naming a destination is " +
+   "read as an extract when the package loads, and one naming nothing " +
+   "names none. Remove the key to build it in its own warehouse, or " +
+   "declare `#(extract)` to copy it into a lake";
 
 /** {@link placementOf}'s answer: a place, or the refusal of that source. */
 type PlacementRead =
@@ -127,8 +126,7 @@ export function declares(
 
 /**
  * Whether a source's own notes (its statement's, not the ones it inherits)
- * declare `#@ persist`: a `#@` line that writes another key (a v1
- * `preaggregate`) does not.
+ * declare `#@ persist`: a `#@` line that writes another key does not.
  */
 export function notesDeclarePersist(
    notes: readonly { text: string; at?: unknown }[],
@@ -142,16 +140,6 @@ export function notesDeclarePersist(
       "@",
       "persist",
    );
-}
-
-/**
- * Whether a compiled source is query-shaped, as Malloy's own persistence
- * reads it (`isPersistableSourceDef`): a query source or a `.sql()` source,
- * whose table is the result of its query or its SQL. Every other source is
- * table-shaped: a table, or one with only refinements over a table.
- */
-export function isQueryShaped(def: { type?: unknown } | undefined): boolean {
-   return def?.type === "query_source" || def?.type === "sql_select";
 }
 
 /**
@@ -247,48 +235,46 @@ export function tableOwnerOf(
 
 /**
  * Where a declaration read as `tag` asks its table to live (the rule in this
- * module's header). `key` is the route's own key when the route is shared
- * (`persist` or `preaggregate` on `#@`), whose `storage=` and `name=` may be
- * written inside it; a route of its own (`#(materialize)`,
- * `#(rollup)`) has none.
+ * module's header). A key inside `#@ persist { … }` is never read here: it
+ * fails the load (annotation_reader.ts `persistKeysRetiredFindings`).
  */
-export function placementOf(tag: RouteTag, key?: string): PlacementRead {
-   const inside = (k: string) =>
-      key === undefined ? undefined : tag.text(key, k);
-   const nested = key !== undefined && tag.has(key, "storage");
-   const name = inside("name") ?? tag.text("name");
-   const named = name !== undefined ? { name } : {};
-   if (!nested && !tag.has("storage")) {
-      return { placement: { tier: "database", ...named } };
-   }
-   // The nested form wins whenever it is written, even when it is unusable:
-   // a nested list or block never falls through to the flat value.
-   const storage = nested ? inside("storage") : tag.text("storage");
-   // Written, but empty, whitespace, or not text (a list, a block): names
-   // nothing.
-   const destination = storage?.trim() ?? "";
-   if (destination === "") return { refused: EMPTY_STORAGE_REFUSAL };
-   return { placement: { tier: "storage", destination, ...named } };
-}
-
-/** The destination {@link placementOf} names, or undefined for none or a refusal. */
-export function destinationOf(tag: RouteTag, key?: string): string | undefined {
-   const read = placementOf(tag, key);
-   return "placement" in read && read.placement.tier === "storage"
-      ? read.placement.destination
-      : undefined;
+export function placementOf(tag: RouteTag): PlacementRead {
+   const name = tag.text("name");
+   const placement: Placement = {
+      tier: "database",
+      ...(name !== undefined ? { name } : {}),
+   };
+   if (!tag.has("storage")) return { placement };
+   return { refused: EMPTY_STORAGE_REFUSAL };
 }
 
 /**
- * Every scalar `key=value` of a source's `#@` route, with `storage=` and
- * `name=` as {@link placementOf} reads them for `#@ persist` (written inside
- * the key or beside it); {} when the route does not parse. The control plane
- * reads `name` as the table's name; the rest flows through unread.
+ * The destination a declaration read as `tag` names with `storage=`, trimmed,
+ * or undefined when it writes none or one that names nothing (empty, only
+ * whitespace, or not text: a list or a block).
+ */
+export function storageOf(tag: RouteTag): string | undefined {
+   return tag.text("storage")?.trim() || undefined;
+}
+
+/** Whether `tag` writes a `storage=` that names nothing ({@link storageOf}). */
+export function emptyStorageOf(tag: RouteTag): boolean {
+   return tag.has("storage") && storageOf(tag) === undefined;
+}
+
+/** The {@link AnnotationFields} keys the control plane reads, each always a string. */
+const STRING_FIELDS: ReadonlySet<string> = new Set(["name", "refresh"]);
+
+/**
+ * Every `key=value` of a source's `#@` route whose value is a string or a
+ * list of strings, with `name=` as {@link placementOf} reads it; {} when
+ * the route does not parse. The control plane reads `name` as the table's name; the rest
+ * flows through unread.
  */
 export function persistAnnotationFields(
    annotations: Annotations,
-): Record<string, string> {
-   const out: Record<string, string> = {};
+): AnnotationFields {
+   const out: AnnotationFields = {};
    let tag: RouteTag;
    try {
       tag = readRoute(annotations, "@").tag;
@@ -296,18 +282,22 @@ export function persistAnnotationFields(
       return out;
    }
    for (const [key, value] of tag.entries()) {
+      const list = tag.array(key);
+      if (list !== undefined) {
+         if (STRING_FIELDS.has(key)) continue;
+         const texts = list.map((item) => item.text());
+         if (texts.every((t): t is string => typeof t === "string")) {
+            out[key] = texts;
+         }
+         continue;
+      }
       const text = value.text();
       if (text !== undefined) out[key] = text;
    }
-   const read = placementOf(tag, "persist");
-   if ("placement" in read) {
-      const { placement } = read;
-      if (placement.tier === "storage") out.storage = placement.destination;
-      if (placement.name !== undefined) out.name = placement.name;
-   } else {
-      // Refused: no destination, not even a flat one a nested `storage=`
-      // overrides.
-      delete out.storage;
+   delete out.storage;
+   const read = placementOf(tag);
+   if ("placement" in read && read.placement.name !== undefined) {
+      out.name = read.placement.name;
    }
    return out;
 }

@@ -7,7 +7,7 @@
 // incremental_compiler_contract.spec.ts; these tests cover the resolution itself.
 import type { FixedConnectionMap, PersistSource } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { deriveAnnotationFields } from "./build_plan";
+import { deriveAnnotationFields } from "./persist_source_fields";
 import { resolveIncrementalDeclaration } from "./incremental_declaration";
 import type { IncrementalDeclaration } from "../domain/incremental";
 import {
@@ -75,9 +75,9 @@ describe("resolveIncrementalDeclaration", () => {
          expect(declaration.unknownKeys).toEqual([]);
       });
 
-      it("resolves a compound merge_key= to merge, trimming around commas", async () => {
+      it("resolves a compound merge_key= list to merge", async () => {
          const declaration = await resolve(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key="order_id, region"\n${ROLLUP}`,
+            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key=["order_id", "region"]\n${ROLLUP}`,
          );
          expect(declaration.strategy).toBe("merge");
          expect(declaration.mergeKeys).toEqual([
@@ -87,13 +87,39 @@ describe("resolveIncrementalDeclaration", () => {
          expect(declaration.watermarkInMergeKeys).toBe(false);
       });
 
-      it("reads lookback= as written and in seconds", async () => {
+      it("reads a scalar merge_key= as a one-item list", async () => {
+         const declaration = await resolve(
+            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key="order_id"\n${ROLLUP}`,
+         );
+         expect(declaration.mergeKeys.map((k) => k.name)).toEqual(["order_id"]);
+         expect(declaration.malformed).toEqual([]);
+      });
+
+      it("never splits a scalar merge_key= on commas", async () => {
+         // The comma string is an old key form the load refuses with its
+         // rewrite; read here it names one column, which resolves to none.
+         const declaration = await resolve(
+            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key="order_id,region"\n${ROLLUP}`,
+         );
+         expect(declaration.mergeKeys).toEqual([
+            { name: "order_id,region", kind: "unresolved" },
+         ]);
+      });
+
+      it("reads no word-unit lookback= as a duration", async () => {
          const declaration = await resolve(
             `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key="order_id" lookback="2 days"\n${ROLLUP}`,
          );
+         expect(declaration.lookback).toEqual({ text: "2 days" });
+      });
+
+      it("reads lookback= as written and in seconds", async () => {
+         const declaration = await resolve(
+            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key="order_id" lookback="2d"\n${ROLLUP}`,
+         );
          expect(declaration.declaredLookback).toBe(true);
          expect(declaration.lookback).toEqual({
-            text: "2 days",
+            text: "2d",
             seconds: 172_800,
          });
          expect(declaration.unknownKeys).toEqual([]);
@@ -139,7 +165,7 @@ describe("resolveIncrementalDeclaration", () => {
 
       it("flags a merge_key= that includes the watermark", async () => {
          const declaration = await resolve(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key="order_id,order_date"\n${ROLLUP}`,
+            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key=["order_id", "order_date"]\n${ROLLUP}`,
          );
          expect(declaration.watermarkInMergeKeys).toBe(true);
       });
@@ -152,6 +178,21 @@ source: mz is raw -> {
   aggregate: revenue is amount.sum()
   calculate: prev is lag(revenue)
 }`,
+         );
+         expect(declaration.calculateFields).toEqual(["prev"]);
+      });
+
+      it("enumerates calculate: fields of a query-shaped source the query reads", async () => {
+         // A `#(materialize)` build is this shape: a select over the
+         // author's source, whose own query computes the window.
+         const declaration = await resolve(
+            `${RAW}source: windowed is raw -> {
+  group_by: order_date
+  aggregate: revenue is amount.sum()
+  calculate: prev is lag(revenue)
+}
+#@ persist name="t" refresh="incremental" watermark="order_date"
+source: mz is windowed -> { select: * }`,
          );
          expect(declaration.calculateFields).toEqual(["prev"]);
       });
@@ -286,7 +327,7 @@ source: child is mz extend { }`,
 
       it("reports an empty entry in a merge_key= list once", async () => {
          const declaration = await resolve(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key="order_id,,region"\n${ROLLUP}`,
+            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key=["order_id", "", "region"]\n${ROLLUP}`,
          );
          expect(declaration.malformed).toEqual([
             { key: "merge_key", problem: "empty-entry" },
@@ -301,7 +342,7 @@ source: child is mz extend { }`,
 
       it("reports a duplicated merge_key= name", async () => {
          const declaration = await resolve(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key="order_id, order_id"\n${ROLLUP}`,
+            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date" merge_key=["order_id", "order_id"]\n${ROLLUP}`,
          );
          expect(declaration.malformed).toEqual([
             { key: "merge_key", problem: "duplicate", detail: "order_id" },
@@ -336,7 +377,7 @@ source: child is mz extend { }`,
 
       it("does not list recognized or retired keys", async () => {
          const declaration = await resolve(
-            `${RAW}#@ persist name="t" storage="lake" refresh="full" freshness.window="1h" queryMetadata.tier="gold" sharing=private\n${ROLLUP}`,
+            `${RAW}#@ persist name="t" storage="lake" refresh="full" freshness.window="1h" query_metadata.tier="gold" sharing=private\n${ROLLUP}`,
          );
          expect(declaration.unknownKeys).toEqual([]);
       });

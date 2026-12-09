@@ -1,6 +1,27 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "xpn.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"daily_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily_with_avg\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "xpn.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"daily_with_avg_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily_with_avg"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -60,8 +81,7 @@
     "sources": {
       "daily@<hammer>/xpn/xpn.malloy": {
         "annotationFields": {
-          "name": "daily_tbl",
-          "storage": "lake"
+          "name": "daily_tbl"
         },
         "columns": [
           {
@@ -98,8 +118,7 @@
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
         "annotationFields": {
-          "name": "daily_with_avg_tbl",
-          "storage": "lake"
+          "name": "daily_with_avg_tbl"
         },
         "columns": [
           {

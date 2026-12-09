@@ -20,7 +20,9 @@ import {
    computeNativePoolSize,
    nativeCall,
    nativePoolSize,
+   resyncWallClockForTesting,
    timingFields,
+   wallClockMs,
    withStatementTiming,
 } from "./statement_timing";
 import { emitStatementUsage, meterStatement } from "./statement_usage";
@@ -168,6 +170,10 @@ describe("the wait for a session, apart from the run", () => {
             );
          }),
       );
+      // Uncontended, the gate grants at once: the body has begun by the next
+      // turn of the event loop, long before its own 40 ms timer fires.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(bodyStart).toBeGreaterThan(0);
       await result;
       const duration = performance.now() - timing.startedAt;
       const fields = timingFields(timing, duration)!;
@@ -426,6 +432,80 @@ describe("the never-log rule for the split", () => {
       );
       for (const leaked of [secret, dir, "the_catalog", "tenant-", "/"]) {
          expect(split).not.toContain(leaked);
+      }
+   });
+});
+
+describe("the wall clock's sync to a tick of Date.now()", () => {
+   /**
+    * A fake pair of clocks: each read of either advances the monotonic time
+    * by `stepMs`, and `Date.now()` reads the true wall time, `offsetMs` past
+    * it, cut to the millisecond. `stallMs` is spent once, inside the first
+    * `Date.now()` read that sees a tick, as a descheduled thread would.
+    */
+   function fakeClocks(params: {
+      offsetMs: number;
+      stepMs: number;
+      stallMs?: number;
+      frozenWall?: number;
+   }) {
+      let t = 1_000.0004;
+      let lastPerf = t;
+      let lastWall: number | undefined;
+      let stall = params.stallMs ?? 0;
+      const perf = spyOn(performance, "now").mockImplementation(() => {
+         t += params.stepMs;
+         lastPerf = t;
+         return t;
+      });
+      const date = spyOn(Date, "now").mockImplementation(() => {
+         if (params.frozenWall !== undefined) return params.frozenWall;
+         t += params.stepMs;
+         let wall = Math.floor(t + params.offsetMs);
+         if (stall > 0 && lastWall !== undefined && wall !== lastWall) {
+            t += stall;
+            stall = 0;
+            wall = Math.floor(t + params.offsetMs);
+         }
+         lastWall = wall;
+         return wall;
+      });
+      return {
+         lastPerf: () => lastPerf,
+         restore: () => {
+            perf.mockRestore();
+            date.mockRestore();
+            resyncWallClockForTesting();
+         },
+      };
+   }
+
+   it("passes over a tick seen through a stall, and syncs to the next to the microsecond", () => {
+      const offsetMs = 1_796_000_000_000.25;
+      const clocks = fakeClocks({ offsetMs, stepMs: 0.001, stallMs: 0.04 });
+      try {
+         resyncWallClockForTesting();
+         const now = wallClockMs();
+         // A sync taken at the stalled tick would be off by up to the 40 µs
+         // stall; the next tick's window is 2 µs, so the error is under it.
+         expect(Math.abs(now - (clocks.lastPerf() + offsetMs))).toBeLessThan(
+            0.002,
+         );
+      } finally {
+         clocks.restore();
+      }
+   });
+
+   it("settles for the whole millisecond, and does not spin forever, when Date.now() never ticks", () => {
+      const frozenWall = 1_796_000_000_000;
+      const clocks = fakeClocks({ offsetMs: 0, stepMs: 0.001, frozenWall });
+      try {
+         resyncWallClockForTesting();
+         const now = wallClockMs();
+         expect(now).toBeGreaterThanOrEqual(frozenWall);
+         expect(now).toBeLessThan(frozenWall + 1);
+      } finally {
+         clocks.restore();
       }
    });
 });

@@ -17,7 +17,6 @@ import {
 } from "@malloydata/malloy";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { chainBuildStringReads } from "../service/materialization";
 import {
    buildSQLOf,
    compilerBuildId,
@@ -265,9 +264,7 @@ async function planCorpusPackage(
                   };
                },
             },
-            // As a package load reads them: the strings a stacked build
-            // compares, with no bound inputs.
-            { planChainStringReads: chainBuildStringReads },
+            {},
             { crossFileCompanions },
          ),
       );

@@ -43,6 +43,7 @@ import {
    tagAnnotation,
    tileSteps,
 } from "../../utils/malloyText";
+import { routeOfNote } from "../../utils/annotationRoute";
 
 /**
  * Read a report file (either layout, anywhere in the package) into a {@link DashboardDocument}.
@@ -146,8 +147,14 @@ export function blockAbove(
    return { start, tags, prose };
 }
 
-/** Just the text of a block's tags, which is what `parseAnnotation` takes. */
-const tagText = (tags: Array<{ text: string }>) => tags.map((t) => t.text);
+/**
+ * The text of a block's MOTLY tags (`# drill { … }`, `# label="…"`), which is
+ * what `parseAnnotation` takes. A note on any other route (`#(doc) Click to
+ * drill into region`, `#"`, `#(index)`) is not a tag: `parseAnnotation` reads
+ * a line whatever its prefix, so it would set `drill` or `label` from prose.
+ */
+const tagText = (tags: Array<{ text: string }>) =>
+   tags.map((t) => t.text).filter((text) => routeOfNote(text) === "");
 
 /** The tile's `chart` property, absent when its wrapper carries no chart line; a custom one also carries the lines. */
 function chartField(tags: Array<{ text: string }>): {
@@ -579,9 +586,19 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
    };
    for (const { text: entryText } of list.entries) {
       const quoted = QUOTED_ENTRY.exec(entryText);
-      const textName = quoted ? undefined : TEXT_ENTRY.exec(entryText)?.[1];
+      // A quoted entry's braces, read as a tag: `"intro" { kind="text" }` is a text tile.
+      const quotedTag = quoted?.[2]
+         ? parseAnnotation([`# tile ${quoted[2]}`]).tag?.tag("tile")
+         : undefined;
+      const textName = quoted
+         ? quotedTag?.text("kind") === "text"
+            ? quoted[1]
+            : undefined
+         : TEXT_ENTRY.exec(entryText)?.[1];
       if (textName !== undefined) {
-         const textTag = parseAnnotation([`# ${entryText}`]).tag?.tag(textName);
+         const textTag = quoted
+            ? quotedTag
+            : parseAnnotation([`# ${entryText}`]).tag?.tag(textName);
          // A bare named query with its layout on it, `by_carrier { row=1 col=1 }`.
          const entryKind = textTag?.text("kind");
          if (entryKind === undefined || entryKind === "query") {
@@ -593,7 +610,7 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
                ok: false,
                reason:
                   `The tile \`${entryText}\` is neither a quoted \`source -> view\` ` +
-                  `expression nor a \`${textName} { kind=text }\` entry, which are ` +
+                  `expression nor a \`"${textName}" { kind="text" }\` entry, which are ` +
                   `the only forms the builder can lay out.`,
             };
          }
@@ -734,8 +751,10 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
          title: artifactTag?.text("title") ?? "",
          ...(description ? { description } : {}),
          ...(columnsTag === undefined ? {} : { columns: columnsTag }),
+         // Read as the server reads it: only a value meaning false (`@false`)
+         // batches, so a bare `autorun` is on.
          ...(artifactTag?.has("autorun")
-            ? { autorun: artifactTag.isTrue("autorun") }
+            ? { autorun: artifactTag.text("autorun") !== "false" }
             : {}),
          imports,
          sources,

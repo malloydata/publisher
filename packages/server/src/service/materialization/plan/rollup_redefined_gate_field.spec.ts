@@ -79,23 +79,18 @@ describe("a rollup over an inherited row filter, at plan", () => {
       ["a field the base keeps", "dimension: other is tenant"],
    ];
    for (const [label, extension] of shapes) {
-      for (const [where, placement] of [
-         ["storage=", ' storage="lake"'],
-         ["in the database", ""],
-      ]) {
-         it(`is refused and answers live: ${label}, ${where}`, async () => {
-            const { c } = await packages.plan(
-               `${HEAD}source: k is gated extend {
+      it(`is refused and answers live: ${label}`, async () => {
+         const { c } = await packages.plan(
+            `${HEAD}source: k is gated extend {
   ${extension}
-  #(rollup) grain=["category", "region"]${placement}
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 `,
-            );
-            expect(notBuilt(c, "k")).toContain("`#(access_filter)` gate");
-            expect(rollupPlanned(c)).toBe(false);
-         });
-      }
+         );
+         expect(notBuilt(c, "k")).toContain("`#(access_filter)` gate");
+         expect(rollupPlanned(c)).toBe(false);
+      });
    }
 
    it("a source's own row filter over a field it defines itself is still planned", async () => {
@@ -104,7 +99,7 @@ describe("a rollup over an inherited row filter, at plan", () => {
 source: k is raw extend {
   except: region
   dimension: region is tenant
-  #(rollup) grain=["category", "region"] storage="lake"
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 `,

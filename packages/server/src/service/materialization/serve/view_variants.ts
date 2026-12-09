@@ -11,7 +11,7 @@
  * - `run: ops -> by_carrier`: an exact call, recognized from its text
  *   (`extractRunViewCall`) and confirmed by the public result schema
  *   (`resultExplore.name` is the view's name; a hand-written look-alike with
- *   identical SQL is `__stage0`, plan Evidence 4);
+ *   identical SQL is `__stage0`);
  * - `run: ops -> by_carrier -> { … }`: a query that starts from the view,
  *   which only its text shows; its later stages read the stored result;
  * - never `ops -> by_carrier + { … }` (a refinement changes the view's own
@@ -31,10 +31,10 @@
  *     }
  *
  * so the result keeps the view's name, its columns in their order, its
- * ordering and its render tags. The table is read where it was built: a
- * `storage=` view through `virtual()` on the destination, a database one by
+ * ordering and its render tags. The table is read where it was built: by
  * importing its build source from the companion and letting the build
- * manifest substitute its table.
+ * manifest substitute its table, or, once it was altered outside its build,
+ * through `virtual()` on its own connection.
  *
  * Route, then govern: the source's row-level gates are written on the
  * variant's source, so `govern()` grafts and proves them on the variant as on
@@ -43,9 +43,10 @@
  * only with gated sources on, which they are not until a security review.
  */
 
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
+import { runTargetName } from "./run_target";
 import type {
-   MalloyConfig,
    ModelDef,
    ModelMaterializer,
    QueryMaterializer,
@@ -65,8 +66,8 @@ import {
 } from "../../malloy_text";
 import { queryTimezoneOf } from "../../governance/ir/compiled_model";
 import type { ModelConnectionInput } from "../../model_runtime";
-import { extractRunViewCall, type RunViewCall } from "../../query_text";
-import { quoteManifestTablePath } from "../../quoting";
+import type { RunViewCall } from "../../query_text";
+import { calledView } from "../../view_call";
 import type { BuildManifest } from "../domain/types";
 import {
    generatePersistedResultFile,
@@ -84,25 +85,20 @@ import { compileDeclaringFileVariant } from "./declaring_file_variant";
 import {
    type Binding,
    heldReadBinding,
-   isDatabase,
    type KeyedTable,
    manifestUnderCompilerKey,
    type Pinned,
-   storageLookupOf,
 } from "../domain/binding";
-import { freshTwinReadsDatabase } from "../domain/placement";
 import type { MaterializedTableCatalog } from "./query_path";
 import { fieldNotes, noteSource } from "../text/field_notes";
 import { TIMEFRAMES } from "./served_copy";
 import { type ColumnCast, storedTypedSource } from "./stored_typed_source";
-import { servedCopyAlias, servedCopyConfig } from "./served_copy_config";
 import { LegDecline } from "../domain/leg_decline";
 import {
    canonicalStoredSchema,
    nativeTypeLookup,
    storedColumnReadPlan,
 } from "../stored_column_types";
-import { STORAGE_DIALECT } from "../domain/dialect";
 
 import { reportedVariantCompile } from "./compile_timing";
 
@@ -113,7 +109,6 @@ interface ViewVariantHost {
    modelPath(): string;
    modelDef(): ModelDef | undefined;
    modelMaterializer(): ModelMaterializer | undefined;
-   serveDestinationConfig(): (() => MalloyConfig) | undefined;
    /** The package's planned tables, to find each view's address. */
    catalog(): MaterializedTableCatalog | undefined;
    /**
@@ -131,12 +126,13 @@ interface ViewVariantHost {
 /** A persisted view's answer, for the router. */
 export interface ViewAnswer {
    runnable: QueryMaterializer;
-   /** The view's table: its address, tier and as-of. */
+   /** The view's table: its address and as-of. */
    table: ViewTable;
-   /** For a `storage=` view: how its `virtual()` handle resolves. */
+   /**
+    * For a view altered outside its build: how its `virtual()` handle
+    * resolves on its own connection.
+    */
    virtualMap?: VirtualMap;
-   /** For a `storage=` view: its binding. */
-   binding?: Binding;
    /**
     * For a database view: its table, for the check that a later stage's
     * filter compares its columns as live compares them
@@ -146,7 +142,7 @@ export interface ViewAnswer {
    databaseTableRead?: {
       tier: "database";
       tablePath?: string;
-      destinationName?: string;
+      connectionName?: string;
       /** Its content address, which its column contract is kept under. */
       virtualHandle?: string;
       /** Stored as of its build: see `Binding.asOfBuild`. */
@@ -165,22 +161,10 @@ export interface ViewAnswer {
 export interface ViewTable {
    /** The table's `sourceEntityId`, when the plan knows it. */
    tableId?: string;
-   tier: "storage" | "database";
    /** Bound to the package at all. */
    built: boolean;
    /** Bound, but past its freshness window. */
    stale: boolean;
-   /**
-    * A storage table bound, but no storage destination is configured to
-    * read it through, and no database table is bound beside it.
-    */
-   storageNotServed?: true;
-   /**
-    * A database table read because no storage destination is configured,
-    * while a storage table is bound beside it: the path report names that
-    * one `NOT_SERVED` (`destination_missing`).
-    */
-   storageTwinNotServed?: true;
    dataAsOf?: string;
 }
 
@@ -253,36 +237,23 @@ export class PersistedViewServe {
    }
 
    /**
-    * The `storage=` view tables of a pinned snapshot that store a view this
-    * model can see: every one bound, or only those read at the pin.
+    * The view the query text calls, when it is a persisted view of this
+    * model: the exact-view-call predicate (view_call.ts), with this leg's
+    * target, the plan of the view on the called source by its sourceID.
     */
-   viewBindings(pinned: Pinned, which: "bound" | "fresh"): Binding[] {
-      const ids = new Set(this.plans().map((p) => p.buildSourceID));
-      return (
-         which === "bound" ? pinned.snapshot.bindings : pinned.fresh
-      ).filter(
-         (b) =>
-            b.kind === "view" &&
-            b.tier === "storage" &&
-            (b.sourceIDs ?? []).some((id) => ids.has(id)),
-      );
-   }
-
-   /** The view the query text calls, when it is a persisted view of this model. */
    calledView(
       queryString: string,
    ): { call: RunViewCall; plan: PersistedViewPlan } | undefined {
       if (!this.hasViews()) return undefined;
-      const call = extractRunViewCall(queryString);
-      if (!call) return undefined;
-      const sourceID = SourceMap.of(this.host.modelDef()).sourceIDOf(
-         call.source,
-      );
-      if (sourceID === undefined) return undefined;
-      const plan = this.plans().find(
-         (p) => p.sourceID === sourceID && p.viewName === call.view,
-      );
-      return plan ? { call, plan } : undefined;
+      const called = calledView(queryString, (source, view) => {
+         const sourceID = SourceMap.of(this.host.modelDef()).sourceIDOf(source);
+         if (sourceID === undefined) return undefined;
+         const plan = this.plans().find(
+            (p) => p.sourceID === sourceID && p.viewName === view,
+         );
+         return plan ? { target: plan, itself: true } : undefined;
+      });
+      return called ? { call: called.call, plan: called.target } : undefined;
    }
 
    /** The table a query calling a persisted view would read, for the path report. */
@@ -348,10 +319,11 @@ export class PersistedViewServe {
          prepared.structRef,
          prepared.modelDef ?? this.host.modelDef(),
       );
-      const localName =
-         typeof prepared.structRef === "string"
-            ? prepared.structRef
-            : undefined;
+      const localName = runTargetName(
+         prepared.structRef,
+         prepared.modelDef ?? this.host.modelDef(),
+         plan.sourceName,
+      );
       const offTarget = callTargetDecline(
          call,
          plan,
@@ -361,7 +333,7 @@ export class PersistedViewServe {
       // An unnamed run target is always declined (`offTarget` is set).
       if (offTarget || !localName) throw offTarget;
       // An exact call shows in the public result schema; a query that goes on
-      // past the view shows only in its text (Evidence 4).
+      // past the view shows only in its text.
       if (call.laterStages === 0) {
          const result = await args.authorRunnable.getPreparedResult({
             ...(args.givens ? { givens: args.givens as never } : {}),
@@ -376,9 +348,6 @@ export class PersistedViewServe {
       const table = this.tableOf(plan, args.pinned, args.buildManifest);
       if (!table.built) {
          throw new LegDecline("view_not_built");
-      }
-      if (table.storageNotServed) {
-         throw new LegDecline("view_destination_missing");
       }
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
          throw new LegDecline("view_stale");
@@ -416,9 +385,9 @@ export class PersistedViewServe {
       return this.host.catalog()?.planned.get(buildSourceID)?.compilerKey;
    }
 
-   /** A persisted result's table: a `storage=` binding, or a database manifest entry. */
+   /** A persisted result's table: its database manifest entry. */
    tableOf(
-      plan: Pick<PersistedViewPlan, "buildSourceID" | "storage">,
+      plan: Pick<PersistedViewPlan, "buildSourceID">,
       pinned: Pinned,
       freshManifest: BuildManifest | undefined,
    ): ResolvedTable {
@@ -427,79 +396,8 @@ export class PersistedViewServe {
       const withId = tableId !== undefined ? { tableId } : {};
       const bound =
          tableId !== undefined ? pinned.snapshot.entries[tableId] : undefined;
-      const storageServes = !!this.host.serveDestinationConfig();
-      const stored = storageLookupOf(
-         pinned,
-         plan.buildSourceID,
-         isPersistedQuerySourceID(plan.buildSourceID) ? "query" : "view",
-         plan.storage !== undefined,
-      );
-      // No storage destination is configured: a database table bound beside
-      // the storage one answers, as with the storage tier removed. A stale
-      // storage table gives way to a fresh database twin, as on the served
-      // copy.
-      const databaseFresh =
-         tableId !== undefined && freshManifest?.entries[tableId] !== undefined;
-      const lookup =
-         (!storageServes && bound) ||
-         freshTwinReadsDatabase(stored, databaseFresh)
-            ? undefined
-            : stored;
-      // The storage table read in its place, named by the path report.
-      const databaseId =
-         !lookup && !storageServes && stored && stored.state !== "not_built"
-            ? { ...withId, storageTwinNotServed: true as const }
-            : withId;
-      if (lookup) {
-         if (lookup.state === "not_built") {
-            return { ...withId, tier: "storage", built: false, stale: false };
-         }
-         const { binding } = lookup;
-         const dataAsOf = binding.freshAsOf
-            ? { dataAsOf: binding.freshAsOf }
-            : {};
-         if (!storageServes) {
-            // Not read whatever its freshness: no destination reads it.
-            return {
-               ...withId,
-               ...dataAsOf,
-               tier: "storage",
-               built: true,
-               stale: false,
-               storageNotServed: true,
-            };
-         }
-         if (lookup.state === "stale") {
-            return {
-               ...withId,
-               ...dataAsOf,
-               tier: "storage",
-               built: true,
-               stale: true,
-            };
-         }
-         const quotedPath = quoteManifestTablePath(
-            binding.tablePath,
-            STORAGE_DIALECT,
-         );
-         return {
-            ...withId,
-            ...dataAsOf,
-            tier: "storage",
-            built: true,
-            stale: false,
-            binding,
-            quotedPath,
-            virtualMap: new Map([
-               [
-                  servedCopyAlias(binding.destinationName),
-                  new Map([[binding.virtualHandle, quotedPath]]),
-               ],
-            ]),
-         };
-      }
       if (!bound || tableId === undefined) {
-         return { ...databaseId, tier: "database", built: false, stale: false };
+         return { ...withId, built: false, stale: false };
       }
       const dataAsOf = bound.dataAsOf ? { dataAsOf: bound.dataAsOf } : {};
       const asOfBuild = bound.asOfBuild ? { asOfBuild: true as const } : {};
@@ -507,8 +405,8 @@ export class PersistedViewServe {
       const leftOut = bound.leftOutColumns?.length
          ? { leftOut: bound.leftOutColumns }
          : {};
-      // Altered outside its build: read as a `storage=` table is, through a
-      // typed source on its own connection, never by the substitution.
+      // Altered outside its build: read through a typed source on its own
+      // connection, never by the substitution.
       const held =
          fresh !== undefined
             ? heldReadBinding(
@@ -521,15 +419,14 @@ export class PersistedViewServe {
             : undefined;
       if (held) {
          return {
-            ...databaseId,
+            ...withId,
             ...dataAsOf,
-            tier: "database",
             built: true,
             stale: false,
             binding: held,
             quotedPath: held.tablePath,
             virtualMap: new Map([
-               [held.destinationName, new Map([[tableId, held.tablePath]])],
+               [held.connectionName, new Map([[tableId, held.tablePath]])],
             ]),
             ...leftOut,
             ...asOfBuild,
@@ -537,9 +434,8 @@ export class PersistedViewServe {
       }
       return fresh
          ? {
-              ...databaseId,
+              ...withId,
               ...dataAsOf,
-              tier: "database",
               built: true,
               stale: false,
               databaseTable: fresh,
@@ -547,9 +443,8 @@ export class PersistedViewServe {
               ...asOfBuild,
            }
          : {
-              ...databaseId,
+              ...withId,
               ...dataAsOf,
-              tier: "database",
               built: true,
               stale: true,
            };
@@ -564,7 +459,7 @@ export class PersistedViewServe {
          plan.buildSourceID,
          localName,
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : "database",
       ].join("\u0000");
       return this.compiled.get(
@@ -612,7 +507,6 @@ export class PersistedViewServe {
          packageConfig,
          modelDef,
          modelPath: this.host.modelPath(),
-         destinations: this.host.serveDestinationConfig(),
          companionPlans: () => ({
             views: this.host.planModelPersistedViews(modelDef).plans,
             queries: this.host.planModelPersistedQueries(modelDef).plans,
@@ -654,10 +548,10 @@ ${viewBody}
  * alike: the source it reads redeclared over its table in an overlay of its
  * own declaring file, so it keeps the author's `sourceID` and every gate the
  * governor keys on it finds its graft target, as the served copy keeps it by
- * re-rooting the author's own file. A `storage=` table is read through a
- * typed source, each stored column whose type or value does not serve as
- * live's through the served copy's faithful cast (or the variant is refused);
- * a database one through its build source, imported from the companion over
+ * re-rooting the author's own file. A table altered outside its build is
+ * read through a typed source, each stored column whose type or value does
+ * not serve as live's through the served copy's faithful cast (or the
+ * variant is refused); any other through its build source, imported from the companion over
  * the copy so its address is the one the build plan computed. `emit` writes
  * the leg's own declarations over that stored source.
  */
@@ -666,7 +560,6 @@ export async function compilePersistedResultVariant(args: {
    packageConfig: ModelConnectionInput;
    modelDef: ModelDef;
    modelPath: string;
-   destinations: (() => MalloyConfig) | undefined;
    /** Every persisted view and named query the model sees: the companion's. */
    companionPlans(): {
       views: readonly PersistedViewPlan[];
@@ -705,38 +598,25 @@ export async function compilePersistedResultVariant(args: {
               shape.columns.map((c) => c.name),
            ),
            shape,
-           isDatabase(table.binding)
-              ? {
-                   database: true,
-                   nativeTypeOf: nativeTypeLookup(table.binding.nativeSchema),
-                }
-              : {},
+           nativeTypeLookup(table.binding.nativeSchema),
         )
       : { casts: new Map<string, ColumnCast>() };
    if ("refusal" in read) return { refusal: read.refusal };
-   // The source's own time zone: a `storage=` read truncates each stored
+   // The source's own time zone: a typed read truncates each stored
    // truncation again, and a later stage truncates a stored timestamp, each
    // in the zone live computes it in, never UTC.
    const sourceTimezone = shape.sourceTimezone
       ? `\n  timezone: ${stringLiteral(shape.sourceTimezone)}`
       : "";
    const modelFile = path.join(packagePath, args.modelPath);
-   const config =
-      table.binding && !isDatabase(table.binding) && args.destinations
-         ? servedCopyConfig(
-              packageConfig,
-              args.destinations(),
-              new Set([table.binding.destinationName]),
-           )
-         : packageConfig;
    return compileDeclaringFileVariant({
       packagePath,
       modelPath: args.modelPath,
       packageConfig,
-      config,
+      config: packageConfig,
       modelDef: args.modelDef,
       ...args.redeclare,
-      copySuffix: ".view-author.malloy",
+      copySuffix: VIEW_AUTHOR_COPY_SUFFIX,
       queryModelURL: pathToFileURL(`${modelFile}.view.malloy`),
       flags: VARIANT_FLAGS,
       declare: ({ gates, sourceName, copyName, declaringURL, addFile }) => {
@@ -875,16 +755,14 @@ export async function readStoredVariant(args: {
       table: reported,
       ...(keyedTable ? { keyedTable } : {}),
       ...(virtualMap ? { virtualMap } : {}),
-      // A database table read through its typed source is still a database
-      // table to the path report and the gate policy, as through the
-      // substitution: only a `storage=` table's binding is reported.
-      ...(binding && !isDatabase(binding) ? { binding } : {}),
-      ...(binding && isDatabase(binding)
+      // A table read through its typed source is reported as through the
+      // substitution.
+      ...(binding
          ? {
               databaseTableRead: {
                  tier: "database" as const,
                  tablePath: binding.tablePath,
-                 destinationName: binding.destinationName,
+                 connectionName: binding.connectionName,
                  virtualHandle: binding.virtualHandle,
                  ...stamp,
               },
@@ -1110,7 +988,7 @@ export function alteredColumnsDetail(leftOut: readonly string[]): string {
 }
 
 /**
- * The stored columns of a `storage=` view's table read through a cast, by
+ * The stored columns of a view's table read through a cast, by
  * name ({@link storedColumnReadPlan}: a faithful `DATE` or `BOOLEAN`, or a big
  * integer's native read), or why the stored table cannot give live's values:
  * a column no faithful cast reads as live's type, a big integer stored as a
@@ -1122,14 +1000,10 @@ export function storedColumnCasts(
    schema: readonly { name: string; type: string }[],
    shape: Pick<ViewShape, "columns" | "queryTimezone" | "dialect">,
    /**
-    * Where the table is: a database table (`database`, read where it was
-    * built, each big integer through the type its catalog names, `nativeTypeOf`),
-    * else a `storage=` table in DuckLake.
+    * The type the table's catalog names for a column: it is read where it
+    * was built, each big integer through that type.
     */
-   site: {
-      database?: boolean;
-      nativeTypeOf?: (column: string) => string | undefined;
-   } = {},
+   nativeTypeOf: (column: string) => string | undefined,
 ): { casts: Map<string, ColumnCast> } | { refusal: string } {
    const native = shape.columns.find(
       (c) => c.type === "sql native" || c.type === "json",
@@ -1145,10 +1019,7 @@ export function storedColumnCasts(
    const plan = storedColumnReadPlan(schema, declared, {
       queryTimezone: shape.queryTimezone,
       dialect: shape.dialect,
-      ...(site.database
-         ? { database: true, nativeTypeOf: site.nativeTypeOf }
-         : // A storage destination is DuckLake.
-           { ducklake: true }),
+      nativeTypeOf,
    });
    const [unservable] = plan.leftOut;
    if (unservable) {
@@ -1252,7 +1123,7 @@ export function viewDeclaration(
    }
    // malloy-text: the author's own view notes (single lines, no `#@`), names through identifier
    const notes = shape.notes.map((n) => `  ${n}\n`).join("");
-   // The view's own time zone, so a timeframe a `storage=` read truncates
+   // The view's own time zone, so a timeframe a typed read truncates
    // again, and a later stage, compute in the zone live does.
    const zone = shape.viewTimezone
       ? `timezone: ${stringLiteral(shape.viewTimezone)}`

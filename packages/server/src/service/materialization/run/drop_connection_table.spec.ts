@@ -102,6 +102,8 @@ function harness(
       runs?: Materialization[];
       bound?: string[];
       versionBound?: string[];
+      /** The loaded package's host lacks boundTableNames (old types, plain JS). */
+      unboundHost?: boolean;
       /** What the warehouse throws for the table's DROP. */
       dropError?: unknown | ((sql: string) => unknown);
    } = {},
@@ -132,10 +134,12 @@ function harness(
          return { rows: holder };
       },
    } as unknown as MalloyConnection;
-   const loaded = {
-      getPackageName: () => PKG,
-      boundTableNames: () => options.bound ?? [],
-   };
+   const loaded = options.unboundHost
+      ? { getPackageName: () => PKG }
+      : {
+           getPackageName: () => PKG,
+           boundTableNames: () => options.bound ?? [],
+        };
    const version = {
       getPackageName: () => "pv",
       boundTableNames: () => options.versionBound ?? [],
@@ -439,7 +443,21 @@ describe("what the warehouse refuses", () => {
       const h = harness(table(OWN), {
          dropError: coded("42501", "must be owner of table orders_t"),
       });
-      await expectReason(h.drop(), "TABLE_OWNED_ELSEWHERE", "may not drop it");
+      await expectReason(
+         h.drop(),
+         "TABLE_OWNED_ELSEWHERE",
+         "denied the connection permission",
+      );
+      expect(await failures()).toBe(1);
+   });
+
+   it("a catalog attached read-only (DuckDB, no SQLSTATE): TABLE_OWNED_ELSEWHERE, never a server error", async () => {
+      const h = harness(table(OWN), {
+         dropError: new Error(
+            'Invalid Input Error: Cannot execute statement of type "DROP" on database "lake" which is attached in read-only mode!',
+         ),
+      });
+      await expectReason(h.drop(), "TABLE_OWNED_ELSEWHERE", "read-only");
       expect(await failures()).toBe(1);
    });
 
@@ -546,6 +564,16 @@ describe("in use", () => {
    it("refuses a table a loaded package is bound to, quoted or not", async () => {
       const h = harness(table(OWN), { bound: ['"analytics"."orders_t"'] });
       await expectReason(h.drop(), "TABLE_IN_USE", `package '${PKG}'`);
+      expect(h.statements).toEqual([]);
+   });
+
+   it("refuses any table while a loaded package's host cannot say which tables it is bound to", async () => {
+      const h = harness(table(OWN), { unboundHost: true });
+      await expectReason(
+         h.drop(),
+         "TABLE_IN_USE",
+         `package '${PKG}' cannot say which tables it is bound to (its host does not implement boundTableNames)`,
+      );
       expect(h.statements).toEqual([]);
    });
 

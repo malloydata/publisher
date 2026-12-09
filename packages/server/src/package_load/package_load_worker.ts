@@ -13,10 +13,6 @@
  * `new Worker(...)` does not load the whole server module graph.
  */
 import {
-   chainBuildStringReads,
-   planChainBuildText,
-} from "../service/materialization/serve/served_copy_serve";
-import {
    type CacheManager,
    contextOverlay,
    type BuildManifestEntry,
@@ -24,6 +20,7 @@ import {
    type FetchSchemaOptions,
    type LookupConnection,
    MalloyConfig,
+   type ModelDef,
    type ModelMaterializer,
    Runtime,
    type SQLSourceDef,
@@ -55,8 +52,9 @@ import {
 import { isReportEligiblePath, readReportTagOfText } from "../service/report";
 import { HackyDataStylesAccumulator } from "../data_styles";
 import { overlayKey } from "../service/overlay_key";
-import { PackageManifestError } from "../errors";
+import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
+import { workerLoadRefusal } from "./load_refusal";
 import {
    compileOrder,
    dataStylesForModel,
@@ -84,7 +82,7 @@ import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
    queryBoundaryActive,
-   queryMetadataParseWarnings,
+   assertQueryMetadataStrings,
    resolveExplores,
    resolvePackageQueryMetadata,
    resolvePackageScope,
@@ -104,8 +102,15 @@ import {
    ImportOutsidePackageError,
    importOutsidePackageProblem,
    listPackageTree,
+   packageRelativePath,
    readPackageURL,
 } from "../utils";
+import {
+   declaresExtract,
+   hasSyntaxError,
+   extractTextDigest,
+   unboundExtractMessage,
+} from "../service/extracts/extract_scan";
 import { RpcWaitAccountant } from "./rpc_wait_accountant";
 import { acceptBundledExperimentalDialects } from "../service/experimental_dialects";
 import { logger } from "../logger";
@@ -118,6 +123,8 @@ import {
 } from "./schema_cache";
 import { plainLogEntry } from "./worker_log";
 import { renderTagTargets } from "../service/render_tag_targets";
+import { modelAnnotationFindings } from "../service/model_annotation_findings";
+import { authorSqlInventory } from "../service/author_sql_inventory";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
@@ -164,6 +171,15 @@ import type {
    WorkflowsRead,
 } from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
+// Not the barrel, which would load package_materialization and with it
+// db-duckdb, which a worker thread must never open
+// (duckdb_instance_sharing.spec.ts).
+import {
+   computeRootReaches,
+   declaredSourceIn,
+   planStoresNothing,
+} from "../service/materialization/plan/index_upstreams";
+import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
 
 if (!parentPort) {
    throw new Error(
@@ -620,6 +636,64 @@ function serializeFetchOptions(options: FetchSchemaOptions): {
 function makeWorkerUrlReader(
    job: Pick<
       LoadPackageRequest,
+      | "packagePath"
+      | "requestId"
+      | "overlay"
+      | "replacement"
+      | "rewrites"
+      | "extractBound"
+   >,
+): {
+   readURL: (url: URL) => Promise<string>;
+   /** The text `url` was read as before a rewrite: what a load records. */
+   original?: (url: URL) => string | undefined;
+} {
+   const rewrites = new Map<string, string>();
+   for (const file of job.rewrites ?? [])
+      rewrites.set(file.modelPath, file.source);
+   const bound = job.extractBound
+      ? new Map(job.extractBound.map((f) => [f.modelPath, f.sha256]))
+      : undefined;
+   const originals = new Map<string, string>();
+   const inner = makeUnrewrittenReader(job);
+   if (rewrites.size === 0 && !bound) return inner;
+   return {
+      readURL: async (url: URL): Promise<string> => {
+         const contents = await inner.readURL(url);
+         if (url.protocol !== "file:") return contents;
+         // However the compile named the file: as spelled, or through the
+         // package's realpath, which its reader also accepts.
+         const modelPath = packageRelativePath(
+            job.packagePath,
+            fileURLToPath(url),
+         );
+         if (modelPath === undefined) return contents;
+         // The text the load scanned, which alone its rewrite was made from.
+         const scanned =
+            !bound || bound.get(modelPath) === extractTextDigest(contents);
+         // A declaration the load did not bind is never compiled, whatever
+         // way the compile reached its file: refused as a compile error,
+         // or, in text that does not parse, left to its own syntax errors.
+         if (!scanned && declaresExtract(contents)) {
+            if (hasSyntaxError(contents)) return contents;
+            throw new ModelCompilationError({
+               message: unboundExtractMessage(modelPath),
+            });
+         }
+         const rewritten = rewrites.get(modelPath);
+         // Text changed since the scan compiles as itself, never as the
+         // rewrite of the text it replaced.
+         if (rewritten === undefined || !scanned) return contents;
+         originals.set(url.toString(), contents);
+         return rewritten;
+      },
+      original: (url: URL) => originals.get(url.toString()),
+   };
+}
+
+function makeUnrewrittenReader(
+   job: Pick<
+      LoadPackageRequest,
       "packagePath" | "requestId" | "overlay" | "replacement"
    >,
 ): {
@@ -910,15 +984,12 @@ async function readPackageMetadata(
          modelPaths,
       ),
    });
+   // A value of the winning home that is not a string fails the load.
+   assertQueryMetadataStrings(queryMetadata.queryMetadata, queryMetadata.home);
    const manifestWarnings = [
       ...scope.warnings,
       ...queryMetadata.warnings,
       ...explores.warnings,
-      // Warn about what the WINNING home could not keep, which may be the root.
-      ...queryMetadataParseWarnings(
-         queryMetadata.queryMetadata,
-         queryMetadata.home,
-      ),
       // `retrieval` keys an earlier release read: the package loads, they do nothing.
       ...ignoredRetrievalWarnings(parsed.retrieval),
    ];
@@ -993,7 +1064,10 @@ function filterModelPaths(allRelative: string[]): string[] {
  * the only copy of the bytes the IR was built from (see
  * `SerializedModel.modelSourceText`). First read wins.
  */
-function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
+function captureReadText(inner: {
+   readURL: (url: URL) => Promise<string>;
+   original?: (url: URL) => string | undefined;
+}): {
    reader: { readURL: (url: URL) => Promise<string> };
    textFor: (url: URL) => string | undefined;
    /** Every `file:` text read so far, by absolute path. */
@@ -1005,7 +1079,10 @@ function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
          readURL: async (url: URL): Promise<string> => {
             const contents = await inner.readURL(url);
             const key = url.toString();
-            if (!texts.has(key)) texts.set(key, contents);
+            // The file's own text, never a rewrite of it.
+            if (!texts.has(key)) {
+               texts.set(key, inner.original?.(url) ?? contents);
+            }
             return contents;
          },
       },
@@ -1090,6 +1167,7 @@ function sharedRuntimeForModel(
 ): {
    runtime: Runtime;
    textFor: (url: URL) => string | undefined;
+   compiledTextFor: (url: URL) => string | undefined;
    fileTexts: (dependencies: unknown) => Map<string, string>;
 } {
    const runtime = jobRuntime(
@@ -1101,6 +1179,7 @@ function sharedRuntimeForModel(
    return {
       runtime,
       textFor: (url: URL) => files.texts.get(url.toString()),
+      compiledTextFor: (url: URL) => files.compiledTexts.get(url.toString()),
       fileTexts: (dependencies: unknown) =>
          modelFileTexts(files, modelURL.toString(), dependencies),
    };
@@ -1166,7 +1245,7 @@ async function compileMalloyModel(
    const importBaseURL = new URL(".", modelURL);
 
    const shared = sharedRuntimeForModel(job, malloyConfig, files, modelURL);
-   const { textFor, fileTexts } = shared;
+   const { textFor, compiledTextFor, fileTexts } = shared;
    const runtime = shared.runtime;
    const mm = runtime.loadModel(modelURL, { importBaseURL });
    const compiled = await mm.getModel();
@@ -1211,6 +1290,7 @@ async function compileMalloyModel(
       // DocumentLocation out of them is cutting the same snapshot the
       // coordinates were computed against. See SerializedModel.
       modelSourceText: textFor(modelURL),
+      modelCompiledText: compiledTextFor(modelURL),
       dataStyles: dataStylesForModel(
          files,
          modelURL.toString(),
@@ -1223,6 +1303,8 @@ async function compileMalloyModel(
       renderTagResultsDigest,
       entities,
       governsAccess: governsAccess(modelDef),
+      annotationFindings: [...modelAnnotationFindings(modelDef)],
+      authorSql: authorSqlInventory(modelDef),
    };
 }
 
@@ -1419,13 +1501,7 @@ async function prepareForMainThread(
                   },
                   // A load has no bind, so it has no bound inputs: what an
                   // absent one means is the plan's (`BuildPlanPackage`).
-                  {
-                     planChainBuildText: planChainBuildText(
-                        job.packagePath,
-                        malloyConfig,
-                     ),
-                     planChainStringReads: chainBuildStringReads,
-                  },
+                  {},
                   {
                      crossFileCompanions: (load.crossFileCompanions ??=
                         newCrossFileCompanions()),
@@ -1477,6 +1553,7 @@ async function compileNotebookModel(
          : {
               type: "code",
               text: cell.text,
+              ...(cell.line !== undefined ? { line: cell.line } : {}),
               cellModelDef: cell.modelDef,
               cellQueryDef: cell.query?.queryDef,
               newSources: cell.newSources,
@@ -1508,6 +1585,10 @@ async function compileNotebookModel(
       gateWarnings:
          checked && checked.warnings.length > 0 ? checked.warnings : undefined,
       governsAccess: modelDef ? governsAccess(modelDef) : undefined,
+      annotationFindings: modelDef
+         ? [...modelAnnotationFindings(modelDef, { notebook: true })]
+         : undefined,
+      authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
    };
 }
 
@@ -1670,16 +1751,46 @@ async function loadPackage(
    const schemaFetchDurationMs = schemaWait.waitMs;
    const schemaFetchCount = schemaWait.fetches;
    const schemaCacheHits = schemaCache.hits - schemaCacheHitsAtStart;
+   // Only a published version's tables are named per version.
+   const versionScoped =
+      !!job.publishedVersion && packageMetadata.scope === "version";
    const buildPlan = await finishWorkerBuildPlan(
       malloyConfig,
       modelPaths,
       load,
       packageMetadata.materialization ?? null,
-      // Only a published version's tables are named per version.
-      !!job.publishedVersion && packageMetadata.scope === "version",
+      versionScoped,
       job.requestId,
       job.planProxiesAsHost === true,
+      job.extractReaderStored ?? [],
    );
+   const timings = {
+      // Clamped: rounding can nudge it slightly negative.
+      compileDurationMs: Math.max(
+         0,
+         compileEnd - compileRegionStart - schemaFetchDurationMs,
+      ),
+      schemaFetchDurationMs,
+      schemaFetchCount,
+      schemaCacheHits,
+      translationsStored: files.stats.stored,
+      translationsReused: files.stats.reused,
+   };
+   const refused = workerLoadRefusal(job, models, buildPlan, versionScoped);
+   if (refused) {
+      return {
+         type: "load-package-result",
+         requestId: job.requestId,
+         protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
+         packageMetadata,
+         models: [],
+         loadDurationMs: performance.now() - loadStart,
+         timings,
+         buildPlan,
+         refused,
+      };
+   }
+   const indexReach = workerIndexReach(job.packagePath, models, buildPlan);
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
    return {
@@ -1703,20 +1814,71 @@ async function loadPackage(
            }
          : {}),
       loadDurationMs: loadEnd - loadStart,
-      timings: {
-         // Clamped: rounding can nudge it slightly negative.
-         compileDurationMs: Math.max(
-            0,
-            compileEnd - compileRegionStart - schemaFetchDurationMs,
-         ),
-         schemaFetchDurationMs,
-         schemaFetchCount,
-         schemaCacheHits,
-         translationsStored: files.stats.stored,
-         translationsReused: files.stats.reused,
-      },
+      timings,
       buildPlan,
+      ...(indexReach ? { indexReach } : {}),
    };
+}
+
+/**
+ * The reach of each source an `#(index)` dimension of this load's entities
+ * plans is on, walked here so the main thread only matches and renders it
+ * (`LoadPackageResult.indexReach`), against the plan this load derived
+ * (none: no digest, and not known to store nothing). Undefined when no
+ * model planned an indexed dimension. Never throws: a reach that could not
+ * be read is unknown, and a failure here leaves the walk to the main thread.
+ */
+function workerIndexReach(
+   packagePath: string,
+   models: readonly SerializedModel[],
+   buildPlan: WorkerBuildPlan | undefined,
+): WorkerIndexReach | undefined {
+   try {
+      const indexed: { modelPath: string; sourceName: string }[] = [];
+      for (const model of models) {
+         const plan = model.entities;
+         if (plan?.status !== "planned") continue;
+         for (const { entity } of plan.entities) {
+            if (!entity.dim_index_fingerprint) continue;
+            indexed.push({
+               modelPath: plan.relativePath,
+               sourceName: entity.source ?? "",
+            });
+         }
+      }
+      if (indexed.length === 0) return undefined;
+      const packagePlan = buildPlan?.ok ? buildPlan.packagePlan : undefined;
+      const modelDefs = new Map(
+         models.map((m) => [m.modelPath, m.modelDef as ModelDef | undefined]),
+      );
+      const modelDefOf = (modelPath: string) => modelDefs.get(modelPath);
+      const connectionDigests = packagePlan?.connectionDigests ?? {};
+      const storesNothing = packagePlan
+         ? planStoresNothing(
+              true,
+              packagePlan.plan,
+              packagePlan.buildConnectionNames,
+              Object.fromEntries(
+                 Object.entries(packagePlan.tables)
+                    .filter(([, table]) => "rollup" in table && table.rollup)
+                    .map(([sourceID]) => [sourceID, null]),
+              ),
+           )
+         : false;
+      return {
+         connectionDigests,
+         storesNothing,
+         roots: computeRootReaches(indexed, {
+            modelDefOf,
+            connectionDigests,
+            declaredSource: (sourceID) =>
+               declaredSourceIn(packagePath, sourceID, modelDefOf),
+            storesNothing,
+         }),
+      };
+   } catch {
+      return undefined;
+   }
 }
 
 /**
@@ -1752,6 +1914,8 @@ async function finishWorkerBuildPlan(
    jobId: string,
    /** See LoadPackageRequest.planProxiesAsHost. */
    planProxiesAsHost: boolean,
+   /** See LoadPackageRequest.extractReaderStored. */
+   extractReaderStored: NonNullable<LoadPackageRequest["extractReaderStored"]>,
 ): Promise<WorkerBuildPlan | undefined> {
    if (!load.planParts || load.failed || load.planLeftToMainThread) {
       return undefined;
@@ -1775,6 +1939,7 @@ async function finishWorkerBuildPlan(
                malloyConfig.connections.lookupConnection(name),
             versionScoped,
             planProxiesAsHost,
+            extractReaderStored,
             // Read on the main thread, which holds the connections; refetched
             // there under a refreshing load.
             readUpstreamSchemas: async (tables) =>

@@ -143,6 +143,40 @@ describe("GivenInput: helper text", () => {
       expect(screen.getByText("Earliest report date")).toBeDefined();
    });
 
+   it("surfaces the `# description=` tag the server reads into given.description", () => {
+      render(
+         <GivenInput
+            given={{
+               name: "since",
+               type: "string",
+               description: "First day counted",
+               annotations: ['# description="First day counted"'],
+            }}
+            value={undefined}
+            onChange={() => {}}
+         />,
+      );
+
+      expect(screen.getByText("First day counted")).toBeDefined();
+   });
+
+   it("surfaces a doc note's text, not its route", () => {
+      render(
+         <GivenInput
+            given={{
+               name: "region",
+               type: "string",
+               annotations: ["#(doc) Sales region"],
+            }}
+            value={undefined}
+            onChange={() => {}}
+         />,
+      );
+
+      expect(screen.getByText("Sales region")).toBeDefined();
+      expect(screen.queryByText("doc) Sales region")).toBeNull();
+   });
+
    it("shows an explicit empty-string default as (empty), not as no default", () => {
       render(
          <GivenInput
@@ -220,7 +254,7 @@ describe("GivenInput, which types are actually reachable", () => {
 
 describe("GivenInput: a control= the widget cannot honour falls through", () => {
    // The picker speaks two languages: plain strings and the STRING filter
-   // grammar. Honouring `control=select` on anything else corrupts the value,
+   // grammar. Honouring `control="select"` on anything else corrupts the value,
    // a `filter<date>` would get string-grammar escaping the temporal parser
    // rejects, and a `number` given would get a string `givensToRequest` forwards
    // verbatim for Malloy to refuse. Nothing populates `control` yet, so these
@@ -505,7 +539,7 @@ describe("GivenInput: the whole type x control matrix", () => {
    it("gives a slider to a bounded number, control= or not", () => {
       expect(show("number", undefined, true)).toBe("slider");
       expect(show("filter<number>", undefined, true)).toBe("slider");
-      // A `control=select` on a bounded number still gets the slider: the
+      // A `control="select"` on a bounded number still gets the slider: the
       // picker refuses the type, and the slider is what the type implies.
       expect(show("number", "select", true)).toBe("slider");
       // Without bounds there is no slider to give.
@@ -661,7 +695,7 @@ describe("GivenInput: a date value the codec cannot read", () => {
    });
 
    it("reads a plain date string as a date rather than an error", () => {
-      // `# drill { to=self }` onto a date given hands over a bare `YYYY-MM-DD`
+      // `# drill { to="self" }` onto a date given hands over a bare `YYYY-MM-DD`
       // STRING, not a Date, so treating every non-Date as unreadable painted an
       // error over a value the product itself had just produced.
       render(

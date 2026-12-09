@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Reads served from a storage destination report where their time went: the
- * wait for the destination's DuckDB session (`gate_wait_ms`) apart from the
- * run (`exec_ms`), with the native pool, the native calls in flight, and the
- * opaque ids of the instance and session they ran on.
+ * Reads of a DuckLake catalog report where their time went: the wait for the
+ * DuckDB session (`gate_wait_ms`) apart from the run (`exec_ms`), with the
+ * native pool, the native calls in flight, and the opaque ids of the
+ * instance and session they ran on.
  *
- * The destination is a DuckLake catalog in a local file, attached on one
- * DuckDB connection, read through a served copy as a stored table is. While a
- * holder keeps that session's gate, several reads arrive and queue on it, as
- * concurrent reads over one destination do: each record's wait covers the
- * hold, and the holder's release is before every grant.
+ * The catalog is in a local file, attached on one DuckDB connection, and read
+ * by a Malloy query, as an extract's copy is read. While a holder keeps that
+ * session's gate, several reads arrive and queue on it, as concurrent reads
+ * over one catalog do: each record's wait covers the hold, and the holder's
+ * release is before every grant.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -30,13 +30,8 @@ import * as os from "os";
 import * as path from "path";
 import { logger } from "../../src/logger";
 import { withStatementGate } from "../../src/service/duckdb_statement_gate";
-import {
-   servedCopyAlias,
-   servedCopyConfig,
-} from "../../src/service/materialization/serve/served_copy_config";
 import { toMalloyConfig } from "../../src/service/model_runtime";
 import { prepareAndRun } from "../../src/service/query_execution";
-import { registerDestinationGeneration } from "../../src/service/served_copy_metering";
 import {
    nativePoolSize,
    sessionQueueDepthForTests,
@@ -50,14 +45,12 @@ const DESTINATION = "lake";
 const READS = 4;
 
 describe.skipIf(process.platform === "win32")(
-   "statement_usage on reads served from a DuckLake storage destination",
+   "statement_usage on reads of a DuckLake catalog",
    () => {
       const root = fs.realpathSync(
          fs.mkdtempSync(path.join(os.tmpdir(), "wait-split-")),
       );
-      const alias = servedCopyAlias(DESTINATION);
       let destination: DuckDBConnection;
-      let packageDuckDB: DuckDBConnection;
 
       beforeAll(async () => {
          const lake = path.join(root, "lake");
@@ -65,10 +58,6 @@ describe.skipIf(process.platform === "win32")(
          destination = new DuckDBConnection(
             DESTINATION,
             path.join(root, "serve.duckdb"),
-         );
-         packageDuckDB = new DuckDBConnection(
-            "duckdb",
-            path.join(root, "package.duckdb"),
          );
          await destination.runSQL("INSTALL ducklake");
          await destination.runSQL("LOAD ducklake");
@@ -83,27 +72,14 @@ describe.skipIf(process.platform === "win32")(
 
       afterAll(async () => {
          await destination?.close();
-         await packageDuckDB?.close();
          fs.rmSync(root, { recursive: true, force: true });
       });
 
-      /** One served read of the stored table, metered as the destination. */
+      /** One read of the catalog's table, metered on its connection. */
       function servedRead() {
-         const generation = toMalloyConfig(
-            new Map([[DESTINATION, destination]]),
-         );
-         registerDestinationGeneration(
-            generation,
-            new Map([[DESTINATION, { connection: DESTINATION }]]),
-         );
-         const served = servedCopyConfig(
-            new Map([["duckdb", packageDuckDB]]),
-            generation,
-            new Set([DESTINATION]),
-            new Set([DESTINATION]),
-         );
-         const runnable = new Runtime({ config: served })
-            .loadModel(`source: s is ${alias}.table('dl.stored')`)
+         const config = toMalloyConfig(new Map([[DESTINATION, destination]]));
+         const runnable = new Runtime({ config })
+            .loadModel(`source: s is ${DESTINATION}.table('dl.stored')`)
             .loadQuery("run: s -> { aggregate: n is count() }");
          return prepareAndRun(
             runnable as never,
@@ -113,7 +89,10 @@ describe.skipIf(process.platform === "win32")(
                maxRows: 10,
                queryMetadata: () => undefined,
                usage: {
-                  source: () => undefined,
+                  // Metered as a managed connection is (query_metadata.ts,
+                  // meteringReaders), the one an extract's copy is read on.
+                  source: (connection: string) =>
+                     connection === DESTINATION ? { connection } : undefined,
                   environment: "e",
                   package: "p",
                },

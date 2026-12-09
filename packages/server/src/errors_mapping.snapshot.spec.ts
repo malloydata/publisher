@@ -18,8 +18,7 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
-   UpstreamContractInsufficientError,
-   UpstreamContractUnreadError,
+   DefinitionChangedError,
    UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
@@ -52,10 +51,17 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
+   ExtractRefinementRefusedError,
+   ExtractTargetRefusedError,
+   ExtractTimezoneRefusedError,
+   ExtractUnavailableError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ExtractCatalogUnreadableError,
+   ExtractDeclarationsRefusedError,
+   ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    ModelCompilationError,
@@ -80,6 +86,7 @@ import {
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
    StorageDestinationNotFoundError,
+   StoredDataMissingError,
    TableNotFoundError,
    UnconfiguredConnectionError,
    UnparseableTextError,
@@ -407,6 +414,15 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "StoredDataMissingError",
+      () =>
+         new StoredDataMissingError("orders", {
+            cause: new Error(
+               'IO Error: Cannot open file "/data/lake/extracts/t/ducklake-1.parquet": No such file or directory',
+            ),
+         }),
+   ],
+   [
       "UnsupportedCatalogFormatError",
       () => new UnsupportedCatalogFormatError("iceberg is not supported"),
    ],
@@ -448,26 +464,19 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "DefinitionChangedError",
+      () =>
+         new DefinitionChangedError(
+            "c_mat",
+            "c_mat__ead66b000000",
+            "c_mat__8cc09a000000",
+         ),
+   ],
+   [
       "SchemaIncompatibleError",
       () =>
          new SchemaIncompatibleError(
             "'v' was not built over its upstream 'a''s table a_t in 'lake'",
-         ),
-   ],
-   [
-      "UpstreamContractInsufficientError",
-      () =>
-         new UpstreamContractInsufficientError(
-            "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
-            ["abc123"],
-         ),
-   ],
-   [
-      "UpstreamContractUnreadError",
-      () =>
-         new UpstreamContractUnreadError(
-            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
-            ["abc123"],
          ),
    ],
    [
@@ -515,8 +524,39 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ExtractDescribeOriginRefusedError",
+      () =>
+         new ExtractDescribeOriginRefusedError(
+            "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
+         ),
+   ],
+   [
+      "ExtractCatalogUnreadableError",
+      () =>
+         new ExtractCatalogUnreadableError(
+            "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+         ),
+   ],
+   [
+      "ExtractDeclarationsRefusedError",
+      () =>
+         new ExtractDeclarationsRefusedError(
+            "The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+            [
+               {
+                  code: "extract-destination-unconfigured",
+                  modelPath: "m.malloy",
+                  line: 2,
+                  message:
+                     "lake.orders: lake is not a connection this environment configures",
+                  connection: "lake",
+               },
+            ],
+         ),
+   ],
+   [
       "ConnectionSetupCrashedError",
-      () => new ConnectionSetupCrashedError("INTERNAL"),
+      () => new ConnectionSetupCrashedError("INTERNAL", "lake"),
    ],
    [
       "DuckDBQueryCrashedError",
@@ -593,6 +633,95 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "IndexSourceUnbuiltError refused",
       () => new IndexSourceUnbuiltError("orders", "refused"),
+   ],
+   [
+      "ExtractUnavailableError not built",
+      () =>
+         new ExtractUnavailableError(
+            "EXTRACT_AWAITING_BUILD",
+            "credible.orders",
+            {
+               queryName: "orders_extract",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractUnavailableError refused",
+      () =>
+         new ExtractUnavailableError(
+            "EXTRACT_REFUSED",
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
+            { findingCode: "extract-type-unmapped" },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError",
+      () =>
+         new ExtractRefinementRefusedError(
+            "it does not compile against orders -> by_name's outputs: 'no_such_field' is not defined",
+            {
+               target: "credible.by_name",
+               sourceName: "orders",
+               viewName: "by_name",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError where",
+      () =>
+         new ExtractRefinementRefusedError(
+            "its where: names revenue, which orders_q outputs as something other than orders's revenue (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters orders's rows; filter in a later stage (orders_q -> { where: … }) instead",
+            {
+               target: "credible.orders_q",
+               queryName: "orders_q",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError no target",
+      () =>
+         new ExtractRefinementRefusedError(
+            "A query may not name __publisher_x…: those names are the extracts compile's own",
+         ),
+   ],
+   [
+      "ExtractTimezoneRefusedError",
+      () =>
+         new ExtractTimezoneRefusedError(
+            {
+               target: "credible.daily",
+               sourceName: "daily",
+               modelPath: "sales.malloy",
+            },
+            "day",
+         ),
+   ],
+   [
+      "ExtractTargetRefusedError",
+      () =>
+         new ExtractTargetRefusedError(
+            "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target: the package reads it only from its extract, and the database's own table of that name is not the extract.",
+         ),
+   ],
+   [
+      "ExtractUnavailableError expired",
+      () =>
+         new ExtractUnavailableError(
+            "EXTRACT_EXPIRED",
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            'its rows are 7200s old; freshness.max="1h"',
+            {
+               generation: 3,
+               dataAsOf: "2026-12-02T00:00:00.000Z",
+               freshnessMaxSeconds: 3600,
+            },
+         ),
    ],
    [
       "MaterializedTableDropRefusedError in use",

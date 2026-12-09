@@ -114,7 +114,7 @@ describe("retrieval.llm validation", () => {
             llm: { provider: "ollama", model: "m", maxCalls: 5 },
          }),
       ).toThrow(
-         "Invalid retrieval.llm: unknown key 'maxCalls'. Valid keys: provider, model, baseUrl, projectId, location, timeoutMs, concurrency, maxCallsPerSync, maxCallsPerRequest, apiKey",
+         "Invalid retrieval.llm: unknown key 'maxCalls'. Valid keys: provider, model, baseUrl, projectId, location, timeoutMs, concurrency, maxCallsPerSync, maxCallsPerRequest, credentialFile, apiKey",
       );
    });
 

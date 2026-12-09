@@ -26,6 +26,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import snowflakeSdk from "snowflake-sdk";
 import { components } from "../api";
 import {
+   applyConnectionFingerprint,
    buildDuckDBConnection,
    buildEnvironmentMalloyConfig,
    connectionDigestReaders,
@@ -189,6 +190,27 @@ function stubSnowflakePool() {
 let restore: (() => void) | undefined;
 afterEach(() => restore?.());
 
+/**
+ * A connection's cleanup, given at most `ms` to settle. Closing a DuckDB
+ * connection whose attach is still dialing an unroutable catalog host can
+ * hang past the test's budget; the cleanup checks nothing, so it is cut off
+ * rather than left to time the test out.
+ */
+async function cleanup(
+   settle: () => Promise<unknown>,
+   ms = 5_000,
+): Promise<void> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   await Promise.race([
+      settle().catch(() => undefined),
+      new Promise((resolve) => {
+         timer = setTimeout(resolve, ms);
+         timer.unref?.();
+      }),
+   ]);
+   clearTimeout(timer);
+}
+
 // `dk_setup` carries a setupSQL, which a deployment must allow.
 let restoreSettings: (() => void) | undefined;
 beforeAll(() => {
@@ -206,11 +228,7 @@ describe("a connection's digest read without opening it", () => {
       const live = buildEnvironmentMalloyConfig(CONNECTIONS, dir);
       const assembled = assembleEnvironmentConnections(CONNECTIONS, dir);
       try {
-         const readers = connectionDigestReaders(
-            assembled,
-            dir,
-            live.malloyConfig,
-         );
+         const readers = connectionDigestReaders(assembled, dir);
          const read = Object.fromEntries(
             await Promise.all(
                readers.map(async (r) => [r.name, await r.digest()] as const),
@@ -220,8 +238,8 @@ describe("a connection's digest read without opening it", () => {
          for (const { name } of CONNECTIONS) {
             const m = assembled.metadata.get(name!)!;
             // A DuckDB-backed connection's live lookup opens it (its
-            // attaches, MotherDuck's login): its live builder's digest,
-            // which that lookup returns, is read here without them.
+            // attaches, MotherDuck's login): its live builder's digest, as
+            // that lookup applies it, is read here without them.
             if (
                (assembled.pojo.connections[name!] as { is?: unknown }).is ===
                "duckdb"
@@ -230,8 +248,11 @@ describe("a connection's digest read without opening it", () => {
                   m,
                   assembled.pojo.connections[name!] as CoreConnectionEntry,
                );
-               liveDigests[name!] = await built.getDigest();
-               await built.close().catch(() => undefined);
+               liveDigests[name!] = await applyConnectionFingerprint(
+                  built,
+                  m,
+               ).getDigest();
+               await cleanup(() => built.close());
                continue;
             }
             const connection =
@@ -243,7 +264,7 @@ describe("a connection's digest read without opening it", () => {
             CONNECTIONS.map((c) => c.name!).sort(),
          );
       } finally {
-         await live.releaseConnections();
+         await cleanup(() => live.releaseConnections());
          fs.rmSync(dir, { recursive: true, force: true });
       }
    });
@@ -258,14 +279,13 @@ describe("a connection's digest read without opening it", () => {
          const [reader] = connectionDigestReaders(
             assembleEnvironmentConnections(sf, dir),
             dir,
-            live.malloyConfig,
          );
          expect(typeof (await reader.digest())).toBe("string");
          // The reader's one pool, and it keeps no standing session: a pool
          // with a minimum starts that many logins as it is created.
          expect(calls).toEqual([{ min: 0 }]);
       } finally {
-         await live.releaseConnections();
+         await cleanup(() => live.releaseConnections());
          fs.rmSync(dir, { recursive: true, force: true });
       }
    });
@@ -284,11 +304,7 @@ describe("a connection's digest read without opening it", () => {
       ];
       const assembled = assembleEnvironmentConnections(duck, dir);
       try {
-         const readers = connectionDigestReaders(
-            assembled,
-            dir,
-            undefined as never,
-         );
+         const readers = connectionDigestReaders(assembled, dir);
          const digests = await Promise.all(readers.map((r) => r.digest()));
          expect(readers.map((r) => r.name).sort()).toEqual(
             duck.map((c) => c.name!).sort(),

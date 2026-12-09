@@ -2,24 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * g-mixed (a gated entry point over an ungated `storage=` source, gated
- * sources off) when the column the gate reads drifted on the stored table:
- * the gate is grafted on the served copy, so it reads the stored column. A
- * column no cast reads as live's type is left out, and the answer must then
- * be live's, never a denial live does not give nor another caller's rows. A
- * column read through a faithful cast keeps the answer served, equal to
- * live's.
+ * g-mixed (a gated entry point over an ungated stored source, gated sources
+ * off) when the column the gate reads drifted on the stored table after its
+ * build: the gate is grafted on the served copy, so it would read the stored
+ * column. The bind reads the table as its warehouse holds it now, and a
+ * table whose columns moved is not read: the answer must be live's, never a
+ * denial live does not give nor another caller's rows.
  *
- * | Gate reads           | Live      | Stored           |
- * | -------------------- | --------- | ---------------- |
- * | `acct = $ACCT`       | HUGEINT   | DOUBLE (DuckLake) |
- * | `region in $REGIONS` | VARCHAR   | INTEGER (altered) |
- * | `ts.day = @…`        | TIMESTAMP | TIMESTAMPTZ      |
- * | `flag`               | BOOLEAN   | INTEGER (cast)    |
+ * | Gate reads           | Live      | Stored            |
+ * | -------------------- | --------- | ----------------- |
+ * | `acct = $ACCT`       | HUGEINT   | DOUBLE            |
+ * | `region in $REGIONS` | VARCHAR   | INTEGER           |
+ * | `ts.day = @…`        | TIMESTAMP | TIMESTAMPTZ       |
+ * | `flag`               | BOOLEAN   | INTEGER           |
  *
- * The binding is marked as holding only ungated rows, as the bind marks it
- * (bind.spec.ts pins the marking); the router, the served copy and
- * `govern()` are the package's own.
+ * The router, the served copy and `govern()` are the package's own.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -50,7 +47,7 @@ given: REGIONS :: string[]
 
 source: ev is duckdb.table('ev')
 
-#(materialize) storage="duckdb"
+#(materialize)
 source: stored is ev extend {
   primary_key: id
   measure: n is count()
@@ -73,6 +70,7 @@ const G3_ONLY = {};
 
 /** Each drifted column: the type the stored table is altered to. */
 const ALTERED: Record<string, string> = {
+   acct: "DOUBLE",
    region: "INTEGER",
    ts: "TIMESTAMP WITH TIME ZONE",
    flag: "INTEGER",
@@ -129,19 +127,8 @@ describe("g-mixed: a gate whose column drifted on the stored table", () => {
             (t) => `ALTER TABLE ${t("stored")} ALTER ${column} TYPE ${type}`,
          );
       }
-      // The run that bound the table carries its schema; DuckLake returns a
-      // HUGEINT as a DOUBLE. Marked as the bind marks a table every source
-      // of which is ungated.
-      for (const b of fixture.bindings) {
-         b.schema = b.schema.map((c) =>
-            c.name === "acct"
-               ? { ...c, type: "DOUBLE" }
-               : ALTERED[c.name]
-                 ? { ...c, type: ALTERED[c.name] }
-                 : c,
-         );
-         (b as { holdsOnlyUngatedRows?: boolean }).holdsOnlyUngatedRows = true;
-      }
+      // Bound as a package binds it: read as the warehouse holds it now.
+      await fixture.observeDatabaseColumns();
    }, 120_000);
    afterAll(async () => {
       restore();
@@ -175,7 +162,7 @@ describe("g-mixed: a gate whose column drifted on the stored table", () => {
          callers: [{}],
       },
       {
-         name: "a boolean stored as an integer, read through a cast",
+         name: "a boolean stored as an integer",
          malloy: "run: by_flag -> { group_by: id; aggregate: n; order_by: id }",
          callers: [{}],
       },
@@ -202,21 +189,13 @@ describe("g-mixed: a gate whose column drifted on the stored table", () => {
       });
    }
 
-   it("answers a gate over a column no cast reads exactly live, and one read through a faithful cast from the table", async () => {
-      for (const [malloy, via] of [
-         [
-            "run: by_acct -> { group_by: id; aggregate: n; order_by: id }",
-            undefined,
-         ],
-         [
-            "run: by_region -> { group_by: id; aggregate: n; order_by: id }",
-            undefined,
-         ],
-         [
-            "run: by_flag -> { group_by: id; aggregate: n; order_by: id }",
-            "served_copy",
-         ],
-      ] as const) {
+   it("answers every gate over a drifted table live", async () => {
+      for (const malloy of [
+         "run: by_acct -> { group_by: id; aggregate: n; order_by: id }",
+         "run: by_region -> { group_by: id; aggregate: n; order_by: id }",
+         "run: by_day -> { group_by: id; aggregate: n; order_by: id }",
+         "run: by_flag -> { group_by: id; aggregate: n; order_by: id }",
+      ]) {
          const served = await run(
             malloy,
             { ACCT: 7, REGIONS: ["north"] },
@@ -225,7 +204,7 @@ describe("g-mixed: a gate whose column drifted on the stored table", () => {
          expect([
             malloy,
             "error" in served ? served.error : served.via,
-         ]).toEqual([malloy, via]);
+         ]).toEqual([malloy, undefined]);
       }
    });
 });

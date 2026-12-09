@@ -46,11 +46,11 @@ source: filter_dim is events extend {
   dimension: this_month is d ~ f'this month'
   dimension: in_2024 is d ~ f'2024'
 }
-#(materialize) storage="lake"
+#(materialize)
 source: lower_w is events extend { where: ts >= now - 30 days }
 source: lower_bare is events extend { where: ts > now }
 source: mirrored is events extend { where: now - 2 hours <= ts }
-#(materialize) storage="lake"
+#(materialize)
 source: inherited is lower_w extend { where: amount > 1 }
 source: unannotated_ext is lower_w extend { where: amount > 1 }
 given: ORG :: number is 1
@@ -59,7 +59,7 @@ source: given_beside_now is events extend {
   where: amount = $ORG
   where: ts >= now - 30 days
 }
-#(materialize) storage="lake"
+#(materialize)
 source: upper_w is events extend { where: ts < now - 30 days }
 source: two_sided is events extend { where: ts >= now - 60 days and ts < now - 30 days }
 source: two_sided_paren is events extend { where: (ts >= now - 60 days) and (ts < now - 30 days) }
@@ -580,6 +580,10 @@ describe("the incremental delete, run on DuckDB", () => {
          // The newest stored watermark, where the delta starts.
          if (/ <= (DATE|TIMESTAMP) '/.test(sql)) {
             return { rows: [{ watermark_max: "2026-11-08 23:00:00" }] };
+         }
+         // The source's newest value, where it ends.
+         if (sql.includes("watermark_max")) {
+            return { rows: [{ watermark_max: "2026-11-09 22:00:00" }] };
          }
          throw new Error(`unexpected probe: ${sql}`);
       };

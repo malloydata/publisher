@@ -57,7 +57,7 @@ function modelOf(persist: string, mergeKey = 'merge_key="id"'): string {
    return `##! experimental.persistence
 source: ev is warehouse.table('${q("ev")}')
 
-#@ persist name="${q("events")}" refresh="incremental" watermark="loaded_at" ${mergeKey} ${persist}
+#(materialize) name="${q("events")}" refresh="incremental" watermark="loaded_at" ${mergeKey} ${persist}
 source: events is ev -> { select: id, loaded_at, amt }
 `;
 }
@@ -227,8 +227,6 @@ describe.skipIf(!POSTGRES_URL)(
          // stored row (2 hours ago), below the seed's start time.
          await sql(`INSERT INTO ${q("ev")} VALUES
            (3, LOCALTIMESTAMP(0) - INTERVAL '1 hour', 300.0)`);
-         // The boundary is whole seconds: let the next run's clock pass it.
-         await new Promise((resolve) => setTimeout(resolve, 1100));
 
          const delta = await build();
          expect(entryOf(delta).refresh).toBe("delta");
@@ -247,11 +245,13 @@ describe.skipIf(!POSTGRES_URL)(
 
       it("counts and warns of a row stamped below the newest stored row", async () => {
          await build();
-         // Stamped between the two stored rows: below the delta's lower
-         // boundary (the newest stored row), so no delta reads it.
+         // Row 4 is stamped below where the delta starts: the newest stored
+         // value at or below the recorded mark, which a zone-less watermark
+         // caps twelve hours back. So no delta reads it. Row 6, newer, moves
+         // the mark on, so a delta runs.
          await sql(`INSERT INTO ${q("ev")} VALUES
-           (4, LOCALTIMESTAMP(0) - INTERVAL '150 minutes', 400.0)`);
-         await new Promise((resolve) => setTimeout(resolve, 1100));
+           (4, LOCALTIMESTAMP(0) - INTERVAL '13 hours', 400.0),
+           (6, LOCALTIMESTAMP(0) - INTERVAL '30 minutes', 0.0)`);
 
          const delta = await build();
          expect(entryOf(delta).refresh).toBe("delta");
@@ -267,7 +267,8 @@ describe.skipIf(!POSTGRES_URL)(
 
          // Delta 3, with row 4 still missing: the window has slid up past
          // it, but what delta 2 found is carried, so the warning stays.
-         await new Promise((resolve) => setTimeout(resolve, 1100));
+         await sql(`INSERT INTO ${q("ev")} VALUES
+           (7, LOCALTIMESTAMP(0) - INTERVAL '10 minutes', 0.0)`);
          const again = await build();
          expect(entryOf(again).refresh).toBe("delta");
          expect(entryOf(again).lateRows).toEqual(entryOf(delta).lateRows);
@@ -320,7 +321,7 @@ describe.skipIf(!POSTGRES_URL)(
       }
 
       it("reads a lookback= window below the boundary, so the merge key catches the row", async () => {
-         await writeModel(`lookback="1 hour"`);
+         await writeModel(`lookback="1h"`);
          await build();
          await sql(`INSERT INTO ${q("ev")} VALUES
            (4, LOCALTIMESTAMP(0) - INTERVAL '150 minutes', 400.0)`);

@@ -21,6 +21,7 @@ import {
    TemporalFilterExpression,
 } from "@malloydata/malloy-filter";
 import { BadRequestError } from "../errors";
+import { marksSecure } from "./annotation_reader";
 import { isReservedRoute } from "./annotations";
 import { referencedGivenNames } from "./authorize";
 import { MARKDOWN_ROUTE } from "./notebook";
@@ -211,7 +212,7 @@ export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
       // Reads the reserved plain-`#` notes the line above drops, which is where
       // the control tags live.
       ...readGivenControlSpec(allNotes.map((note) => note.text)),
-      ...(allNotes.some((note) => note.route === "secure") && { secure: true }),
+      ...(marksSecure(allNotes.map((note) => note.text)) && { secure: true }),
       // The rendered literal exists only on Malloy's private `_internal` (the
       // public `.default` is an AST). A local cast, because widening
       // `MalloyGiven` would collide with the SDK `Given`'s own `_internal` at

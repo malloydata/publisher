@@ -19,7 +19,7 @@ import {
    PersistSource,
 } from "@malloydata/malloy";
 
-/** How deep {@link persistentStructs} and {@link findsComposite} walk. */
+/** How deep {@link persistentStructs} and {@link scanStruct} walk. */
 const MAX_STRUCT_DEPTH = 200;
 
 /** Malloy's model over a compiled model, built once per model. */
@@ -107,17 +107,26 @@ export function persistentStructs(node: unknown): PersistentStructs {
    return { structs, tooDeep };
 }
 
+/** {@link persistentStructs} and whether a composite is found, in one walk. */
+export interface StructScan extends PersistentStructs {
+   /** A composite source (`compose(...)`) was found, at any depth reached. */
+   composite: boolean;
+}
+
 /**
- * Whether `node` holds a composite source (`compose(...)`) at any depth;
- * `undefined` when the walk reached its depth limit without finding one, so
- * whether it holds one is not known.
+ * {@link persistentStructs}, and whether `node` holds a composite source
+ * (`compose(...)`) at any depth, from one walk of `node`: what the index
+ * reach reads of every struct it visits. With `composite` false and
+ * `tooDeep` true, whether it holds one is not known.
  */
-export function findsComposite(node: unknown): boolean | undefined {
-   let found = false;
+export function scanStruct(node: unknown): StructScan {
+   const structs: object[] = [];
+   let composite = false;
    const tooDeep = walkRecords(node, (record) => {
-      if (record.type === "composite") found = true;
+      if (record.persistent === true) structs.push(record);
+      if (record.type === "composite") composite = true;
    });
-   return found ? true : tooDeep ? undefined : false;
+   return { structs, tooDeep, composite };
 }
 
 /**

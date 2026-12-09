@@ -26,7 +26,7 @@ The one-line version:
   - **Grid**: you are monitoring. One grid behind a shared filter row, read at a glance.
 - **HTML data app.** You are shipping a product. Custom page, total control, built with AI.
 
-A report's layout is one property in its tag (`layout=linear` or `layout=grid`), not a choice of
+A report's layout is one property in its tag (`layout="linear"` or `layout="grid"`), not a choice of
 document type: both layouts get the same filters, drill, builder, lint and API, and switching one to the
 other is a one-property edit in the Console builder or the file. So the real decision is report or data
 app; the layout can change later at no cost.
@@ -140,7 +140,7 @@ it is an HTML data app.
 
 1. **Does it need custom design, branding, or interactions beyond renderer tags?** → **HTML data app**.
 2. **Otherwise it is a report.** Prose between the numbers, an order the reader should follow →
-   **`layout=linear`**. A recurring, at-a-glance view behind shared filters → **`layout=grid`**.
+   **`layout="linear"`**. A recurring, at-a-glance view behind shared filters → **`layout="grid"`**.
 3. **Is the host an application of your own?** The supported paths are an HTML data app dropped in with
    `Publisher.embed`, or the [REST and MCP APIs](api-overview.md). A React host can also render the
    Console's own components directly, `<Report>` included, but that is an internal building block whose

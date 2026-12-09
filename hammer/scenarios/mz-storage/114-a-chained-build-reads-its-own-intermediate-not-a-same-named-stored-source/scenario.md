@@ -14,12 +14,9 @@ The build-side twin of
 `a-same-named-source-in-another-model-is-not-served-from-the-table`. In
 `report.malloy`, `rollup` is built from `daily` through `mid`, a non-persisted
 intermediate. In `other.malloy`, an unrelated `mid` (a max, with the same
-columns) is stored in the same destination. A chained build rebinds its
-upstreams by name, and the intermediate lift skips any name already bound, so
-before malloydata/publisher#1001 `rollup` was built from the other model's
-`mid` and the wrong rows were written into its table. Upstream bindings now
-carry the sourceIDs they materialize, and only the downstream's own sources are
-rebound.
+columns) is stored in the same warehouse. A build must read its own upstreams,
+by the sources they materialize, never another model's source of the same name,
+or the wrong rows would be written into its table.
 
 ## Publisher
 
@@ -32,7 +29,7 @@ The model queries read.
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-#@ persist name="chsh_daily" storage=lake
+#@ persist name="chsh_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -43,7 +40,7 @@ source: mid is daily -> {
   aggregate: v is total_amount.sum()
 }
 
-#@ persist name="chsh_rollup" storage=lake
+#@ persist name="chsh_rollup"
 source: rollup is mid -> {
   aggregate: grand_total is v.sum()
 }
@@ -51,14 +48,14 @@ source: rollup is mid -> {
 
 ## Model chsh/other.malloy
 
-An unrelated `mid` with the same columns, stored in the same destination.
+An unrelated `mid` with the same columns, stored in the same warehouse.
 
 ```malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-#@ persist name="chsh_other_mid" storage=lake
+#@ persist name="chsh_other_mid"
 source: mid is orders -> {
   group_by: order_date
   aggregate: v is amount.max()
@@ -76,17 +73,17 @@ source: mid is orders -> {
 
 ## Publish (sources=daily+mid)
 
-The two stored parents first, so the other model's `mid` is in the destination
-when `rollup` builds.
+The two stored parents first, so the other model's `mid` is stored when
+`rollup` builds.
 
-expect binding: daily -> lake
-expect binding: mid -> lake
+expect binding: daily -> orders_pg
+expect binding: mid -> orders_pg
 
 ## Publish
 
 `rollup` builds from `daily`'s stored table, through this model's own `mid`.
 
-expect binding: rollup -> lake
+expect binding: rollup -> orders_pg
 
 ## Query rollup
 

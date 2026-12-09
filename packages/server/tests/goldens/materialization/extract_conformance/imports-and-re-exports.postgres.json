@@ -1,0 +1,140 @@
+{
+  "extracts": [
+    {
+      "target": "credible.daily",
+      "targetKind": "source",
+      "queryName": "daily",
+      "modelPath": "facts.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "order_date",
+          "type": "date"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        },
+        {
+          "name": "n",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "through the index's re-export",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "grand": 885
+          },
+          {
+            "region": "north",
+            "grand": 1316
+          },
+          {
+            "region": "south",
+            "grand": 1257.5
+          },
+          {
+            "region": "west",
+            "grand": 1112.5
+          },
+          {
+            "region": null,
+            "grand": 71.5
+          }
+        ]
+      },
+      {
+        "query": "an extension through the re-export",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "orders": "16n"
+          },
+          {
+            "status": "returned",
+            "orders": "16n"
+          },
+          {
+            "status": "shipped",
+            "orders": "16n"
+          }
+        ]
+      },
+      {
+        "query": "imported under another name, in the importer",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "grand": 885
+          },
+          {
+            "region": "north",
+            "grand": 1316
+          },
+          {
+            "region": "south",
+            "grand": 1257.5
+          },
+          {
+            "region": "west",
+            "grand": 1112.5
+          },
+          {
+            "region": null,
+            "grand": 71.5
+          }
+        ]
+      },
+      {
+        "query": "an importer's extension of the renamed import",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "is_returned": false,
+            "grand": 3295
+          },
+          {
+            "is_returned": true,
+            "grand": 1347.5
+          }
+        ]
+      },
+      {
+        "query": "an importer's query-shaped source over it",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "t": 1658.25
+          },
+          {
+            "status": "returned",
+            "t": 1347.5
+          },
+          {
+            "status": "shipped",
+            "t": 1636.75
+          }
+        ]
+      }
+    ]
+  ]
+}

@@ -24,7 +24,11 @@
  */
 
 import { isJoined, isSourceDef } from "@malloydata/malloy";
-import { isOnRoute } from "./annotation_reader";
+import {
+   marksSecure,
+   OWNED_RESULT_TAGS,
+   PUBLISHER_ROUTES,
+} from "./annotation_reader";
 import type {
    ModelDef,
    NamedModelObject,
@@ -217,18 +221,19 @@ export interface ServedReportManifest {
 }
 
 /**
- * MOTLY tags the dashboard grammar owns. They share the `#` namespace with
- * `@malloydata/render`, which reports every tag it did not consume as
- * `Unknown render tag '<name>' on field '<field>'`; without this list every
- * dashboard query would carry a spurious warning. The renderer's own
- * suppression is internal to it, so the log is filtered afterwards
- * (`docs/malloyyo-dashboards-design.md` §Follow-ups).
+ * MOTLY tags the renderer reports as unknown although something reads them.
+ * They share the `#` namespace with `@malloydata/render`, which reports every
+ * tag it did not consume as `Unknown render tag '<name>' on field '<field>'`;
+ * without this list every report query would carry a spurious warning. The
+ * renderer's own suppression is internal to it, so the log is filtered
+ * afterwards. The tags Publisher owns come from the route registry
+ * (`OWNED_RESULT_TAGS`).
  */
 //
-// `theme` is the per-chart theme (`# theme.palette.series=[…]`), which the SDK
-// reads off the result to colour that one chart; the report builder writes it
-// for a tile's colour, so without it every coloured tile warned.
-const PUBLISHER_OWNED_TAGS = ["artifact", "drill", "theme"];
+// `theme` is Malloy's per-chart theme (`# theme.palette.series=[…]`), which
+// the SDK reads off the result to colour that one chart; the report builder
+// writes it for a tile's colour, so without it every coloured tile warned.
+const PUBLISHER_OWNED_TAGS: readonly string[] = [...OWNED_RESULT_TAGS, "theme"];
 
 /**
  * The renderer's own per-child dashboard tags, which Publisher also reads for a
@@ -328,36 +333,21 @@ export function filterPublisherOwnedRenderLogs<T extends { message?: string }>(
 }
 
 /**
- * Artifact-tag properties {@link readArtifactTag} reads. The lint enumerates
- * against these, so anything added to the reader belongs here too.
+ * The artifact tag's properties and their hints, from the route registry:
+ * {@link readArtifactTag} reads these, and the lint enumerates against them,
+ * so anything added to the reader belongs in the registry too.
  */
-const ARTIFACT_PROPERTIES: readonly string[] = [
-   "title",
-   "tiles",
-   "givens",
-   "autorun",
-   // Not read here: notebook_lint.ts judges `layout`; this lint only stays quiet about it.
-   "layout",
-];
-
-/**
- * Properties that reach the artifact tag by mistake, and what to write instead.
- * The grid width is a sibling tag, so `## artifact { … dashboard { columns=12 } }`
- * reads naturally and puts it somewhere nothing looks.
- */
-const ARTIFACT_PROPERTY_REPLACEMENTS: Record<string, string> = {
-   dashboard:
-      "The grid width is a sibling of the artifact tag, not a property of it: " +
-      "close the artifact braces first, as `## artifact { … } dashboard { columns=N }`.",
-   dashboard_columns:
-      "The grid width is written beside the artifact tag: " +
-      "`## artifact { … } dashboard { columns=N }`.",
-};
+const ARTIFACT_TAG = PUBLISHER_ROUTES[""]?.ownedTags?.artifact;
+const ARTIFACT_PROPERTIES: ReadonlySet<string> =
+   ARTIFACT_TAG?.keys ?? new Set();
+const ARTIFACT_PROPERTY_REPLACEMENTS: Readonly<Record<string, string>> =
+   ARTIFACT_TAG?.hints ?? {};
 
 /**
  * The layout a `tiles=[…]` entry carries, read the same on either kind of
  * entry. On a query entry each property wins over the view's own tag, so
- * `break=false` is kept: it is how an entry turns off a view's `# break`.
+ * `break=@false` (or the string `break=false`) is kept: it is how an entry
+ * turns off a view's `# break`.
  */
 interface EntryLayout {
    colspan?: number;
@@ -948,9 +938,7 @@ function givenSpec(
       annotations: declaration.annotations.filter(
          (text) => /^##?\(/.test(text) && !isMarkdownNote(text),
       ),
-      ...(declaration.annotations.some((text) => isOnRoute(text, "secure")) && {
-         secure: true,
-      }),
+      ...(marksSecure(declaration.annotations) && { secure: true }),
       ...control,
    };
 }
@@ -1130,7 +1118,7 @@ export function lintReport(
    // name, so a misspelling is silently never asked for. Top level only;
    // `givens` keys are the author's own given names.
    for (const property of Object.keys(artifactTag?.dict ?? {})) {
-      if (ARTIFACT_PROPERTIES.includes(property)) continue;
+      if (ARTIFACT_PROPERTIES.has(property)) continue;
       add(
          `\`${property}\` in the artifact tag does nothing in Publisher` +
             (ARTIFACT_PROPERTY_REPLACEMENTS[property]
@@ -1334,7 +1322,7 @@ export function lintReport(
          textBlocks.some((block) => block.name === parts.name)
       ) {
          add(
-            `tile "${tile}" names the ##|(markdown) ${tile} block but has no kind=text, so it is read as a query. Fix: write ${tile} { kind=text }`,
+            `tile "${tile}" names the ##|(markdown) ${tile} block but has no kind="text", so it is read as a query. Fix: write "${tile}" { kind="text" }`,
             "error",
          );
          continue;
@@ -1552,7 +1540,7 @@ function lintArtifactOnView(facts: ReportModelFacts): ReportLintFinding[] {
             `'# artifact' on view '${view}' is not read: Publisher reads the ` +
             `tag at model level only, so this file produces no report. Name ` +
             `the view as a tile: ` +
-            `## artifact { layout=grid tiles=["${view}"] }.`,
+            `## artifact { layout="grid" tiles=["${view}"] }.`,
          severity: "error" as const,
       });
    }

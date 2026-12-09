@@ -36,8 +36,9 @@ export interface ReadableTag {
 /**
  * Read `freshness.window` / `freshness.fallback` from one tag layer, keeping only
  * recognized values. Nested keys, so {@link deriveAnnotationFields} misses them.
- * Per-source `sharing`/`schedule` are rejected at publish
- * (Package.persistencePolicyWarnings), not resolved here.
+ * Per-source `sharing`/`schedule` are retired keys that fail every load
+ * (`<route>-retired-key`, `PUBLISHER_ROUTES` in annotation_reader.ts), not
+ * resolved here.
  */
 export function tagFreshnessLayer(
    tag: ReadableTag | undefined,
@@ -65,6 +66,25 @@ function modelTagLayers(
          ? tag.tag("materialization")
          : undefined;
    return [envelope, tag];
+}
+
+/**
+ * The model-file (`##`) freshness layer, from the model's own `##` tag: the
+ * `materialization` envelope first, then the bare form, per key, as
+ * {@link resolveFreshness} reads it.
+ */
+export function modelFreshnessLayer(
+   tag: ReadableTag | undefined,
+): FreshnessLayer {
+   const [envelope, bare] = modelTagLayers(tag).map(tagFreshnessLayer);
+   return {
+      ...(bare.window !== undefined ? { window: bare.window } : {}),
+      ...(envelope.window !== undefined ? { window: envelope.window } : {}),
+      ...(bare.fallback !== undefined ? { fallback: bare.fallback } : {}),
+      ...(envelope.fallback !== undefined
+         ? { fallback: envelope.fallback }
+         : {}),
+   };
 }
 
 /** The package-level `materialization.freshness` as a resolution layer. */
@@ -135,14 +155,15 @@ export function resolveFreshness(
 }
 
 /**
- * Read the `queryMetadata` property collection (block or dotted form) from one
- * tag layer. Every string property is kept verbatim, even ones violating Malloy's
+ * Read the `query_metadata` property collection (block or dotted form) from
+ * one tag layer. Its property names are the author's, never checked for
+ * snake_case. Every string property is kept verbatim, even ones violating Malloy's
  * bag contract: publish warns and the runtime clamps, so a typo stays visible.
  */
 function tagQueryMetadataLayer(tag: ReadableTag | undefined): QueryMetadata {
    const subtree =
       tag && typeof tag.tag === "function"
-         ? tag.tag("queryMetadata")
+         ? tag.tag("query_metadata")
          : undefined;
    if (!subtree || typeof subtree.entries !== "function") return {};
    const layer: QueryMetadata = {};
@@ -176,10 +197,10 @@ export function resolveQueryMetadata(
 
 /**
  * The author-declared layers of one statement's metadata, composed
- * most-specific-wins PER PROPERTY: source `#@ queryMetadata.*` > model-file
- * `## queryMetadata.*` > package `queryMetadata`. Each of the latter two has a
- * deprecated `materialization.`-prefixed spelling that sits UNDERNEATH its
- * canonical form — the opposite of freshness (see the body).
+ * most-specific-wins PER PROPERTY: source `#@ query_metadata.*` > model-file
+ * `## query_metadata.*` > package `queryMetadata`. The model file's
+ * `## materialization.queryMetadata.*` and the camelCase key are old key
+ * forms, which fail the load with their rewrite (old_key_forms.ts).
  *
  * Takes tags rather than a {@link PersistSource} so the serve path can compose
  * the same layers from a loaded model. An absent layer contributes nothing, so a
@@ -192,17 +213,21 @@ export function composeDeclaredQueryMetadata(layers: {
    modelTag?: ReadableTag;
    sourceTag?: ReadableTag;
 }): QueryMetadata | null {
-   // Least specific first, so later layers overwrite property by property.
-   //
-   // `modelTagLayers` yields [envelope, bare]. For query metadata the bare form
-   // is canonical and the envelope deprecated, so it is consumed as-is, NOT
-   // reversed: reversing would let the deprecated spelling override the
-   // canonical one.
-   const ordered: QueryMetadata[] = [
-      layers.packageDeclaration ?? {},
-      ...modelTagLayers(layers.modelTag).map(tagQueryMetadataLayer),
+   return layerDeclaredQueryMetadata(
+      layers.packageDeclaration,
+      tagQueryMetadataLayer(layers.modelTag),
       tagQueryMetadataLayer(layers.sourceTag),
-   ];
-   const resolved: QueryMetadata = Object.assign({}, ...ordered);
+   );
+}
+
+/**
+ * Author-declared bags (package, model file, source), least specific first,
+ * composed into the one `model` layer a merge takes: each later bag
+ * overwrites property by property. Null when none declares anything.
+ */
+export function layerDeclaredQueryMetadata(
+   ...layers: (QueryMetadata | null | undefined)[]
+): QueryMetadata | null {
+   const resolved: QueryMetadata = Object.assign({}, ...layers);
    return Object.keys(resolved).length > 0 ? resolved : null;
 }

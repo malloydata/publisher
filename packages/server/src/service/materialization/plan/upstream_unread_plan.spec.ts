@@ -20,10 +20,10 @@ import { compilePackageBuildPlan } from "./build_plan_compile";
 const MODEL = `##! experimental.persistence
 source: t is duckdb.table('t')
 
-#@ persist name="by_cat"
+#(materialize) name="by_cat"
 source: by_cat is t -> { group_by: cat; aggregate: s is amt.sum() }
 
-#@ persist name="plain"
+#(materialize) name="plain"
 source: plain is duckdb.sql("SELECT 1 AS one") -> { group_by: one }
 `;
 
@@ -56,9 +56,33 @@ describe("R-13: a source whose upstream table has no reading", () => {
          (f) => f.refused?.reason === "upstream_unread",
       );
       expect(refusals.map((f) => [f.code, f.subject])).toEqual([
-         ["persist-not-built", "by_cat"],
+         ["materialize-not-built", "by_cat"],
       ]);
       expect(refusals[0].message).toContain('"t" on connection "duckdb"');
+   });
+
+   it("F-61: names the catalog read's error in its refusal", async () => {
+      const detail =
+         "SQL access control error: Insufficient privileges to operate on schema 'ANALYTICS'";
+      const plan = await planWith({ unread: "read_failed", detail });
+      const [refusal] = (plan.annotationFindings ?? []).filter(
+         (f) => f.refused?.reason === "upstream_unread",
+      );
+      expect(refusal.message).toContain(`("t": ${detail})`);
+   });
+
+   it("F-61: redacts credentials and storage URLs from the catalog error it names", async () => {
+      const plan = await planWith({
+         unread: "read_failed",
+         detail:
+            "postgres://admin:hunter2pg@h/db; password=hunter2kw; gs://bucket/org/x?token=tokzzz",
+      });
+      const [refusal] = (plan.annotationFindings ?? []).filter(
+         (f) => f.refused?.reason === "upstream_unread",
+      );
+      for (const leak of ["hunter2pg", "hunter2kw", "tokzzz", "gs://bucket"]) {
+         expect(refusal.message).not.toContain(leak);
+      }
    });
 
    for (const unread of ["no_catalog", "not_found", "ambiguous"] as const)
@@ -80,4 +104,37 @@ describe("R-13: a source whose upstream table has no reading", () => {
          };
          expect(addressOf(first)).toBe(addressOf(second));
       });
+});
+
+describe("a stored source over an extract's table, with no reading of it", () => {
+   it("says it is answered from the extract, never live, and never built: no reload plans it", async () => {
+      const pkg = await packages.create(
+         `##! experimental.persistence
+#(materialize) name="over_extract"
+source: over_extract is duckdb.table('orders__xaaaaaaaaaaaaaaaa') -> { group_by: cat }
+`,
+         {
+            readUpstreamSchemas: async (tables: UpstreamTable[]) =>
+               Object.fromEntries(
+                  tables.map((t) => [
+                     upstreamTableKey(t),
+                     { unread: "read_failed" } as UpstreamSchemaReading,
+                  ]),
+               ),
+         },
+      );
+      const duckdb = await pkg.getMalloyConnection("duckdb");
+      await duckdb.runSQL(
+         "CREATE OR REPLACE TABLE orders__xaaaaaaaaaaaaaaaa AS SELECT 'a' AS cat",
+      );
+      const plan = await compilePackageBuildPlan(pkg);
+      const [refusal] = (plan.annotationFindings ?? []).filter(
+         (f) => f.refused?.reason === "upstream_unread",
+      );
+      // Said in full: what answers it (never live), and that no reload
+      // plans it, since its address is never a table.
+      expect(refusal.message).toBe(
+         `#(materialize) on source "over_extract" is not built, so it is answered from the extract it reads (never from the extract's origin), and fails until that extract is built: its build reads "orders__xaaaaaaaaaaaaaaaa" on connection "duckdb", an extract's address, which no build writes (a reader reads the extract's bound generation), so its table is never built: read it without storing it, or store over the extract query's own source.`,
+      );
+   });
 });

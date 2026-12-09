@@ -28,7 +28,7 @@ This file covers the question to answer **before** any annotation is written: is
 | Which queries a table would serve, and which it would not | the path reports of the author's own queries, run against the local server with simulation on (`SKILL.md` § Validate before publish) | `simulated`: the router's real decision over placeholder tables |
 | A source's fate (refused, would build, would serve) and its facts | the per-source materialization summary the local server returns on reload and status | each fact carries `basis`: `exact`, `predicted` or `not_knowable_locally` |
 | Predicted table size | the summary's `rowCount` and `bytes` facts under simulation: the stats of the tables the build reads, summed | `predicted`, an upper bound (`band.high`); `not_knowable_locally` when the build reads nothing Publisher can name (inline SQL) |
-| Key uniqueness (behind an inlined `join_many`, a key-dependent rollup) | the summary's `keyUniqueness` fact: simulation runs one aggregate per key check, returning only a count (a `storage=` table's own key compares `count()` with `count(distinct key)` over the rows its build SQL selects). Run the same yourself only for a key it did not judge, after the first pass | `predicted` (`method: aggregate`); a real build confirms it |
+| Key uniqueness (behind an inlined `join_many`, a key-dependent rollup) | the summary's `keyUniqueness` fact: simulation runs one aggregate per key check, returning only a count. Run the same yourself only for a key it did not judge, after the first pass | `predicted` (`method: aggregate`); a real build confirms it |
 | Build cost | the summary's `buildCost` fact under simulation (the bytes the build reads), or the same sum from table stats yourself | `predicted`, an upper bound, wide band. There is no SQL cost estimate yet, and a proxy connection may not allow `conn.sql()` or table functions (such as a warehouse's job history), so this band is the honest number |
 | Query frequency, cost basis (per byte, per slot, per hour) | the author | `stated by the author`. Ask; never invent a workload |
 
@@ -73,12 +73,13 @@ Test it, do not reason about it: for each narrow candidate, run one aggregate th
 
 **Tier 1, annotations on the existing shape.** Propose these first, and only these when they are enough:
 
-- `#(materialize)` on an existing source, with its options: `inline=` for a join it should store with it, or reference joins (the default); `storage="<destination>"`, or the database tier (no `storage=`);
+- `#(materialize)` on an existing source, with its options: `inline=` for a join it should store with it, or reference joins (the default);
 - `#(rollup) grain=[…]` on an existing measure;
-- `#@ persist` on an existing view or named query;
+- `#(materialize)` on an existing view or named query;
+- `#(extract)` on an existing view, named query, or a source already written as a query (`reference/serving.md`);
 - refresh settings: `freshness.*`, `refresh="incremental"` with `watermark=`, `merge_key=`, `lookback=`.
 
-**Tier 2, shape changes: a last resort.** A child-grain source, a selective extension, a domain rollup source, restructured joins, extracting a named base (`reference/chaining.md`), a moved field. Each changes what the model says, so each is shown as its own diff and approved on its own, after the tier-1 options have been shown not to suffice. Never bundle a shape change into the annotation set.
+**Tier 2, shape changes: a last resort.** A child-grain source, a selective extension, a domain rollup source, restructured joins, extracting a named base (`reference/chaining.md`), a moved field, rewriting a source written on a table into query form so it can take `#(extract)`. Each changes what the model says, so each is shown as its own diff and approved on its own, after the tier-1 options have been shown not to suffice. Never bundle a shape change into the annotation set.
 
 ## The tradeoff table
 

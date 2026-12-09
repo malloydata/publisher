@@ -29,7 +29,7 @@ function finding(
 ): PackageAnnotationFinding {
    return {
       route: "rollup",
-      tier: "unservable",
+      outcome: "unservable",
       code: "rollup-not-built",
       message: '#(rollup) on measure "total" is not built',
       subject: "orders.total",
@@ -88,18 +88,15 @@ describe("measureRefusalKey", () => {
       ).toBe(`orders.total@${win("D:\\pkg\\m.malloy.preaggregate.malloy")}`);
    });
 
-   it("keys two declarations on one measure apart, by grain and destination", () => {
-      const key = (grain: string[], storage?: string) =>
+   it("keys two declarations on one measure apart, by grain", () => {
+      const key = (grain: string[]) =>
          measureRefusalKey(`orders@${URL}`, "orders", "total", "time_zone", {
             grain,
-            ...(storage !== undefined ? { storage } : {}),
          }).sourceID;
       expect(key(["region", "day"])).toBe(
          `orders.total[day,region]@${COMPANION}`,
       );
-      expect(key(["day"], "lake")).toBe(
-         `orders.total[day in lake]@${COMPANION}`,
-      );
+      expect(key(["day"])).toBe(`orders.total[day]@${COMPANION}`);
    });
 
    it("keys a refusal of every rollup on a base by the base alone", () => {
@@ -117,7 +114,7 @@ describe("measureRefusalKey", () => {
 describe("projectRefusals", () => {
    it("moves each refusal finding into refusedSources once, and keeps the rest", () => {
       const kept = finding({
-         tier: "malformed",
+         outcome: "malformed",
          code: "rollup-invalid",
          refused: undefined,
       });
@@ -156,7 +153,7 @@ describe("projectRefusals", () => {
 
    it("keeps a malformed finding that carries a key until it is relaxed", () => {
       const collision = finding({
-         tier: "malformed",
+         outcome: "malformed",
          code: "materialization-table-collision",
       });
       const out = projectRefusals(null, [collision]);
@@ -219,7 +216,7 @@ describe("persistRefusalWarnings", () => {
                ...record(view),
                ...record(materialized),
                ...record(unsupported, {
-                  reason: "storage_source_unsupported",
+                  reason: "managed_author_sql",
                }),
             },
          },
@@ -231,6 +228,26 @@ describe("persistRefusalWarnings", () => {
          ["orders__by_x__view", "persist-view-not-built"],
          ["mat", "materialize-not-built"],
          ["lake", "persist-not-built"],
+      ]);
+   });
+
+   it("wording (refused view or query under two names): names a persisted view or query the way its author does, never by its build source", () => {
+      const view = `orders__by_x__view@${URL}.persist-view.malloy`;
+      const query = `totals__query@${URL}.persist-view.malloy`;
+      const subjects = persistRefusalWarnings(
+         {
+            graphs: [],
+            sources: {},
+            refusedSources: { ...record(view), ...record(query) },
+         },
+         {},
+         {},
+         {},
+         { [view]: { sourceName: "orders", viewName: "by_x" } },
+      ).map((w) => [w.subject, w.code]);
+      expect(subjects).toEqual([
+         ["orders -> by_x", "persist-view-not-built"],
+         ["totals", "persist-query-not-built"],
       ]);
    });
 });

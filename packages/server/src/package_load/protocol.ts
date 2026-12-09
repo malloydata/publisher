@@ -36,7 +36,11 @@
  */
 
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
-import type { PackageAnnotationFinding } from "../service/annotation_reader";
+import type { AuthorSqlInventory } from "../service/author_sql_inventory";
+import type {
+   AnnotationFinding,
+   PackageAnnotationFinding,
+} from "../service/annotation_reader";
 import type {
    EligibilityRefusals,
    PackagePlan,
@@ -51,6 +55,7 @@ import type { PackageRetrievalSettings } from "../service/package_retrieval_sett
 import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type { ModelEntitiesPlan } from "../service/entities/plan";
+import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
 import type {
    UpstreamSchemaReadings,
    UpstreamTable,
@@ -105,8 +110,18 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * each listed file's `binary` flag ({@link WorkflowsRead}, `workflowsRead`);
  * and the serving identity's `sourceContentSha`, which the worker hashes and
  * ships whole. They replace `packageMetadata.workflows`.
+ *
+ * 13: the reach of each indexed source (`LoadPackageResult.indexReach`),
+ * computed here so the main thread only matches and renders it.
+ *
+ * 14: `SerializedModel.annotationFindings`.
+ *
+ * 15: `SerializedModel.authorSql`.
+ *
+ * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
+ * `LoadPackageResult.refused`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 12;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 16;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -170,6 +185,32 @@ export interface LoadPackageRequest {
     * overlay), read the same way as `replacement`.
     */
    overlay?: { modelPath: string; source: string }[];
+   /**
+    * The text each named file compiles as, in place of the text it is read
+    * as (the disk's, or the replacement's and overlay's): extract targets
+    * answered from their stored copies (extracts/extract_binding.ts,
+    * `rerootedFiles`). Below the text a load records, so a model's source
+    * text and its files' digests stay the file's own.
+    */
+   rewrites?: { modelPath: string; source: string }[];
+   /**
+    * Set when the package has an extract binding: the files its extract scan
+    * read, each with its text's digest (extracts/extract_scan.ts,
+    * `boundExtractFiles`). The compile refuses any other text it reads that
+    * holds an extract note.
+    */
+   extractBound?: { modelPath: string; sha256: string }[];
+   /**
+    * The stored sources over extract readers the package's extract scan
+    * found (reason `extract_reader_stored`): the worker's plan refuses each
+    * alone, under its own mechanism's `*-not-built` code.
+    */
+   extractReaderStored?: {
+      modelPath: string;
+      sourceName: string;
+      line: number;
+      message: string;
+   }[];
    /** Include non-fatal compiler diagnostics in SerializedModel results. */
    collectProblems?: boolean;
    /**
@@ -179,6 +220,12 @@ export interface LoadPackageRequest {
     * manifest has rewritten.
     */
    computeBuildPlan?: boolean;
+   /**
+    * Refuse the load here when the package's invalid annotations would fail
+    * it (`LoadPackageResult.refused`), so the main thread does not hydrate a
+    * package it then refuses. Needs `computeBuildPlan`.
+    */
+   refuseInvalidAnnotations?: boolean;
    /**
     * How long into the job the worker keeps doing optional work for the main
     * thread (render-tag results, entities, build plan). Checked before each
@@ -255,6 +302,13 @@ export interface SerializedModel {
     * belong to the pre-edit text. `.malloy` models only.
     */
    modelSourceText?: string;
+   /**
+    * The text the compiler was handed for the model file, when the load
+    * re-rooted it (an extract's readers) and so it differs from
+    * {@link modelSourceText}: the IR's locations index this text, so
+    * discovery slices code out of it. Absent for a file compiled as it is.
+    */
+   modelCompiledText?: string;
    /** Accumulated dataStyles from sibling `.styles.json` files. */
    dataStyles?: unknown;
    /** Wall-clock ms spent compiling this single model in the worker. */
@@ -284,7 +338,7 @@ export interface SerializedModel {
     * SHA-256 of `renderTagResults` as JSON, set only when they cover every
     * render-tag target. The results are the whole input of the tag check, so
     * the main thread keys its findings cache on this digest and skips the
-    * check for a model it has already judged (ms2data/service#7795). It
+    * check for a model it has already judged. It
     * covers what model text alone would miss: a table whose schema changed
     * under the same text prepares different results.
     */
@@ -304,6 +358,21 @@ export interface SerializedModel {
     * `modelDef`. Absent when the model did not compile.
     */
    governsAccess?: boolean;
+   /**
+    * The model's annotation findings (`modelAnnotationFindings` in
+    * service/model_annotation_findings.ts), scanned here so the main thread never
+    * walks the IR for them. Positions are as compiled: a notebook's are
+    * placed at their cell's line by the main thread. Absent when the model
+    * did not compile.
+    */
+   annotationFindings?: AnnotationFinding[];
+   /**
+    * The model's author SQL (`authorSqlInventory` in
+    * service/author_sql_inventory.ts), read here so the main thread never
+    * walks the IR for it; it only parses what this lists. Absent when the
+    * model did not compile.
+    */
+   authorSql?: AuthorSqlInventory;
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -381,7 +450,7 @@ export interface LoadPackageResult {
       schemaFetchCount: number;
       /** Schema requests answered from the worker's own cache. */
       schemaCacheHits?: number;
-      /** Translations the load stored for its models' imports (#1566). */
+      /** Translations the load stored for its models' imports. */
       translationsStored?: number;
       /** Imports answered from a translation the load had stored. */
       translationsReused?: number;
@@ -392,6 +461,31 @@ export interface LoadPackageResult {
     * main thread derives the plan.
     */
    buildPlan?: WorkerBuildPlan;
+   /**
+    * The reach of each source an `#(index)` dimension of the worker's
+    * entities plans is on (`BuildPlan.indexes`), walked here rather than on
+    * the main thread, with what it was computed against. Absent when the
+    * load planned no entities or found no indexed dimension; the main
+    * thread walks any source it lacks.
+    */
+   indexReach?: WorkerIndexReach;
+   /**
+    * Set for a `refuseInvalidAnnotations` job the load gate refuses, with
+    * `models` empty: what the main thread fails the load with.
+    */
+   refused?: LoadRefusal;
+}
+
+/**
+ * A load its invalid annotations refuse (load_refusal.ts): the load gate's
+ * text, and each model's author SQL, which the main thread judges first, as
+ * the load gates do.
+ */
+export interface LoadRefusal {
+   /** `Package.formatLoadGateText` of the package; never empty. */
+   gateText: string;
+   /** Each model's `SerializedModel.authorSql`, in the package's model order. */
+   authorSql: [modelPath: string, sql: AuthorSqlInventory][];
 }
 
 /**
@@ -479,6 +573,8 @@ export interface SerializedError {
    isCompilationError?: boolean;
    /** Set when the error originated as `PackageManifestError`. */
    isManifestError?: boolean;
+   /** A `PackageManifestError`'s status when it is not the default 424. */
+   manifestStatus?: 400;
    /** Errno fields, so the receiver can recognize a refused filesystem access. */
    errno?: SerializedErrno;
 }
@@ -514,6 +610,8 @@ export interface CompileServedCopyRequest {
    defaultConnectionName: string | null;
    /** The re-rooted files, each keyed by its overlay key (`overlay_key.ts`). */
    files: [string, string][];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: { modelPath: string; sha256: string }[];
    /**
     * The copy's `virtualMap` (connection -> handle -> table path), which a
     * `.sql()` source's `%{}` of a re-rooted source reads at compile time.

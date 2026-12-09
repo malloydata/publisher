@@ -33,9 +33,11 @@ import { installSettings } from "../settings_env";
 import { freshLoadPool } from "./package_runner";
 
 /**
- * The settings a snapshot plans under: whether a `storage=` address folds in
- * its destination (`persist.addressIncludesDestination`, default the
- * deployment's), which changes the addresses of the tables planned.
+ * The settings profile a plan-diff passes to both sides. Only a base
+ * release reads it: `address-dest=` set `persist.addressIncludesDestination`
+ * there, which folded a `storage=` destination into the address. This
+ * release retired the setting (a stored table builds only in its own
+ * connection), so its own snapshot plans without it.
  */
 export interface SnapshotProfile {
    addressIncludesDestination?: boolean;
@@ -83,7 +85,7 @@ export interface SnapshotSource {
    gate?: unknown;
    /** The wire `queryMetadata`. */
    queryMetadata?: unknown;
-   /** `storage` for a `storage=` source, else `database`. */
+   /** `database`; a base release's snapshot says `storage` for a `storage=` source. */
    tier?: string;
    /** The string reads its build compares (a stacked build's). */
    stringReads?: unknown;
@@ -163,19 +165,6 @@ export interface PlanSnapshot {
     */
    layers?: Record<string, { freshness: string; queryMetadata: string }>;
    /**
-    * Each measure a `#@` line naming `preaggregate` annotates, as
-    * `<source>.<measure>`, read from the files' text: the plan-diff reads it
-    * to tell a finding a `#@ preaggregate` line raised from one a
-    * `#(rollup)` line did, since both are worded as `#(rollup)`'s.
-    */
-   preaggregateMeasures?: string[];
-   /**
-    * Each grain a `#@ preaggregate` line declares, by its source: the
-    * dimensions sorted, read from the files' text. E11 accepts a newly
-    * planned rollup only at one of these.
-    */
-   preaggregateGrains?: Record<string, string[][]>;
-   /**
     * Each source the package's models declare, by sourceID, to the leg that
     * owns its table under the ownership rule (`tableOwnerOf`): recorded by a
     * planner that has the rule, absent otherwise. E1 is claimed only for a
@@ -245,14 +234,11 @@ function publisherVersion(): string {
 /**
  * Plan the package at `packageDir`, staged as `<stage>/env/pkg` (the stage is
  * emptied first), and return its snapshot. Planned as the v1 cutover runner
- * plans: `storage=` on, materialization v2 on, the package sandbox standing
- * in for a warehouse the `storage=` gate admits.
+ * plans, the package sandbox standing in for a warehouse.
  */
 export async function planSnapshot(args: {
    packageDir: string;
    stage: string;
-   /** The settings profile to plan under (see {@link SnapshotProfile}). */
-   profile?: SnapshotProfile;
 }): Promise<PlanSnapshot> {
    const snapshot = await planStaged(args);
    // Every fact names the package as `<pkg>`, including one recorded with
@@ -265,7 +251,6 @@ export async function planSnapshot(args: {
 async function planStaged(args: {
    packageDir: string;
    stage: string;
-   profile?: SnapshotProfile;
 }): Promise<PlanSnapshot> {
    const envPath = path.join(args.stage, "env");
    const pkgDir = path.join(envPath, "pkg");
@@ -273,17 +258,7 @@ async function planStaged(args: {
    fs.mkdirSync(envPath, { recursive: true });
    fs.cpSync(args.packageDir, pkgDir, { recursive: true });
    const norm = normalizer(pkgDir);
-   const restoreSettings = installSettings({
-      env: {
-         ...(args.profile?.addressIncludesDestination !== undefined
-            ? {
-                 PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: String(
-                    args.profile.addressIncludesDestination,
-                 ),
-              }
-            : {}),
-      },
-   }).restore;
+   const restoreSettings = installSettings({ env: {} }).restore;
    const restoreTypes = recordConnectionsAsForConformanceHarness({
       duckdb: "postgres",
    });
@@ -305,8 +280,6 @@ async function planStaged(args: {
       importedFiles: importedFilesIn(pkgDir),
       imports: importsIn(pkgDir),
       layers: layersIn(pkgDir),
-      preaggregateMeasures: preaggregateMeasuresIn(pkgDir),
-      preaggregateGrains: preaggregateGrainsIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -336,10 +309,8 @@ async function planStaged(args: {
          snapshot.planUnavailable = true;
          return snapshot;
       }
-      const { runPlan, packagePlan } = await compileRunPlan(pkg);
+      const { runPlan } = await compileRunPlan(pkg);
       const incremental = collectIncrementalDeclarations(runPlan.tables);
-      const gateKept = new Set(packagePlan.sourceEligibility?.gateKept ?? []);
-      const ungated = new Set(packagePlan.sourceEligibility?.ungated ?? []);
       const tableNames = autoRunTableNames(runPlan, pkgDir);
       const dependsOn = new Map<string, string[]>();
       for (const graph of wire.graphs ?? []) {
@@ -383,14 +354,8 @@ async function planStaged(args: {
                  }
                : {}),
             queryMetadata: s.queryMetadata ?? null,
-            tier: (s.annotationFields as { storage?: string } | undefined)
-               ?.storage
-               ? "storage"
-               : "database",
-            stringReads: table?.stringReads ?? null,
+            tier: "database",
             incremental: incremental[sourceID] ?? null,
-            gateKept: gateKept.has(sourceID),
-            ungated: ungated.has(sourceID),
             ...(table
                ? {
                     sqlSelect:
@@ -547,71 +512,6 @@ function unboundParametersOf(
             .filter(([, p]) => p?.value === null || p?.value === undefined)
             .map(([p]) => p);
          if (unbound.length > 0) out[norm(id)] = unbound.sort();
-      }
-   }
-   return out;
-}
-
-/**
- * Each measure a `#@` line naming `preaggregate` annotates, as
- * `<source>.<measure>` (see `preaggregateMeasures`): the next field a
- * `name is` declares after the line, in the source last opened above it.
- */
-function preaggregateMeasuresIn(pkgDir: string): string[] {
-   const out = new Set<string>();
-   for (const { text } of modelFiles(pkgDir)) {
-      let source: string | undefined;
-      let pending = false;
-      for (const line of text.split("\n")) {
-         const opened =
-            /^\s*source:\s*`?([A-Za-z_]\w*)`?\s*(?:\([^)]*\))?\s+is\b/.exec(
-               line,
-            );
-         if (opened) source = opened[1];
-         if (/^\s*#@[^\n]*(?:^|[\s{])preaggregate\b/.test(line)) {
-            pending = true;
-            continue;
-         }
-         if (!pending || /^\s*#/.test(line)) continue;
-         const field = /^\s*(?:measure:\s*)?`?([A-Za-z_]\w*)`?\s+is\b/.exec(
-            line,
-         );
-         if (field && source !== undefined && !opened) {
-            out.add(`${source}.${field[1]}`);
-            pending = false;
-         }
-      }
-   }
-   return [...out].sort();
-}
-
-/**
- * Each grain a `#@ preaggregate` line declares, by the source last opened
- * above it (see `preaggregateGrains`): `grain="a, b"` or `grain=["a", "b"]`.
- */
-function preaggregateGrainsIn(pkgDir: string): Record<string, string[][]> {
-   const out: Record<string, string[][]> = {};
-   for (const { text } of modelFiles(pkgDir)) {
-      let source: string | undefined;
-      for (const line of text.split("\n")) {
-         const opened =
-            /^\s*source:\s*`?([A-Za-z_]\w*)`?\s*(?:\([^)]*\))?\s+is\b/.exec(
-               line,
-            );
-         if (opened) source = opened[1];
-         if (source === undefined) continue;
-         if (!/^\s*#@[^\n]*(?:^|[\s{])preaggregate\b/.test(line)) continue;
-         const listed = /grain\s*=\s*\[([^\]]*)\]/.exec(line)?.[1];
-         const text = /grain\s*=\s*"([^"]*)"/.exec(line)?.[1];
-         const dims = (
-            listed !== undefined
-               ? listed.split(",").map((d) => d.trim().replace(/^"|"$/g, ""))
-               : (text ?? "").split(",").map((d) => d.trim())
-         )
-            .filter((d) => d.length > 0)
-            .sort();
-         if (dims.length === 0) continue;
-         (out[source] ??= []).push(dims);
       }
    }
    return out;

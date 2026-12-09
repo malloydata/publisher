@@ -119,10 +119,10 @@ describe("a dry-run publish", () => {
    it("previews what the package would build and serve, and the status of a published one agrees", async () => {
       const files = {
          "orders.malloy": `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="staging_t"
+#(materialize) name="staging_t"
 source: staging is ${ROWS} -> { group_by: channel }
 
 source: orders_public is orders extend { measure: n is count() }
@@ -300,8 +300,8 @@ source: raw is ${MZ_ROWS}
 #(materialize)
 source: whole is raw extend { dimension: small is amount < 6 }
 
-#(materialize) refresh="incremental" watermark="id"
-source: inc is raw extend { dimension: big is amount > 6 }
+#@ persist refresh="incremental" watermark="id"
+source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 source: totals is raw extend {
   #(rollup) grain=["category"]
@@ -352,7 +352,7 @@ source: totals is raw extend {
          serves: "after_build",
       });
       expect(byName.inc).toMatchObject({
-         kind: "materialize",
+         kind: "persist",
          state: "refused",
          serves: "not_judged",
       });

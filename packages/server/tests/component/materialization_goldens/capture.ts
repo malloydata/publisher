@@ -20,10 +20,8 @@ import { spyOn } from "bun:test";
 import { PackageLoadPool } from "../../../src/package_load/package_load_pool";
 import * as fs from "fs";
 import { fileURLToPath } from "url";
-import {
-   materializePlansOf,
-   type CompiledBuildPlan,
-} from "../../../src/service/materialization/plan/build_plan";
+import { type CompiledBuildPlan } from "../../../src/service/materialization/plan/build_plan";
+import { materializePlansOf } from "../../../src/service/materialization/domain/compiled_build_plan";
 import * as modelRuntime from "../../../src/service/model_runtime";
 import type { Normalizer } from "./normalize";
 import {
@@ -214,11 +212,9 @@ export function internalPlans(compiled: CompiledBuildPlan): unknown {
             return value === undefined ? [] : [[sourceID, value]];
          }),
       );
-   const storedKeyChecks = each((table) => table.storedKeyCheck);
    return {
       // What each planned table is, as the build and its telemetry read it.
       kinds: each((table) => table.kind),
-      ...(Object.keys(storedKeyChecks).length > 0 ? { storedKeyChecks } : {}),
       materializePlans: materializePlansOf(compiled.tables),
       rollupPlans: each((table) => table.rollup),
       sourceGateOutcomes: each((table) => table.gate),

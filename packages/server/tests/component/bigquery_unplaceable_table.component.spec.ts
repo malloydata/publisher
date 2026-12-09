@@ -6,7 +6,7 @@
  * gives it: a rollup's own or its base's container, or a source's
  * dataset-qualified name. A valid declaration with none is refused at plan,
  * alone, on every mechanism (`#@ persist`, a persisted view, `#(materialize)`,
- * `#(rollup)` and `#@ preaggregate`), with the one refusal record:
+ * `#(rollup)`), with the one refusal record:
  * its mechanism's `*-not-built` warning and a `refusedSources` entry with the
  * reason `needs_qualified_name`. The package loads, the rest is planned, and
  * nothing reaches the warehouse: the check is the plan's.
@@ -59,10 +59,11 @@ const rows = (conn: string, extra = "") =>
 
 const MODEL = (conn: string) => `##! experimental { persistence }
 
-// Database #@ persist: a bare name places nothing, a dotted one a dataset.
-#@ persist name="bare_t"
+// Database #(materialize) name= (and a bare #@ persist): a bare name places
+// nothing, a dotted one a dataset.
+#(materialize) name="bare_t"
 source: bare is ${rows(conn)} -> { group_by: k; aggregate: total is n.sum() }
-#@ persist name="scratch.placed_t"
+#(materialize) name="scratch.placed_t"
 source: placed is ${rows(conn)} -> { group_by: k; aggregate: placed_total is n.sum() }
 #@ persist
 source: unnamed is ${rows(conn)} -> { group_by: k; aggregate: unnamed_total is n.sum() }
@@ -79,10 +80,10 @@ source: facts is ${rows(conn, ", 2 AS two")} extend {
   measure: v2_none is n.sum()
   #(rollup) grain=["k"] name="scratch.facts_rollup"
   measure: v2_named is n.max()
-  #@ preaggregate grain="k"
+  #(rollup) grain=["k"]
   measure: v1_none is n.min()
 }
-#@ persist name="scratch.based_t"
+#(materialize) name="scratch.based_t"
 source: based is ${rows(conn, ", 3 AS three")} -> { select: * } extend {
   #(rollup) grain=["k"]
   measure: inherits is n.sum()
@@ -147,8 +148,7 @@ describe("a database BigQuery table with no dataset is refused at plan", () => {
          expect(refusedNames).toContain(name);
       }
       // The view's build source, and `facts`'s one unplaced rollup (its
-      // `#(rollup)` and `#@ preaggregate` measures share a grain, so
-      // one table), which stays listed beside its refusal, as a refused
+      // `#(rollup)` measures share a grain, so one table), which stays listed beside its refusal, as a refused
       // rollup does.
       expect(refusedNames.filter((n) => n.startsWith("viewed"))).toHaveLength(
          1,

@@ -22,7 +22,6 @@ const DECIDED: Record<KeyCheckKind, [string, string]> = {
    rollup_key: ["ignored", "record"],
    parent_key: ["fails", "record"],
    grain_join_key: ["ignored", "record"],
-   stored_key: ["fails", "record"],
 };
 
 describe("key rules", () => {

@@ -24,8 +24,8 @@ import {
 import {
    applyDeltaScript,
    deltaStatements,
-   pairDeltaStatements,
    probeTargetColumns,
+   renderSqlBound,
 } from "../../src/service/materialization/run/incremental_apply";
 import { DUCKDB_COLLATION } from "../../src/service/materialization/serve/collation/duckdb";
 import { catalogIO } from "../../src/service/materialization/serve/collation/catalog_io";
@@ -98,6 +98,33 @@ describe("DuckDB conformance", () => {
       expect(keptOnFailure).toBe(CAN.transactionalSwap);
    });
 
+   it("incrementalSourceRange: a bounded range over every watermark type's literal", async () => {
+      await duck.runSQL(
+         `CREATE TABLE r (d DATE, ts TIMESTAMP, tz TIMESTAMPTZ, n DECIMAL(10,2), s TEXT)`,
+      );
+      await duck.runSQL(`INSERT INTO r VALUES
+         ('2024-01-01', '2024-01-01 00:00:00', '2024-01-01 00:00:00+00', 1, 'a'),
+         ('2024-01-02', '2024-01-02 12:00:00', '2024-01-02 12:00:00+00', 2, 'b'),
+         ('2024-01-03', '2024-01-03 00:00:00', '2024-01-03 00:00:00+00', 3, 'c')`);
+      const counts: Record<string, unknown> = {};
+      for (const [column, malloyType, start, end] of [
+         ["d", "date", "2024-01-02", "2024-01-03"],
+         ["ts", "timestamp", "2024-01-02T00:00:00", "2024-01-03T00:00:00"],
+         ["tz", "timestamp", "2024-01-02T00:00:00Z", "2024-01-03T00:00:00Z"],
+         ["n", "number", "2", "3"],
+         ["s", "string", "b", "c"],
+      ] as const) {
+         const lo = renderSqlBound({ malloyType, value: start }, "duckdb");
+         const hi = renderSqlBound({ malloyType, value: end }, "duckdb");
+         const [row] = await rows(
+            `SELECT count(*)::INT AS n FROM r WHERE ${column} >= ${lo} AND ${column} < ${hi}`,
+         );
+         counts[column] = row?.["n"];
+      }
+      expect(counts).toEqual({ d: 1, ts: 1, tz: 1, n: 1, s: 1 });
+      expect(CAN.incrementalSourceRange).toBe(true);
+   });
+
    it("incrementalTargetDml: a delete and insert apply in one transaction and roll back together", async () => {
       await duck.runSQL(`CREATE TABLE d (w INT, v TEXT)`);
       await duck.runSQL(`INSERT INTO d VALUES (1, 'old'), (5, 'old')`);
@@ -109,7 +136,7 @@ describe("DuckDB conformance", () => {
             columns: ["w", "v"],
             mergeKeys: [],
             watermarkName: "w",
-            start: { malloyType: "number", value: "5" },
+            start: { malloyType: "number", value: "4" },
             end: { malloyType: "number", value: "10" },
          });
       const failed = await applyDeltaScript(
@@ -141,73 +168,40 @@ describe("DuckDB conformance", () => {
 
    it("merge: MERGE INTO updates and inserts", async () => {
       await duck.runSQL(`CREATE TABLE m (k INT, v TEXT)`);
-      await duck.runSQL(`INSERT INTO m VALUES (1, 'a'), (NULL, 'n')`);
-      await applyDeltaScript(
-         runner,
-         "duckdb",
+      await duck.runSQL(`INSERT INTO m VALUES (1, 'a')`);
+      const statements = (deltaSQL: string) =>
          deltaStatements({
             dialect: "duckdb",
             quotedTablePath: `"m"`,
-            deltaSQL: `SELECT * FROM (VALUES (1, 'b'), (2, 'c'), (NULL, 'm')) AS d(k, v)`,
+            deltaSQL,
             columns: ["k", "v"],
             mergeKeys: ["k"],
             watermarkName: "k",
             start: { malloyType: "number", value: "0" },
             end: { malloyType: "number", value: "9" },
-         }),
-      );
-      expect(await rows(`SELECT k, v FROM m ORDER BY k NULLS FIRST`)).toEqual([
-         { k: null, v: "m" },
-         { k: 1, v: "b" },
-         { k: 2, v: "c" },
-      ]);
-      expect(CAN.merge).toBe(true);
-   });
-
-   it("pairDelta: a parent's rows are replaced by key in one transaction", async () => {
-      await duck.runSQL(`CREATE TABLE p (k INT, c TEXT, parent BOOLEAN)`);
-      await duck.runSQL(
-         `INSERT INTO p VALUES (1, 'x', true), (1, 'y', false), (2, 'z', true)`,
-      );
-      const delta = (deltaSQL: string) =>
-         pairDeltaStatements({
-            dialect: "duckdb",
-            quotedTablePath: `"p"`,
-            deltaSQL,
-            columns: ["k", "c", "parent"],
-            pair: {
-               parentKey: "k",
-               parentRow: "parent",
-               stagingTable: "p_stage",
-            },
          });
-      // A delta that leaves parent 1 with no parent row fails its check, and
-      // the delete rolls back with it.
-      const refused = await applyDeltaScript(
-         runner,
-         "duckdb",
-         delta(`SELECT 1 AS k, 'w' AS c, false AS parent`),
-      ).then(
-         () => false,
-         () => true,
-      );
-      const afterRefusal = await rows(`SELECT k, c FROM p ORDER BY k, c`);
       await applyDeltaScript(
          runner,
          "duckdb",
-         delta(`SELECT 1 AS k, 'w' AS c, true AS parent`),
+         statements(`SELECT * FROM (VALUES (1, 'b'), (2, 'c')) AS d(k, v)`),
       );
-      expect(refused).toBe(true);
-      expect(afterRefusal).toEqual([
-         { k: 1, c: "x" },
-         { k: 1, c: "y" },
-         { k: 2, c: "z" },
-      ]);
-      expect(await rows(`SELECT k, c FROM p ORDER BY k, c`)).toEqual([
-         { k: 1, c: "w" },
-         { k: 2, c: "z" },
-      ]);
-      expect(CAN.pairDelta).toBe(true);
+      const merged = [
+         { k: 1, v: "b" },
+         { k: 2, v: "c" },
+      ];
+      expect(await rows(`SELECT k, v FROM m ORDER BY k`)).toEqual(merged);
+      // A NULL merge key fails the merge, and nothing is written.
+      await expect(
+         applyDeltaScript(
+            runner,
+            "duckdb",
+            statements(
+               `SELECT * FROM (VALUES (3, 'd'), (NULL, 'm')) AS d(k, v)`,
+            ),
+         ),
+      ).rejects.toThrow("incremental-merge-key-null");
+      expect(await rows(`SELECT k, v FROM m ORDER BY k`)).toEqual(merged);
+      expect(CAN.merge).toBe(true);
    });
 
    it("relationProbe: a table's comment reads back through the relation probe", async () => {
@@ -253,6 +247,17 @@ describe("DuckDB conformance", () => {
       expect(CAN.driverKeepsBigIntegers).toBe(true);
    });
 
+   it("caseBlindColumnNames: a table renames a column named like another but for case", async () => {
+      // A table cannot hold both names: DuckDB keeps the second as `a_1`,
+      // so reading `a` reads the first column's value.
+      await duck.runSQL(
+         `CREATE TABLE cb AS SELECT 'upper' AS "A", 'lower' AS a`,
+      );
+      expect(await rows(`SELECT a AS got FROM cb`)).toEqual([{ got: "upper" }]);
+      expect(CAN.caseBlindColumnNames).toBe(true);
+      expect(CAN.renamesCaseFoldedColumn).toBe(true);
+   });
+
    it("castsToIntegerType: CAST AS BIGINT", async () => {
       const [row] = await rows(`SELECT CAST(41.9 AS BIGINT) AS i`);
       expect(String(row?.["i"])).toBe("42");
@@ -266,9 +271,19 @@ describe("DuckDB conformance", () => {
    });
 
    it("decodedTablePath: a bare and a quoted path find the table's columns through the target probe", async () => {
-      // A storage destination's path: `<destination>.[<schema>.]<name>`.
+      // A table's path as DuckDB resolves it: bare, in a schema, in a catalog's
+      // default schema, or catalog, schema and name.
       await duck.runSQL(`CREATE TABLE "MiXed" AS SELECT 1 AS a, 2 AS "B"`);
       await duck.runSQL(`CREATE TABLE plain AS SELECT 1 AS v`);
+      await duck.runSQL(`CREATE SCHEMA IF NOT EXISTS probe_s`);
+      await duck.runSQL(`CREATE TABLE probe_s.inner_t AS SELECT 1 AS w`);
+      const names = async (p: string) =>
+         (await probeTargetColumns(runner, "duckdb", p)).columns;
+      expect({
+         bare: await names("plain"),
+         schema: await names("probe_s.inner_t"),
+         missing: await names("probe_s.plain"),
+      }).toEqual({ bare: ["v"], schema: ["w"], missing: [] });
       const quoted = await probeTargetColumns(
          runner,
          "duckdb",
@@ -365,6 +380,36 @@ describe("DuckDB conformance", () => {
          `SELECT 'NaN'::DOUBLE = 'NaN'::DOUBLE AS eq, 'NaN'::DOUBLE > 'Infinity'::DOUBLE AS above, 0.1::DOUBLE = 0.1 AS exact`,
       );
       expect(nan).toEqual({ eq: true, above: true, exact: true });
+   });
+
+   it("mixedBigintKeys: HUGEINT = UHUGEINT compares as DOUBLE, every other integer pair in an integer type", async () => {
+      const ints = [
+         "TINYINT",
+         "SMALLINT",
+         "INTEGER",
+         "BIGINT",
+         "HUGEINT",
+         "UTINYINT",
+         "USMALLINT",
+         "UINTEGER",
+         "UBIGINT",
+         "UHUGEINT",
+      ];
+      const inexact: string[] = [];
+      for (const a of ints) {
+         for (const b of ints.slice(ints.indexOf(a) + 1)) {
+            const [row] = await rows(
+               `SELECT typeof(coalesce(1::${a}, 1::${b})) AS t`,
+            );
+            if (!/INT/.test(String(row?.["t"]))) inexact.push(`${a}/${b}`);
+         }
+      }
+      expect(inexact).toEqual(["HUGEINT/UHUGEINT"]);
+      const [pair] = await rows(
+         `SELECT 9007199254740993::HUGEINT = 9007199254740992::UHUGEINT AS eq`,
+      );
+      expect(pair).toEqual({ eq: true });
+      expect(CAN.mixedBigintKeys).toBe(true);
    });
 
    it("the collation reader reads the instance: binary until a COLLATE or a default_collation", async () => {

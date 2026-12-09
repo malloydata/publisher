@@ -60,7 +60,7 @@ flowchart TD
     I -- no --> X{"publisher.db exists?"}
     X -- no --> C["DuckDB creates an empty file"]
     X -- yes --> L{"Has schema_migrations?"}
-    D --> ALL["Boot steps above with an empty ledger:<br/>apply 0001-0019 and record them"]
+    D --> ALL["Boot steps above with an empty ledger:<br/>apply every migration and record it"]
     C --> ALL
     L -- "no: written by 0.18.10 or earlier" --> ALL
     L -- yes --> SOME["Boot steps above: too-new and changed checks,<br/>then only the unrecorded migrations"]
@@ -70,10 +70,10 @@ flowchart TD
 
 | Case | What the boot does |
 |---|---|
-| No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, 0001–0019 are applied and recorded, and the shape check runs |
-| No `--initialize-storage`, `publisher.db` from 0.18.10 or earlier (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
+| No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, every migration (0001–0020) is applied and recorded, and the shape check runs |
+| No `--initialize-storage`, `publisher.db` from 0.18.10 or earlier (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and every later migration, and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
 | No `--initialize-storage`, `publisher.db` with a ledger | Refuses a store migrated by an incompatible newer release (`PUBLISHER_STORE_TOO_NEW`) or one whose applied migrations changed (`PUBLISHER_STORE_MIGRATION_CHANGED`); otherwise applies only the unrecorded migrations, then the shape check |
-| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too, and drops a retrieval cache table whose shape differs from what the migrations declare; then applies 0001–0019 and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |
+| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too, and drops a retrieval cache table whose shape differs from what the migrations declare; then applies every migration and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |
 | `--initialize-storage`, no `publisher.db` | As a fresh root |
 
 In every case `--initialize-storage` also deletes `publisher_data/` and reloads environments, connections,
@@ -221,49 +221,30 @@ sequenceDiagram
     participant New as This release
     Old->>DB: tables, no schema_migrations
     New->>DB: create schema_migrations
-    New->>DB: apply 0001 to 0019, most are no-ops on this store
-    New->>DB: record 0001 to 0019 with their checksums
+    New->>DB: apply 0001 to 0019, most are no-ops on this store, then the later migrations
+    New->>DB: record each with its checksum
     New->>DB: shape check passes
     Note over New: ready, every row kept
     New->>DB: next boot reads the ledger, applies nothing
 ```
 
-| Migration | Release | Change |
-|---|---|---|
-| 0001 `drop_projects_schema` | 0.0.196 (#696) | drop a pre-rename `projects` schema (its data is lost, as it was before) |
-| 0002 `environments_packages_connections` | 0.0.196 (#503, #696) | `environments`, `packages`, `connections` |
-| 0003 `materializations` | 0.0.196 (#666) | `materializations`, the one-active-run index |
-| 0004 `materializations_manifest` | 0.0.206 | `materializations.manifest` |
-| 0005 `themes` | 0.0.220 (#786) | `themes` |
-| 0006 `entity_embeddings` | 0.0.232 (#923) | `entity_embeddings` |
-| 0007 `storage_destinations` | 0.0.236 (#950) | `storage_destinations` |
-| 0008 `incremental_ledger` | 0.0.239 (#977) | `incremental_ledger`, keyed on the package |
-| 0009 `incremental_ledger_by_table` | 0.0.240 (#983) | re-keyed on the table (dropped and recreated) |
-| 0010 `incremental_ledger_by_destination` | 0.0.250 (#1053) | the destination joins the key (dropped and recreated) |
-| 0011 `entity_embeddings_facet` | 0.2.4 (#1028) | `facet` joins the key (dropped and recreated) |
-| 0012 `keyphrases_and_summaries` | 0.9.4 (#1302) | `entity_keyphrases`, `source_summaries` |
-| 0013 `package_versions` | 0.11.0 (#1354) | `versions`, `packages.latest_version`, `materializations.version` |
-| 0014 `retrieval_catalog` | 0.12.0 (#1469) | the find, connect, judge engine's tables |
-| 0015 `workload_log` | 0.13.0 (#1603) | `workload_log` |
-| 0016 `versions_host_owned` | 0.15.0 (#1864) | `versions.host_owned`, filled once on older rows |
-| 0017 `dimension_value_reads` | 0.18.1 (#1908) | `dimension_value_reads` |
-| 0018 `drop_workload_log` | 0.18.8 (#2102) | drop `workload_log` |
-| 0019 `versions_restore_status` | 0.18.9 (#2035) | `versions.restore_status` |
-
 A table that was re-keyed is created at its original key and re-keyed by the later migration, so a fresh store
-replays the history exactly: `migrations.spec.ts` checks that migrations 1 to N on an empty store give exactly
-the schema the release in that row declared, and that a store built from each of those releases' DDL, with a
+replays the history exactly. Each of these migrations' files opens with the release and change it records, and `MIGRATIONS` in
+`src/storage/migrations/index.ts` lists them in order. `migrations.spec.ts` checks that migrations 1 to N on an empty store give exactly
+the schema the release that migration completes declared, and that a store built from each of those releases' DDL, with a
 row in every table, migrates to today's schema keeping every row a migration was not meant to drop.
 `tests/fixtures/stores/schema_history.json` holds each release's DDL and shape; it is generated from the
 release tags by `generate_schema_history.ts` there.
 
 ## Writing a migration
 
-1. Add `NNNN_name.ts` with the next id, exporting a `Migration`:
+1. Add `NNNN_name.ts` with the next id: the last migration on your branch (the last entry of `MIGRATIONS`) plus one. No
+   number is reserved for future work; if another PR merges first with the same id, renumber yours (it has not
+   shipped, so that is safe). Export a `Migration`:
 
    ```ts
    export const versionColumns: Migration = {
-      id: 20,
+      id: 21, // the last in MIGRATIONS plus one
       name: "version_columns",
       compatibleWithPrior: true,
       statements: [

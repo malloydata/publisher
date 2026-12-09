@@ -98,8 +98,7 @@
         },
         "nameDefaulted": true,
         "persist": {
-          "name": "orders",
-          "storage": "lake"
+          "name": "orders"
         },
         "sourceID": "orders@<pkg>/m.malloy",
         "sourceName": "orders",
@@ -216,8 +215,7 @@
         },
         "nameDefaulted": true,
         "persist": {
-          "name": "wide",
-          "storage": "lake"
+          "name": "wide"
         },
         "sourceID": "wide@<pkg>/m.malloy",
         "sourceName": "wide",
@@ -303,8 +301,7 @@
     "sources": {
       "orders@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders",
-          "storage": "lake"
+          "name": "orders"
         },
         "columns": [
           {
@@ -418,8 +415,7 @@
       },
       "wide@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "wide",
-          "storage": "lake"
+          "name": "wide"
         },
         "columns": [
           {

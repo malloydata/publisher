@@ -113,7 +113,7 @@ export interface RollupPlan {
    rollupSourceName: string;
    /**
     * The namespace the rollup's table is created in: this grain's own
-    * `#@ preaggregate namespace=`, else everything before the last dot of the
+    * `#(rollup)` container, else everything before the last dot of the
     * base's `#@ persist name=`, else undefined when neither names one.
     *
     * A rollup of X belongs where X lives unless its author said otherwise. Not
@@ -127,18 +127,6 @@ export interface RollupPlan {
     * `<pkg>__<file>__<base>_by_<grain>`.
     */
    prefix?: string;
-   /**
-    * The storage destination this rollup is built into and served from — this
-    * grain's own `#@ preaggregate storage=`, and only ever that. Undefined for a
-    * database rollup built into the base's own warehouse.
-    *
-    * NOT inherited from the base's `#@ persist storage=`; see
-    * {@link basePersistNamespace} for why a destination is not inherited.
-    *
-    * Mutually exclusive with {@link namespace} (refused at publish as
-    * `namespace_with_storage`).
-    */
-   storage?: string;
    /** The one grain, canonically sorted. */
    grainDimensions: string[];
    /** The measures served here, sorted by name. */
@@ -153,8 +141,7 @@ export interface RollupPlan {
    baseSourceID?: string;
    /**
     * The rollup's source-level freshness: what its declarations say
-    * (`freshness.window=`, `freshness.fallback=` on `#(rollup)` or
-    * `#@ preaggregate`), per field over what its base's own declaration says.
+    * (`freshness.window=`, `freshness.fallback=` on `#(rollup)`), per field over what its base's own declaration says.
     * The model-file and package layers resolve under it as for any source
     * (plan_layers.ts). Absent: neither declares any.
     */

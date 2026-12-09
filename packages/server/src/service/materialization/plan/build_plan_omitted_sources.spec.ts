@@ -26,13 +26,12 @@ import { pathToFileURL } from "url";
 import {
    collectModelBuildPlan,
    deriveBuildPlan as wirePlanOf,
-   planAddresses,
    derivePackagePlan,
    finishBuildPlan,
    emptyBuildPlanParts,
-   plannedSources,
    type BuildPlanParts,
 } from "./build_plan";
+import { planAddresses, plannedSources } from "./addressing";
 import { finalizeOmissions, omittedFromFile } from "../domain/omitted_sources";
 import type { TablePlan } from "../domain/table_plans";
 import {
@@ -163,7 +162,7 @@ const V1_ROLLUP = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -302,7 +301,7 @@ source: plain is duckdb.sql("select 1 as a") extend {
    it("a persisted-view companion that fails reports its views as persisted_view_companion_failed", async () => {
       const text = `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
   measure: n is count()
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 `;
@@ -354,7 +353,7 @@ source: q is base -> { group_by: a }
          expect(
             parts.annotationFindings
                .filter((f) => f.code === "persist-unparseable")
-               .map((f) => f.tier),
+               .map((f) => f.outcome),
          ).toEqual(["malformed"]);
       });
    }
@@ -535,7 +534,7 @@ source: plain is duckdb.sql("select 1 as a") extend {
       persisted_view: {
          text: `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
   measure: n is count()
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 `,

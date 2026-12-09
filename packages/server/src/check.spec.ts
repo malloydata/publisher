@@ -439,8 +439,7 @@ describe("materialization notes", () => {
             kind: "materialize" as const,
             sourceID: "orders@orders.malloy",
             modelPath: "orders.malloy",
-            tier: "storage" as const,
-            destination: "lake",
+            tier: "database" as const,
             mode: "local" as const,
             state: "awaiting_build" as const,
             serves: "after_build" as const,
@@ -456,6 +455,17 @@ describe("materialization notes", () => {
             state: "refused" as const,
             serves: "not_judged" as const,
             reason: "given",
+         },
+         {
+            name: "recent",
+            kind: "materialize" as const,
+            sourceID: "recent@orders.malloy",
+            modelPath: "orders.malloy",
+            tier: "database" as const,
+            mode: "local" as const,
+            state: "refused" as const,
+            serves: "extract" as const,
+            reason: "extract_reader_stored",
          },
       ],
    };
@@ -473,8 +483,9 @@ describe("materialization notes", () => {
       // finding's file is (displayPath).
       const file = path.join("pkgs", "p", "orders.malloy");
       expect(notes.map(formatFinding)).toEqual([
-         `${file}: note: materialize orders (storage on lake): awaiting build; served from its table once built (materialization-summary) [e/p]`,
+         `${file}: note: materialize orders (database): awaiting build; served from its table once built (materialization-summary) [e/p]`,
          `${file}: note: view orders -> by_region (database): refused; serving not judged, reason given (materialization-summary) [e/p]`,
+         `${file}: note: materialize recent (database): refused; answered from the extract it reads, reason extract_reader_stored (materialization-summary) [e/p]`,
       ]);
       // The annotation names it with / on every platform (githubAnnotation).
       expect(githubAnnotation(notes[0])).toStartWith(

@@ -6,10 +6,20 @@
         "key": "partition",
         "message": "#@ persist source \"orders\": `partition=` is no longer read on `#@`",
         "model": "pws.malloy",
+        "outcome": "malformed",
         "rewrite": "remove it: partition= is not supported, and the stored table is written unpartitioned. It was a layout choice only, so the cost is scan time; what each caller sees is unchanged",
         "route": "@",
-        "subject": "orders",
-        "tier": "malformed"
+        "subject": "orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "pws.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pws_orders\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders"
       }
     ],
     "builds": [

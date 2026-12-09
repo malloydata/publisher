@@ -20,6 +20,8 @@ import { versionsHostOwned } from "./0016_versions_host_owned";
 import { dimensionValueReads } from "./0017_dimension_value_reads";
 import { dropWorkloadLog } from "./0018_drop_workload_log";
 import { versionsRestoreStatus } from "./0019_versions_restore_status";
+import { materializationLeases } from "./0020_materialization_leases";
+import { incrementalLedgerMarkRule } from "./0021_incremental_ledger_mark_rule";
 import type { Migration } from "./migration";
 
 /**
@@ -49,4 +51,6 @@ export const MIGRATIONS: readonly Migration[] = [
    dimensionValueReads,
    dropWorkloadLog,
    versionsRestoreStatus,
+   materializationLeases,
+   incrementalLedgerMarkRule,
 ];

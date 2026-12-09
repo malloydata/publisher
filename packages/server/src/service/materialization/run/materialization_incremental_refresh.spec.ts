@@ -72,7 +72,10 @@ describe("buildOneSource: incremental refresh", () => {
    };
 
    /** A runSQL stub that answers the probes and records every statement. */
-   function probeAwareRunSQL(nonEmpty = true): sinon.SinonStub {
+   function probeAwareRunSQL(
+      nonEmpty = true,
+      newest = "2024-07-01",
+   ): sinon.SinonStub {
       const stub = sinon.stub();
       stub.callsFake(async (sql: string) => {
          if (sql.includes("information_schema")) {
@@ -92,8 +95,9 @@ describe("buildOneSource: incremental refresh", () => {
             const atOrBelow = /<= DATE '([^']+)'/.exec(sql)?.[1];
             return { rows: [{ watermark_max: atOrBelow ?? null }] };
          }
+         // The source's newest value, the new mark; and the seed's table's.
          if (sql.includes("watermark_max")) {
-            return { rows: [{ watermark_max: "2024-06-20" }] };
+            return { rows: [{ watermark_max: newest }] };
          }
          return { rows: [] };
       });
@@ -126,7 +130,8 @@ describe("buildOneSource: incremental refresh", () => {
          packageName: "pkg",
          materializationId: "run-1",
          forceRefresh: overrides.forceRefresh ?? false,
-         now: overrides.now ?? new Date("2024-07-01T00:00:00Z"),
+         // Its cap on a date mark (twelve hours back) is 2024-07-01.
+         now: overrides.now ?? new Date("2024-07-02T00:00:00Z"),
          declarations: { orders: DECLARATION },
          ...(overrides.ledger !== undefined
             ? { callerLedger: indexCallerLedger(overrides.ledger) }
@@ -219,14 +224,18 @@ describe("buildOneSource: incremental refresh", () => {
       // together.
       const script = statements.find((s) => s.startsWith("BEGIN;"));
       expect(script).toBeDefined();
-      expect(script).toContain(`DELETE FROM "orders_v1" WHERE "order_date" >=`);
+      expect(script).toContain(
+         `DELETE FROM "orders_v1" WHERE ("order_date" IS NULL OR ("order_date" >`,
+      );
       expect(script).toContain(
          `INSERT INTO "orders_v1" ("order_date", "revenue")`,
       );
       // The INSERT reads the SEED's own SQL, filtered. Not a compiled query's
       // SQL, which on Postgres would arrive wrapped in row_to_json and make this
       // INSERT fail on the first column it names — see deltaSelect.
-      expect(script).toContain(`FROM (SELECT * FROM (SELECT * FROM t) AS __d`);
+      expect(script).toContain(
+         `FROM (SELECT * FROM (\nSELECT * FROM t\n) AS __d`,
+      );
       expect(script).toContain("COMMIT;");
       // And nothing rebuilt the table.
       expect(statements.some((s) => s.startsWith("CREATE TABLE"))).toBe(false);
@@ -235,7 +244,7 @@ describe("buildOneSource: incremental refresh", () => {
       expect(upsert.calledOnce).toBe(true);
       expect(upsert.firstCall.args[0]).toMatchObject({
          sourceEntityId: "abcdef1234567890",
-         // The run's snapshot, for a date watermark.
+         // The source's newest value, for a date watermark.
          coveredThroughValue: "2024-07-01",
          coveredThroughType: "date",
          watermarkDimension: "order_date",
@@ -254,6 +263,8 @@ describe("buildOneSource: incremental refresh", () => {
          physicalTableName: "orders_v1",
          coveredThrough: "2024-07-01",
          coveredThroughType: "date",
+         // The rule that placed it: a date's cap, twelve hours back.
+         markRule: "zoneless_clock_minus_12h",
          watermark: "order_date",
          strategy: "range_replace",
          sourceEntityId: "abcdef1234567890",
@@ -320,7 +331,9 @@ describe("buildOneSource: incremental refresh", () => {
          s.startsWith("EXECUTE IMMEDIATE $$"),
       );
       expect(block).toBeDefined();
-      expect(block).toContain(`DELETE FROM "orders_v1" WHERE "order_date" >=`);
+      expect(block).toContain(
+         `DELETE FROM "orders_v1" WHERE ("order_date" IS NULL OR ("order_date" >`,
+      );
       expect(block).toContain(
          `INSERT INTO "orders_v1" ("order_date", "revenue")`,
       );
@@ -330,11 +343,11 @@ describe("buildOneSource: incremental refresh", () => {
    });
 
    it("skips when nothing advanced: no DML, no ledger write, entry still emitted", async () => {
-      // The boundary already sits at the run's snapshot, so there is no range to
+      // The source's newest value is below the boundary, so there is no range to
       // compute. The table keeps serving as-is — but the manifest entry must
       // still appear, or a downstream source built later in this run would
       // recompute this upstream from raw.
-      const runSQL = probeAwareRunSQL();
+      const runSQL = probeAwareRunSQL(true, "2024-06-30");
       const { context, upsert, remove } = incrementalContext({
          ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: "2024-07-01" },
       });
@@ -446,7 +459,7 @@ describe("buildOneSource: incremental refresh", () => {
    });
 
    it("leaves the build alone on a dialect the delta path does not support", async () => {
-      // Same declaration, DuckDB instead of Postgres: no probe, no delta, no
+      // Same declaration, Trino instead of Postgres: no probe, no delta, no
       // ledger write — the gate rejects this at publish, and a package that
       // predates the gate simply builds full.
       const runSQL = sinon.stub().resolves({ rows: [] });
@@ -455,7 +468,7 @@ describe("buildOneSource: incremental refresh", () => {
          name: "orders",
          sourceEntityId: "abcdef1234567890",
          sql: "SELECT * FROM t",
-         dialectName: "duckdb",
+         dialectName: "trino",
       });
       await (
          ctx.service.collaborators as unknown as {
@@ -482,9 +495,14 @@ describe("buildOneSource: incremental refresh", () => {
          incremental: context,
          contentSourceEntityId: "abcdef1234567890",
       });
-      // The staging drop, the CTAS, the one-transaction swap, and the read of
-      // the built table's column types.
-      expect(runSQL.getCalls().map((c) => c.args[0])).toHaveLength(4);
+      // A full build and its swap: no watermark probe and no delta DML.
+      const statements = runSQL.getCalls().map((c) => String(c.args[0]));
+      expect(statements.some((s) => /CREATE TABLE/i.test(s))).toBe(true);
+      expect(
+         statements.filter((s) =>
+            /\bMAX\(|\bMERGE\b|\bDELETE\b|\bINSERT\b/i.test(s),
+         ),
+      ).toEqual([]);
       expect(upsert.called).toBe(false);
    });
 
@@ -506,7 +524,7 @@ describe("buildOneSource: incremental refresh", () => {
       // A skip applied nothing and SAYS so, rather than leaving it to an absent
       // field: its unchanged boundary already says the table stands where it did.
       const skipped = await callBuildOneSource({
-         runSQL: probeAwareRunSQL(),
+         runSQL: probeAwareRunSQL(true, "2024-06-30"),
          context: incrementalContext({
             ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: "2024-07-01" },
          }).context,
@@ -571,6 +589,7 @@ describe("buildOneSource: incremental refresh", () => {
          expect(entry.ledger).toEqual({
             ...ENTRY,
             coveredThrough: "2024-07-01",
+            markRule: "zoneless_clock_minus_12h",
             advancedBy: "run-1",
          });
       });
@@ -588,12 +607,12 @@ describe("buildOneSource: incremental refresh", () => {
          expect(first.ledger).toBeDefined();
          expect(first.ledger!.coveredThrough).toBe("2024-07-01");
 
-         const runSQL = probeAwareRunSQL();
+         const runSQL = probeAwareRunSQL(true, "2024-07-02");
          const second = await callBuildOneSource({
             runSQL,
             context: incrementalContext({
                ledger: [first.ledger!],
-               now: new Date("2024-07-02T00:00:00Z"),
+               now: new Date("2024-07-03T00:00:00Z"),
             }).context,
          });
          expect(second.refresh).toBe("delta");
@@ -602,7 +621,7 @@ describe("buildOneSource: incremental refresh", () => {
             .map((c) => c.args[0] as string)
             .find((s) => s.startsWith("BEGIN;"));
          expect(script).toContain(`>= DATE '2024-07-01'`);
-         expect(script).toContain(`< DATE '2024-07-02'`);
+         expect(script).toContain(`<= DATE '2024-07-02'`);
          expect(second.ledger!.coveredThrough).toBe("2024-07-02");
       });
 

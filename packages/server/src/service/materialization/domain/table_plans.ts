@@ -19,7 +19,7 @@
  */
 
 import { contractKeyName } from "./column_contract";
-import type { StringReads } from "./string_reads";
+import type { KeyTypeProbeSides } from "./key_type_probe";
 import type { UpstreamColumn } from "./upstream_schemas";
 import type { TableKind as StoredTableKind } from "./vocabulary";
 import type { BuildTarget, PersistSource } from "@malloydata/malloy";
@@ -116,12 +116,15 @@ export interface PersistedViewPlan {
    buildSourceName: string;
    /** The generated build source's `sourceID`, as the companion compiles it. */
    buildSourceID: string;
-   /** The author's `#@` lines on the view, verbatim, trimmed. */
+   /**
+    * The author's `#@` lines on the view, verbatim, trimmed; for a
+    * `#(materialize)` view, the one `#@ persist` line it stands for.
+    */
    persistLines: string[];
-   /** The `storage=` destination, when the view declares one. */
-   storage?: string;
    /** The declaring file's URL. */
    declaringURL: string;
+   /** `materialize` for a view declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /** One `#@ persist` named query, as planned. */
@@ -146,12 +149,15 @@ export interface PersistedQueryPlan {
    buildSourceName: string;
    /** The generated build source's `sourceID`, as the companion compiles it. */
    buildSourceID: string;
-   /** The author's `#@` lines on the query, verbatim, trimmed. */
+   /**
+    * The author's `#@` lines on the query, verbatim, trimmed; for a
+    * `#(materialize)` query, the one `#@ persist` line it stands for.
+    */
    persistLines: string[];
-   /** The `storage=` destination, when the query declares one. */
-   storage?: string;
    /** The declaring file's URL. */
    declaringURL: string;
+   /** `materialize` for a query declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /** One join past the first of an inlined path of join_manys. */
@@ -187,12 +193,6 @@ export interface MaterializePair {
     */
    hops?: MaterializePairHop[];
    /**
-    * For an incremental pair table: its watermark column
-    * ({@link PAIR_WATERMARK}) and the stored columns it is the greatest of,
-    * at least one of the source's own and one of the joined source's.
-    */
-   watermark?: { column: string; parts: string[] };
-   /**
     * For a path of more than one hop: the levels between the source and the
     * leaf (1 for the path's first join) each of whose rows has exactly one
     * row of every level above it, so its row flag marks one row per row of
@@ -226,12 +226,6 @@ export interface MaterializePairBlocks {
    columnTypes: Record<string, string>;
    /** The number of level flags every block writes: the deepest path's depth. */
    levels: number;
-   /**
-    * For an incremental table: its watermark ({@link PAIR_WATERMARK}), per
-    * parent the greatest of `parts` over the parent's rows in every block,
-    * so a range selects a parent's rows in all of them or none.
-    */
-   watermark?: { column: string; parts: string[] };
 }
 
 /** One stored column of a materialized source. */
@@ -348,6 +342,27 @@ export type InlineCollationKey =
      };
 
 /**
+ * The native types a build reads for an inlined join's bigint keys
+ * (`domain/key_type_probe.ts`): the uniqueness check, or a pair table's key
+ * check, groups a key in its own type, so a `HUGEINT` key compared to a
+ * `UHUGEINT` one (both Malloy `bigint`, compared as DOUBLE) can match two
+ * rows the check tells apart. A build describes the compiled query and
+ * fails unless each pair's two types compare exactly.
+ */
+export interface KeyTypeProbe {
+   /** The generated query's name in the build companion. */
+   queryName: string;
+   /**
+    * Each bigint key equality of the inlined joins: the join path whose
+    * condition it is (`j`, `items.options`), the joined column, and each
+    * side's field path from the materialized source.
+    */
+   keys: readonly (KeyTypeProbeSides & { join: string; column: string })[];
+   /** The query's SQL, compiled with the companion (never run at plan time). */
+   sql?: string;
+}
+
+/**
  * The one key column of a check that has one:a pair table's level or leaf
  * check, whose key is a declared primary key. Throws for a key of several
  * columns, so no reader that needs one column quietly takes the first.
@@ -393,6 +408,13 @@ export interface MaterializePlan {
    sourceID: string;
    /** The generated build source's name. */
    buildSourceName: string;
+   /**
+    * Set when the relation the build stores reads the current time outside
+    * the source's own `where:` (the query of a query-shaped source, above
+    * all), which nothing applies again at read: its table holds the rows as
+    * of its build (`relationReadsCurrentTime`).
+    */
+   buildReadsCurrentTime?: true;
    /** The stored columns, in the source's field order. */
    columns: MaterializeColumn[];
    /**
@@ -404,9 +426,12 @@ export interface MaterializePlan {
    storedColumns?: StoredColumn[];
    /**
     * The `#@ persist` keys carried from the declaration, by key path: `name`,
-    * or `freshness.window` for a property of a carried group.
+    * or `freshness.window` for a property of a carried group. `merge_key=`,
+    * a list, is {@link mergeKeys}.
     */
    persist: Record<string, string>;
+   /** The declaration's `merge_key=` columns (a scalar is one), when it declares one. */
+   mergeKeys?: string[];
    /**
     * The source's read-time `where:` terms: the ones the served copy applies
     * again over the stored table at every read. Absent when it has none.
@@ -438,6 +463,8 @@ export interface MaterializePlan {
    zoneFreeRows?: true;
    /** One uniqueness check per inlined join_one. */
    uniquenessChecks?: InlineUniquenessCheck[];
+   /** The native types of the inlined joins' bigint keys, read at build. */
+   keyTypeProbe?: KeyTypeProbe;
    /**
     * For an inlined join_many: the pair table's layout; for a table
     * that stores more than one inlined path, its first block's.
@@ -455,7 +482,7 @@ export interface MaterializePlan {
    /**
     * The table takes Publisher's readable default name because the
     * declaration has no `name=`, which the refusal of a colliding table name says (see
-    * `refuseCollidingMaterialize`).
+    * `collidingMaterialize`).
     */
    nameDefaulted?: true;
    /**
@@ -474,20 +501,6 @@ export interface MaterializePlan {
  * which never re-derives it.
  */
 export interface ChainMode {
-   /**
-    * Where the parent's table is, seen from the extension's build:
-    *  - `same`: one tier (both database, or both one `storage=` destination);
-    *  - `storage_over_database`: a `storage=` extension of a database parent,
-    *    whose warehouse build reads the parent's table and is copied in;
-    *  - `across_destinations`: a `storage=` extension of a parent in another
-    *    destination, attached read-only in the extension's build session.
-    */
-   tier: "same" | "storage_over_database" | "across_destinations";
-   /**
-    * With `across_destinations`: the `storage=` destination the parent's
-    * table is in, which the build attaches read-only beside its own.
-    */
-   parentDestination?: string;
    /**
     * Set when the parent is a pair table (an inlined join_many, or several
     * inlined paths): the build re-roots the parent on its join put back
@@ -522,8 +535,8 @@ export interface ChainMode {
       coordinate: "delta" | "reseed_on_parent_change";
       /** The parent's watermark, when the parent is incremental. */
       parentWatermark?: string;
-      /** The parent's `merge_key=`, when the parent declares one. */
-      parentMergeKey?: string;
+      /** The parent's `merge_key=` columns, when the parent declares one. */
+      parentMergeKeys?: string[];
    };
 }
 
@@ -538,8 +551,6 @@ export interface StoredParent {
    sourceID: string;
    /** The parent's name in its declaring file; display only. */
    sourceName: string;
-   /** The storage destination its table is in; absent on the database tier. */
-   storage?: string;
    /**
     * Its stored columns, each by the dimension it stores and the column it
     * stores it as, and whether the source computes it. A joined source's
@@ -553,7 +564,7 @@ export interface StoredParent {
     * Its incremental declaration, when its table is refreshed incrementally:
     * the watermark and merge key it declares, each when it does.
     */
-   incremental?: { watermark?: string; mergeKey?: string };
+   incremental?: { watermark?: string; mergeKeys?: string[] };
    /**
     * The `where:` terms whose rows depend on the caller's given, by their
     * text: an extension of such a parent cannot share one table. None for
@@ -598,7 +609,7 @@ export function materializeParentPlan(
 }
 
 /** The parent an extension table builds over. */
-export interface MaterializeParent {
+interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */
    sourceID: string;
    /** The parent's name in its declaring file; display only. */
@@ -610,24 +621,14 @@ export interface MaterializeParent {
    /**
     * The declarations from just below the parent to the extension's own,
     * root first, each an `extend` or a rename of the one before, in the
-    * parent's file, a file between or the extension's: what a `storage=`
-    * build carries over the parent's stored table.
+    * parent's file, a file between or the extension's.
     */
    path: TermUse[];
    /**
-    * For a `storage=` pair, set with the build copy: the text the extension's
-    * build compiles in its destination over the parent's stored table
-    * ({@link extensionOverStoredModel}). Absent until the build copy is
-    * written; absent for a database pair, whose build reads the parent's
-    * build source in its own warehouse.
-    */
-   overStored?: StoredChain;
-   /**
     * Set when the parent is a `#@ persist` source, which the persist leg
-    * plans: how its table is re-rooted in the extension's `storage=` build
-    * (`overStored`). No build copy is written for such an extension: a
-    * build in the parent's warehouse reads the parent's table through
-    * Malloy's build manifest, as any build over a `#@ persist` source does.
+    * plans. No build copy is written for such an extension: a build in the
+    * parent's warehouse reads the parent's table through Malloy's build
+    * manifest, as any build over a `#@ persist` source does.
     */
    persistParent?: PersistRerootParent;
    /**
@@ -667,24 +668,6 @@ export interface MaterializeParent {
        */
       via?: string[];
    };
-}
-
-/**
- * What a `storage=` extension table's build compiles in its destination
- *: no source but the parent's stored table, so the build reads the
- * destination alone, never the warehouse.
- */
-export interface StoredChain {
-   /** The parent's generated build source, which the declarations re-root on. */
-   parentBuildSourceName: string;
-   /** The author file's `##!` flags, which its declarations may need. */
-   flags: string[];
-   /**
-    * `source:` statements, root first: the parent re-rooted on
-    * {@link parentBuildSourceName}, then each declaration on
-    * {@link MaterializeParent.path}, as the extension's build copy writes them.
-    */
-   declarations: string;
 }
 
 /** One stored partial of a measure. */
@@ -738,8 +721,8 @@ export interface RollupPathColumn {
 
 export interface RollupVariantPlan extends RollupPlan {
    /**
-    * Marks a rollup the rollup leg plans and serves: a `#(rollup)`
-    * one, or a v1 `#@ preaggregate` line read as one.
+    * Marks a rollup the rollup leg plans and serves from a `#(rollup)`
+    * declaration.
     */
    variant: true;
    baseSourceID: string;
@@ -826,7 +809,7 @@ export interface RollupVariantPlan extends RollupPlan {
    /**
     * The uniqueness check of the grain's one dimension:
     * set when the grain is one dimension of the base and the companion
-    * compiled the check, for a database and a `storage=` rollup alike. A run builds it only
+    * compiled the check. A run builds it only
     * when a join_one in the package is keyed on that dimension (see
     * {@link joinOneKeysOf}); the join-to-rollup branch reads its outcome.
     */
@@ -868,6 +851,16 @@ export interface GrainJoinKeyCheck {
    /** The connection the joined source reads; the check runs only on it. */
    connectionName: string | undefined;
    sql: string;
+   /**
+    * A key type probe of the join's key over the rollup's base
+    * (`domain/key_type_probe.ts`), on a dialect where two integer types
+    * Malloy records alike compare as DOUBLE, when both sides are `bigint`:
+    * the check groups the key in the joined column's own type, so a
+    * `HUGEINT` key against a `UHUGEINT` one can repeat base rows it passes.
+    * A build describes it, and records the key repeated when the two are
+    * that pair, or unknown when it cannot read them.
+    */
+   keyTypesSql?: string;
 }
 
 /**
@@ -937,8 +930,7 @@ type TableKind = Exclude<StoredTableKind, "query">;
  * `origin` the wire reports on a plan entry, a refusal record, a storage
  * binding and the path report. `persist` is `#@ persist` on a source,
  * `materialize` is `#(materialize)`, `view` and `query` are `#@ persist` on
- * a view or a named query, and `rollup` is a rollup (`#(rollup)`, or v1's
- * `#@ preaggregate`).
+ * a view or a named query, and `rollup` is a `#(rollup)` rollup.
  */
 export type TableOrigin = Exclude<StoredTableKind, "pair">;
 
@@ -1005,22 +997,6 @@ interface TablePlanFacts {
     */
    columnOrigins?: ReadonlyMap<string, UpstreamColumn>;
    /**
-    * The declared primary key a build checks for a repeated or NULL value
-    * over this table, when it is stored in a destination and read beside a
-    * `storage=` rollup through a join_many keyed on it (the join-to-rollup
-    * leg in a destination). Absent: no such leg, so no check.
-    */
-   storedKeyCheck?: string;
-   /**
-    * A `storage=` table built over its upstreams' stored tables in its
-    * destination (a chained source, a view or query there, a rollup over
-    * its base's table): the strings that build compares, read at plan, which
-    * each upstream's recorded contract must compare as live does
-    * (`string_reads.ts`). A `refused` one is refused at plan; otherwise the
-    * build judges them against the contracts of the tables it reads.
-    */
-   stringReads?: StringReads;
-   /**
     * Why the plan found this table cannot be built over its upstreams'
     * tables, as it must be (a downstream is never built by recomputing its
     * upstreams from raw): it is refused at plan as `upstream_table_unusable`
@@ -1061,14 +1037,11 @@ export type TablePlan = TablePlanFacts &
             */
            overStoredBase?: OverStoredBase;
            /**
-            * A `storage=` persisted view or named query over upstreams stored
-            * in its own destination: the text it builds from there, each
-            * upstream re-rooted on a stand-in of its table, compiled and
-            * proven to build the planned table at plan time
-            * (plan/storage_over_stored.ts). A run builds it from this text
-            * over the upstreams' real tables, or not at all.
+            * `materialize` for a persisted view or named query declared with
+            * `#(materialize)`: its findings carry the `materialize-view-*`
+            * and `materialize-query-*` codes.
             */
-           storedInDestination?: StoredInDestination;
+           spelling?: "materialize";
         }
       | {
            kind: Extract<TableKind, "materialize" | "pair">;
@@ -1088,22 +1061,6 @@ export type TablePlan = TablePlanFacts &
             * base's table (instructed_build.ts).
             */
            overStoredBase?: OverStoredBase;
-           /**
-            * For a `storage=` rollup over a base stored in the same
-            * destination: the base, and the rollup's own generated build
-            * file, which a run compiles there over the base re-rooted on its
-            * table when its manifest holds that table (instructed_build.ts,
-            * storage_build_strategy.ts).
-            */
-           storedBase?: {
-              baseSourceID: string;
-              /**
-               * The planned source whose table the base reads, when the
-               * base only inherits its `#@ persist` and so has no plan entry.
-               */
-              tableSourceID?: string;
-              companion: { url: string; text: string };
-           };
         }
    );
 
@@ -1115,40 +1072,6 @@ export type TablePlan = TablePlanFacts &
  * and `baseBuildSource` is that build source as the same compile holds it:
  * the table the rollup reads, which a run checks is the base's table.
  */
-/**
- * The text a `storage=` view or named query builds from in its destination,
- * over its upstreams' stored tables there, as the plan proved it
- * (plan/storage_over_stored.ts). Plain data.
- */
-export interface StoredInDestination {
-   /** Every file the build compiles, by URL. */
-   files: readonly (readonly [string, string])[];
-   /** The generated build file, which declares {@link downstreamName}. */
-   entry: string;
-   downstreamName: string;
-   /** The connection the re-rooted upstreams read the destination by. */
-   connection: string;
-   /** Where each re-rooted upstream's declaration lies in `files`. */
-   rerootedSpans: readonly { url: string; start: number; end: number }[];
-   /**
-    * Each upstream it reads: its author sourceID, the virtual handle its
-    * table is read by, and the stored columns the proof stood in for it.
-    * A run builds only over a table whose recorded columns read as these.
-    */
-   upstreams: readonly {
-      sourceID: string;
-      handle: string;
-      columns: readonly { name: string; type: string }[];
-      /**
-       * For a pair table (re-rooted with its join put back,
-       * text/pair_reroot.ts): the contract keys of the leaf key checks the
-       * build relies on, as {@link OverStoredBase.pairLeafKeys}. A run
-       * refuses unless the upstream's table records each as passed.
-       */
-      pairLeafKeys?: readonly string[];
-   }[];
-}
-
 export interface OverStoredBase {
    source: PersistSource;
    baseBuildSource?: PersistSource;

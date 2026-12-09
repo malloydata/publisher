@@ -2,42 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Where a rollup's table is placed. A leaf: the two rollup readers
- * (`#@ preaggregate` and `#(rollup)`) and the inheritance from a base's
- * `name=` all apply it.
+ * Where a rollup's table is placed. A leaf: the `#(rollup)` reader and the
+ * inheritance from a base's `name=` both apply it.
  *
  * A rollup's `name=` places and prefixes its table: everything before its
  * last dot is the schema or dataset the table is created in, and its leaf
  * takes the place of the readable prefix of the name Publisher gives the
  * table, as a `name=` does under `scope: "version"`; the name's identity and
- * tail stay Publisher's. `namespace=` is the container's older, deprecated
- * spelling, read for one more release.
+ * tail stay Publisher's. `namespace=`, the container's older spelling, is
+ * retired: it fails the load with the `name=` to write instead.
  */
-import { hasReservedTableSuffix, readableSegment } from "../domain/table_name";
-
-/**
- * One segment of a container: a plain identifier, plus the hyphen.
- *
- * {@link assertSafeSqlIdentifier}'s `[A-Za-z_][A-Za-z0-9_$]*` plus the hyphen:
- * that rule excludes hyphens because BigQuery never reaches it, but a rollup
- * container does reach BigQuery, where `my-project.analytics` is ordinary.
- *
- * Everything else is out: a space or a quote cannot be spliced bare, and a name
- * needing quotes cannot be joined to a generated table name.
- */
-const NAMESPACE_SEGMENT = /^[A-Za-z_][A-Za-z0-9_$-]*$/;
-
-/**
- * Whether every dot-separated segment can be spliced into a generated name.
- *
- * Dots are the one separator that survives: BigQuery addresses a dataset as
- * `project.dataset`, so a container is a path, not a single identifier.
- *
- * An empty string is refused by the per-segment test, which `""` fails.
- */
-function isSpliceableNamespace(namespace: string): boolean {
-   return namespace.split(".").every((s) => NAMESPACE_SEGMENT.test(s));
-}
+import {
+   hasReservedTableSuffix,
+   isPlainNamePath,
+   isReadablePrefix,
+   namespaceRewrite,
+} from "../domain/table_name";
 
 /**
  * The container of a `name=`: everything before its LAST dot.
@@ -58,7 +38,7 @@ export function nameContainer(name: string | undefined): string | undefined {
    if (lastDot <= 0) return undefined;
    if (name.slice(lastDot + 1).trim() === "") return undefined;
    const candidate = name.slice(0, lastDot);
-   return isSpliceableNamespace(candidate) ? candidate : undefined;
+   return isPlainNamePath(candidate) ? candidate : undefined;
 }
 
 /** A rollup line's placement key, read: its container, or why it is invalid. */
@@ -67,29 +47,30 @@ type RollupContainer =
         container?: string;
         /** The `name=`'s leaf: the readable prefix of the table's name. */
         prefix?: string;
-        /** Read from the deprecated `namespace=`. */
-        deprecatedNamespace?: true;
      }
    | { invalid: string };
 
 /**
  * Where one rollup line places its table and what its name starts with,
  * from its `name=` (its container, if any, and its leaf, the readable
- * prefix) or its deprecated `namespace=` (a container only), never both; or
- * why the line is invalid: a `name=` whose container is not plain names, an
- * empty leaf, or a leaf ending the way Publisher's own names do; a
- * `namespace=` that is not plain dot-separated names. Neither key: nothing
- * of its own.
+ * prefix); or why the line is invalid: a `name=` whose container is not
+ * plain names, an empty leaf, or a leaf ending the way Publisher's own names
+ * do; or the retired `namespace=`, with the `name=` to write for `grain`.
+ * Neither key: nothing of its own.
  */
 export function readRollupContainer(keys: {
    name?: string;
    namespace?: string;
+   /** The rollup's grain, which the rewrite of a `namespace=` is named by. */
+   grain?: readonly string[];
 }): RollupContainer {
    const { name, namespace } = keys;
-   if (name !== undefined && namespace !== undefined) {
+   if (namespace !== undefined) {
       return {
          invalid:
-            "names both name= and namespace=; namespace= is the deprecated spelling of name='s container, so keep only name=",
+            name !== undefined
+               ? `has namespace="${namespace}", which is retired: remove it, since name= places the table`
+               : `has namespace="${namespace}", which is retired: ${namespaceRewrite(namespace, keys.grain ?? [])}`,
       };
    }
    if (name !== undefined) {
@@ -102,10 +83,7 @@ export function readRollupContainer(keys: {
             invalid: `has name="${name}", which is not a plain name: write a table name, with the schema or dataset to place it in before a dot if any (name="analytics.orders_rollup")`,
          };
       }
-      // Written into the name as it reads, lowercased only: a leaf the name
-      // would rewrite (a space, punctuation, a leading digit, `__`) is
-      // refused rather than changed without notice.
-      if (readableSegment(prefix) !== prefix.toLowerCase()) {
+      if (!isReadablePrefix(prefix)) {
          return {
             invalid: `has name="${name}", whose table name is not a plain name: use letters, digits and single underscores, starting with a letter (it is lowercased in the table's name)`,
          };
@@ -117,18 +95,5 @@ export function readRollupContainer(keys: {
       }
       return { ...(container ? { container } : {}), prefix };
    }
-   if (namespace !== undefined) {
-      const container = namespace.trim();
-      return isSpliceableNamespace(container)
-         ? { container, deprecatedNamespace: true }
-         : {
-              invalid: `has namespace="${namespace}", which is not plain dot-separated names`,
-           };
-   }
    return {};
-}
-
-/** The rewrite of a deprecated `namespace=`, for its warning. */
-export function namespaceRewrite(container: string): string {
-   return `namespace= is deprecated: write name="${container}.<table>" instead (its schema or dataset places the table, and <table> starts the table's name)`;
 }

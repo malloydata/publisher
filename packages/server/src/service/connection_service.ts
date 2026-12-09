@@ -142,6 +142,8 @@ export class ConnectionService {
          const nextMalloyConfig = buildEnvironmentMalloyConfig(
             [...existingConnections, connection],
             environment.metadata.location || "",
+            false,
+            { destinations: environment.listStorageDestinations() },
          );
          refuseListedDestinationSchema(
             nextMalloyConfig.apiConnections,
@@ -210,6 +212,7 @@ export class ConnectionService {
             updatedConnections,
             environment.metadata.location || "",
             true,
+            { destinations: environment.listStorageDestinations() },
          );
          refuseListedDestinationSchema(
             nextMalloyConfig.apiConnections,
@@ -276,6 +279,8 @@ export class ConnectionService {
          const nextMalloyConfig = buildEnvironmentMalloyConfig(
             updatedConnections,
             environment.metadata.location || "",
+            false,
+            { destinations: environment.listStorageDestinations() },
          );
          const deleteConnectionFilesAfterRelease =
             buildDeletedConnectionCleanup(

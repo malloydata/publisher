@@ -1,13 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { OWNED_RESULT_TAGS } from "./annotation_reader";
+import { invalidFindingLines } from "./materialization/plan/load_gate_text";
 import { describe, expect, it } from "bun:test";
 import { Annotations } from "@malloydata/malloy";
 import {
    codedLine,
    codesOfLines,
    findingSeverity,
-   indexNotePayload,
+   isIndexFamilyNote,
    isIndexNote,
    isOnRoute,
    marksAgentHidden,
@@ -22,7 +24,12 @@ import {
    readRouteTag,
    RECOGNIZED_PERSIST_KEYS,
    routeOfNote,
+   marksSecure,
+   routeDeletesKey,
+   sigilLineNames,
+   sigilLineOpens,
    tagPayloadKeys,
+   persistKeysRetiredFindings,
 } from "./annotation_reader";
 import { GENERATOR_KEYS } from "./materialization/plan/materialize_plan";
 
@@ -109,7 +116,7 @@ describe("the #@ route's keys", () => {
             "merge_key",
             "lookback",
             "freshness",
-            "queryMetadata",
+            "query_metadata",
             "partition",
             "sharing",
             "schedule",
@@ -117,31 +124,63 @@ describe("the #@ route's keys", () => {
       );
    });
 
-   it("accepts the pre-aggregation directive's keys on the same route", () => {
+   it("takes none of the retired pre-aggregation directive's keys", () => {
       for (const key of ["preaggregate", "grain", "namespace"]) {
-         expect(PUBLISHER_ROUTES["@"]?.keys?.has(key)).toBe(true);
+         expect(PUBLISHER_ROUTES["@"]?.keys?.has(key)).toBe(false);
       }
    });
 
-   it("finds an unknown key written inside persist, or in a freshness group", () => {
+   it("leaves the camelCase queryMetadata key to the old-form check, top level or inside persist", () => {
       const { findings } = readRouteTag(
          annotationsOf([
-            `#@ persist { nmae="t" storage="lake" } freshness.windw="1h"`,
+            `#@ persist { queryMetadata.team="ops" } queryMetadata.tier="gold" query_metadata.region="us"`,
          ]),
          "@",
          RECOGNIZED_PERSIST_KEYS,
       );
-      expect(findings.map((f) => [f.code, f.tier, f.message])).toEqual([
+      expect(findings).toEqual([]);
+   });
+
+   it("#12: finds an unknown key in a freshness group, and leaves persist { … } to persistKeysRetiredFindings", () => {
+      const annotations = annotationsOf([
+         `#@ persist { nmae="t" } freshness.windw="1h"`,
+      ]);
+      const { findings } = readRouteTag(
+         annotations,
+         "@",
+         RECOGNIZED_PERSIST_KEYS,
+      );
+      expect(findings.map((f) => [f.code, f.outcome, f.message])).toEqual([
          [
             "persist-unknown-key",
             "malformed",
-            "`nmae=` is not a key `#@ persist { … }` reads, so it does nothing (did you mean `name=`?)",
+            "`freshness.windw=` is not a key `#@` reads, so it does nothing (did you mean `#(materialize) freshness.window=`? Publisher's keys are written on `#(materialize)`, in place of the `#@ persist` line)",
          ],
+      ]);
+      // On a view or a named query; on a source it is an old key form
+      // (old_key_forms.ts).
+      const nested = annotationsOf([`#@ persist { nmae="t" }`]);
+      expect(
+         persistKeysRetiredFindings(nested, "view").map((f) => [
+            f.code,
+            f.message,
+         ]),
+      ).toEqual([
          [
             "persist-unknown-key",
-            "malformed",
-            "`freshness.windw=` is not a key `#@` reads, so it does nothing (did you mean `freshness.window=`?)",
+            "`nmae=` is not a key `#@ persist { … }` reads, so it does nothing (did you mean `#(materialize) name=`? Publisher's keys are written on `#(materialize)`, in place of the `#@ persist` line)",
          ],
+      ]);
+      expect(persistKeysRetiredFindings(nested, "source")).toEqual([]);
+   });
+
+   it("#12: never suggests the retiring storage= for an unknown key: it names #(extract) into=", () => {
+      const messages = persistKeysRetiredFindings(
+         annotationsOf([`#@ persist { storag="lake" }`]),
+         "view",
+      ).map((f) => f.message);
+      expect(messages).toEqual([
+         '`storag=` is not a key `#@ persist { … }` reads, so it does nothing (to copy the result into a managed database, write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line)',
       ]);
    });
 
@@ -154,7 +193,7 @@ describe("the #@ route's keys", () => {
       );
       expect(tag.text("name")).toBe("orders");
       expect(
-         findings.map((f) => [f.code, f.tier, f.message.split("`")[1]]),
+         findings.map((f) => [f.code, f.outcome, f.message.split("`")[1]]),
       ).toEqual([
          ["persist-unknown-key", "malformed", "merge_keys="],
          ["persist-retired-key", "malformed", "schedule="],
@@ -184,7 +223,7 @@ describe("a key named after an Object.prototype member", () => {
          annotationsOf([`#(materialize) constructor="x" toString="y"`]),
          "materialize",
       );
-      expect(findings.map((f) => [f.code, f.tier])).toEqual([
+      expect(findings.map((f) => [f.code, f.outcome])).toEqual([
          ["materialize-unknown-key", "malformed"],
          ["materialize-unknown-key", "malformed"],
       ]);
@@ -198,7 +237,7 @@ describe("the retired partition= key", () => {
          "@",
          RECOGNIZED_PERSIST_KEYS,
       );
-      expect(findings.map((f) => [f.code, f.tier])).toEqual([
+      expect(findings.map((f) => [f.code, f.outcome])).toEqual([
          ["persist-retired-key", "malformed"],
       ]);
       expect(findings[0]?.rewrite).toMatch(
@@ -206,15 +245,17 @@ describe("the retired partition= key", () => {
       );
    });
 
-   it("is malformed written inside the persist key too", () => {
-      const { findings } = readRouteTag(
+   it("is malformed written inside the persist key on a view too", () => {
+      const findings = persistKeysRetiredFindings(
          annotationsOf([`#@ persist { name="orders" partition="day" }`]),
-         "@",
-         RECOGNIZED_PERSIST_KEYS,
+         "view",
       );
-      expect(findings.map((f) => [f.code, f.tier, f.key, f.nested])).toEqual([
-         ["persist-retired-key", "malformed", "partition", true],
-      ]);
+      expect(findings.map((f) => [f.code, f.outcome, f.key, f.nested])).toEqual(
+         [
+            ["persist-retired-key", "malformed", "partition", true],
+            ["persist-retired-key", "malformed", "name", undefined],
+         ],
+      );
    });
 
    it("is retired on #(materialize), not a key it accepts", () => {
@@ -234,21 +275,22 @@ describe("the materialization v2 routes", () => {
       );
    });
 
-   it("registers #(rollup) with its keys: grain, storage, name (and the deprecated namespace), and freshness", () => {
-      // `#(preaggregate)` is its deprecated spelling, read the same.
-      for (const route of ["rollup", "preaggregate"]) {
-         expect(PUBLISHER_ROUTES[route]).toMatchObject({ payload: "tag" });
-         expect([...(PUBLISHER_ROUTES[route]?.keys ?? [])].sort()).toEqual([
-            "freshness",
-            "grain",
-            "name",
-            "namespace",
-            "storage",
-         ]);
-      }
+   it("registers #(rollup) with its keys: grain, storage, name and freshness", () => {
+      expect(PUBLISHER_ROUTES.rollup).toMatchObject({ payload: "tag" });
+      expect([...(PUBLISHER_ROUTES.rollup?.keys ?? [])].sort()).toEqual([
+         "freshness",
+         "grain",
+         "name",
+         "storage",
+      ]);
+      // `#(preaggregate)` is its retired spelling: every note on it fails the
+      // load, with the rewrite to `#(rollup)`.
+      expect(PUBLISHER_ROUTES.preaggregate).toMatchObject({
+         aliasOf: "rollup",
+         retired: true,
+      });
       expect([...MATERIALIZE_V2_ROUTES].sort()).toEqual([
          "materialize",
-         "preaggregate",
          "rollup",
       ]);
    });
@@ -262,11 +304,9 @@ describe("the materialization v2 routes", () => {
             "name",
          ],
          ["rollup", '#(rollup) grian=["a"]', "grian=", "grain"],
-         // The deprecated spelling's code is `#(rollup)`'s.
-         ["preaggregate", '#(preaggregate) grian=["a"]', "grian=", "grain"],
       ] as const) {
          const { findings } = readRouteTag(annotationsOf([line]), route);
-         expect(findings.map((f) => [f.code, f.tier])).toEqual([
+         expect(findings.map((f) => [f.code, f.outcome])).toEqual([
             [
                `${route === "materialize" ? "materialize" : "rollup"}-unknown-key`,
                "malformed",
@@ -295,12 +335,14 @@ describe("the materialization v2 routes", () => {
 });
 
 describe("persist annotation findings", () => {
-   it("suggests the key an unknown one is a near miss of", () => {
+   it("#12: suggests the key an unknown one is a near miss of", () => {
       const [finding] = persistAnnotationFindings(
          annotationsOf(['#@ persist name="t" mergekey="id"']),
          "daily",
       );
-      expect(finding?.message).toContain("did you mean `merge_key=`?");
+      expect(finding?.message).toContain(
+         "did you mean `#(materialize) merge_key=`?",
+      );
       // Nothing near: no suggestion.
       const [far] = persistAnnotationFindings(
          annotationsOf(['#@ persist name="t" colour="red"']),
@@ -328,26 +370,26 @@ describe("persist annotation findings", () => {
       );
       expect(planned.message).toContain('#@ persist source "daily"');
       expect(planned.message).toContain("does not parse");
-      expect(planned.tier).toBe("malformed");
+      expect(planned.outcome).toBe("malformed");
       expect(planned.subject).toBe("daily");
       const dropped = persistUnparseableFinding(
          { message: "unterminated string" },
          "m.malloy",
       );
       expect(dropped.message).toContain("Fix the annotation's syntax");
-      expect(dropped.tier).toBe("malformed");
+      expect(dropped.outcome).toBe("malformed");
    });
 
    it("checks a persist source against the persist keys, not the preaggregate ones", () => {
       const findings = persistAnnotationFindings(
-         annotationsOf(['#@ persist name="t" grain="x"']),
+         annotationsOf(['#@ persist grain="x"']),
          "daily",
          "m.malloy",
       );
       expect(findings).toEqual([
          expect.objectContaining({
             code: "persist-unknown-key",
-            tier: "malformed",
+            outcome: "malformed",
             subject: "daily",
             model: "m.malloy",
          }),
@@ -356,7 +398,7 @@ describe("persist annotation findings", () => {
       expect(findingSeverity(findings[0])).toBe("error");
    });
 
-   it("builds the unparseable finding Malloy's build log reports, naming the line", () => {
+   it("builds the unparseable finding Malloy's build log reports, at its line", () => {
       const finding = persistUnparseableFinding(
          {
             message: "Unterminated string",
@@ -372,10 +414,15 @@ describe("persist annotation findings", () => {
       );
       expect(finding).toMatchObject({
          code: "persist-unparseable",
-         tier: "malformed",
+         outcome: "malformed",
          model: "m.malloy",
       });
-      expect(finding.message).toContain("line 5");
+      // The line is the finding's `at`; the load line puts it after the file.
+      expect(finding.message).not.toContain("line");
+      expect(finding.at?.range.start.line).toBe(4);
+      expect(invalidFindingLines([finding])[0]).toStartWith(
+         "m.malloy line 5: a #@ annotation does not parse",
+      );
       expect(findingSeverity(finding)).toBe("error");
    });
 });
@@ -407,9 +454,11 @@ describe("readRouteList", () => {
 
 describe("marksAgentHidden", () => {
    // The matchers the catalog, the plan and the source extraction each wrote
-   // by hand before the one reader; the reader must hide everything they hid.
+   // by hand, at each level; every spelling they read warns.
    const OLD_SOURCE = /^#\|?\s*[([{<]?\s*agent-hidden\b/;
    const OLD_FILE = /^##\|?\s*[([{<]?\s*agent-hidden\b/;
+   const old = (text: string) =>
+      OLD_SOURCE.test(text.trimStart()) || OLD_FILE.test(text.trimStart());
    const notes = [
       "#(agent-hidden)",
       "#[agent-hidden]",
@@ -434,24 +483,16 @@ describe("marksAgentHidden", () => {
    ];
    const all = [...notes, ...notes.map((n) => (n ? `#${n}` : n))];
 
-   it("hides exactly what the hand-written matchers hid, at each level", () => {
+   it("reads exactly what the hand-written matchers read, at either level", () => {
       for (const text of all) {
-         expect([text, marksAgentHidden(text, "source")]).toEqual([
-            text,
-            OLD_SOURCE.test(text),
-         ]);
-         expect([text, marksAgentHidden(text, "file")]).toEqual([
-            text,
-            OLD_FILE.test(text),
-         ]);
+         expect([text, marksAgentHidden(text)]).toEqual([text, old(text)]);
       }
    });
 
-   it("hides at least what the hand-written matchers hid, over a grid", () => {
-      // Every prefix, opener, spelling and closer combined. A miss here
-      // exposes a source the author meant to withhold. The one shape the
-      // reader hides past the old matchers is a `###(agent-hidden)` file
-      // note, which Malloy routes to `agent-hidden`.
+   it("reads at least what the hand-written matchers read, over a grid", () => {
+      // Every prefix, opener, spelling and closer combined. The one shape
+      // read past the old matchers is a `###(agent-hidden)` file note, which
+      // Malloy routes to `agent-hidden`.
       const prefixes = [
          ...["#", "##", "###", "#|", "##|", "# ", "#\t", "#\n"],
          ...["#| ", "#|\n", " #", "#  |"],
@@ -472,44 +513,37 @@ describe("marksAgentHidden", () => {
             for (const w of words)
                for (const c of closes) {
                   const text = p + o + w + c;
-                  if (
-                     OLD_SOURCE.test(text) &&
-                     !marksAgentHidden(text, "source")
-                  )
-                     missed.push(`source ${JSON.stringify(text)}`);
-                  if (OLD_FILE.test(text) && !marksAgentHidden(text, "file"))
-                     missed.push(`file ${JSON.stringify(text)}`);
+                  if (old(text) && !marksAgentHidden(text))
+                     missed.push(JSON.stringify(text));
                }
       expect(missed).toEqual([]);
-      expect(marksAgentHidden("###(agent-hidden)", "file")).toBe(true);
+      expect(marksAgentHidden("###(agent-hidden)")).toBe(true);
    });
 
    it("reads a block note, a glued prefix and a malformed prefix", () => {
-      expect(marksAgentHidden("#|(agent-hidden)\n", "source")).toBe(true);
-      expect(marksAgentHidden("##|(agent-hidden)\n", "file")).toBe(true);
-      expect(marksAgentHidden("#(agent-hidden)x", "source")).toBe(true);
-      expect(marksAgentHidden("#( agent-hidden )", "source")).toBe(true);
-      expect(marksAgentHidden("##agent-hidden", "file")).toBe(true);
-   });
-
-   it("keeps the levels apart", () => {
-      expect(marksAgentHidden("##(agent-hidden)", "source")).toBe(false);
-      expect(marksAgentHidden("#(agent-hidden)", "file")).toBe(false);
+      expect(marksAgentHidden("#|(agent-hidden)\n")).toBe(true);
+      expect(marksAgentHidden("##|(agent-hidden)\n")).toBe(true);
+      expect(marksAgentHidden("#(agent-hidden)x")).toBe(true);
+      expect(marksAgentHidden("#( agent-hidden )")).toBe(true);
+      expect(marksAgentHidden("##agent-hidden")).toBe(true);
    });
 });
 
 describe("index notes", () => {
-   it("reads the index shapes, parenthesis-only, at the object level", () => {
+   it("reads `#(index)`, spelled exactly, and no other spelling", () => {
       for (const text of [
          "#(index)",
-         "#(index_values) n=200",
-         "#( index_values n=200 )",
-         "# (index) n=1",
-         "#(index)n=1",
+         "#(index) refresh=full",
+         '  #(index) freshness.window="6h"',
       ]) {
          expect([text, isIndexNote(text)]).toEqual([text, true]);
       }
       for (const text of [
+         "#(index_values) n=200",
+         "#( index_values n=200 )",
+         "# (index) n=1",
+         "#(index)n=1",
+         "#(index n=5)",
          "#|(index)\n",
          "#[index]",
          "##(index)",
@@ -520,20 +554,27 @@ describe("index notes", () => {
       }
    });
 
-   it("takes the payload Malloy routes, or the one inside, glued to or after the parens", () => {
-      expect(indexNotePayload("#(index) n=200")).toBe("n=200");
-      expect(indexNotePayload("#(index_values) n=200 refresh=full")).toBe(
-         "n=200 refresh=full",
-      );
-      expect(indexNotePayload("#( index_values n=200 )")).toBe("n=200");
-      expect(indexNotePayload("#(index n=5) schedule=x")).toBe(
-         "n=5 schedule=x",
-      );
-      expect(indexNotePayload("#(index)n=1")).toBe("n=1");
-      expect(indexNotePayload("# (index) n=1")).toBe("n=1");
-      expect(indexNotePayload("#(index")).toBeUndefined();
-      expect(indexNotePayload("#|(index) n=1")).toBeUndefined();
-      expect(indexNotePayload("#(doc) hello")).toBeUndefined();
+   it("counts every spelling that reaches for the index as one of the family", () => {
+      for (const text of [
+         "#(index)",
+         "#(index_values) n=200",
+         "#( index_values n=200 )",
+         "# (index) n=1",
+         "#(index)n=1",
+         "#(index n=5)",
+         "#[index]",
+         "#|(index) |#",
+      ]) {
+         expect([text, isIndexFamilyNote(text)]).toEqual([text, true]);
+      }
+      for (const text of [
+         "##(index)",
+         "#(indexer)",
+         "#(doc) index",
+         "# index",
+      ]) {
+         expect([text, isIndexFamilyNote(text)]).toEqual([text, false]);
+      }
    });
 });
 
@@ -589,5 +630,84 @@ describe("codesOfLines", () => {
       expect(codesOfLines("the model does not compile [see the log]")).toEqual(
          [],
       );
+   });
+});
+
+describe("sigilLineNames", () => {
+   it.each([
+      ['#@ name="t" preaggregate', true],
+      ["#@ {preaggregate}", true],
+      ["  #@ x preaggregate", true],
+      ["#@ preaggregate", true],
+      ["#@preaggregate", false],
+      ["#@ preaggregated", false],
+      ["#@ x\npreaggregate", true],
+      ["# x preaggregate", false],
+      ["##@ x preaggregate", false],
+      ["#|@ x\npreaggregate", true],
+      ["#|@ preaggregate\n|#", true],
+   ] as const)("%p: %p", (text, names) => {
+      expect(sigilLineNames(text, "@", "preaggregate")).toBe(names);
+   });
+});
+
+describe("sigilLineOpens", () => {
+   // As the compiler routes the note: a block note is read, a key glued to
+   // the sigil declares nothing.
+   it.each([
+      ['#@ persist name="t"', "persist", true],
+      ['#|@ persist\nname="t"', "persist", true],
+      ['#|@ persist name="t"\n|#', "persist", true],
+      ['#@persist name="t"', "persist", false],
+      ["#@ -persist", "-persist", true],
+      ["#|@ -persist\n|#", "-persist", true],
+      ["#@-persist", "-persist", false],
+      ['#@ name="t" persist', "persist", false],
+      ["##@ persist", "persist", false],
+      ["#(materialize) persist", "persist", false],
+   ] as const)("%p opens with %p: %p", (text, key, opens) => {
+      expect(sigilLineOpens(text, "@", key)).toBe(opens);
+   });
+});
+
+describe("routeDeletesKey", () => {
+   // Malloy deletes a key wherever on the route it is written.
+   it.each([
+      [["#@ -persist"], true],
+      [['#@ name="t" -persist'], true],
+      [["#|@ -persist\n|#"], true],
+      [["#|@\n-persist"], true],
+      [["#@ persist", "#@ -persist"], true],
+      [["#@-persist"], false],
+      [["#@ persist"], false],
+      [["#(materialize) -persist"], false],
+      [[], false],
+   ] as const)("%p: %p", (texts, deletes) => {
+      expect(routeDeletesKey(texts, "@", "persist")).toBe(deletes);
+   });
+});
+
+describe("marksSecure", () => {
+   it.each([
+      ["#(secure)", true],
+      ["#(secure)x", true],
+      ["#[secure]", true],
+      ["#|(secure)", true],
+      ["##(secure)", true],
+      ["#( secure )", true],
+      ["#(SECURE)", true],
+      ["#(Secure)", true],
+      ["# (secure)", true],
+      ["#(secure_ish)", false],
+      ["#(insecure)", false],
+      ["#(doc) not secure", false],
+   ] as const)("%p: %p", (text, secure) => {
+      expect(marksSecure([text])).toBe(secure);
+   });
+});
+
+describe("OWNED_RESULT_TAGS", () => {
+   it("lists only the owned tags a query's result carries, never a model-level one", () => {
+      expect([...OWNED_RESULT_TAGS].sort()).toEqual(["artifact", "drill"]);
    });
 });
