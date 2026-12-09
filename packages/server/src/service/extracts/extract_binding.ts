@@ -82,15 +82,18 @@ import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
+import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import {
    confinedPackagePath,
    ImportOutsidePackageError,
+   errMessage,
    listPackageTree,
 } from "../../utils";
 import type { components } from "../../api";
 import {
    BadRequestError,
+   ExtractCatalogUnreadableError,
    ConnectionNotFoundError,
    ExtractUnavailableError,
    type ExtractTargetForm,
@@ -274,25 +277,25 @@ export interface ExtractEnvironment {
    /** The environment's root, which an identity names local paths relative to. */
    root?: string;
    /**
-    * Each snapshot of DuckLake catalog `catalog` that changed
-    * `schema`.`table`, read through `run` (materialization's
-    * `snapshotsChanging`, the one the build confirms a generation by):
-    * undefined when no such live table exists, and a throw when the
-    * catalog's metadata cannot be read. Given, not imported, since the
-    * materialization module imports this one.
+    * Each snapshot of DuckLake catalog `catalog` that changed each of
+    * `tables` in `schema`, by table, read through `run` in one scan
+    * (materialization's `snapshotsChangingTables`, the one the build
+    * confirms a generation by): a table with no live table absent, and a
+    * throw when the catalog's metadata cannot be read. Given, not imported,
+    * since the materialization module imports this one.
     */
-   snapshotsChanging(
+   snapshotsChangingTables(
       run: (sql: string) => Promise<Record<string, unknown>[]>,
       catalog: string,
       metadataSchema: string | undefined,
       schema: string,
-      table: string,
-   ): Promise<number[] | undefined>;
+      tables: readonly string[],
+   ): Promise<Map<string, number[]>>;
    /**
     * What source `struct`'s gates and `where:` terms read, and every field
     * those are computed from (materialization's `gateReadsOfSource`), or
     * undefined when that cannot be read. Given, not imported, as
-    * {@link snapshotsChanging} is. Absent, a generated extract's gates are
+    * {@link snapshotsChangingTables} is. Absent, a generated extract's gates are
     * unreadable, which refuses every column it would infer exact.
     */
    gateReads?(
@@ -590,9 +593,11 @@ interface ServedGeneration {
  * not. `problem` says why a manifest entry was not accepted, for the log.
  */
 type TargetState =
-   | { state: "bound"; served: ServedGeneration }
+   | { state: "bound"; served: ServedGeneration; problem?: string }
    | { state: "refused"; refusal: ExtractRefusal }
-   | { state: "awaiting_build"; problem?: string };
+   | { state: "awaiting_build"; problem?: string }
+   /** The destination's catalog could not be read, and nothing was bound here before. */
+   | { state: "catalog_unreadable"; problem: string };
 
 /** How many generation tables a bound connection remembers the changing snapshots of. */
 const KNOWN_CHANGING_TABLES = 256;
@@ -1324,7 +1329,13 @@ export class ExtractBoundConnection implements Connection {
          ? await this.targetStates(
               targets.map((t) => t.target),
               destination,
-           ).catch(() => undefined)
+           ).catch((error: unknown) => {
+              logger.warn("Extract statuses could not be read", {
+                 destination: d?.name,
+                 code: errorCodeOf(error),
+              });
+              return undefined;
+           })
          : undefined;
       const entries = d ? this.args.manifestEntries() : [];
       return targets.map(({ target, refusal }) => {
@@ -1389,15 +1400,23 @@ export class ExtractBoundConnection implements Connection {
             ...(manifestGeneration !== undefined ? { manifestGeneration } : {}),
             ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
          };
+         if (state?.state === "catalog_unreadable" || (!states && d)) {
+            return {
+               ...common,
+               state: "catalog_unreadable" as const,
+               problem:
+                  state?.state === "catalog_unreadable"
+                     ? state.problem
+                     : "the destination's catalog could not be read",
+            };
+         }
          if (!state || state.state !== "bound") {
             const problem =
                state?.state === "awaiting_build" && state.problem
                   ? state.problem === "not found"
                      ? `the generation the manifest names, ${String(manifestGeneration)}, was not found in the destination`
                      : state.problem
-                  : !states && d
-                    ? "the destination's catalog could not be read"
-                    : undefined;
+                  : undefined;
             return {
                ...common,
                state: "awaiting_build" as const,
@@ -1425,11 +1444,13 @@ export class ExtractBoundConnection implements Connection {
             ...(max !== undefined
                ? { expiresAt: new Date(asOf + max * 1000).toISOString() }
                : {}),
-            ...(lagging
-               ? {
-                    problem: `the generation the manifest names, ${manifestGeneration}, is not in the destination yet; generation ${served.generation} serves until it is`,
-                 }
-               : {}),
+            ...(state.problem
+               ? { problem: state.problem }
+               : lagging
+                 ? {
+                      problem: `the generation the manifest names, ${manifestGeneration}, is not in the destination yet; generation ${served.generation} serves until it is`,
+                   }
+                 : {}),
          };
       });
    }
@@ -1921,6 +1942,11 @@ export class ExtractBoundConnection implements Connection {
                { findingCode: state.refusal.code },
             );
          }
+         if (state.state === "catalog_unreadable") {
+            throw new ExtractCatalogUnreadableError(
+               `${target.declared} cannot be read now: ${state.problem}. Retry shortly`,
+            );
+         }
          if (state.state === "awaiting_build") {
             throw this.unavailable(
                "EXTRACT_AWAITING_BUILD",
@@ -2079,24 +2105,38 @@ export class ExtractBoundConnection implements Connection {
          });
       }
       if (wanted.length === 0) return states;
-      const facts = await this.extractFacts(
-         wanted.flatMap((w) => [
-            w.named!.table,
-            ...(w.last ? [w.last.table] : []),
-         ]),
-         destination,
-      );
-      const tags = await this.snapshotTags(
-         wanted.flatMap((w) => [
-            w.named!.snapshot,
-            ...(w.last ? [w.last.snapshot] : []),
-         ]),
-         destination,
-      );
-      const changing = await this.snapshotsChangingTables(
-         wanted.flatMap((w) => [w.named!, ...(w.last ? [w.last] : [])]),
-         destination,
-      );
+      let read: Awaited<ReturnType<typeof this.generationFacts>>;
+      try {
+         read = await this.generationFacts(wanted, destination);
+      } catch (error) {
+         // A catalog that cannot be read says nothing of what it holds:
+         // never "not found". A generation served here before keeps
+         // serving; with none, readers are told to retry.
+         const problem = `the destination's catalog could not be read: ${this.asWritten(errMessage(error))}`;
+         logger.warn(
+            "Extract binding could not read its destination's catalog",
+            {
+               destination: d?.name,
+               code: errorCodeOf(error),
+               error: this.asWritten(errMessage(error)),
+               targets: wanted.length,
+            },
+         );
+         for (const { target, last } of wanted) {
+            states.set(
+               target.address,
+               last
+                  ? {
+                       state: "bound",
+                       served: last,
+                       problem: `${problem}; generation ${last.generation} serves until it can`,
+                    }
+                  : { state: "catalog_unreadable", problem },
+            );
+         }
+         return states;
+      }
+      const { facts, tags, changing } = read;
       // Its table is one base table, and its snapshot exists, changed that
       // table, and is tagged with its address and generation (docs/
       // extracts.md, "Binding checks the echoed snapshot"): a tag alone
@@ -2312,14 +2352,41 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
+    * What the catalog says of each generation `wanted` names, and the one
+    * it last served: its table, its snapshot's tag, and the snapshots that
+    * changed its table. Throws when the catalog cannot be read.
+    */
+   private async generationFacts(
+      wanted: readonly { named?: ServedGeneration; last?: ServedGeneration }[],
+      destination: Connection,
+   ) {
+      const generations = wanted.flatMap((w) => [
+         w.named!,
+         ...(w.last ? [w.last] : []),
+      ]);
+      const facts = await this.extractFacts(
+         generations.map((g) => g.table),
+         destination,
+      );
+      const tags = await this.snapshotTags(
+         generations.map((g) => g.snapshot),
+         destination,
+      );
+      const changing = await this.snapshotsChangingTables(
+         generations,
+         destination,
+      );
+      return { facts, tags, changing };
+   }
+
+   /**
     * The snapshots of the destination's catalog known to have changed each
     * table among `generations`, found through its metadata in its
     * configured metadata schema. A table is read again only when one of
     * `generations` names a snapshot not yet known to have changed it: a
     * snapshot that changed a table always did, and whether it still exists
-    * is the tag check's, run every time. A table whose metadata cannot be
-    * read, or a catalog with no reader, changed none, so no generation of
-    * it binds.
+    * is the tag check's, run every time. Metadata that cannot be read
+    * throws.
     */
    private async snapshotsChangingTables(
       generations: readonly ServedGeneration[],
@@ -2348,24 +2415,26 @@ export class ExtractBoundConnection implements Connection {
             .map((g) => g.table),
       );
       const changing = new Map<string, ReadonlySet<number>>();
+      // Every table to read, in one scan of the catalog's snapshots. A read
+      // that fails throws: a catalog that cannot be read is never read as a
+      // table no snapshot changed.
+      const fresh =
+         read.size === 0
+            ? new Map<string, number[]>()
+            : await this.args.env.snapshotsChangingTables(
+                 run,
+                 d.name,
+                 d.metadataSchema,
+                 d.schema,
+                 [...read],
+              );
       for (const table of known.keys()) {
          const cached = known.get(table);
          if (!read.has(table) && cached) {
             changing.set(table, cached);
             continue;
          }
-         const ids = await Promise.resolve()
-            .then(() =>
-               this.args.env.snapshotsChanging(
-                  run,
-                  d.name,
-                  d.metadataSchema,
-                  d.schema,
-                  table,
-               ),
-            )
-            .catch(() => undefined);
-         const found = new Set(ids ?? []);
+         const found = new Set(fresh.get(table) ?? []);
          if (found.size > 0) {
             if (this.knownChanging.size >= KNOWN_CHANGING_TABLES) {
                this.knownChanging.clear();
@@ -2394,12 +2463,18 @@ export class ExtractBoundConnection implements Connection {
       );
       const tags = new Map<number, SnapshotTag>();
       if (ids.length === 0) return tags;
-      const rows = (
+      // One row, the snapshots as a list: the connection caps the rows a
+      // statement returns, so a row per snapshot would lose all past it.
+      const [listed] = (
          await this.internalSQL(
             destination,
-            `SELECT snapshot_id, commit_extra_info FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
+            `SELECT list({'snapshot_id': snapshot_id, 'commit_extra_info': commit_extra_info}) AS l FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
          )
-      ).rows as { snapshot_id?: unknown; commit_extra_info?: unknown }[];
+      ).rows as { l?: unknown }[];
+      const rows = (Array.isArray(listed?.l) ? listed.l : []) as {
+         snapshot_id?: unknown;
+         commit_extra_info?: unknown;
+      }[];
       for (const row of rows) {
          const tag = readSnapshotTag(row.commit_extra_info);
          if (tag) tags.set(Number(row.snapshot_id), tag);
@@ -2417,13 +2492,20 @@ export class ExtractBoundConnection implements Connection {
       const where =
          `lower(database_name) = ${literal(d.name.toLowerCase())} ` +
          `AND lower(schema_name) = ${literal(d.schema.toLowerCase())} `;
-      const rows = (
+      // One row, the tables as a list: the connection caps the rows a
+      // statement returns, so a row per table would lose all past it.
+      const [listed] = (
          await this.internalSQL(
             destination,
-            `SELECT lower(table_name) AS t, 'BASE TABLE' AS table_type FROM duckdb_tables() WHERE ${where}AND lower(table_name) IN (${names}) ` +
-               `UNION ALL SELECT lower(view_name) AS t, 'VIEW' AS table_type FROM duckdb_views() WHERE ${where}AND lower(view_name) IN (${names})`,
+            `SELECT list({'t': t, 'table_type': table_type}) AS l FROM (` +
+               `SELECT lower(table_name) AS t, 'BASE TABLE' AS table_type FROM duckdb_tables() WHERE ${where}AND lower(table_name) IN (${names}) ` +
+               `UNION ALL SELECT lower(view_name) AS t, 'VIEW' AS table_type FROM duckdb_views() WHERE ${where}AND lower(view_name) IN (${names}))`,
          )
-      ).rows as { t?: unknown; table_type?: unknown }[];
+      ).rows as { l?: unknown }[];
+      const rows = (Array.isArray(listed?.l) ? listed.l : []) as {
+         t?: unknown;
+         table_type?: unknown;
+      }[];
       const facts = new Map<string, ExtractTableFacts>();
       for (const row of rows) {
          const t = String(row.t);
