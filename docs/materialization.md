@@ -352,8 +352,9 @@ build saw, and every answer from it is as of that build, not of the query. So th
 older than its last run, such a table is **rebuilt on every run**, scheduled or on demand, and never
 carried forward as unchanged. Its build plan entry says so (`sources[…].asOfBuild: true`): a host
 that instructs its own runs and reuses a ready table by its `sourceEntityId` must rebuild such a
-table on every run too, or it serves the same rows indefinitely. The package carries a `persist-reads-current-time` warning (severity
-`warn`, `subject` the source, the view as `<source> -> <view>`, or the query) that says its answers
+table on every run too, or it serves the same rows indefinitely. The package carries a `persist-reads-current-time` warning, or
+`materialize-reads-current-time` for a view or named query declared with `#(materialize)` (severity
+`warn`, `subject` the source, the view as `<source> -> <view>`, or the query), that says its answers
 are as of its build, names where its relation reads the clock (`` `where: ts ~ f'last 7 days'` ``,
 `` the field `recent` ``), and gives the alternatives below; its serve verdict's message says the same.
 Each statement of a run reads the warehouse clock when it runs, so a build of several statements,

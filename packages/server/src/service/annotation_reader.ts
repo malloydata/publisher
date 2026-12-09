@@ -1229,6 +1229,10 @@ function nestedPersistKeyFindings(nested: Tag): AnnotationFinding[] {
  */
 function didYouMean(route: string, near: string | undefined): string {
    if (!near) return "";
+   // `storage=` is retired on `#@`: its replacement is an extract.
+   if (route === "@" && near === "storage") {
+      return ' (to copy the result into a managed database, write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line)';
+   }
    if (route === "@" && PERSIST_PUBLISHER_KEYS.has(near.split(".")[0])) {
       return ` (did you mean \`#(materialize) ${near}=\`? Publisher's keys are written on \`#(materialize)\`, in place of the \`#@ persist\` line)`;
    }

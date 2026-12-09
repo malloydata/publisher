@@ -170,6 +170,16 @@ describe("the #@ route's keys", () => {
       expect(persistKeysRetiredFindings(nested, "source")).toEqual([]);
    });
 
+   it("never suggests the retiring storage= for an unknown key: it names #(extract) into=", () => {
+      const messages = persistKeysRetiredFindings(
+         annotationsOf([`#@ persist { storag="lake" }`]),
+         "view",
+      ).map((f) => f.message);
+      expect(messages).toEqual([
+         '`storag=` is not a key `#@ persist { … }` reads, so it does nothing (to copy the result into a managed database, write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line)',
+      ]);
+   });
+
    it("finds an unknown key and a retired one, both malformed, and nothing else", () => {
       const { tag, findings } = readRouteTag(
          annotationsOf([
