@@ -166,6 +166,28 @@ describe.skipIf(!POSTGRES_URL)(
          );
       });
 
+      it("a column renamed: refuses the source reading it and the source joining it; the rest serves", async () => {
+         await published();
+         await admin.query(
+            `ALTER TABLE ${SCHEMA}.orders RENAME COLUMN discount TO discount_pct`,
+         );
+         const pkg = await recheck();
+         expect(
+            pkg.getLoadFindings().map((f) => [f.code, f.location?.sourceName]),
+         ).toEqual([
+            ["load-compile-failed", "orders"],
+            ["load-dependency-refused", "by_user"],
+         ]);
+         expect(await count(pkg, "users")).toBe(2);
+         // Renamed back, the next reload serves it again.
+         await admin.query(
+            `ALTER TABLE ${SCHEMA}.orders RENAME COLUMN discount_pct TO discount`,
+         );
+         const reloaded = await env.getPackage(PKG as never, true);
+         expect(reloaded.getLoadFindings()).toEqual([]);
+         expect(await count(reloaded, "orders")).toBe(3);
+      });
+
       it("a table dropped: refuses the sources on it and what joins it", async () => {
          await published();
          await admin.query(`DROP TABLE ${SCHEMA}.orders`);

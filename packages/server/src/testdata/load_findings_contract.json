@@ -1,0 +1,120 @@
+{
+  "loadResponse": {
+    "findings": [
+      {
+        "id": "644c96b451ce6168",
+        "scope": "source",
+        "cause": "origin",
+        "code": "load-compile-failed",
+        "severity": "error",
+        "message": "source orders in orders.malloy reads discount, which its table no longer has",
+        "why": "What it reads changed after this version was published (a column dropped or renamed, a type changed). Restore it, or publish a version that does not read it. The next reload re-checks it, and it answers again once it compiles.",
+        "location": {
+          "file": "orders.malloy",
+          "line": 0,
+          "character": 0,
+          "sourceName": "orders"
+        },
+        "phase": "load",
+        "detectedAt": "2026-12-08T14:02:11.000Z",
+        "detail": {
+          "tableColumn": "discount",
+          "compilerCode": "field-not-found",
+          "at": {
+            "line": 1,
+            "character": 18
+          }
+        }
+      },
+      {
+        "id": "f49058ad08dc86aa",
+        "scope": "source",
+        "cause": "origin",
+        "code": "load-dependency-refused",
+        "severity": "error",
+        "message": "source regional in orders.malloy is refused: its base reads a definition that is refused",
+        "why": "A part that reads a refused part is refused with it. It answers again once what it reads does.",
+        "location": {
+          "file": "orders.malloy",
+          "line": 3,
+          "character": 0,
+          "sourceName": "regional"
+        },
+        "phase": "load",
+        "detectedAt": "2026-12-08T14:02:11.000Z",
+        "detail": {
+          "compilerCode": "source-not-found",
+          "at": {
+            "line": 3,
+            "character": 20
+          },
+          "dependsOn": "orders",
+          "via": "extend"
+        }
+      }
+    ]
+  },
+  "degraded": {
+    "environment": "prod",
+    "package": "sales",
+    "versionId": "1.4.0",
+    "message": "2 parts of sales 1.4.0 are refused: source orders (orders.malloy), source regional (orders.malloy)",
+    "codes": [
+      "load-compile-failed",
+      "load-dependency-refused"
+    ],
+    "findings": [
+      {
+        "id": "644c96b451ce6168",
+        "scope": "source",
+        "cause": "origin",
+        "code": "load-compile-failed",
+        "severity": "error",
+        "message": "source orders in orders.malloy reads discount, which its table no longer has",
+        "why": "What it reads changed after this version was published (a column dropped or renamed, a type changed). Restore it, or publish a version that does not read it. The next reload re-checks it, and it answers again once it compiles.",
+        "location": {
+          "file": "orders.malloy",
+          "line": 0,
+          "character": 0,
+          "sourceName": "orders"
+        },
+        "phase": "load",
+        "detectedAt": "2026-12-08T14:02:11.000Z",
+        "detail": {
+          "tableColumn": "discount",
+          "compilerCode": "field-not-found",
+          "at": {
+            "line": 1,
+            "character": 18
+          }
+        }
+      },
+      {
+        "id": "f49058ad08dc86aa",
+        "scope": "source",
+        "cause": "origin",
+        "code": "load-dependency-refused",
+        "severity": "error",
+        "message": "source regional in orders.malloy is refused: its base reads a definition that is refused",
+        "why": "A part that reads a refused part is refused with it. It answers again once what it reads does.",
+        "location": {
+          "file": "orders.malloy",
+          "line": 3,
+          "character": 0,
+          "sourceName": "regional"
+        },
+        "phase": "load",
+        "detectedAt": "2026-12-08T14:02:11.000Z",
+        "detail": {
+          "compilerCode": "source-not-found",
+          "at": {
+            "line": 3,
+            "character": 20
+          },
+          "dependsOn": "orders",
+          "via": "extend"
+        }
+      }
+    ]
+  }
+}

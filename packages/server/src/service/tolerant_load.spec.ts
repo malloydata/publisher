@@ -24,6 +24,7 @@ import { unrecordedAudit } from "./access_record";
 import type { LoadFinding } from "./load_findings";
 import { MODEL_RECOMPILE_FAILED, Package } from "./package";
 import { PackageLoadPool } from "../package_load/package_load_pool";
+import { REFUSAL_BOUND } from "../package_load/source_refusal";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -237,6 +238,36 @@ describe("model-file refusal", () => {
       expect(answer.json.message).toStartWith(
          "MODEL_UNAVAILABLE: reader.malloy in env/pkg cannot answer: it was refused when the package loaded (load-import-refused, origin): ",
       );
+   });
+
+   it("refuses the whole file, its first error carried, when refusal does not converge within the bound", async () => {
+      const maxRounds = REFUSAL_BOUND.maxRounds;
+      // One round removes the broken source; its dependent needs a second.
+      REFUSAL_BOUND.maxRounds = 1;
+      try {
+         const pkg = await load({
+            "chain.malloy": [
+               `source: s0 is ${T} extend { dimension: d is nope }`,
+               "source: s1 is s0 extend {}",
+               `source: s2 is ${T}`,
+               "",
+            ].join("\n"),
+            "fine.malloy": `source: f is ${T}\n`,
+         });
+         expect(summary(pkg.getLoadFindings())).toEqual([
+            "model load-refusal-unbounded chain.malloy",
+         ]);
+         expect(pkg.getLoadFindings()[0].detail?.compilerCode).toBe(
+            "field-not-found",
+         );
+         // Never served half-edited: s2, which compiled, is refused with it.
+         expect(
+            (await refusal(count(pkg, "chain.malloy", "s2"))).json.reason,
+         ).toBe("MODEL_UNAVAILABLE");
+         expect(await count(pkg, "fine.malloy", "f")).toBe(2);
+      } finally {
+         REFUSAL_BOUND.maxRounds = maxRounds;
+      }
    });
 
    it("leaves a package with nothing servable absent (load-nothing-servable)", async () => {

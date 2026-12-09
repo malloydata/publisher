@@ -1,7 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { degradedMessage, findingCodes } from "./load_findings";
+import {
+   degradedMessage,
+   findingCodes,
+   type LoadFinding,
+} from "./load_findings";
 type DegradedPackage = components["schemas"]["DegradedPackage"];
 import { codesOfLines } from "./annotation_reader";
 import {
@@ -203,6 +207,21 @@ export function unrecoverableEntries(
  *   (`transient`, `sources`, `lastError`), until a read succeeds. One entry
  *   per package: its messages joined, `transient` when any part is.
  */
+/** One `/status` `degraded` entry: a package version serving with refused parts. */
+export function degradedEntry(
+   environment: string,
+   copy: { packageName: string; versionId?: string; findings: LoadFinding[] },
+): DegradedPackage {
+   return {
+      environment,
+      package: copy.packageName,
+      ...(copy.versionId !== undefined ? { versionId: copy.versionId } : {}),
+      message: degradedMessage(copy.packageName, copy.versionId, copy.findings),
+      codes: findingCodes(copy.findings),
+      findings: copy.findings,
+   };
+}
+
 export function packageLoadProblems(
    environmentName: string,
    environment: Pick<
@@ -2466,20 +2485,7 @@ export class EnvironmentStore
       const degraded: DegradedPackage[] = [];
       for (const [environmentName, environment] of this.environments) {
          for (const copy of environment.getDegradedCopies()) {
-            degraded.push({
-               environment: environmentName,
-               package: copy.packageName,
-               ...(copy.versionId !== undefined
-                  ? { versionId: copy.versionId }
-                  : {}),
-               message: degradedMessage(
-                  copy.packageName,
-                  copy.versionId,
-                  copy.findings,
-               ),
-               codes: findingCodes(copy.findings),
-               findings: copy.findings,
-            });
+            degraded.push(degradedEntry(environmentName, copy));
          }
       }
       return degraded;
