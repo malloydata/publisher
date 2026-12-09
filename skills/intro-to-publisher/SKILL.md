@@ -89,11 +89,8 @@ what?" Then stop. The person says yes, says the line, or asks something else.
   `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`:
   `{"current": "<task>", "done": ["<task>", ...], "note": "<one line>"}`, with the task ids from
   the table above. While you offer the next step and wait for a yes, `current` is that next
-  step's id and `note` says it is waiting. From step 5 on, add `"personas": [{"label": "<who>", "givens": {...}}]` with
-  the people the person chose and the givens each one's request carries. The board reads
-  everything else from Publisher: it expects no particular source, field or given name. From the
-  `how-built` task on, it also shows "How it's built", a picture of the data files, the model's
-  sources, what it publishes and the app, each a link into the Console.
+  step's id and `note` says it is waiting. The board reads everything else from Publisher: it
+  expects no particular source, field or given name, and links into the Console for the rest.
 - **Behind? Load the reference beside theirs.** Offer to load the finished reference model with
   the command under "If you're behind" in `labs.md`, and point at what the step names. Say it is
   a finished example, not a key: their definitions may differ. It overwrites nothing. You can
@@ -131,10 +128,11 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 
 ## Step 3: how it was built
 
-The board shows it, so keep the message to two or three lines, with no tables:
+The Console shows it, so keep the message to two or three lines, with no tables:
 
-- Point at the board's "How it's built", and at the ⓘ on any tile of the app, which shows how
-  that tile is made.
+- Point at the Console's model page (the board's "Open your model"), which shows each published
+  source, what it joins and each field's description, and at the ⓘ on any tile of the app, which
+  shows how that tile is made.
 - Say in one sentence where your assumptions are recorded: each field's description, which the
   Console shows, and "Open decisions" in `modeling-notes.md`. A definition is a decision, and the
   person can ask to change any of them.

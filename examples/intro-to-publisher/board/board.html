@@ -29,19 +29,12 @@ SPDX-License-Identifier: MIT
       <div id="tasks"><p class="muted">Reading progress.</p></div>
       <p id="progress-note" class="muted small"></p>
       <div id="reports"></div>
-      <div id="persona-slot"></div>
     </section>
-    <div class="stack">
-      <div id="how-slot"></div>
-      <section class="panel model" aria-labelledby="model-h">
-        <div class="model-head">
-          <h2 id="model-h">Your model so far</h2>
-          <div id="app-slot"></div>
-        </div>
-        <p id="model-where" class="muted small"></p>
-        <div id="model-panel"><p class="muted">Reading the model.</p></div>
-      </section>
-    </div>
+    <section class="panel package" aria-labelledby="package-h">
+      <h2 id="package-h">Your package</h2>
+      <ul id="package-links" class="links"></ul>
+      <p id="package-note" class="muted small"></p>
+    </section>
   </main>
   <script src="/sdk/publisher.js"></script>
   <script type="module" src="./board.js"></script>

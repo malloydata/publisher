@@ -3,15 +3,16 @@
 //
 // The tour board's data: the tasks of the intro to Publisher, the progress file the skill writes,
 // and what Publisher can observe for each task. board.js reads only this file. There is no answer
-// key: the person's model is the only model, and the board shows it as it is.
+// key, and the board expects no particular source, field or given name.
 
 export const TOUR = {
   // Where the person's package is served. The page also reads these from its own address.
   environment: 'default',
   package: 'feederwatch',
 
-  // Each model is tried in order; the first that Publisher answers is the one the board reads.
-  // index.malloy is the published surface; the scaffolder writes one that exports its starter source.
+  // Each model is tried in order; the first that Publisher answers is the one "Open your model"
+  // opens and the givens task reads. index.malloy is the published surface; the scaffolder writes
+  // one that exports its starter source.
   models: ['index.malloy', 'feederwatch.malloy'],
 
   // Seconds between reads of GET /api/v0/status, for the compile-error banner.
@@ -19,21 +20,12 @@ export const TOUR = {
 
   // The progress file. The skill writes it into the package's public/ folder at the start and end
   // of every task, so the page fetches it beside itself:
-  //   { "current": "how-built", "done": ["setup", "build-app"], "note": "...",
-  //     "personas": [{ "label": "...", "givens": { ... } }] }
+  //   { "current": "how-built", "done": ["setup", "build-app"], "note": "..." }
   // `current` is the task in progress, `done` lists finished tasks, `note` is one line shown under
-  // the current task. `personas` are the people the person chose to look as, each with the givens
-  // their request carries; the board offers them once the model declares givens. Every key is
-  // optional. In watch mode, writing the file reloads the page; the poll covers a server without
-  // watch mode.
+  // the current task. Every key is optional. In watch mode, writing the file reloads the page; the
+  // poll covers a server without watch mode.
   progressFile: 'tour-progress.json',
   progressPollSeconds: 3,
-
-  // The model panel runs each published source's measures once per load, as the current persona.
-  // At most measuresPerSource are run; the first tilesPerSource of them, in model order, show as
-  // big numbers. The rest are under the source's Details.
-  measuresPerSource: 6,
-  tilesPerSource: 4,
 
   // The tasks, in order. Each matches a step in labs.md. `observe` is what Publisher can show for
   // the task to count as done without the progress file; a task with none waits for the file.

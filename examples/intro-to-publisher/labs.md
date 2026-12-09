@@ -85,13 +85,9 @@ Skills: malloy-getting-started.
 
 - **The tour**: each task, to do, now or done, as the agent goes. Below it, links to your
   package's reports.
-- **Your model so far**: whatever your model publishes, each source with its measures and
-  dimensions, the description of each, and its numbers. Until there is a model, it says "No model
-  yet".
-- **How it's built**, from step 3 on, or when you open it: your data files, the sources your
-  model joins, what it publishes, and your app, each box a link into the Console.
-- Once your model has rules about who sees what, a **persona switcher**: the numbers are asked as
-  each person you chose.
+- **Your package**: "Open your model" opens the Console's model page, with each source your
+  model publishes, its fields and their descriptions. "Open the package" opens the Console's
+  package page, with its data files. Once you have an app, "Open your app".
 
 A save that does not compile shows a red banner. The board reloads on every save that compiles.
 
@@ -125,8 +121,8 @@ can take a minute; later loads are faster, and step 7 makes them fast.
   app in `examples/feederwatch/public/`.
 
 Skills: malloy-modeling and the skills it routes to, malloy-html-data-apps. Look at: your app, at
-http://localhost:4000/environments/default/packages/feederwatch/, and the board's "Your model so
-far".
+http://localhost:4000/environments/default/packages/feederwatch/, and your model in the Console
+(the board's "Open your model").
 
 If you're behind: load the reference package and open its app,
 http://localhost:4000/environments/default/packages/feederwatch-reference/.
@@ -135,16 +131,16 @@ http://localhost:4000/environments/default/packages/feederwatch-reference/.
 
 **Goal:** you see what is behind the app.
 
-- On the board, **How it's built** draws it: your data files, the sources your model joins, what
-  it publishes, and your app. Each box opens its page in the Console. In your app, the ⓘ on any
-  tile shows how that tile is made.
+- On the board, **Open your model** opens the Console's model page: each source your model
+  publishes, the sources it joins in, and each field with its description. In your app, the ⓘ on
+  any tile shows how that tile is made.
 - The agent says, in a sentence, where its assumptions are written down: in each field's
   description, which the Console shows, and under "Open decisions" in `modeling-notes.md`. A
   definition is a decision, so ask it to change any of them.
 - Ask it anything about how it works.
 
-Skills: malloy-modeling. Look at: the board's How it's built, the ⓘ on your app's tiles, the
-Console.
+Skills: malloy-modeling. Look at: the Console's model page (the board's "Open your model"), the
+ⓘ on your app's tiles.
 
 ## Step 4: "Ask it things."
 
@@ -170,7 +166,7 @@ details.
 - It writes the rules and shows the lines with one sentence each.
 - It shows the block: it asks for something hidden and tells you, in one sentence, that
   Publisher refused it. The Console's package page lists only what is published.
-- Then open your app as different people, with its persona switcher and the board's. The same
+- Then open your app as different people, with its persona switcher. The same
   files show different rows, because access lives in the model. The agent shows a small table of
   who was allowed, filtered or refused.
 
