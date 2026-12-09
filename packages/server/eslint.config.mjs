@@ -643,6 +643,82 @@ const publisherPlugin = {
    },
 };
 
+// A `runSQL` call whose result is used must name its `rowLimit`: with none,
+// DuckDB and BigQuery return their first 10 rows, without error. Prefer
+// runSQLBounded, which refuses anything but one read (a limit wraps a
+// statement in a SELECT on Trino and Presto).
+//
+// Exempt: a bare statement, or one that only `.catch`es, whose rows nobody
+// reads; and SQL written as one literal, of one statement, that starts with
+// a DDL keyword (`SET`, `DROP`, `COMMENT`, …): `SET …; SELECT …` is two
+// statements, and must be split. Options passed as a parameter named
+// `options`, or spread from one, are a caller's own, forwarded; any other
+// options variable or spread must sit beside a `rowLimit` written out, and a
+// spread after `rowLimit` (which could override it) is refused.
+//
+// Caught as well: `x["runSQL"](…)`, `x.runSQL` or `x["runSQL"]` with
+// `.call/apply/bind`, a destructured `runSQL` (renamed or not: calls through
+// the new name cannot be checked, so a legitimate one takes a disable), and
+// `rowLimit: undefined` or `void 0`. Not caught statically: a `runSQL`
+// assigned to another name (`const run = x.runSQL`) or reached through
+// `any`; a computed `[key]: …` that is `rowLimit` at run time; a wrapper that
+// forwards a parameter named `options` whose caller set no `rowLimit`; a
+// `rowLimit` held in a variable that is undefined at run time; and SQL in a
+// variable, which runSQLBounded checks at run time instead.
+const RUN_SQL_CALLEE =
+   ":matches(CallExpression[callee.property.name='runSQL'], CallExpression[callee.property.value='runSQL'])";
+const NO_ROWS_KEYWORD =
+   "(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK)";
+const RUN_SQL_RESULT_USED =
+   RUN_SQL_CALLEE +
+   ":not(ExpressionStatement > CallExpression)" +
+   ":not(ExpressionStatement > AwaitExpression > CallExpression)" +
+   ":not(ExpressionStatement > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
+   ":not(ExpressionStatement > AwaitExpression > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
+   `:not([arguments.0.value=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])` +
+   `:not([arguments.0.quasis.length=1][arguments.0.quasis.0.value.raw=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])`;
+const ROW_LIMIT_KEY =
+   ":matches(Property[key.name='rowLimit'][computed=false], Property[key.value='rowLimit'])";
+const UNBOUNDED_RUN_SQL_MESSAGE =
+   "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
+const UNBOUNDED_RUN_SQL = [
+   {
+      selector: `${RUN_SQL_RESULT_USED}[arguments.length<2]`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      // An options object with no `rowLimit`, unless it spreads `options`.
+      selector:
+         `${RUN_SQL_RESULT_USED}[arguments.1.type='ObjectExpression']` +
+         `:not(:has(${ROW_LIMIT_KEY}))` +
+         ":not(:has(SpreadElement[argument.name='options']))",
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      // A spread after `rowLimit` can override it.
+      selector: `${RUN_SQL_CALLEE} > ObjectExpression > ${ROW_LIMIT_KEY} ~ SpreadElement`,
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (put the spread before rowLimit)`,
+   },
+   {
+      // Options in a variable, unless the caller's own `options`.
+      selector: `${RUN_SQL_RESULT_USED}[arguments.1.type='Identifier']:not([arguments.1.name='options'])`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector: `${ROW_LIMIT_KEY}:matches([value.type='Identifier'][value.name='undefined'], [value.type='UnaryExpression'][value.operator='void'])`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector:
+         "MemberExpression:matches([object.property.name='runSQL'], [object.property.value='runSQL'])[property.name=/^(call|apply|bind)$/]",
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it directly, so its options can be checked)`,
+   },
+   {
+      selector: "ObjectPattern > Property[key.name='runSQL']",
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it on its connection, so its options can be checked)`,
+   },
+];
+
 export default [
    {
       ignores: [
@@ -793,6 +869,21 @@ export default [
             "error",
             { allow: MATERIALIZATION_HISTORY_ALLOWLIST },
          ],
+      },
+   },
+   {
+      // A `runSQL` whose rows are used names its `rowLimit` (see
+      // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
+      // their first 10 rows, without error. Selected by
+      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt.
+      files: ["src/**/*.ts"],
+      ignores: [
+         "src/**/*.spec.ts",
+         "src/test_helpers/**",
+         "src/package_load/test_fixtures/**",
+      ],
+      rules: {
+         "no-restricted-syntax": ["error", ...UNBOUNDED_RUN_SQL],
       },
    },
    {

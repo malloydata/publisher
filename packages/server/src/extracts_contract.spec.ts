@@ -1072,7 +1072,7 @@ describe("the extracts contract", () => {
          "Readers read `<table> AT (VERSION => <snapshot>)`",
          "`extract.snapshot` (required on every generation)",
          "and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
-         "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
+         "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
       ]) {
          expect(d).toContain(phrase);
@@ -1372,7 +1372,7 @@ describe("the extracts contract", () => {
             "capped at 120000",
          );
          expect(keys(schemas.ExtractDescribeColumn)).toEqual(
-            sorted(["name", "code", "projection", "aggregate"]),
+            sorted(["name", "code", "projection", "aggregate", "calculation"]),
          );
          expect(flat(schemas.ExtractColumnRef.description)).toContain(
             "Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown.",
@@ -1657,7 +1657,7 @@ describe("the extracts contract", () => {
       }
       // 14: extract-unknown-key lists the incremental keys.
       expect(row("| `extract-unknown-key`")).toContain(
-         "refresh=, watermark=, merge_key= and lookback=",
+         "refresh=, watermark=, merge_key=, lookback=",
       );
       // 15: the proxy's identity is read from its config.
       expect(row("| `publisher` proxy |")).toContain(

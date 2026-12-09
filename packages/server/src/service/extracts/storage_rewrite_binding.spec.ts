@@ -361,6 +361,26 @@ source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amoun
       ]);
    });
 
+   it("plans a hand-written #(extract)'s query_metadata onto its extract as it plans a rewritten source's", async () => {
+      const planOf = async (text: string) => {
+         const binder = binderFor({ "m.malloy": text });
+         binder.adopt(await binder.scan());
+         const [planned] = await binder.planExtracts();
+         return planned.queryMetadata;
+      };
+      const body = `source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }\n`;
+      expect(
+         await planOf(
+            `#@ persist storage="lake" query_metadata.team="growth"\n${body}`,
+         ),
+      ).toEqual({ team: "growth" });
+      expect(
+         await planOf(
+            `#(extract) into="credible.order_rows" query_metadata.team="growth"\n${body}`,
+         ),
+      ).toEqual({ team: "growth" });
+   });
+
    it("fails the load for a key its extract refuses, naming the declaration as its author wrote it, at its line", async () => {
       const message = await loadError(
          binderFor({
