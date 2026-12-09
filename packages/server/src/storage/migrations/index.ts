@@ -21,6 +21,7 @@ import { dimensionValueReads } from "./0017_dimension_value_reads";
 import { dropWorkloadLog } from "./0018_drop_workload_log";
 import { versionsRestoreStatus } from "./0019_versions_restore_status";
 import { materializationLeases } from "./0020_materialization_leases";
+import { versionsColumnRecord } from "./0021_versions_column_record";
 import type { Migration } from "./migration";
 
 /**
@@ -51,4 +52,5 @@ export const MIGRATIONS: readonly Migration[] = [
    dropWorkloadLog,
    versionsRestoreStatus,
    materializationLeases,
+   versionsColumnRecord,
 ];

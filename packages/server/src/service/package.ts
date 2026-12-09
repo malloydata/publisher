@@ -133,6 +133,11 @@ import {
    strictFindings,
 } from "./load_refusals";
 import { REFUSAL_BOUND } from "../package_load/source_refusal";
+import {
+   columnRecordOf,
+   typeChangeFindings,
+   type ColumnRecord,
+} from "./column_record";
 import { settings } from "../settings";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
 import {
@@ -744,6 +749,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private renderTagWarnings: ApiPackageWarning[] = [];
    /** What the load that built this copy refused ({@link getLoadFindings}). */
    private loadFindings: LoadFinding[] = [];
+   /** The column record its version was published with, which its loads compare. */
+   private columnRecord: ColumnRecord | undefined;
    /**
     * `model-recompile-failed`: each file the last {@link reloadAllModels}
     * could not recompile and kept serving from its last good model.
@@ -1381,6 +1388,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * `model_text` for a publish whose text never compiled here.
           */
          tolerant?: "origin" | "model_text";
+         /**
+          * The Malloy type of each column the version read when it was
+          * published: a tolerant load refuses what reads a column whose
+          * type changed since (`load-type-changed`).
+          */
+         columnRecord?: ColumnRecord;
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -1406,6 +1419,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.refreshSchemas === true,
                   options.extracts,
                   options.tolerant,
+                  options.columnRecord,
                ),
             ),
       );
@@ -1423,6 +1437,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       refreshSchemas: boolean = false,
       extracts?: ExtractEnvironment,
       tolerant?: "origin" | "model_text",
+      columnRecord?: ColumnRecord,
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1459,6 +1474,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             database,
             refreshSchemas,
             tolerant,
+            columnRecord,
          );
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own
@@ -1915,6 +1931,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
       tolerant?: "origin" | "model_text",
+      columnRecord?: ColumnRecord,
    ): Promise<Package> {
       const pool = getPackageLoadPool();
       const dispatchTime = performance.now();
@@ -2045,6 +2062,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const refusals = tolerant
          ? refusalFindings(outcome, findingContext)
          : new Map<string, LoadFinding[]>();
+      if (tolerant && columnRecord) {
+         addTypeChangeRefusals(refusals, outcome, columnRecord, findingContext);
+      }
       if (tolerant) {
          const absent = packageRefusal(outcome.models, findingContext);
          if (absent)
@@ -2119,6 +2139,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          modelPolicy,
       );
       pkg.dryRun = dryRun;
+      pkg.columnRecord = columnRecord;
       pkg.installRefusals(refusals);
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
@@ -2279,11 +2300,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          detectedAt: new Date().toISOString(),
       };
       const refusals = refusalFindings(outcome, context);
+      if (this.columnRecord) {
+         addTypeChangeRefusals(refusals, outcome, this.columnRecord, context);
+      }
       const absent = packageRefusal(outcome.models, context);
       if (absent) {
          throw new LoadRefusedError([absent, ...[...refusals.values()].flat()]);
       }
       return refusals;
+   }
+
+   /**
+    * The Malloy type of each column this copy's models read, as a publish
+    * records it for its later loads to compare.
+    */
+   public getColumnRecord(): ColumnRecord {
+      return columnRecordOf(
+         [...this.models.values()].map((model) => model.getModelDef()),
+      );
    }
 
    /** Record `refusals` (by model path) on the package and on each model. */
@@ -6301,5 +6335,32 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.applyDiscoveryPolicyToModels();
       this.applyQueryBoundaryToModels();
       this.applySiblingModelResolverToModels();
+   }
+}
+
+/**
+ * Add to `refusals` a finding for each compiled source that reads a column
+ * whose Malloy type changed since `record` was taken.
+ */
+function addTypeChangeRefusals(
+   refusals: Map<string, LoadFinding[]>,
+   outcome: Pick<LoadPackageOutcome, "models">,
+   record: ColumnRecord,
+   context: Parameters<typeof typeChangeFindings>[4],
+): void {
+   for (const model of outcome.models) {
+      if (model.compilationError || !model.modelDef) continue;
+      const changed = typeChangeFindings(
+         model.modelPath,
+         model.modelDef,
+         model.modelCompiledText ?? model.modelSourceText,
+         record,
+         context,
+      );
+      if (changed.length === 0) continue;
+      refusals.set(model.modelPath, [
+         ...(refusals.get(model.modelPath) ?? []),
+         ...changed,
+      ]);
    }
 }

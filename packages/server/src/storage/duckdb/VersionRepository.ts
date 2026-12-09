@@ -156,8 +156,8 @@ export class VersionRepository {
          let row: Row | null;
          try {
             row = await tx.get<Row>(
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?)
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, column_record, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?)
                 RETURNING *`,
                [
                   versionId,
@@ -168,6 +168,7 @@ export class VersionRepository {
                   version.sourceLocation,
                   version.manifestPath,
                   version.hostOwned === true,
+                  version.columnRecord ?? null,
                   promoted ? now : null,
                   version.description,
                   now,
@@ -571,6 +572,7 @@ function mapRow(row: Row): Version {
          row.host_owned === true ||
          (row.host_owned == null && row.manifest_path != null),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
+      columnRecord: text(row.column_record),
       archiveStatus: row.archive_status as VersionArchiveStatus,
       archivedAt: date(row.archived_at),
       promotedAt: date(row.promoted_at),

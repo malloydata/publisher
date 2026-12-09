@@ -45,6 +45,29 @@ function errorProblems(error: unknown): LogMessage[] | undefined {
    return errors.length > 0 ? errors : undefined;
 }
 
+/**
+ * The source whose own gate (`#(access_filter)`, `#(authorize)`) no longer
+ * compiles against it, when that is why the compile failed: what the gate
+ * reads changed under a version that published with it. The load's gate
+ * check names the source (authorize.ts).
+ */
+function gateFailure(
+   error: unknown,
+): { sourceName: string; typeChanged: boolean; message: string } | undefined {
+   if (!(error instanceof Error) || error instanceof MalloyError)
+      return undefined;
+   const match = error.message.match(
+      /^Invalid #\((?:access_filter|authorize)\) annotation on source "([^"]+)"/,
+   );
+   return match
+      ? {
+           sourceName: match[1],
+           typeChanged: /\btype\b/.test(error.message),
+           message: error.message,
+        }
+      : undefined;
+}
+
 function sameUrl(a: string | undefined, b: string): boolean {
    return a !== undefined && (a === b || urlKey(a) === urlKey(b));
 }
@@ -144,7 +167,7 @@ export async function compileWithRefusal<T>(args: {
    const key = url.toString();
    const editKey = urlKey(key);
    const original = files.compiledTexts.get(key) ?? files.texts.get(key);
-   const firstProblems = errorProblems(args.first);
+   const firstProblems = errorProblems(args.first) ?? gateProblems(args.first);
    const firstMessage =
       args.first instanceof Error ? args.first.message : undefined;
    const giveUp = (
@@ -164,6 +187,21 @@ export async function compileWithRefusal<T>(args: {
    }
    const statements = topLevelStatements(original);
    if (!statements) return giveUp("load-compile-failed", firstProblems[0]);
+   // A gate failure names its source: point it at that source's statement.
+   const placed = (list: LogMessage[]): LogMessage[] =>
+      list.map((problem) => {
+         const sourceName = (problem as GateProblem).gateSource;
+         if (sourceName === undefined) return problem;
+         const statement = statements.find((st) =>
+            st.names.includes(sourceName),
+         );
+         if (!statement) return { ...problem, at: undefined };
+         const at = positionAt(original, statement.head);
+         return {
+            ...problem,
+            at: { url: key, range: { start: at, end: at } },
+         };
+      });
 
    const started = performance.now();
    const parts: WireRefusedPart[] = [];
@@ -172,7 +210,7 @@ export async function compileWithRefusal<T>(args: {
    /** Names a selective import no longer finds: refused in the file it imports. */
    const droppedImports = new Set<string>();
    let text = original;
-   let problems: LogMessage[] = firstProblems;
+   let problems: LogMessage[] = placed(firstProblems);
 
    for (let round = 1; ; round++) {
       const foreign = problems.find((p) => !sameUrl(p.at?.url, key));
@@ -283,9 +321,9 @@ export async function compileWithRefusal<T>(args: {
          for (const name of removedNames) files.refusedNames.add(name);
          return { compiled, parts };
       } catch (error) {
-         const next = errorProblems(error);
+         const next = errorProblems(error) ?? gateProblems(error);
          if (!next) return giveUp("load-compile-failed", undefined);
-         problems = next;
+         problems = placed(next);
       }
       if (performance.now() - started > bound.budgetMs) {
          return giveUp("load-refusal-unbounded", firstProblems[0]);
@@ -347,6 +385,17 @@ function classify(
    if (imported !== undefined) {
       return { ...base, code: "load-import-refused", dependsOn: imported };
    }
+   if ((problem as GateProblem).gateSource !== undefined) {
+      return {
+         ...base,
+         code: (problem as GateProblem).typeChanged
+            ? "load-gate-compare-changed"
+            : "load-dependency-refused",
+         ...((problem as GateProblem).typeChanged
+            ? {}
+            : { via: "gate" as const }),
+      };
+   }
    if (problem.code === "failed-to-fetch-table-schema") {
       return { ...base, code: tableCode(problem), ...tableAt(text, problem) };
    }
@@ -355,4 +404,20 @@ function classify(
       return column !== undefined ? { ...base, tableColumn: column } : base;
    }
    return base;
+}
+
+/** A gate failure as a compile problem, placed at its source by the loop. */
+type GateProblem = LogMessage & { gateSource?: string; typeChanged?: boolean };
+
+function gateProblems(error: unknown): LogMessage[] | undefined {
+   const gate = gateFailure(error);
+   if (!gate) return undefined;
+   const problem: GateProblem = {
+      message: gate.message,
+      code: "gate-check-failed",
+      severity: "error",
+      gateSource: gate.sourceName,
+      typeChanged: gate.typeChanged,
+   } as GateProblem;
+   return [problem];
 }

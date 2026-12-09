@@ -3477,6 +3477,8 @@ export class Environment {
                   this.noteLoadRefusal(packageName, version.versionId, error);
                   throw error;
                }),
+            columnRecordOf: (loaded) =>
+               JSON.stringify(loaded.getColumnRecord()),
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),
             releaseVersion: (packageName, versionId, loaded) =>
@@ -3582,6 +3584,7 @@ export class Environment {
          manifestPath: string | null;
          sourceLocation: string | null;
          hostOwned: boolean;
+         columnRecord?: string | null;
       },
       refreshSchemas: boolean = false,
       /**
@@ -3652,6 +3655,9 @@ export class Environment {
                        tolerant: publishing
                           ? ("model_text" as const)
                           : ("origin" as const),
+                       ...(version.columnRecord
+                          ? { columnRecord: JSON.parse(version.columnRecord) }
+                          : {}),
                     }
                   : {}),
             },

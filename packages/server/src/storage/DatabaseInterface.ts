@@ -413,6 +413,13 @@ export interface Version {
     * null otherwise.
     */
    restoreStatus?: VersionRestoreStatus | null;
+   /**
+    * The JSON record of the Malloy type of each column the version's text
+    * reads, taken when it was published (service/column_record.ts); a later
+    * load refuses what reads a column whose type changed. Absent or null on a
+    * version published before the record existed.
+    */
+   columnRecord?: string | null;
    archiveStatus: VersionArchiveStatus;
    archivedAt: Date | null;
    /** When it last became the package's `latest`. */
@@ -440,7 +447,7 @@ export type NewVersion = Pick<
    | "description"
 > &
    /** Whether the publish bound a host manifest; false when absent. */
-   Partial<Pick<Version, "hostOwned">>;
+   Partial<Pick<Version, "hostOwned" | "columnRecord">>;
 
 /**
  * Decides, from the package's current `latest` (null when it has none),

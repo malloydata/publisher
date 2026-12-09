@@ -51,11 +51,11 @@ let db: DuckDBConnection;
 let repo: ResourceRepository;
 let env: Environment;
 
-function source(version: string, csv: string): string {
+function source(version: string, csv: string, model = MODEL): string {
    const dir = path.join(root, "sources", version);
    writePackageFiles(
       dir,
-      { "model.malloy": MODEL, "data/t.csv": csv },
+      { "model.malloy": model, "data/t.csv": csv },
       { manifest: { name: PKG, version } },
    );
    return dir;
@@ -204,5 +204,62 @@ describe("publishing a new version", () => {
             env.getVersionService()!.recheck(PKG, "1.0.0"),
          ).rejects.toBeInstanceOf(ModelCompilationError),
       );
+   });
+});
+
+describe("a column whose type changes under a published version", () => {
+   const GATED = [
+      "##! experimental.givens",
+      "#(secure)",
+      "given: REGIONS :: string[]",
+      "",
+      "#(access_filter) region in $REGIONS",
+      "source: gated is duckdb.table('data/t.csv') extend {",
+      "  dimension: n is name",
+      "}",
+      "source: names is duckdb.table('data/t.csv')",
+      "",
+   ].join("\n");
+
+   it("refuses the source that reads it (load-type-changed); one that does not read it serves", async () => {
+      const { loaded } = await publish(source("1.0.0", WITH_REGION));
+      rewriteVersionData(loaded, "id,name,region\n1,a,1\n2,b,2\n");
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(
+         rechecked
+            .getLoadFindings()
+            .map((f) => [f.code, f.location?.sourceName]),
+      ).toEqual([["load-type-changed", "orders"]]);
+      expect(rechecked.getLoadFindings()[0]).toMatchObject({
+         cause: "origin",
+         detail: { tableColumn: "region", connection: "duckdb" },
+      });
+      expect(rechecked.getLoadFindings()[0].message).toContain(
+         "changed type from string to number",
+      );
+      expect(await count(rechecked, "names")).toBe(2);
+      await expect(count(rechecked, "orders")).rejects.toBeInstanceOf(
+         RefusedPartError,
+      );
+   });
+
+   it("refuses a gated source whose gate compares it (load-gate-compare-changed)", async () => {
+      const { loaded } = await publish(source("1.0.0", WITH_REGION, GATED));
+      rewriteVersionData(loaded, "id,name,region\n1,a,1\n2,b,2\n");
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(rechecked.getLoadFindings().map((f) => f.code)).toEqual([
+         "load-gate-compare-changed",
+      ]);
+   });
+
+   it("finds no change for a database type change within one Malloy type (INT to BIGINT)", async () => {
+      const { loaded } = await publish(source("1.0.0", WITH_REGION));
+      rewriteVersionData(
+         loaded,
+         "id,name,region\n30000000000,a,x\n30000000001,b,y\n",
+      );
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      // A recheck of a healthy version still reloads it: nothing refused.
+      expect(rechecked.getLoadFindings()).toEqual([]);
    });
 });

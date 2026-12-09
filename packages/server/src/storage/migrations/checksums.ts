@@ -47,4 +47,6 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
       "ccf79ff7c0f9a283a3afb6ee6bc874eaf732ff56fcb8d38457033414b3fc8282",
    "0020_materialization_leases":
       "2b0923cd609784c7245b8b26070e655edbee73234f168840e20d3967acac8420",
+   "0021_versions_column_record":
+      "7c0be0c5a3e4d014f5e4e8a5c38a87497a76d21475407de1f48186689ab51de6",
 };

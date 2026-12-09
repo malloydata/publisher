@@ -70,7 +70,7 @@ flowchart TD
 
 | Case | What the boot does |
 |---|---|
-| No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, every migration (0001–0020) is applied and recorded, and the shape check runs |
+| No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, every migration (0001–0021) is applied and recorded, and the shape check runs |
 | No `--initialize-storage`, `publisher.db` from 0.18.10 or earlier (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and every later migration, and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
 | No `--initialize-storage`, `publisher.db` with a ledger | Refuses a store migrated by an incompatible newer release (`PUBLISHER_STORE_TOO_NEW`) or one whose applied migrations changed (`PUBLISHER_STORE_MIGRATION_CHANGED`); otherwise applies only the unrecorded migrations, then the shape check |
 | `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too, and drops a retrieval cache table whose shape differs from what the migrations declare; then applies every migration and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |

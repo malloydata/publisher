@@ -909,6 +909,7 @@ describe("versions schema upgrade", () => {
          "updated_at",
          "host_owned",
          "restore_status",
+         "column_record",
       ]);
 
       const repo = createDuckDBRepository(db);
