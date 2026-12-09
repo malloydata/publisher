@@ -8,7 +8,7 @@
  * values of the wrong type, which the query route never admits. Plain givens,
  * row filters and an absent `givens` hide nothing.
  */
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import type { GivenValue } from "@malloydata/malloy";
 import { AccessDeniedError } from "../errors";
 import {
@@ -16,6 +16,7 @@ import {
    type LoadedAuthorizeModel,
 } from "../test_helpers/authorize_fixture";
 import { lockedForCaller } from "./discovery_lock";
+import { QueryGovernor } from "./governance/query_governor";
 
 const MODEL = `##! experimental.givens
 #(secure)
@@ -140,5 +141,36 @@ describe("discovery decides on secure givens only", () => {
       expect(await hidden("mixed", { L: ["other"], MODE: ["debug"] })).toBe(
          true,
       );
+   });
+});
+
+describe("discovery when the gates could not be read", () => {
+   it("hides every source, locked or not, and reports the model as gated", async () => {
+      const compute = spyOn(
+         QueryGovernor.prototype as unknown as {
+            computeEntryPointGatesBySource: () => unknown;
+         },
+         "computeEntryPointGatesBySource",
+      ).mockImplementation(() => {
+         throw new Error("gate walk failed");
+      });
+      let broken: LoadedAuthorizeModel | undefined;
+      try {
+         broken = await loadAuthorizeModel(MODEL);
+         expect(broken.error).toBeUndefined();
+         const locked = await lockedForCaller(
+            broken.model,
+            ["eq_admin", "open"],
+            { G: "admin" } as Record<string, GivenValue>,
+         );
+         expect([...locked].sort()).toEqual(["eq_admin", "open"]);
+         const governor = (
+            broken.model as unknown as { governor: QueryGovernor }
+         ).governor;
+         expect(governor.declaresAnyGate()).toBe(true);
+      } finally {
+         compute.mockRestore();
+         await broken?.cleanup();
+      }
    });
 });

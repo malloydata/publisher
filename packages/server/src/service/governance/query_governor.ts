@@ -543,6 +543,10 @@ export class QueryGovernor {
     *  {@link computeEntryPointGatesBySource}. The one answer that
     *  `sources[].authorize`, {@link getAuthorize} and the early gate all read. */
    private entryPointGatesBySource: Map<string, GateEntry[]> = new Map();
+   /** True when {@link entryPointGatesBySource} could not be built: it is
+    *  then empty, and a reader that would read "no gate" from it answers as
+    *  if every source were gated. */
+   private entryPointGatesUnresolved = false;
    /**
     * The runtime that produced this model, retained ONLY so a row-level gate
     * can be enforced by grafting its condition onto a copied `ModelDef` (see
@@ -673,8 +677,13 @@ export class QueryGovernor {
       // both load paths (in-process and worker) reach the constructor.
       try {
          this.entryPointGatesBySource = this.computeEntryPointGatesBySource();
-      } catch {
+      } catch (error) {
          this.entryPointGatesBySource = new Map();
+         this.entryPointGatesUnresolved = true;
+         logger.error(
+            "Could not read the entry-point gates; discovery hides every source of this model",
+            { error },
+         );
       }
       // Make introspection agree with enforcement: downstream enforcers read
       // `sources[].authorize`/`accessFilter`, and the narrower extraction-time
@@ -1317,6 +1326,7 @@ export class QueryGovernor {
       givens: Readonly<Record<string, GivenValue>>,
       options: { secureOnly?: boolean } = {},
    ): Promise<LockOutcome> {
+      if (this.entryPointGatesUnresolved) return "unresolvable";
       const gates = this.entryPointGatesBySource.get(sourceName);
       if (!gates) return "admit";
       const modelDef = this.modelDef;
@@ -2050,9 +2060,11 @@ export class QueryGovernor {
     * `entryPointGatesBySource.size > 0` (every source has a key).
     */
    public declaresAnyGate(): boolean {
-      this.declaresAnyGateMemo ??= Array.from(
-         this.entryPointGatesBySource.values(),
-      ).some((gates) => gates.length > 0);
+      this.declaresAnyGateMemo ??=
+         this.entryPointGatesUnresolved ||
+         Array.from(this.entryPointGatesBySource.values()).some(
+            (gates) => gates.length > 0,
+         );
       return this.declaresAnyGateMemo;
    }
 
