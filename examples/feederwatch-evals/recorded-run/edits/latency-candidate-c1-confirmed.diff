@@ -1,0 +1,30 @@
+diff --git a/feederwatch/feederwatch.malloy b/feederwatch/feederwatch.malloy
+index ef612e8..98bbd11 100644
+--- a/feederwatch/feederwatch.malloy
++++ b/feederwatch/feederwatch.malloy
+@@ -28,10 +28,12 @@ source: observations is observations_base extend {
+   join_one: sites on LOC_ID = sites.loc_id and PROJ_PERIOD_ID = sites.proj_period_id
+ 
+   measure:
++    #(rollup) grain=["season", "species.species_level_code", "state_province"] freshness.window="24h"
+     #(doc) Species richness: the number of distinct full species reported. Subspecies groups and domestic types count as their parent species; hybrids, slashes and "sp." entries are not counted. That definition is this model's choice.
+     species_richness is count(species.species_level_code)
+ }
+ 
++#(materialize) freshness.window="24h"
+ #(doc) FeederWatch checklists: one row per checklist, which is one two-day count at one site, built from the valid observations. A checklist that reported no birds, or whose every row is unvalidated, is not here (about 11,000 of 982,000). Use for questions about checklists themselves, such as how many species or birds one checklist recorded, or how many checklists passed a threshold.
+ source: checklists is (
+   observations -> {
+diff --git a/feederwatch/index.malloy b/feederwatch/index.malloy
+index 8bbf405..11030a3 100644
+--- a/feederwatch/index.malloy
++++ b/feederwatch/index.malloy
+@@ -9,5 +9,8 @@
+ import "species.malloy"
+ import "sites.malloy"
+ import "feederwatch.malloy"
++// Imported so Publisher can find where observations_base declares the `where:` that
++// observations inherits, which a rollup on observations must prove. Not exported.
++import "observations_base.malloy"
+ 
+ export { observations, checklists, species, sites }
