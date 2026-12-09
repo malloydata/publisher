@@ -8,6 +8,8 @@
  * name. Pure.
  */
 
+import { createHash } from "node:crypto";
+
 /**
  * A set of source IDs as a walk may read it: membership only. A walk that
  * cannot take its size or iterate it gives the same answer over any set
@@ -17,6 +19,27 @@
 export type IdMembership = { has(id: string): boolean };
 
 const querySourcesMemo = new WeakMap<object, Map<string, string[]>>();
+
+const queryKeyMemo = new WeakMap<object, string>();
+
+/**
+ * A query's identity, the key {@link querySourceIDs} indexes by: a digest of
+ * the query as JSON. A model's query objects are not mutated once compiled,
+ * so each is serialized once, and only the digest is kept: a walk asks for
+ * the same query once per field it resolves, and a query-shaped source's
+ * query can serialize to megabytes.
+ */
+export function queryKey(query: unknown): string {
+   if (query === null || typeof query !== "object") {
+      return JSON.stringify(query);
+   }
+   let key = queryKeyMemo.get(query);
+   if (key === undefined) {
+      key = createHash("sha256").update(JSON.stringify(query)).digest("hex");
+      queryKeyMemo.set(query, key);
+   }
+   return key;
+}
 
 /**
  * The model's query-shaped sources by their query (as JSON), in model order.
@@ -34,7 +57,7 @@ export function querySourceIDs(modelDef: unknown): Map<string, string[]> {
    for (const c of Object.values(contents)) {
       const d = c as { sourceID?: unknown; query?: unknown } | undefined;
       if (typeof d?.sourceID !== "string" || d.query === undefined) continue;
-      const q = JSON.stringify(d.query);
+      const q = queryKey(d.query);
       out.set(q, [...(out.get(q) ?? []), d.sourceID]);
    }
    querySourcesMemo.set(modelDef, out);
@@ -75,7 +98,7 @@ export function storedUpstreamResolver(
          if (at.query !== undefined) {
             // The last stored one in model order, as the index kept before.
             const id = (
-               querySourceIDs(modelDef).get(JSON.stringify(at.query)) ?? []
+               querySourceIDs(modelDef).get(queryKey(at.query)) ?? []
             ).findLast((x) => stored.has(x));
             if (id !== undefined) return id;
          }

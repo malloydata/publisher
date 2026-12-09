@@ -40,6 +40,7 @@ import { malloyIdentifiers } from "../../query_text";
 import { fieldPathsIn } from "./gate_paths";
 import type { ColumnOrigin, GateReads } from "./gate_reads_types";
 import {
+   queryKey,
    type IdMembership,
    querySourceIDs,
    storedUpstreamResolver,
@@ -730,7 +731,7 @@ class GateReadWalk {
          return true;
       }
       if (s?.query === undefined) return false;
-      const query = JSON.stringify(s.query);
+      const query = queryKey(s.query);
       if (
          (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
             this.stored.has(id),
