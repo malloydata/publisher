@@ -5608,7 +5608,7 @@ export class Environment {
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.transientRetries.succeeded(retryKey);
          this.bindRetryAttempts.delete(retryKey);
-         recordManifestBind("success");
+         recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
          // nothing.
@@ -5657,7 +5657,7 @@ export class Environment {
             );
             this.transientRetries.succeeded(retryKey);
             this.bindRetryAttempts.delete(retryKey);
-            recordManifestBind("failure");
+            recordManifestBind("failed");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
                {
@@ -5670,7 +5670,7 @@ export class Environment {
             );
             return;
          }
-         recordManifestBind(timedOut ? "timeout" : "failure");
+         recordManifestBind(timedOut ? "timeout" : "failed");
          logger.warn(
             onFailure === "refuse"
                ? "Failed to bind build manifest; refused"

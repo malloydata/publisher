@@ -281,7 +281,7 @@ export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
  * purpose, and `unchanged` is a rebind of the manifest already bound that
  * read and committed nothing.
  */
-type ManifestBindOutcome = "success" | "failure" | "timeout" | "unchanged";
+type ManifestBindOutcome = "bound" | "failed" | "timeout" | "unchanged";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
@@ -340,12 +340,11 @@ void ROUTE_REASONS_COVER_SKIP_REASONS;
 export const BIND_SCOPES = ["manifest", "source"] as const;
 /** `publisher_served_copy_bind_total{outcome}`, by scope. */
 export const BIND_OUTCOMES = [
-   "success",
-   "failure",
-   "timeout",
-   "unchanged",
    "bound",
    "declined",
+   "failed",
+   "timeout",
+   "unchanged",
 ] as const;
 /**
  * `publisher_served_copy_outcome_total{outcome}`: a source the served copy
@@ -461,7 +460,7 @@ const buildPlanComputeFailedCounter = lazyCounter(
 );
 const autoLoadCounter = lazyCounter(
    "publisher_materialization_auto_load_total",
-   "Auto-run manifest auto-load attempts. Label: outcome ('success'|'failure').",
+   "Auto-run manifest auto-load attempts. Label: outcome ('success'|'failed').",
 );
 const connectionDigestSkipCounter = lazyCounter(
    "publisher_materialization_connection_digest_skipped_total",
@@ -472,7 +471,7 @@ const servedCopyBindCounter = lazyCounter(
    "Serving's binds, once per stored table per bind. Labels: scope " +
       "('manifest': one manifest bind, from REST, auto-load or a rebind; " +
       "'source': one stored table deciding whether it serves), outcome " +
-      "('success'|'failure'|'timeout' for a manifest; 'bound'|'declined' " +
+      "('bound'|'failed'|'timeout'|'unchanged' for a manifest; 'bound'|'declined' " +
       "for a source), reason ('none' when bound, else why: " +
       "'build_plan_unavailable' when the package's build plan failed to " +
       "compute, so every database source reverts to live; 'refused'; " +
@@ -527,7 +526,7 @@ const notRerootedCounter = lazyCounter(
 );
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
-   "Physical tables dropped. Labels: outcome ('success'|'failure'), tier " +
+   "Physical tables dropped. Labels: outcome ('success'|'failed'), tier " +
       "('database'; 'extract' for a table in a storage destination: an " +
       "extract's generation, or a table an older release recorded there), " +
       "occasion ('reclaim' when Publisher dropped it on its own: " +
@@ -842,7 +841,7 @@ export function recordBuildPlanComputeFailed(): void {
  * `autoLoad: "failed"` on its metadata and its `error` set, and queries are
  * not answered from the new tables until the package's next reload or restart.
  */
-export function recordAutoLoadOutcome(outcome: "success" | "failure"): void {
+export function recordAutoLoadOutcome(outcome: "success" | "failed"): void {
    autoLoadCounter().add(1, { outcome });
 }
 
@@ -934,7 +933,7 @@ export function recordManifestBindDegraded(): void {
 
 /** Record a best-effort physical-table drop, and why it was dropped. */
 export function recordDropTables(
-   outcome: "success" | "failure",
+   outcome: "success" | "failed",
    tier: BuildTier,
    occasion: DropOccasion,
 ): void {
@@ -1130,7 +1129,7 @@ const rebindCounter = lazyCounter(
    "publisher_materialization_rebind_total",
    "Refreshes of a package's serve bindings outside a load. Labels: trigger " +
       "('store'|'lapse'|'capability'|'catalog'|'retry'), outcome " +
-      "('success'|'failure'). A failure leaves the bindings as they were: " +
+      "('success'|'failed'). A failure leaves the bindings as they were: " +
       "the stored tables a refresh would have served answer live, or stale " +
       "ones keep serving, until the next bind.",
 );
@@ -1200,7 +1199,7 @@ const simulationReadsCounter = lazyCounter(
 /** Record one refresh of a package's serve bindings outside a load. */
 export function recordRebind(
    trigger: RebindTrigger,
-   outcome: "success" | "failure",
+   outcome: "success" | "failed",
 ): void {
    rebindCounter().add(1, { trigger, outcome });
 }

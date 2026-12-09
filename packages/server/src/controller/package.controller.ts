@@ -436,7 +436,7 @@ export class PackageController {
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {
-         recordPackageReload(trigger, "failure");
+         recordPackageReload(trigger, "failed");
          throw error;
       }
    }

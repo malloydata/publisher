@@ -93,7 +93,7 @@ export function rebindsOwnVersionAfter(
 function recordServed(served: Served): void {
    if (served.metadata.autoLoad === "loaded") recordAutoLoadOutcome("success");
    else if (served.metadata.autoLoad === "failed") {
-      recordAutoLoadOutcome("failure");
+      recordAutoLoadOutcome("failed");
    }
 }
 
@@ -574,7 +574,7 @@ export class ManifestCommitter {
          );
          recordRebind("store", "success");
       } catch (err) {
-         recordRebind("store", "failure");
+         recordRebind("store", "failed");
          logger.warn("Failed to rebind a run's own version", {
             packageName,
             versionId,
@@ -621,7 +621,7 @@ export class ManifestCommitter {
                  ? [] // A versioned package with nothing loaded: nothing to rebind.
                  : [undefined];
       } catch (err) {
-         recordRebind("store", "failure");
+         recordRebind("store", "failed");
          logger.warn("Failed to rebind serve bindings", {
             packageName,
             code: errorCodeOf(err),
@@ -672,7 +672,7 @@ export class ManifestCommitter {
             );
          }
       }
-      recordRebind("store", rebound ? "success" : "failure");
+      recordRebind("store", rebound ? "success" : "failed");
       return rebound;
    }
 }

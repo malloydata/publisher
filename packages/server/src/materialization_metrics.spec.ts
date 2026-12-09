@@ -316,13 +316,13 @@ describe("materialization_metrics", () => {
 
    it("counts drop-table outcomes by tier and occasion, and connection-digest skips", async () => {
       recordDropTables("success", "extract", "caller");
-      recordDropTables("failure", "database", "reclaim");
+      recordDropTables("failed", "database", "reclaim");
       recordConnectionDigestSkipped();
 
       expect(
          await harness.collectCounter(
             "publisher_materialization_drop_tables_total",
-            { outcome: "failure", tier: "database", occasion: "reclaim" },
+            { outcome: "failed", tier: "database", occasion: "reclaim" },
          ),
       ).toBe(1);
       expect(
@@ -366,7 +366,7 @@ describe("materialization_metrics", () => {
    });
 
    it("counts serving's binds by scope, outcome and reason", async () => {
-      recordManifestBind("success");
+      recordManifestBind("bound");
       recordManifestBind("timeout");
       recordSourceBound();
       recordSourceBound();
@@ -374,7 +374,7 @@ describe("materialization_metrics", () => {
       const bind = (labels: Record<string, string>) =>
          harness.collectCounter("publisher_served_copy_bind_total", labels);
       expect(
-         await bind({ scope: "manifest", outcome: "success", reason: "none" }),
+         await bind({ scope: "manifest", outcome: "bound", reason: "none" }),
       ).toBe(1);
       expect(
          await bind({ scope: "manifest", outcome: "timeout", reason: "none" }),
@@ -604,12 +604,11 @@ describe("the routing and bind label vocabularies", () => {
    it("names exactly the bind counter's scopes, outcomes and reasons", () => {
       expect([...BIND_SCOPES]).toEqual(["manifest", "source"]);
       expect([...BIND_OUTCOMES]).toEqual([
-         "success",
-         "failure",
-         "timeout",
-         "unchanged",
          "bound",
          "declined",
+         "failed",
+         "timeout",
+         "unchanged",
       ]);
       expect([...SERVED_COPY_OUTCOMES]).toEqual(["partial", "declined"]);
       expect(["none", ...SOURCE_DECLINE_REASONS]).toEqual([
@@ -838,7 +837,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
 
    it("counts rebinds by trigger and outcome", async () => {
       recordRebind("store", "success");
-      recordRebind("catalog", "failure");
+      recordRebind("catalog", "failed");
       expect(
          await harness.collectAttributes(
             "publisher_materialization_rebind_total",
@@ -846,7 +845,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
       ).toEqual(
          expect.arrayContaining([
             { trigger: "store", outcome: "success" },
-            { trigger: "catalog", outcome: "failure" },
+            { trigger: "catalog", outcome: "failed" },
          ]),
       );
    });
