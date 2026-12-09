@@ -1786,6 +1786,34 @@ source: report is zoned extend { dimension: twice is id * 2 }
          );
       });
 
+      it("fails the load for a head whose field is classified in a bracket, block or near-miss spelling", async () => {
+         for (const note of [
+            '#[classification] "phi.direct_identifier"',
+            '#|(classification) "phi.direct_identifier"\n  |#',
+            '#( classification ) "phi.direct_identifier"',
+         ]) {
+            const message = await loadError(
+               binderFor({
+                  "m.malloy": `source: patients is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  ${note}
+  dimension: full_name is name
+}
+
+#(materialize) storage="lake"
+source: report is patients extend { dimension: twice is id * 2 }
+`,
+               }).scan(),
+            );
+            expect({
+               note,
+               lost: message.includes("classified fields (full_name)"),
+            }).toEqual({
+               note,
+               lost: true,
+            });
+         }
+      });
+
       it("fails the load for a head with a classified field", async () => {
          const message = await loadError(
             binderFor({
