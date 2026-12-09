@@ -24,9 +24,8 @@ merged to `main`.
 
 | Pull request | What it changes | Status |
 | --- | --- | --- |
-| #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394, #2399, #2401, #2402, #2403 | Annotation, extract, materialization and API changes below | Merged |
+| #2373, #2377, #2378, #2380, #2381, #2382, #2383, #2384, #2389, #2390, #2392, #2393, #2394, #2399, #2401, #2402, #2403, #2404 | Annotation, extract, materialization and API changes below | Merged |
 | #2400 | One name, one casing and one status per API value: renames and deletions | **Pending** |
-| #2404 | A manifest bind or a run's commit serves only model text the load checks passed | **Pending** |
 
 When a pending pull request merges, drop its **Pending** markers here and move its row in the table
 above to Merged. Where #2400 renames a code a merged row cites, the row gives both: the code on
@@ -363,14 +362,14 @@ A dashboard that reads a removed label shows nothing for it after the upgrade.
   `duckdb_instance_unrecoverable` → `store_unrecoverable`; the kept-table guards and plan findings are
   lower_snake. The error kind `dashboard_not_found` → `report_not_found` (**Pending #2400**).
 
-### Manifest binds and run commits (pending #2404)
+### Manifest binds and run commits
 
 A manifest bind (a `manifestLocation` PATCH, a host's bind, a store restore) or a materialization
 run's commit now serves only the model text the package's load checks passed. When the package's
 files changed on disk since it loaded (a watch-mode save, say), the bind keeps serving the models
 that loaded, binds the new tables to them, and keeps their build plan and discovery. A reload serves
 the changed files after running the load checks, and watch mode runs one on every save; a save the
-checks refuse leaves the package reported stale until a save passes them (**Pending #2404**).
+checks refuse leaves the package reported stale until a save passes them (#2404).
 
 ## 4. Check before you upgrade
 
