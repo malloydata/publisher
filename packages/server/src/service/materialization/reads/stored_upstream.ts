@@ -8,6 +8,8 @@
  * name. Pure.
  */
 
+import { createHash } from "crypto";
+
 /**
  * A set of source IDs as a walk may read it: membership only. A walk that
  * cannot take its size or iterate it gives the same answer over any set
@@ -16,10 +18,35 @@
  */
 export type IdMembership = { has(id: string): boolean };
 
+const queryKeys = new WeakMap<object, string>();
+
+/**
+ * A query's key: two queries have one key exactly when their JSON is equal,
+ * whichever objects hold them. A walk asks for a query's key at every column
+ * it resolves, and the JSON of a query over queries runs to megabytes, so
+ * the key is taken once per query object and is a digest of that JSON,
+ * never the text. A query changed in place after its key is taken keeps
+ * that key: compiled IR is written only on a copy just cloned from it (the
+ * gate graft, `query_governor.ts`), whose objects have no key yet.
+ */
+export function queryKey(query: unknown): string {
+   const held = query !== null && typeof query === "object";
+   if (held) {
+      const known = queryKeys.get(query);
+      if (known !== undefined) return known;
+   }
+   const key = createHash("sha256")
+      .update(JSON.stringify(query) ?? "")
+      .digest("base64");
+   if (held) queryKeys.set(query, key);
+   return key;
+}
+
 const querySourcesMemo = new WeakMap<object, Map<string, string[]>>();
 
 /**
- * The model's query-shaped sources by their query (as JSON), in model order.
+ * The model's query-shaped sources by their query's key ({@link queryKey}),
+ * in model order.
  * Built once per model and never from a stored set, so a walk asks its
  * stored set only about the sources whose query it is looking up
  * (`scope_facts.ts` reuses a walk for every set holding none of them).
@@ -34,7 +61,7 @@ export function querySourceIDs(modelDef: unknown): Map<string, string[]> {
    for (const c of Object.values(contents)) {
       const d = c as { sourceID?: unknown; query?: unknown } | undefined;
       if (typeof d?.sourceID !== "string" || d.query === undefined) continue;
-      const q = JSON.stringify(d.query);
+      const q = queryKey(d.query);
       out.set(q, [...(out.get(q) ?? []), d.sourceID]);
    }
    querySourcesMemo.set(modelDef, out);
@@ -75,7 +102,7 @@ export function storedUpstreamResolver(
          if (at.query !== undefined) {
             // The last stored one in model order, as the index kept before.
             const id = (
-               querySourceIDs(modelDef).get(JSON.stringify(at.query)) ?? []
+               querySourceIDs(modelDef).get(queryKey(at.query)) ?? []
             ).findLast((x) => stored.has(x));
             if (id !== undefined) return id;
          }
