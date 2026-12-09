@@ -965,7 +965,6 @@ export function rewriteStorage(
                if (def.headEnd === undefined && def.sqlEnd === undefined) {
                   fail(
                      "extract-not-query",
-                     // malloy-text: a load line's example, never compiled
                      `${retired}, and ${subject} is not a query: write it as a query, e.g. source: ${def.name} is ${exampleRead(undefined)} -> { select: id, amount } extend { … }, naming the columns it needs (select: * also copies a column an extract cannot hold, such as a GEOGRAPHY), or drop storage=`,
                   );
                   continue;
@@ -996,7 +995,6 @@ export function rewriteStorage(
                if (!root || !("query" in root) || at === undefined) {
                   fail(
                      "extract-not-query",
-                     // malloy-text: a load line's example, never compiled
                      `${retired}, and ${subject} is not a query: write it as a query, e.g. source: ${def.name} is ${exampleRead(root)} -> { select: id, amount } extend { … }, naming the columns it needs (select: * also copies a column an extract cannot hold, such as a GEOGRAPHY), or drop storage=`,
                   );
                   continue;

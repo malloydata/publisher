@@ -2493,7 +2493,7 @@ source: orders is pg.table('public.orders') -> {
          "`extract_reader_stored` / `EXTRACT_READER_STORED`",
       );
       for (const phrase of [
-         "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`",
+         "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Query <reader> itself, which is answered from the extract, or store over the extract query's own source`",
          "`st_over stores a table over st_reader, which reads the extract into credible.st_q: …`",
          "a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
          "decided from the text, before any catalog read",
