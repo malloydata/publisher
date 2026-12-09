@@ -1199,7 +1199,7 @@ class UnscorablePreflight(unittest.TestCase):
         prov = {"status": "provisional", "value": 1}
         self.assertIsNone(self.refuse(prov, prov, None))
 
-    def test_a_set_of_wholly_underived_keys_is_refused(self):
+    def test_a_set_of_wholly_underived_keys_is_warned_about(self):
         prov = {"status": "provisional", "value": 1}
         self.assertIsNotNone(self.refuse(prov, prov))
 
@@ -1226,6 +1226,21 @@ class UnscorablePreflight(unittest.TestCase):
                        {"status": "verified", "value": 2}), "s")
         self.assertEqual(len(unscorable), 2)
         self.assertEqual(derivable, ["q1"])
+
+
+class UnscorableSetWarns(unittest.TestCase):
+    """A set of wholly underived keys is warned about, not refused: its
+    answers and transcripts can still be what the run is for."""
+
+    def test_it_warns_and_goes_ahead(self):
+        prov = {"status": "provisional", "value": 1}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            unscorable, derivable = rb.say_unscorable(
+                [{"qid": "q1", "golden": prov}, {"qid": "q2", "golden": prov}], "s")
+        self.assertEqual((unscorable, derivable), (["q1", "q2"], []))
+        self.assertIn("warning: every one of the 2 goldens", out.getvalue())
+        self.assertIn("goes ahead", out.getvalue())
 
 
 class UnscorableCasesAreNotAnswered(unittest.TestCase):

@@ -145,8 +145,8 @@ eval.py verify --set <set> [--model <package>]
 
 # 2b. ONLY on a set whose keys are still provisional -- an imported one is,
 #     throughout, by design. Nothing else in this toolchain writes
-#     golden.status, so without this the set scores 0 of 0 forever and
-#     run_baseline refuses to start. It promotes only what re-derived cleanly
+#     golden.status, so without this the set scores 0 of 0 forever (run_baseline
+#     warns, and runs). It promotes only what re-derived cleanly
 #     AND carries a second derivation, and prints the reason for every golden
 #     it left alone. `--refresh` is NOT this: it rewrites a drifted value and
 #     never touches a status.

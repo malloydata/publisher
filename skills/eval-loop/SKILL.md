@@ -255,8 +255,8 @@ that includes **improve** needs a local target.
    `verdict: null` and stays out of the pass rate. An imported set is
    `provisional` throughout by design (`skill:eval-import`), and the only thing
    that changes that is `verify_goldens.py --promote` after a re-derivation
-   through the truth package. A run whose every key is underived is refused
-   rather than spent; a set of bare questions runs, because its answers are
+   through the truth package. A run whose every key is underived goes ahead
+   with a warning and decides nothing (its transcripts may still be useful); a set of bare questions runs, because its answers are
    what keys get derived from. A verified golden that holds a value but
    no local artifact stays verified by provenance and is not scorable until you
    have rows or a scalar to compare (the judge needs both sides). A `criteria`

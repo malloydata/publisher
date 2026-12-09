@@ -3576,7 +3576,7 @@ def skip_unscorable(cases: list[dict[str, Any]]
 
     When EVERY case is unscorable none is left out. That is a set being
     bootstrapped, which a run may answer to help derive its keys, or one
-    `unscorable_preflight` refuses; it is not a run with a few gaps.
+    `unscorable_preflight` warns about; it is not a run with a few gaps.
     """
     why_not = {c["qid"]: golden_refusal(c.get("golden")) for c in cases}
     unscorable = {q: why for q, why in why_not.items() if why}
@@ -3674,7 +3674,7 @@ def golden_for_judge(golden: dict[str, Any] | None,
 
 def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
                          ) -> tuple[list[str], list[str], str | None]:
-    """(unscorable qids, of those the ones with no golden, refusal or None).
+    """(unscorable qids, of those the ones with no golden, warning or None).
 
     A case with NO golden is not the same as a case whose key nobody has
     derived, and only one of them makes a run pointless.
@@ -3688,7 +3688,9 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
 
     A set whose every case HOLDS an underived key is the other thing. No answer
     this run produces can promote those -- only a re-derivation through the
-    truth package can -- so it would spend in full to print "0 of 0 decided".
+    truth package can -- so it spends in full to print "0 of 0 decided". The
+    caller warns (`say_unscorable`) and goes ahead: the answers and
+    transcripts may still be what the run is for.
     """
     refusals = {c["qid"]: golden_refusal(c.get("golden")) for c in cases}
     unscorable = [q for q, why in refusals.items() if why]
@@ -3721,6 +3723,17 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
         "      python3 check_coverage.py --set <set> --model <package>\n"
         "    `skill:eval-import` names this as the honest day-one number for a "
         "set of underived keys.")
+
+
+def say_unscorable(cases: list[dict[str, Any]], set_name: str
+                   ) -> tuple[list[str], list[str]]:
+    """unscorable_preflight, with its finding printed as a warning: a run of
+    a set whose every key is underived goes ahead, and decides nothing."""
+    unscorable, derivable, warning = unscorable_preflight(cases, set_name)
+    if warning:
+        print(f"  ! warning: {warning}\n  The run goes ahead: its answers and "
+              f"transcripts are kept, and no case takes a verdict.")
+    return unscorable, derivable
 
 
 def conversation_for_judge(case: dict[str, Any]) -> str:
@@ -4994,11 +5007,9 @@ def main(argv: list[str] | None = None) -> int:
     #
     # A set whose every case HOLDS an underived key is the other thing. No
     # answer can promote those -- only a re-derivation through the truth
-    # package can -- so the run would spend in full to print "0 of 0 decided".
-    unscorable_goldens, derivable, refuse = unscorable_preflight(
-        cases, a.set_dir.name)
-    if refuse:
-        raise SystemExit(refuse)
+    # package can -- so the run decides nothing. It is warned, not refused:
+    # its answers and transcripts can still be worth having.
+    unscorable_goldens, derivable = say_unscorable(cases, a.set_dir.name)
     unreadable = (rows_golden_problems(cases, a.set_dir)
                   if renders_goldens(a) else [])
     if unreadable:
