@@ -248,13 +248,24 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--since", required=True)
     ap.add_argument("--until", required=True)
     ap.add_argument("--n", type=int, default=20)
-    ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("/tmp/logs"))
+    ap.add_argument("--out", type=pathlib.Path, default=None,
+                    help="where the pick is written; default <workdir>/logs of the set's eval.toml")
     ap.add_argument("--allow-no-identity", action="store_true",
                     help="accept rows with no own_asks: the run's own asks are then not dropped")
     ap.add_argument("--exclude-identity", action="store_true",
                     help="leave out every ask of the run's identity in the window (identity_asks), "
                          "not only the harness's own (own_asks)")
     a = ap.parse_args(argv)
+    if a.out is None:
+        # Never a shared temp folder: the pick holds what people asked, and
+        # another set's pick there would be read as this one's.
+        if not a.set_dir:
+            print("Refused: no --out and no --set to take a workdir from.\n"
+                  "Fix: pass --set <set-dir>, which writes to <workdir>/logs, or --out <dir>.", file=sys.stderr)
+            return 1
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
+        import config
+        a.out = pathlib.Path(config.load(a.set_dir).workdir()) / "logs"
     rows = [{**r, "question": (r.get("question") or "").strip()} for r in rows_of(json.loads(a.rows.read_text()))]
     if a.exclude_identity and rows and not any("identity_asks" in r for r in rows):
         print("Refused: --exclude-identity needs identity_asks in the rows.\n"

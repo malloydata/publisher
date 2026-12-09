@@ -202,6 +202,27 @@ class OwnAsksTest(unittest.TestCase):
         self.assertEqual((summary["covered_groups"], summary["asks_covered_by_set"]), (1, 54))
         self.assertNotIn("covered", summary)
 
+    def test_with_no_out_the_pick_goes_to_the_sets_workdir(self):
+        import contextlib
+        import io
+        import json
+        import shutil
+        import tempfile
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "q.json").write_text(json.dumps(ROWS))
+        (tmp / "set").mkdir()
+        (tmp / "set" / "eval.toml").write_text(f'[paths]\nworkdir = "{tmp / "work"}"\n')
+        common = ["--rows", str(tmp / "q.json"), "--target", "t", "--since", "2026-12-01", "--until", "2026-12-02",
+                  "--allow-no-identity"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(s.main(common + ["--set", str(tmp / "set")]), 0)
+        self.assertTrue((tmp / "work" / "logs" / "candidates.jsonl").is_file())
+        # With no set there is no workdir to default to: refused, never a shared temp folder.
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(s.main(common), 1)
+        self.assertIn("Fix: pass --set <set-dir>", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
