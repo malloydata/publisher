@@ -7073,7 +7073,7 @@ components:
             bundled skill that the set's `overrides` does not list (in a set
             that is not `default`, any such skill), a bad `overrides` value,
             an `overrides` name that matches no skill the set serves, and an
-            `overrides` on a set that is not `default`; and `skill-sets-unavailable` (no `subject`) when
+            `overrides` on a set that is not `default`; and `skill-sets-not-served` (no `subject`) when
             the walk failed, or the declaration could not be read at all (a
             `skillSets` or `workflows` that is not an object, or a declaration
             too large or too deeply nested), so no skill set or workflow is
@@ -7081,7 +7081,7 @@ components:
             skill sets or 64 workflows is refused whole, and each declared
             name, the first 100 of each kind, gets its own `skill-set-not-served`
             or `workflow-not-served`, and past 100 of a kind one
-            `skill-sets-unavailable` follows them. A `SkillSet.warnings` carries the set's own
+            `skill-sets-not-served` follows them. A `SkillSet.warnings` carries the set's own
             findings, and `Workflow.warnings` the workflow's `skill-shadowed`.
             Hard-break findings, all `warn`, each with a `code`: a manifest
             that declares `agents`, which is no longer read
@@ -7536,7 +7536,7 @@ components:
             not `default`), a bad `overrides` value, or an `overrides` on a
             set that is not `default` (`subject` the set's name). Each finding of a set is published
             once, however many workflows list it.
-            `skill-sets-unavailable`: the walk that reads the declared skill
+            `skill-sets-not-served`: the walk that reads the declared skill
             sets failed, or the declaration could not be read at all or
             declares more than 100 names of a kind, so no skill set or
             workflow is served until the package reloads (no
