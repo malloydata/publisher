@@ -100,6 +100,41 @@ describe("compileSource checks filter given values", () => {
       );
    });
 
+   it("surfaces an unknown given on a run: of a query the saved model names", async () => {
+      // Malloy places a reference to a saved query at the saved definition,
+      // above the caller's text. The run: is still the caller's, so its
+      // givens are bound, and an unknown one is surfaced, as for any run:.
+      await env.installPackage("named", async (stagingPath) =>
+         writePackageFiles(
+            stagingPath,
+            {
+               "model.malloy": `${MODEL}\nquery: saved_q is orders -> filtered\n`,
+            },
+            { manifest: { name: "named", description: "compile-givens" } },
+         ),
+      );
+      for (const text of [
+         "run: orders -> filtered",
+         "run: saved_q",
+         "run: saved_q + { limit: 1 }",
+      ]) {
+         const result = await env.compileSource(
+            "named",
+            "model.malloy",
+            text,
+            true,
+            { NOT_DECLARED: "x" },
+         );
+         expect(result.sql).toBeUndefined();
+         expect(result.problems).toContainEqual(
+            expect.objectContaining({
+               severity: "error",
+               code: "runtime-given-unknown",
+            }),
+         );
+      }
+   });
+
    it("checks the submitted text's givens on a model path not on disk", async () => {
       const error = await env
          .compileSource(

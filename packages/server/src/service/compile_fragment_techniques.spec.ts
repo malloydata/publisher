@@ -186,6 +186,35 @@ describe("compile_model: checking part of a source", () => {
          expect(ran.sql).toContain("points");
          expect(ran.sql).not.toContain("saved_marker");
       });
+
+      it("returns SQL for a run: of a query the saved model names", async () => {
+         // Malloy places a reference to a saved query at the saved
+         // definition, above the caller's text. The `run:` is still the
+         // caller's, so its SQL comes back, refined or not.
+         await env.installPackage("named", async (stagingPath) =>
+            writePackageFiles(
+               stagingPath,
+               {
+                  "model.malloy": `${MODEL}\nquery: saved_q is sales -> { group_by: points, aggregate: named_marker is count() }\n`,
+               },
+               { manifest: { name: "named", description: "fragments" } },
+            ),
+         );
+         for (const text of [
+            "run: saved_q",
+            "run: saved_q + { limit: 1 }",
+            "run: saved_q -> { select: points }",
+         ]) {
+            const result = await env.compileSource(
+               "named",
+               "model.malloy",
+               text,
+               true,
+            );
+            expect(result.problems ?? []).toEqual([]);
+            expect(result.sql).toContain("points");
+         }
+      });
    });
 
    describe("the throwaway extend form", () => {
