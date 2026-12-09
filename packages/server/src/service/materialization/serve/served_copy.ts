@@ -34,12 +34,14 @@ import {
    nowComparison,
    stringLiteral,
 } from "../../malloy_text";
+import { governanceRouteOf } from "../../annotation_reader";
 import { noteSource } from "../text/field_notes";
 import type { MaterializeReadTimeTerm } from "../domain/read_time_terms";
 import { storedMalloyType } from "../stored_column_types";
 
 export { storedMalloyType };
 import {
+   afterModelHeader,
    declarationSpans,
    declaredBaseName,
    dropDimensions,
@@ -1566,9 +1568,9 @@ function storedRenameAccess(
    return storedDimensions?.includes(c.name) ? "internal" : "private";
 }
 
-/** Whether an annotation line is a `#(classification)`. */
+/** Whether an annotation is a `#(classification)`, read wide so a near-miss spelling fails closed. */
 function isClassificationNote(note: string): boolean {
-   return /^#\(classification\)/.test(note.trimStart());
+   return governanceRouteOf(note) === "classification";
 }
 
 /** The emitted `type:` declaration for one re-rooted source. */
@@ -1666,20 +1668,11 @@ function withTypes(
    types: { start: number; end: number }[];
 } {
    const lines = text.split("\n");
-   let i = 0;
-   while (i < lines.length) {
-      const t = lines[i].trim();
-      if (
-         t === "" ||
-         t.startsWith("##") ||
-         t.startsWith("--") ||
-         t.startsWith("//")
-      ) {
-         i++;
-         continue;
-      }
-      break;
-   }
+   const header = afterModelHeader(text);
+   const i =
+      header >= text.length
+         ? lines.length
+         : text.slice(0, header).split("\n").length - 1;
    const declarations = applied.map((r) =>
       typeDeclaration(
          r.pair

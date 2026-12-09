@@ -165,19 +165,6 @@ export interface PlanSnapshot {
     */
    layers?: Record<string, { freshness: string; queryMetadata: string }>;
    /**
-    * Each measure a `#@` line naming `preaggregate` annotates, as
-    * `<source>.<measure>`, read from the files' text: the plan-diff reads it
-    * to tell a finding a `#@ preaggregate` line raised from one a
-    * `#(rollup)` line did, since both are worded as `#(rollup)`'s.
-    */
-   preaggregateMeasures?: string[];
-   /**
-    * Each grain a `#@ preaggregate` line declares, by its source: the
-    * dimensions sorted, read from the files' text. E11 accepts a newly
-    * planned rollup only at one of these.
-    */
-   preaggregateGrains?: Record<string, string[][]>;
-   /**
     * Each source the package's models declare, by sourceID, to the leg that
     * owns its table under the ownership rule (`tableOwnerOf`): recorded by a
     * planner that has the rule, absent otherwise. E1 is claimed only for a
@@ -293,8 +280,6 @@ async function planStaged(args: {
       importedFiles: importedFilesIn(pkgDir),
       imports: importsIn(pkgDir),
       layers: layersIn(pkgDir),
-      preaggregateMeasures: preaggregateMeasuresIn(pkgDir),
-      preaggregateGrains: preaggregateGrainsIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -527,71 +512,6 @@ function unboundParametersOf(
             .filter(([, p]) => p?.value === null || p?.value === undefined)
             .map(([p]) => p);
          if (unbound.length > 0) out[norm(id)] = unbound.sort();
-      }
-   }
-   return out;
-}
-
-/**
- * Each measure a `#@` line naming `preaggregate` annotates, as
- * `<source>.<measure>` (see `preaggregateMeasures`): the next field a
- * `name is` declares after the line, in the source last opened above it.
- */
-function preaggregateMeasuresIn(pkgDir: string): string[] {
-   const out = new Set<string>();
-   for (const { text } of modelFiles(pkgDir)) {
-      let source: string | undefined;
-      let pending = false;
-      for (const line of text.split("\n")) {
-         const opened =
-            /^\s*source:\s*`?([A-Za-z_]\w*)`?\s*(?:\([^)]*\))?\s+is\b/.exec(
-               line,
-            );
-         if (opened) source = opened[1];
-         if (/^\s*#@[^\n]*(?:^|[\s{])preaggregate\b/.test(line)) {
-            pending = true;
-            continue;
-         }
-         if (!pending || /^\s*#/.test(line)) continue;
-         const field = /^\s*(?:measure:\s*)?`?([A-Za-z_]\w*)`?\s+is\b/.exec(
-            line,
-         );
-         if (field && source !== undefined && !opened) {
-            out.add(`${source}.${field[1]}`);
-            pending = false;
-         }
-      }
-   }
-   return [...out].sort();
-}
-
-/**
- * Each grain a `#@ preaggregate` line declares, by the source last opened
- * above it (see `preaggregateGrains`): `grain="a, b"` or `grain=["a", "b"]`.
- */
-function preaggregateGrainsIn(pkgDir: string): Record<string, string[][]> {
-   const out: Record<string, string[][]> = {};
-   for (const { text } of modelFiles(pkgDir)) {
-      let source: string | undefined;
-      for (const line of text.split("\n")) {
-         const opened =
-            /^\s*source:\s*`?([A-Za-z_]\w*)`?\s*(?:\([^)]*\))?\s+is\b/.exec(
-               line,
-            );
-         if (opened) source = opened[1];
-         if (source === undefined) continue;
-         if (!/^\s*#@[^\n]*(?:^|[\s{])preaggregate\b/.test(line)) continue;
-         const listed = /grain\s*=\s*\[([^\]]*)\]/.exec(line)?.[1];
-         const text = /grain\s*=\s*"([^"]*)"/.exec(line)?.[1];
-         const dims = (
-            listed !== undefined
-               ? listed.split(",").map((d) => d.trim().replace(/^"|"$/g, ""))
-               : (text ?? "").split(",").map((d) => d.trim())
-         )
-            .filter((d) => d.length > 0)
-            .sort();
-         if (dims.length === 0) continue;
-         (out[source] ??= []).push(dims);
       }
    }
    return out;

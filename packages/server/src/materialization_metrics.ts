@@ -115,6 +115,15 @@ export const ANNOTATION_FINDING_CODES = [
    "column-unparseable",
    "column-unknown-key",
    "column-invalid",
+   "agent-hidden-invalid",
+   "filters-invalid",
+   "filter-invalid",
+   "filter-unparseable",
+   "filter-unknown-key",
+   "text-retired",
+   "given-control-unknown-key",
+   "dashboard-unknown-key",
+   "drill-unknown-key",
    // A valid annotation not built here.
    "persist-not-built",
    "persist-view-not-built",
@@ -131,12 +140,14 @@ export const ANNOTATION_FINDING_CODES = [
    "materialize-extension-full-refresh",
    "materialize-extension-keeps-moved-rows",
    "persist-incremental-no-merge-key",
-   "deprecated-preaggregate-annotation",
-   "deprecated-rollup-namespace",
+   "deprecated-agent-hidden",
+   "deprecated-filters",
    "annotation-near-miss",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
    "annotation-old-key-form",
+   // A query_metadata property that is not a plain name with a string value.
+   "query-metadata-invalid",
 ] as const;
 
 /**
@@ -157,8 +168,7 @@ export type MaterializationMode = (typeof MATERIALIZATION_MODES)[number];
 
 /**
  * What a build makes: `materialize` a `#(materialize)` table, `persist` a
- * `#@ persist` table, `rollup` a `#(rollup)` or `#@ preaggregate`
- * rollup, `view` a persisted view, `pair` a pair table (an inlined join_many),
+ * `#@ persist` table, `rollup` a `#(rollup)` rollup, `view` a persisted view, `pair` a pair table (an inlined join_many),
  * `extract` an extract's generation (tier `extract`), which is no stored
  * table's kind.
  */

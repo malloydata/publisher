@@ -32,15 +32,14 @@
  *   an extract does not read is dropped (`freshness.fallback=`: an extract
  *   is never answered live). Each translation and drop is a
  *   `storage-rewritten-key` warning. `query_metadata` (or its camelCase
- *   spelling, translated) is carried beside the note, never in it, onto the
- *   extract's origin reads: `#(extract)` takes no such key. `#@ -persist` on
+ *   spelling, translated) carries over, each property a plain name with a
+ *   string value; any other is dropped, with that warning. `#@ -persist` on
  *   a source built on it is not applied, named in the declaration's
  *   `storage-rewritten` warning: it reads the copy.
  * - A finding the extract's own rules raise on the note names the
  *   declaration as its author wrote it (`#@ persist storage="lake"`, at its
  *   line), never the `#(extract)` nobody wrote.
- * - A `#(rollup) storage=` or `#@ preaggregate storage=` over a source that
- *   is not rewritten drops `storage=`, with a warning: it becomes a
+ * - A `#(rollup) storage=` over a source that is not rewritten drops `storage=`, with a warning: it becomes a
  *   database-tier rollup in its base's warehouse.
  *
  * A declaration it cannot convert is a finding, and every finding fails the
@@ -62,8 +61,12 @@ import {
    type Uncarried,
 } from "../governance/ir/source_root";
 import { readRoute, storageOf } from "../materialization/plan/declaration";
-import type { QueryMetadata } from "../query_metadata";
-import { declaresRoute, sigilLineOpens } from "../annotation_reader";
+import {
+   PLAIN_PROPERTY,
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "../materialization/domain/query_metadata_group";
+import { declaresRoute, routeDeletesKey } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
 export interface StorageNote {
@@ -198,8 +201,6 @@ export interface StorageRewritten {
    annotationLine: number;
    /** The 0-based line of the note that writes each of its top-level keys, as parsed ({@link keyLineOf}). */
    keyLines: Record<string, number>;
-   /** Its `query_metadata` properties, which its extract's origin reads carry. */
-   queryMetadata?: QueryMetadata;
    generatedFrom: GeneratedFrom;
    /** What its warning says of what it declared beside the note, each a part. */
    notApplied: string[];
@@ -240,7 +241,7 @@ export interface StorageRewriteResult {
 export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
 
 /** What every `storage-rewritten` warning ends its own text with. */
-const FAILS_NEXT_RELEASE = "This fails the load in the next release.";
+const FAILS_IN_FUTURE = "This will fail the load in a future release.";
 
 /** The code of a key the rewrite translated or dropped. */
 export const STORAGE_REWRITTEN_KEY_CODE = "storage-rewritten-key";
@@ -276,11 +277,9 @@ function annotationsOf(notes: StorageNote[]): Annotations {
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
 }
 
-/** Whether `note` belongs to `route` (`materialize`, or `@` for a `#@` line). */
+/** Whether `note` belongs to `route` (`materialize`, or `@` for a `#@` note). */
 function onRoute(note: StorageNote, route: string): boolean {
-   return route === "@"
-      ? sigilLineOpens(note.text, "@")
-      : declaresRoute([note], route);
+   return declaresRoute([note], route);
 }
 
 /** `route`'s tag over `notes`, or undefined when none is on it or it does not parse. */
@@ -616,12 +615,33 @@ function writtenKeys(own: readonly StorageNote[], route: string): WrittenKey[] {
                walk(node, true);
                continue;
             }
+            for (const sub of deletedPaths(node)) {
+               // A nested deletion (`-freshness.window`) removes that path
+               // from what an earlier note wrote.
+               for (const earlier of out) {
+                  if (
+                     earlier.key === key &&
+                     earlier.inPersist === inPersist &&
+                     earlier.node.has(...sub)
+                  ) {
+                     earlier.node = earlier.node.clone();
+                     earlier.node.delete(...sub);
+                  }
+               }
+            }
             out.push({ key, node, line: n.line, inPersist });
          }
       };
       walk(tag, false);
    }
    return out;
+}
+
+/** The path below `node` of each property a deletion (`-window`) removes. */
+function deletedPaths(node: Tag): string[][] {
+   return [...node.entries()].flatMap(([k, child]) =>
+      node.has(k) ? deletedPaths(child).map((sub) => [k, ...sub]) : [[k]],
+   );
 }
 
 /** A path as written, with its value or `{ … }` when it has one: for a warning. */
@@ -668,12 +688,13 @@ const DROPPED = {
    fallback: "an extract is never answered live, so remove it",
    metadata:
       'an extract\'s query metadata holds only name="value" properties, so write it as one',
+   metadataName:
+      "an extract's query metadata property is a plain name (a letter or underscore, then letters, digits and underscores), so rename it",
 };
 
 /**
- * The `#(extract)` note a declaration is rewritten to, what it does not
- * apply, each key it translated or dropped, and the query metadata it
- * carries beside the note; or why it cannot be rewritten.
+ * The `#(extract)` note a declaration is rewritten to, and each key it
+ * translated or dropped; or why it cannot be rewritten.
  *
  * Only what an allow-list names is carried: the value of `refresh=`,
  * `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` and
@@ -689,11 +710,9 @@ function extractNote(
 ):
    | {
         note: string;
-        notApplied: string[];
         keyChanges: KeyChange[];
-        queryMetadata?: QueryMetadata;
      }
-   | { problem: string; line?: number } {
+   | { problem: string; line?: number; code?: string } {
    if (keys.some((k) => k.key === "inline")) {
       return {
          problem:
@@ -753,8 +772,22 @@ function extractNote(
                child.array() === undefined && !child.hasProperties()
                   ? child.text()
                   : undefined;
-            if (text !== undefined) carry(w, `query_metadata.${k}`, child);
-            else drop(w, [key, k], child, DROPPED.metadata);
+            if (text === undefined) {
+               drop(w, [key, k], child, DROPPED.metadata);
+            } else if (!PLAIN_PROPERTY.test(k)) {
+               drop(w, [key, k], child, DROPPED.metadataName);
+            } else {
+               if (child.scalarType() !== "string") {
+                  // Query metadata holds strings, on every route: a number,
+                  // a boolean or a date fails the load, never carried.
+                  return {
+                     line: w.line,
+                     code: QUERY_METADATA_INVALID_CODE,
+                     problem: queryMetadataValueProblem(k),
+                  };
+               }
+               carry(w, `query_metadata.${k}`, child);
+            }
          }
       } else {
          drop(w, [key], node, DROPPED.unread);
@@ -812,24 +845,15 @@ function extractNote(
       }
       parts.push(`${key}=${v}`);
    }
-   const queryMetadata: QueryMetadata = {};
-   for (const [path, { node }] of carried) {
-      if (path.startsWith("query_metadata.")) {
-         queryMetadata[path.slice("query_metadata.".length)] = node.text()!;
+   for (const path of carried.keys()) {
+      const text = carried.get(path)?.node.text();
+      if (path.startsWith("query_metadata.") && text !== undefined) {
+         parts.push(`${path}=${quoted(text)}`);
       }
-   }
-   const names = Object.keys(queryMetadata);
-   const notApplied: string[] = [];
-   if (names.length > 0) {
-      notApplied.push(
-         `its query_metadata (${names.join(", ")}) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata, or in a ## query_metadata line of its file where a server's extracts read one, when you write that note`,
-      );
    }
    return {
       note: parts.join(" "),
-      notApplied,
       keyChanges: keyChanges.sort((a, b) => a.line - b.line),
-      ...(names.length > 0 ? { queryMetadata } : {}),
    };
 }
 
@@ -851,13 +875,9 @@ function replaceNote(file: StorageFile, note: StorageNote, text: string) {
 const ROLLUP_STORAGE =
    /\s*\bstorage\s*=\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s)\]}[{"']+)/;
 
-/** Whether `note` declares a rollup: `#(rollup)`, `#(preaggregate)` or `#@ preaggregate`. */
+/** Whether `note` declares a `#(rollup)`. */
 function isRollupNote(note: StorageNote): boolean {
-   return (
-      sigilLineOpens(note.text, "@", "preaggregate") ||
-      onRoute(note, "rollup") ||
-      onRoute(note, "preaggregate")
-   );
+   return onRoute(note, "rollup");
 }
 
 /** Rewrite every `storage=` declaration in `files` (see the module comment). */
@@ -1034,7 +1054,7 @@ export function rewriteStorage(
                fail("extract-invalid", `${retired}, and ${note.problem}`);
             } else {
                result.findings.push({
-                  code: "extract-invalid",
+                  code: note.code ?? "extract-invalid",
                   modelPath: file.modelPath,
                   line: note.line,
                   message: `${authored} on ${subject} (${file.modelPath}:${note.line + 1}): ${note.problem}`,
@@ -1080,9 +1100,6 @@ export function rewriteStorage(
             authored,
             annotationLine,
             keyLines,
-            ...(note.queryMetadata
-               ? { queryMetadata: note.queryMetadata }
-               : {}),
             generatedFrom: {
                modelPath: file.modelPath,
                annotation: decl.annotation,
@@ -1092,7 +1109,7 @@ export function rewriteStorage(
                     ? { sourceName: def.parent!, viewName: def.name }
                     : { sourceName: def.name }),
             },
-            notApplied: note.notApplied,
+            notApplied: [],
             ...(undecided !== undefined ? { undecided } : {}),
          };
          result.rewritten.push(rewritten);
@@ -1111,8 +1128,10 @@ export function rewriteStorage(
             `${file.modelPath}\u0000${def.name}`,
          );
          // A reader's `#@ -persist`: it reads the copy all the same.
-         const optOut = [...def.blockNotes, ...def.notes].some((n) =>
-            sigilLineOpens(n.text, "@", "-persist"),
+         const optOut = routeDeletesKey(
+            [...def.blockNotes, ...def.notes].map((n) => n.text),
+            "@",
+            "persist",
          );
          const over =
             def.head !== undefined
@@ -1145,7 +1164,7 @@ export function rewriteStorage(
                code: "storage-rewritten",
                modelPath: file.modelPath,
                subject: def.name,
-               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_NEXT_RELEASE}`,
+               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_IN_FUTURE}`,
             });
          }
       }
@@ -1162,7 +1181,7 @@ export interface StorageInference {
    /** Columns whose ordering changes once extracted (`extract-collation-order`). */
    orderings: string[];
    /** What still refuses it: from the text, each fails the load; from the origin's state, the outcome rule decides it (extract_origin_state.ts). */
-   refusals: { code: string; message: string; why?: string }[];
+   refusals: { code: string; message: string; why?: string; detail?: string }[];
 }
 
 /** What the rewrite reads of an origin's describe (describe_extract.ts's `ExtractDescription`). */
@@ -1172,6 +1191,8 @@ export interface GeneratedDescription {
       readonly code: string;
       readonly message: string;
       readonly why: string;
+      /** For an operator: the connection, the query and the warehouse's error, in full. */
+      readonly detail?: string;
       readonly location: { readonly column?: string };
       readonly fix: readonly {
          readonly edits: readonly {
@@ -1235,7 +1256,12 @@ export function inferFromDescribe(
          out.casts.push({ column, type: cast });
          continue;
       }
-      out.refusals.push({ code: f.code, message: f.message, why: f.why });
+      out.refusals.push({
+         code: f.code,
+         message: f.message,
+         why: f.why,
+         ...(f.detail !== undefined ? { detail: f.detail } : {}),
+      });
    }
    for (const n of description.notices) {
       const column = rootColumn(n.path.replace(/^[^.]*\./, ""));
@@ -1262,7 +1288,7 @@ export function storageRewrittenWarning(
    },
 ): string {
    const parts = [
-      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_NEXT_RELEASE}`,
+      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_IN_FUTURE}`,
    ];
    if (inferred.exact.length > 0) {
       parts.push(

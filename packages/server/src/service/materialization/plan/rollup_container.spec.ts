@@ -18,9 +18,10 @@ describe("one container rule for every stored mechanism", () => {
    it.each(ACCEPTED)("accepts the container %p on every route", (c) => {
       expect(isPlainNamePath(c)).toBe(true);
       expect(nameContainer(`${c}.orders`)).toBe(c);
-      expect(readRollupContainer({ namespace: c })).toEqual({
-         container: c,
-         deprecatedNamespace: true,
+      expect(
+         readRollupContainer({ namespace: c, grain: ["category"] }),
+      ).toEqual({
+         invalid: `has namespace="${c}", which is retired: write name="${c}.by_category" in its place. A name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves`,
       });
       expect(readRollupContainer({ name: `${c}.orders` })).toEqual({
          container: c,
@@ -68,7 +69,7 @@ describe("one container rule for every stored mechanism", () => {
    it("refuses `$` in a rollup container, as #(materialize) does", () => {
       expect(readRollupContainer({ namespace: "stage$1" })).toEqual({
          invalid:
-            'has namespace="stage$1", which is not plain dot-separated names',
+            'has namespace="stage$1", which is retired: write name="<schema>.<table>" in its place, its schema or dataset the one to create the table in',
       });
       expect(readRollupContainer({ name: "stage$1.orders" })).toHaveProperty(
          "invalid",

@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { OWNED_RESULT_TAGS } from "./annotation_reader";
 import { invalidFindingLines } from "./materialization/plan/load_gate_text";
 import { describe, expect, it } from "bun:test";
 import { Annotations } from "@malloydata/malloy";
@@ -23,7 +24,10 @@ import {
    readRouteTag,
    RECOGNIZED_PERSIST_KEYS,
    routeOfNote,
+   marksSecure,
+   routeDeletesKey,
    sigilLineNames,
+   sigilLineOpens,
    tagPayloadKeys,
    persistKeysRetiredFindings,
 } from "./annotation_reader";
@@ -120,9 +124,9 @@ describe("the #@ route's keys", () => {
       );
    });
 
-   it("accepts the pre-aggregation directive's keys on the same route", () => {
+   it("takes none of the retired pre-aggregation directive's keys", () => {
       for (const key of ["preaggregate", "grain", "namespace"]) {
-         expect(PUBLISHER_ROUTES["@"]?.keys?.has(key)).toBe(true);
+         expect(PUBLISHER_ROUTES["@"]?.keys?.has(key)).toBe(false);
       }
    });
 
@@ -271,21 +275,22 @@ describe("the materialization v2 routes", () => {
       );
    });
 
-   it("registers #(rollup) with its keys: grain, storage, name (and the deprecated namespace), and freshness", () => {
-      // `#(preaggregate)` is its deprecated spelling, read the same.
-      for (const route of ["rollup", "preaggregate"]) {
-         expect(PUBLISHER_ROUTES[route]).toMatchObject({ payload: "tag" });
-         expect([...(PUBLISHER_ROUTES[route]?.keys ?? [])].sort()).toEqual([
-            "freshness",
-            "grain",
-            "name",
-            "namespace",
-            "storage",
-         ]);
-      }
+   it("registers #(rollup) with its keys: grain, storage, name and freshness", () => {
+      expect(PUBLISHER_ROUTES.rollup).toMatchObject({ payload: "tag" });
+      expect([...(PUBLISHER_ROUTES.rollup?.keys ?? [])].sort()).toEqual([
+         "freshness",
+         "grain",
+         "name",
+         "storage",
+      ]);
+      // `#(preaggregate)` is its retired spelling: every note on it fails the
+      // load, with the rewrite to `#(rollup)`.
+      expect(PUBLISHER_ROUTES.preaggregate).toMatchObject({
+         aliasOf: "rollup",
+         retired: true,
+      });
       expect([...MATERIALIZE_V2_ROUTES].sort()).toEqual([
          "materialize",
-         "preaggregate",
          "rollup",
       ]);
    });
@@ -299,8 +304,6 @@ describe("the materialization v2 routes", () => {
             "name",
          ],
          ["rollup", '#(rollup) grian=["a"]', "grian=", "grain"],
-         // The deprecated spelling's code is `#(rollup)`'s.
-         ["preaggregate", '#(preaggregate) grian=["a"]', "grian=", "grain"],
       ] as const) {
          const { findings } = readRouteTag(annotationsOf([line]), route);
          expect(findings.map((f) => [f.code, f.outcome])).toEqual([
@@ -657,7 +660,70 @@ describe("sigilLineNames", () => {
       ["#@ x\npreaggregate", true],
       ["# x preaggregate", false],
       ["##@ x preaggregate", false],
+      ["#|@ x\npreaggregate", true],
+      ["#|@ preaggregate\n|#", true],
    ] as const)("%p: %p", (text, names) => {
       expect(sigilLineNames(text, "@", "preaggregate")).toBe(names);
+   });
+});
+
+describe("sigilLineOpens", () => {
+   // As the compiler routes the note: a block note is read, a key glued to
+   // the sigil declares nothing.
+   it.each([
+      ['#@ persist name="t"', "persist", true],
+      ['#|@ persist\nname="t"', "persist", true],
+      ['#|@ persist name="t"\n|#', "persist", true],
+      ['#@persist name="t"', "persist", false],
+      ["#@ -persist", "-persist", true],
+      ["#|@ -persist\n|#", "-persist", true],
+      ["#@-persist", "-persist", false],
+      ['#@ name="t" persist', "persist", false],
+      ["##@ persist", "persist", false],
+      ["#(materialize) persist", "persist", false],
+   ] as const)("%p opens with %p: %p", (text, key, opens) => {
+      expect(sigilLineOpens(text, "@", key)).toBe(opens);
+   });
+});
+
+describe("routeDeletesKey", () => {
+   // Malloy deletes a key wherever on the route it is written.
+   it.each([
+      [["#@ -persist"], true],
+      [['#@ name="t" -persist'], true],
+      [["#|@ -persist\n|#"], true],
+      [["#|@\n-persist"], true],
+      [["#@ persist", "#@ -persist"], true],
+      [["#@-persist"], false],
+      [["#@ persist"], false],
+      [["#(materialize) -persist"], false],
+      [[], false],
+   ] as const)("%p: %p", (texts, deletes) => {
+      expect(routeDeletesKey(texts, "@", "persist")).toBe(deletes);
+   });
+});
+
+describe("marksSecure", () => {
+   it.each([
+      ["#(secure)", true],
+      ["#(secure)x", true],
+      ["#[secure]", true],
+      ["#|(secure)", true],
+      ["##(secure)", true],
+      ["#( secure )", true],
+      ["#(SECURE)", true],
+      ["#(Secure)", true],
+      ["# (secure)", true],
+      ["#(secure_ish)", false],
+      ["#(insecure)", false],
+      ["#(doc) not secure", false],
+   ] as const)("%p: %p", (text, secure) => {
+      expect(marksSecure([text])).toBe(secure);
+   });
+});
+
+describe("OWNED_RESULT_TAGS", () => {
+   it("lists only the owned tags a query's result carries, never a model-level one", () => {
+      expect([...OWNED_RESULT_TAGS].sort()).toEqual(["artifact", "drill"]);
    });
 });

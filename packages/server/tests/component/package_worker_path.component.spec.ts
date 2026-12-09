@@ -1202,7 +1202,7 @@ source: gated is base -> { select: org_id } extend {}
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1683,7 +1683,7 @@ source: t is base -> { group_by: a }
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,

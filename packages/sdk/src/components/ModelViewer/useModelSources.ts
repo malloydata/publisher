@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { extractCompiledModelGivens, type GivenInfo } from "./modelGivens";
 import { extractSourceAccess, type SourceAccess } from "./sourceAccess";
+import { blockNoteCloser } from "../../utils/annotationRoute";
+import { closesBlock } from "../../utils/malloyText";
 import { getModelDocString } from "./docAnnotations";
 import { useServer } from "../ServerProvider";
 
@@ -83,11 +85,28 @@ export function modelDocOf(
       }
    }
    if (!sourceText) return undefined;
-   const lines = sourceText
-      .split("\n")
-      .filter((line) => /^##(\(doc\)|")/.test(line.trim()))
-      .map((value) => ({ value }));
-   return getModelDocString(lines);
+   const lines = sourceText.split("\n");
+   const notes: { value: string }[] = [];
+   for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].trim().startsWith("##")) continue;
+      // A block note is one annotation: its lines up to its closer, as
+      // Malloy's annotation value holds it.
+      // The closer sits at the opener's own column, as Malloy's lexer reads it.
+      let end = i + 1;
+      const closer = blockNoteCloser(lines[i]);
+      const column = lines[i].length - lines[i].trimStart().length;
+      const block = closer !== undefined;
+      while (
+         closer &&
+         end < lines.length &&
+         !closesBlock(lines[end], column, closer)
+      )
+         end += 1;
+      notes.push({ value: lines.slice(i, end).join("\n") });
+      // Past the block's closer, or on to the next line.
+      i = block ? end : end - 1;
+   }
+   return getModelDocString(notes);
 }
 
 /**

@@ -143,6 +143,40 @@ describe("GivenInput: helper text", () => {
       expect(screen.getByText("Earliest report date")).toBeDefined();
    });
 
+   it("surfaces the `# description=` tag the server reads into given.description", () => {
+      render(
+         <GivenInput
+            given={{
+               name: "since",
+               type: "string",
+               description: "First day counted",
+               annotations: ['# description="First day counted"'],
+            }}
+            value={undefined}
+            onChange={() => {}}
+         />,
+      );
+
+      expect(screen.getByText("First day counted")).toBeDefined();
+   });
+
+   it("surfaces a doc note's text, not its route", () => {
+      render(
+         <GivenInput
+            given={{
+               name: "region",
+               type: "string",
+               annotations: ["#(doc) Sales region"],
+            }}
+            value={undefined}
+            onChange={() => {}}
+         />,
+      );
+
+      expect(screen.getByText("Sales region")).toBeDefined();
+      expect(screen.queryByText("doc) Sales region")).toBeNull();
+   });
+
    it("shows an explicit empty-string default as (empty), not as no default", () => {
       render(
          <GivenInput

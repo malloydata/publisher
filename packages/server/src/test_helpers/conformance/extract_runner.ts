@@ -24,9 +24,11 @@ import { PostgresConnection } from "@malloydata/db-postgres";
 import type { GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
+import { type HttpErrorAnswer, internalErrorToHttpError } from "../../errors";
 import { unrecordedAudit } from "../../service/access_record";
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
+import type { Package } from "../../service/package";
 import type { MaterializationService } from "../../service/materialization/run/materialization_service";
 import type { PlannedExtract } from "../../service/materialization/domain/extract_generation";
 import { QueryPrivileges } from "../../service/model_query_request";
@@ -70,6 +72,15 @@ export interface ExtractEnvironment {
       /** More of the request: a REST call's `sourceName`/`queryName`, `filterParams`. */
       request?: Record<string, unknown>,
    ): Promise<Outcome>;
+   /**
+    * The HTTP answer a failed {@link run} of `query` maps to, or undefined
+    * when it answers.
+    */
+   httpError(
+      name: string,
+      model: string,
+      query: string,
+   ): Promise<HttpErrorAnswer | undefined>;
    /** Package `name`'s extract plan, as its load planned it. */
    extractPlan(name: string): Promise<readonly PlannedExtract[]>;
    /** The finding code of each extract of package `name` that `/status` reports refused. */
@@ -80,6 +91,8 @@ export interface ExtractEnvironment {
    origin(...statements: string[]): Promise<void>;
    /** The catalog, as a writer sees it: the last statement's rows. */
    lake(sql: string): Promise<Record<string, unknown>[]>;
+   /** The managed database's data path on disk, where its files are written. */
+   dataPath: string;
    close(): Promise<void>;
 }
 
@@ -199,6 +212,21 @@ export async function openExtractEnvironment(options: {
    }
    const packageOf = (name: string) =>
       env!.getPackage(parsePackageName(name), false);
+   const runOn = (
+      loaded: NonNullable<ReturnType<Package["getModel"]>>,
+      query: string,
+      givens?: Record<string, GivenValue>,
+      request?: Record<string, unknown>,
+   ) =>
+      loaded.runQuery(
+         unrecordedAudit(),
+         {
+            ...(query ? { query } : {}),
+            ...(givens ? { givens } : {}),
+            ...request,
+         } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
 
    return {
       async addPackage(name, files) {
@@ -220,20 +248,23 @@ export async function openExtractEnvironment(options: {
          try {
             const loaded = (await packageOf(name)).getModel(model);
             if (!loaded) return { error: `${model} did not load` };
-            const result = await loaded.runQuery(
-               unrecordedAudit(),
-               {
-                  ...(query ? { query } : {}),
-                  ...(givens ? { givens } : {}),
-                  ...request,
-               } as never,
-               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-            );
-            return { answer: answerOf(result) };
+            return {
+               answer: answerOf(await runOn(loaded, query, givens, request)),
+            };
          } catch (error) {
             return {
                error: error instanceof Error ? error.message : String(error),
             };
+         }
+      },
+      async httpError(name, model, query) {
+         const loaded = (await packageOf(name)).getModel(model);
+         if (!loaded) throw new Error(`${model} did not load`);
+         try {
+            await runOn(loaded, query);
+            return undefined;
+         } catch (error) {
+            return internalErrorToHttpError(error as Error, { log: false });
          }
       },
       extractPlan: async (name) => (await packageOf(name)).getExtractPlan(),
@@ -257,6 +288,7 @@ export async function openExtractEnvironment(options: {
          for (const sql of statements) await connection.runSQL(sql);
       },
       lake,
+      dataPath,
       close,
    };
 }

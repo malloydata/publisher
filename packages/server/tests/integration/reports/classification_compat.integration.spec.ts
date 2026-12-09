@@ -66,6 +66,9 @@ const NEW_CODES = new Set([
    // A `.malloynb` cell the query route refuses for every reader, such as
    // `notebooks-malloyyo-surface`'s run of a source index.malloy hides.
    "malloynb-cell-refused",
+   // A model file's `##(filters)`, a notebook filter-bar setting nothing
+   // reads, which `notebooks/structure.malloy` still writes.
+   "deprecated-filters",
 ]);
 
 /** The fixture notebooks written as `run:` cells, the retired format. */

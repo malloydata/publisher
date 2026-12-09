@@ -42,7 +42,7 @@ recomputes under the other.
 
 source: orders is orders_pg.table('public.pf_orders') extend {
   measure:
-    #@ preaggregate grain="category"
+    #(rollup) grain=["category"]
     total is amount.sum()
 }
 ```

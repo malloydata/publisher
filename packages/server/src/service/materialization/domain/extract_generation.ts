@@ -20,6 +20,7 @@
 import type { components } from "../../../api";
 import type { BuildInstruction, ManifestEntry } from "./types";
 import type { TableKind } from "./vocabulary";
+import type { MarkRule } from "./watermark";
 
 type ExtractPlanWire = components["schemas"]["ExtractPlan"];
 type ExtractFields = components["schemas"]["ExtractManifestFields"];
@@ -66,6 +67,8 @@ export interface PlannedExtract {
    target: string;
    /** The managed connection `into=` names. */
    connection: string;
+   /** The table name `into=` names on it, as written. */
+   table: string;
    /** `<name>__x<16 hex>`, lower case. */
    address: string;
    /** How its target is named: a named query's name, `s.v` for a view, `s` for a query-shaped source. */
@@ -161,9 +164,8 @@ export interface PlannedExtract {
    /** The retired `storage=` declaration it was generated from, when it was. */
    generatedFrom?: ExtractPlanWire["generatedFrom"];
    /**
-    * A generated extract's `query_metadata`, from the declaration it was
-    * generated from: its origin reads carry it over the package's. Never on
-    * the wire.
+    * Its `#(extract)`'s `query_metadata`: its origin reads carry it over the
+    * package's. Never on the wire.
     */
    queryMetadata?: Record<string, string>;
    /**
@@ -381,6 +383,8 @@ export interface ExtractBuildOutcome {
    snapshot: number;
    /** The high-water mark an incremental extract's table reached. */
    watermark?: string;
+   /** The rule that placed the boundary an incremental generation recorded. */
+   markRule?: MarkRule;
    /** Each upstream the build read: another extract's generation, or a stored table. */
    upstreams?: ExtractUpstream[];
    schema: { name: string; type: string }[];
@@ -417,6 +421,7 @@ export function extractManifestEntry(
       ...(outcome.watermark !== undefined
          ? { watermark: outcome.watermark }
          : {}),
+      ...(outcome.markRule ? { markRule: outcome.markRule } : {}),
       ...(outcome.upstreams && outcome.upstreams.length > 0
          ? { upstreams: outcome.upstreams }
          : {}),
@@ -513,7 +518,15 @@ export function extractFindingOf(
       message: refusal.message,
       why: refusal.why ?? "",
       fix: refusal.fix ?? [],
+      into: extractIntoOf(planned),
    };
+}
+
+/** The target an extract's `into=` names, as its findings carry it. */
+export function extractIntoOf(
+   planned: Pick<PlannedExtract, "connection" | "table">,
+): NonNullable<ExtractFinding["into"]> {
+   return { connection: planned.connection, table: planned.table };
 }
 
 /**
