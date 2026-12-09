@@ -13,7 +13,7 @@ A PR's title sets how it releases. Write a conventional title (`fix(server): …
 
 ## CodeRabbit
 
-CodeRabbit reviews a non-draft PR into `main` once, when it is ready, if it carries the `coderabbit-review` label ([.coderabbit.yaml](.coderabbit.yaml)). The `CodeRabbit review label` workflow adds the label to a PR whose author has write access or higher; anyone else's PR gets it only from a maintainer. A push after that is reviewed only when a person comments `@coderabbitai review` or `@coderabbitai full review`. Asking is a person's call: an agent never adds that label or posts an `@coderabbitai` command on a PR or issue. When a review has run, answer each of its comments like any other reviewer's: fix it, or reply with why not.
+CodeRabbit reviews a non-draft PR into `main` once, when it is ready ([.coderabbit.yaml](.coderabbit.yaml)). A push after that is reviewed only when a person comments `@coderabbitai review` or `@coderabbitai full review`. Asking is a person's call: an agent never posts an `@coderabbitai` command on a PR or issue. When a review has run, answer each of its comments like any other reviewer's: fix it, or reply with why not.
 
 ## Adding or changing a setting
 

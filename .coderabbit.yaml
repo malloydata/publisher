@@ -4,12 +4,9 @@
 # Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
 # Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
 #
-# Who gets a review: CodeRabbit reviews a pull request on its own once, when it is ready,
-# and only if it carries the `coderabbit-review` label. The `CodeRabbit review label`
-# workflow (.github/workflows/coderabbit-review-label.yml) adds the label to a pull request
-# whose author has write, maintain or admin access to this repository; anyone else's gets
-# it only from someone with triage access or higher. Later pushes are not reviewed on their
-# own: comment `@coderabbitai review` (new commits) or `@coderabbitai full review`.
+# CodeRabbit reviews a pull request on its own once, when it opens ready or is marked
+# ready. Later pushes are not reviewed on their own: comment `@coderabbitai review` (new
+# commits) or `@coderabbitai full review` (the whole pull request).
 
 language: en-US
 
@@ -31,12 +28,10 @@ reviews:
     enabled: false
   fail_commit_status: false
 
-  # A labelled, non-draft pull request into the default branch is reviewed once, when it
-  # opens or is marked ready. A push after that is not reviewed until someone asks.
+  # A non-draft pull request into the default branch is reviewed once, when it opens or is
+  # marked ready. A push after that is not reviewed until someone asks.
   auto_review:
     enabled: true
-    labels:
-      - coderabbit-review
     drafts: false
     auto_incremental_review: false
 
@@ -142,8 +137,7 @@ reviews:
 
 # Anyone can ask for a review or talk to CodeRabbit in a comment: publisher's maintainers
 # are repository collaborators rather than malloydata organization members, and CodeRabbit
-# can only allow organization members or everyone. It replies only when tagged. Only the
-# label above decides which pull requests are reviewed without being asked.
+# can only allow organization members or everyone. It replies only when tagged.
 chat:
   art: false
   allow_non_org_members: true
