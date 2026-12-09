@@ -59,12 +59,14 @@ import {
    foldRouteName,
    governanceRouteOf,
    isIndexFamilyNote,
+   marksAgentHidden,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
    payloadOfNote,
    PUBLISHER_ROUTES,
    publisherRouteOf,
    ROUTES_READ_BY_MALLOY,
+   deletedKeyResets,
    routeOfNote,
    sigilLineOpens,
    type AnnotationFinding,
@@ -77,7 +79,6 @@ import {
    invalidCode,
    misplacedRouteFindings,
    ownedTagFindings,
-   readsAsAgentHidden,
    statementRouteFindings,
    unparseableRouteFindings,
    type NoteStatement,
@@ -492,7 +493,7 @@ export function annotationNearMisses(
          findings.push(deprecated);
          continue;
       }
-      if (readsAsAgentHidden(note.text)) {
+      if (marksAgentHidden(note.text)) {
          const misplaced = agentHiddenPlacementFinding(note, placement);
          if (misplaced) findings.push({ ...misplaced, ...where });
          continue;
@@ -630,7 +631,41 @@ export function annotationNearMisses(
       ...ownedTagFindings(read),
       ...statementRouteFindings(read),
       ...oldKeyFormFindings(read),
+      ...deletedKeyResetFindings(read),
    ]);
+}
+
+/**
+ * Each key written with `key=` after a `-key` deleted it on the same route
+ * of the same object (annotation_reader.ts `deletedKeyResets`): a warning,
+ * since the compiler keeps the deletion.
+ */
+function deletedKeyResetFindings(
+   notes: readonly ScannedNote[],
+): AnnotationFinding[] {
+   const objects = new Map<
+      string,
+      { route: string; subject?: string; notes: ScannedNote[] }
+   >();
+   for (const note of notes) {
+      const route = routeOfNote(note.text.trimStart());
+      if (route === undefined) continue;
+      const key = JSON.stringify([
+         note.subject ?? "",
+         note.placement ?? "",
+         note.output === true,
+         route,
+      ]);
+      const object = objects.get(key);
+      if (object) object.notes.push(note);
+      else objects.set(key, { route, subject: note.subject, notes: [note] });
+   }
+   return [...objects.values()].flatMap(({ route, subject, notes }) =>
+      deletedKeyResets(notes, route).map((f) => ({
+         ...f,
+         ...(subject ? { subject } : {}),
+      })),
+   );
 }
 
 /**

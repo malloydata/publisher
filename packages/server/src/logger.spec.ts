@@ -14,7 +14,6 @@ import type { AxiosError } from "axios";
 import { EventEmitter } from "events";
 import type { Request, Response } from "express";
 import {
-   SENSITIVE_KEY_NAMES,
    buildAxiosErrorLog,
    logger,
    loggerMiddleware,
@@ -22,19 +21,24 @@ import {
    redactSensitive,
 } from "./logger";
 import { linesMentioning } from "./test_helpers/log_lines";
+import { SECRET_FIELD_NAMES } from "./redaction";
 
 describe("redactSensitive", () => {
-   it("redacts every name in SENSITIVE_KEY_NAMES (reflective lock)", () => {
+   it("redacts every name in SECRET_FIELD_NAMES, in each casing (reflective lock)", () => {
       // Iterates the list itself so a newly-added credential field cannot
-      // be introduced without redaction, and pins apiKey/api_key.
+      // be introduced without redaction.
+      const snake = (n: string) => n.replace(/([A-Z])/g, "_$1").toLowerCase();
+      const kebab = (n: string) => n.replace(/([A-Z])/g, "-$1").toLowerCase();
       const input: Record<string, string> = {};
-      for (const name of SENSITIVE_KEY_NAMES) input[name] = "leak-me";
-      const out = redactSensitive(input) as Record<string, unknown>;
-      for (const name of SENSITIVE_KEY_NAMES) {
-         expect(out[name]).toBe("[REDACTED]");
+      for (const name of SECRET_FIELD_NAMES) {
+         for (const k of [name, snake(name), kebab(name)]) input[k] = "leak-me";
       }
-      expect(SENSITIVE_KEY_NAMES).toContain("apiKey");
-      expect(SENSITIVE_KEY_NAMES).toContain("api_key");
+      const out = redactSensitive(input) as Record<string, unknown>;
+      for (const key of Object.keys(input)) {
+         expect(out[key]).toBe("[REDACTED]");
+      }
+      expect(input).toHaveProperty("api_key");
+      expect(input).toHaveProperty("x-peaka-key");
    });
 
    it("masks every known credential field at the top level", () => {

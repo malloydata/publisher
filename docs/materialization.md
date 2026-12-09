@@ -955,7 +955,7 @@ Every problem with a materialization annotation has one of two outcomes.
 **A mistake fails the load.** An annotation that is wrong as written, or code it covers that Publisher cannot plan, fails the package on every path that loads it: a publish or PATCH, a reload, a restart, a watch-mode save, and a load from a control plane's storage that never passes a publish. A publish answers 400; a load reports the package in `/status` `loadErrors`. A failed reload or watch-mode save keeps serving the model compiled before it, marked `stale: true`, as a compile error does. The message has one line per mistake, each ending with its code in brackets:
 
 ```
-model.malloy: … #(materialize) does not accept `nmae=`; it reads name, inline, … (did you mean `name=`?) [materialize-unknown-key]
+model.malloy: … `nmae=` is not a key `#(materialize)` reads, so it does nothing (did you mean `name=`?) [materialize-unknown-key]
 ```
 
 Fix the annotation each line names, then publish or reload. What fails the load:
@@ -1607,7 +1607,9 @@ So: retire an anchor whose source is absent from `sources` and `refusedSources` 
 An `#(index)` dimension's `indexFingerprint` on `…/entities` names its logical definition, so a
 rebuild of a table beneath it does not change it: an index over `orders_live is orders extend { … }`
 keeps its fingerprint when `orders` is rebuilt with new rows. To re-embed only the indexes a run
-changed, read the build plan's `indexes`, one entry per fingerprinted dimension:
+changed, read the build plan's `indexes`, one entry per fingerprinted dimension (what each
+dimension's note declares is its `indexPolicy` on `…/entities`, and on its entry in
+`annotatedFields` on `GET …/models/{path}`, present whether or not a fingerprint compiled):
 
 ```json
 {

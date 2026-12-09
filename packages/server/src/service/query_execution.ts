@@ -30,11 +30,7 @@ import {
    StoredDataMissingError,
 } from "../errors";
 import { isMissingFile } from "../driver_errors";
-import {
-   redactPgSecrets,
-   redactSignedUrlParams,
-   redactStorageUrls,
-} from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
@@ -436,7 +432,7 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
          packageName: ctx.packageName,
          modelPath: ctx.modelPath,
          subject: ctx.subject,
-         driverText: redactSignedUrlParams(redactPgSecrets(errorMessage)),
+         driverText: redactSecrets(errorMessage, "operator"),
       });
       throw new StoredDataMissingError(ctx.subject, { cause: err });
    }
@@ -444,7 +440,7 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    ctx.logFailure(errorMessage, err);
    // Driver text in a 4xx body names no storage path.
    throw new BadRequestError(
-      redactStorageUrls(`${ctx.failurePrefix}: ${errorMessage}`),
+      redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
    );
 }
 

@@ -16,7 +16,7 @@
  */
 
 import { refusalKey } from "./refusal_key";
-import { FRESHNESS_KEYS, freshnessValueProblem } from "../domain/freshness";
+import { freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
 import {
    CARRIED_KEYS,
@@ -31,7 +31,6 @@ import {
 } from "./build_file_generator";
 import { bareFieldPath } from "../reads/gate_reads";
 import {
-   readNotes,
    placementOf,
    persistAnnotationFields,
    tableOwnerOf,
@@ -52,12 +51,12 @@ import {
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    routeOfNote,
-   PUBLISHER_ROUTES,
+   readRouteTag,
+   routeGroup,
+   writesPath,
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_KEYS,
-   OLD_FORM_KEYS,
    MATERIALIZE_NOT_BUILT_CODE,
-   nearestKey,
+   type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { Annotations, isAtomic } from "@malloydata/malloy";
@@ -188,16 +187,10 @@ export const GENERATOR_KEYS: readonly string[] = [
    ...PLANNED_KEYS,
 ];
 
-/** The code of a `#(materialize)` key outside the route's closed set. */
-const MATERIALIZE_UNKNOWN_KEY_CODE = "materialize-unknown-key";
-
 /** What a `watermark=[…]` list anywhere but an incremental pair table is told. */
 const WATERMARK_LIST_REASON =
    "#(materialize) `watermark=` takes a list only on an incremental pair " +
    "table (an inlined join_many); name one dimension";
-
-/** The code of a `#(materialize)` key the route no longer reads. */
-const MATERIALIZE_RETIRED_KEY_CODE = "materialize-retired-key";
 
 /** The code of a `#(materialize)` line that does not parse. */
 const MATERIALIZE_UNPARSEABLE_CODE = "materialize-unparseable";
@@ -251,21 +244,32 @@ function readMaterializeDeclaration(
 ):
    | {
         tag: RouteTag;
+        /** The keys it sets: a deleted key (`-storage`) is not one. */
         keys: string[];
         /** Parse errors: a declaration with any is not read at all. */
         errors: string[];
         /** A line read `@env.`, which the reader dropped. */
         readsEnv: boolean;
+        /** A retired or unknown key, from the registry's key check. */
+        keyFinding?: AnnotationFinding;
      }
    | undefined {
    const notes = declaredNotes(def, contents).filter(
       (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
    );
    if (notes.length === 0) return undefined;
-   const { tag, log } = readNotes(notes, MATERIALIZE_ROUTE);
+   const { tag, log, findings } = readRouteTag(
+      new Annotations({ notes } as ConstructorParameters<
+         typeof Annotations
+      >[0]),
+      "materialize",
+   );
    return {
       tag,
-      keys: [...tag.entries()].map(([key]) => key),
+      keys: [...tag.entries()]
+         .map(([key]) => key)
+         .filter((key) => writesPath(tag, key)),
+      ...(findings[0] ? { keyFinding: findings[0] } : {}),
       errors: log
          .filter((entry) => entry.severity === "error")
          .map((entry) => entry.message),
@@ -274,46 +278,10 @@ function readMaterializeDeclaration(
 }
 
 /**
- * The declaration's retired key (`PUBLISHER_ROUTES.materialize.retiredKeys`),
- * with what to do instead, as a malformed refusal, or undefined.
- */
-function retiredKeyRefusal(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
-): string | undefined {
-   const retired = PUBLISHER_ROUTES.materialize?.retiredKeys ?? {};
-   const key = declaration.keys.find((k) => Object.hasOwn(retired, k));
-   if (key === undefined) return undefined;
-   return `#(materialize) no longer reads \`${key}=\`; ${retired[key]}`;
-}
-
-/**
- * The declaration's key outside the route's closed set, as a malformed
- * refusal, or undefined. A misspelt key must never fall back to a default
- * (a misspelt `name=` would build the table under a defaulted name), so
- * the source is not built, and the publish is refused.
- */
-function unknownKeyRefusal(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
-): string | undefined {
-   const unknown = declaration.keys.filter(
-      (key) => !MATERIALIZE_KEYS.has(key) && !OLD_FORM_KEYS.has(key),
-   );
-   if (unknown.length === 0) return undefined;
-   const near = unknown
-      .map((k) => nearestKey(k, MATERIALIZE_KEYS))
-      .find((k) => k !== undefined);
-   return (
-      `#(materialize) does not accept ${unknown.map((k) => `\`${k}=\``).join(", ")}; ` +
-      `it reads ${[...CARRIED_KEYS, ...CARRIED_GROUPS, ...PLANNED_KEYS].join(", ")}` +
-      (near ? ` (did you mean \`${near}=\`?)` : "")
-   );
-}
-
-/**
  * The declaration's `#@ persist` keys by key path, or why one cannot be
  * carried: a value of the wrong shape (an array where a string goes would
- * otherwise be dropped silently). Unknown keys are refused first
- * ({@link unknownKeyRefusal}).
+ * otherwise be dropped silently). Unknown keys are refused first, by the
+ * registry's key check.
  */
 export function carriedPersistKeys(
    declaration: Pick<
@@ -375,7 +343,9 @@ export function carriedPersistKeys(
    for (const group of CARRIED_GROUPS) {
       if (!declaration.keys.includes(group)) continue;
       if (group === "query_metadata") {
-         const read = readQueryMetadataGroup(declaration.tag.tag(group));
+         const read = readQueryMetadataGroup(
+            routeGroup(declaration.tag, group),
+         );
          if ("problem" in read) {
             return {
                reason: `#(materialize) ${read.problem}`,
@@ -387,26 +357,28 @@ export function carriedPersistKeys(
          }
          continue;
       }
-      const properties = [...(declaration.tag.tag(group)?.entries() ?? [])];
+      const written = [
+         ...(routeGroup(declaration.tag, group)?.entries() ?? []),
+      ];
+      // A deleted property (`-freshness.window`) is not written.
+      const properties = written.filter(([property]) =>
+         declaration.tag.has(group, property),
+      );
+      if (properties.length === 0 && written.length > 0) continue;
       if (properties.length === 0) {
          return {
             reason: `#(materialize) \`${group}\` takes properties, as \`${group}.<name>="…"\``,
          };
       }
       if (group === "freshness") {
-         const problem = freshnessValueProblem(declaration.tag.tag(group)!);
+         const problem = freshnessValueProblem(
+            routeGroup(declaration.tag, group)!,
+         );
          if (problem !== undefined)
             return { reason: `#(materialize) ${problem}` };
       }
       for (const [property, value] of properties) {
          const text = value.text();
-         // `freshness` is a closed group: `window` and `fallback`.
-         if (group === "freshness" && !FRESHNESS_KEYS.has(property)) {
-            return {
-               reason: `#(materialize) \`freshness.${property}\` is not a key it reads; use freshness.window= or freshness.fallback=`,
-               code: MATERIALIZE_UNKNOWN_KEY_CODE,
-            };
-         }
          if (!PLAIN_PROPERTY.test(property) || text === undefined) {
             return {
                reason: `#(materialize) \`${group}.${property}\` must be a plain name with a string value`,
@@ -2095,16 +2067,13 @@ function materializeDeclarationOf(
    // Before any other refusal: a retired key, or one outside the closed
    // set, is malformed (it fails the load), whatever else the source would
    // be refused for.
-   const retiredKey = retiredKeyRefusal(declaration);
-   if (retiredKey)
-      return new Declined(retiredKey, {
-         malformed: MATERIALIZE_RETIRED_KEY_CODE,
-      });
-   const unknownKey = unknownKeyRefusal(declaration);
-   if (unknownKey)
-      return new Declined(unknownKey, {
-         malformed: MATERIALIZE_UNKNOWN_KEY_CODE,
-      });
+   const key = declaration.keyFinding;
+   if (key) {
+      return new Declined(
+         `${key.message}${key.rewrite ? `; ${key.rewrite}` : ""}`,
+         { malformed: key.code },
+      );
+   }
    // Before anything else is read: the line's directives were dropped, so
    // building it would put a table where its author did not say.
    if (declaration.readsEnv) {

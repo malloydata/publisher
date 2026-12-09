@@ -12,6 +12,7 @@ import {
    type Ctx,
 } from "./malloyTree";
 import { parseTagLines } from "./tagParse";
+import { routeGroup } from "../../utils/annotationRoute";
 
 /**
  * What a file's model-level notes make it, by the server's rule
@@ -85,7 +86,7 @@ export function readReportTag(
       motly.length > 0
          ? parseTagLines(parseAnnotation, motly)
          : { tag: undefined, errors: [] };
-   const artifact = tag?.tag("artifact");
+   const artifact = routeGroup(tag, "artifact");
    if (!artifact)
       return modelNotes.some(setsArtifactProperty)
          ? { status: "unparsed", errors }
@@ -99,7 +100,7 @@ export function readReportTag(
    const layout: ReportLayout =
       named === "grid" || named === "linear"
          ? named
-         : hasTiles || tag?.tag("dashboard") !== undefined
+         : hasTiles || routeGroup(tag, "dashboard") !== undefined
            ? "grid"
            : "linear";
    if (layout === "linear" && !hasTiles)

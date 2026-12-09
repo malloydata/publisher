@@ -72,6 +72,7 @@ const SHARED = [
    "ExtractDescription",
    "ExtractDescribedColumn",
    "ExtractNotice",
+   "ExtractInto",
 ];
 
 /** A v1 component in v0's words: its table, destination, manifest and plan-entry names, and no `tableId`. */
@@ -423,6 +424,7 @@ describe("the extracts contract", () => {
                "message",
                "why",
                "fix",
+               "into",
             ]),
          );
          expect(

@@ -487,6 +487,13 @@ export interface LoadPackageResult {
     */
    fileDigests?: Record<string, string>;
    /**
+    * The sha256 of each `.malloynb` notebook this load compiled, by
+    * normalized URL. Apart from {@link fileDigests}, which keep a last good
+    * model serving: a reload installs its recompile only when both match what
+    * the load's gates passed.
+    */
+   notebookDigests?: Record<string, string>;
+   /**
     * The sha256 over what the package serves: each model's text this load's
     * compile read (`UNREADABLE_SHA` for one it could not read), each file the
     * walk read, and the declaration. Present only for a job with

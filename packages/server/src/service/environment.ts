@@ -75,7 +75,7 @@ import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    isTransientDatabaseError,
    TransientTableReadError,
@@ -581,7 +581,9 @@ export class Environment {
     * First loads, version rebinds and manifest binds a transient database
     * error stopped, each retried in the background up to a cap.
     */
-   private readonly transientRetries = new TransientRetries(redactPgSecrets);
+   private readonly transientRetries = new TransientRetries((s) =>
+      redactSecrets(s),
+   );
    /**
     * For each manifest bind's transient retry record, what the failures it
     * counts were binding (`retryManifestBindIfTransient`).
@@ -1821,7 +1823,7 @@ export class Environment {
          // connection string (keyword `password=` or URI userinfo).
          this.transition(packageName, {
             type: "recordLoadError",
-            message: redactPgSecrets(
+            message: redactSecrets(
                error instanceof Error ? error.message : String(error),
             ),
             ...extractFindingsOf(error),
@@ -4765,7 +4767,7 @@ export class Environment {
                        keepUnread: true,
                     })
                   : undefined;
-               const message = redactPgSecrets(
+               const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );
                this.transition(packageName, {
@@ -7003,7 +7005,7 @@ export class Environment {
             if (!this.noteConfiguredPublishFailure(packageName, error)) {
                this.transition(packageName, {
                   type: "recordLoadError",
-                  message: redactPgSecrets(
+                  message: redactSecrets(
                      error instanceof Error ? error.message : String(error),
                   ),
                   ...extractFindingsOf(error),

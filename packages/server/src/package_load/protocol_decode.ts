@@ -348,6 +348,17 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
       );
    }
    if (
+      raw.notebookDigests !== undefined &&
+      !(
+         isRecord(raw.notebookDigests) &&
+         Object.values(raw.notebookDigests).every((d) => typeof d === "string")
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has notebookDigests that are not strings`,
+      );
+   }
+   if (
       raw.sourceContentSha !== undefined &&
       typeof raw.sourceContentSha !== "string"
    ) {

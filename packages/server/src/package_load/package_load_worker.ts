@@ -2202,6 +2202,7 @@ async function loadPackage(
       replacementMatchedExisting,
       ...(refresh ? { refreshedSchemaKeys: [...refresh.refetched] } : {}),
       fileDigests,
+      notebookDigests: Object.fromEntries(files.notebookShas),
       ...(walked
          ? {
               sourceContentSha: servedContentSha(

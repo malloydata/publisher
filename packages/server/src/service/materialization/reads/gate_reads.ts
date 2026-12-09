@@ -41,6 +41,7 @@ import { fieldPathsIn } from "./gate_paths";
 import type { ColumnOrigin, GateReads } from "./gate_reads_types";
 import {
    type IdMembership,
+   queryKey,
    querySourceIDs,
    storedUpstreamResolver,
 } from "./stored_upstream";
@@ -730,7 +731,7 @@ class GateReadWalk {
          return true;
       }
       if (s?.query === undefined) return false;
-      const query = JSON.stringify(s.query);
+      const query = queryKey(s.query);
       if (
          (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
             this.stored.has(id),

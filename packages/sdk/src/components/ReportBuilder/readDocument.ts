@@ -43,7 +43,7 @@ import {
    tagAnnotation,
    tileSteps,
 } from "../../utils/malloyText";
-import { routeOfNote } from "../../utils/annotationRoute";
+import { routeGroup, routeOfNote } from "../../utils/annotationRoute";
 
 /**
  * Read a report file (either layout, anywhere in the package) into a {@link DashboardDocument}.
@@ -264,7 +264,7 @@ export function localGivens(
 /** The control contract off a given's tags; see {@link LocalGiven}. */
 function readControlTags(tag: TagLike | null | undefined): Partial<LocalGiven> {
    if (!tag) return {};
-   const suggest = tag.tag("suggest");
+   const suggest = routeGroup(tag, "suggest");
    const dimension = suggest?.text("dimension");
    const rangeMin = tag.numeric("range_min");
    const rangeMax = tag.numeric("range_max");
@@ -503,7 +503,7 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
    const { tag, errors: tagErrors } = parseTagLines(parseAnnotation, [
       tagAnnotation(artifactAt.text),
    ]);
-   const artifactTag = tag?.tag("artifact");
+   const artifactTag = routeGroup(tag, "artifact");
    const list = readTileList(artifactAt.text);
    if (list === undefined) {
       if (tagErrors.length > 0)
@@ -545,9 +545,12 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
       // A `# drill` is a tag on a dimension's declaration, so the dimensions
       // this file declares are exactly where one can be authored.
       for (const dimension of source.dimensions) {
-         const drillTag = parseAnnotation(
-            tagText(blockAbove(parsed, lines, dimension.line).tags),
-         ).tag?.tag("drill");
+         const drillTag = routeGroup(
+            parseAnnotation(
+               tagText(blockAbove(parsed, lines, dimension.line).tags),
+            ).tag,
+            "drill",
+         );
          if (!drillTag) continue;
          const to = drillTag.textArray("to") ?? [drillTag.text("to") ?? ""];
          drills.push({
@@ -732,7 +735,7 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
    const givens = localGivens(parsed, lines, parseAnnotation as ParseTags);
 
    const startingGivens: Record<string, string> = {};
-   const givensTag = artifactTag?.tag("givens");
+   const givensTag = routeGroup(artifactTag, "givens");
    for (const key of Object.keys(givensTag?.dict ?? {})) {
       const value = givensTag?.text(key);
       if (value !== undefined) startingGivens[key] = value;
@@ -740,8 +743,8 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
 
    // The server's rule: a `dashboard { columns }` that is not a width leaves
    // the default width.
-   const columnsTag = tag?.tag("dashboard")?.has("columns")
-      ? gridWidth(tag.tag("dashboard"), "columns")
+   const columnsTag = routeGroup(tag, "dashboard")?.has("columns")
+      ? gridWidth(routeGroup(tag, "dashboard"), "columns")
       : undefined;
 
    return {

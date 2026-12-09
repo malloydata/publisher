@@ -7724,9 +7724,10 @@ components:
             so in a second `filter-invalid` (`error`, the package still
             loads); one per annotation, `model` naming its file and
             `subject` the source or field.
-            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, still
-            read (one per mark; `warn`); `index.malloy` curation replaces
-            it only where answering 404 by name is acceptable.
+            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
+            no effect and is ignored (one per mark; `warn`); `index.malloy`
+            curation keeps a source from agents, and also makes it
+            unqueryable by name.
             `deprecated-filters`: a model file's `##(filters)`, which
             nothing reads (one per note; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
@@ -7736,8 +7737,8 @@ components:
             `range_min`, `range_max`, `suggest` and its keys); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
-            `agent-hidden-invalid`: a `#(agent-hidden)` where nothing
-            reads it, on a field (`warn`).
+            `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
+            attach, on a field (`warn`).
             `workflow-not-served`: a workflow the manifest declares and
             Publisher refuses, or lists an undeclared or refused set
             (`subject` the workflow's name; the message is the refusal, and
@@ -9634,6 +9635,11 @@ components:
           $ref: "#/components/schemas/EntityJoin"
         indexFingerprint:
           $ref: "#/components/schemas/IndexFingerprint"
+        indexPolicy:
+          $ref: "#/components/schemas/IndexPolicy"
+          description: >-
+            Present on a dimension or column that carries `#(index)`, whether
+            or not `indexFingerprint` is: what its note declares.
     EntityTable:
       type: object
       readOnly: true
@@ -9740,9 +9746,10 @@ components:
           description: The source's own `#(doc)` text, when it has any.
         agentHidden:
           type: boolean
+          deprecated: true
           description: >-
-            The source, or the model file declaring it, carries
-            `#(agent-hidden)`.
+            Always false since 0.23.0, when `#(agent-hidden)` stopped having
+            any effect; removed no earlier than 0.24.0.
         queryable:
           type: boolean
           description: >-
@@ -10118,6 +10125,139 @@ components:
             see docs/authorize.md.
           items:
             type: string
+        materialization:
+          $ref: "#/components/schemas/SourceMaterialization"
+        annotatedFields:
+          type: array
+          description: >-
+            The source's fields with a fact Publisher reads from their
+            annotations, its joined sources' dimensions included by
+            join-qualified path. Absent when none has one. Reported on the
+            model that declares the source.
+          items:
+            $ref: "#/components/schemas/AnnotatedField"
+
+    SourceMaterialization:
+      type: object
+      readOnly: true
+      description: >-
+        How the package's build plan (`GET …/build-plan`) stores the source:
+        PLANNED storage, read from the plan entry of the file that declares
+        the source (a source a model imports reports its own file's entry),
+        so it always agrees with the plan. It does not say a query is
+        answered from a table: one not built yet, one stale past its window
+        whose fallback is live, and one the served copy cannot answer all
+        answer live while the plan still stores the source. What answers is
+        the source's serve verdict (`ServeVerdict.servePath`, and
+        `MaterializationItem.serves`, on `GET …/packages/{pkg}/status`). Absent when the plan does not store
+        the source: it plans no table for it, or refuses it for a reason
+        that answers it live. Also absent when the plan is not available
+        (`…/build-plan` answers `BUILD_PLAN_UNAVAILABLE` or asks the caller
+        to retry), so read the plan to tell that from a source it does not
+        store.
+      required: [origin, refresh]
+      properties:
+        origin:
+          type: string
+          enum: [persist, materialize, extract]
+          description: >-
+            What the source is stored as. `persist` for a plan entry with
+            `origin: persist` (`#@ persist`), `materialize` for one with
+            `origin: materialize` (`#(materialize)`), and `extract` for a
+            query-shaped source annotated `#(extract) into=` (its entry
+            carries `extract`). `extract` also for two sources the plan
+            refuses but never answers live: an extract refused
+            `extract_finding`, whose readers fail closed, and a stored source
+            refused `extract_reader_stored` (serve verdict `extract`), which
+            is answered from the extract's copy. A later release may add a
+            value.
+        refresh:
+          type: string
+          enum: [full, incremental]
+          description: >-
+            The plan entry's `refresh`, with its null read as `full`; `full`
+            for a refused source, which is not built.
+
+    IndexPolicy:
+      type: object
+      readOnly: true
+      description: >-
+        What a dimension's `#(index)` note declares, each key present only
+        when the note writes it; an empty object for a bare `#(index)`.
+        Present exactly when the dimension carries `#(index)`, whether or not
+        its value-index query compiled. Parsed on the registry's `index`
+        route, as the load's `#(index)` checks parse it, so a host need not
+        parse the note itself.
+      properties:
+        refresh:
+          type: string
+          enum: [full, incremental]
+          description: The note's `refresh=`.
+        freshness:
+          type: object
+          description: The note's `freshness.*` keys.
+          properties:
+            window:
+              type: string
+              description: The note's `freshness.window=`, such as `1d`.
+            fallback:
+              type: string
+              enum: [live, stale_ok]
+              description: The note's `freshness.fallback=`.
+
+    FieldRollup:
+      type: object
+      readOnly: true
+      description: >-
+        One rollup the build plan stores a measure in: a plan entry with
+        `origin: rollup` whose `preaggregate.measures` names it.
+      required: [grain]
+      properties:
+        grain:
+          type: array
+          items:
+            type: string
+          description: The entry's `preaggregate.grainDimensions`.
+
+    AnnotatedField:
+      type: object
+      readOnly: true
+      description: >-
+        One field of a source with a fact Publisher reads from its
+        annotations: a dimension's `#(index)`, or the rollups a measure is
+        stored in.
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+          description: >-
+            The field's name, or its join-qualified path (`account.region`)
+            when it is reached through a join.
+        kind:
+          type: string
+          enum: [dimension, measure]
+        indexPolicy:
+          $ref: "#/components/schemas/IndexPolicy"
+        rollups:
+          type: array
+          description: >-
+            Each rollup the build plan stores this measure in, one per grain.
+            Absent when the plan stores it in none.
+          items:
+            $ref: "#/components/schemas/FieldRollup"
+
+    ExtractInto:
+      type: object
+      readOnly: true
+      description: The target an extract's `#(extract) into=` names.
+      required: [connection, table]
+      properties:
+        connection:
+          type: string
+          description: The managed connection `into=` names.
+        table:
+          type: string
+          description: The table name `into=` names on it, as written.
 
     OverlayFile:
       type: object
@@ -16612,6 +16752,13 @@ components:
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
           items:
             $ref: "#/components/schemas/ExtractFix"
+        into:
+          $ref: "#/components/schemas/ExtractInto"
+          description: >-
+            The target the extract's `into=` names, on every finding about a
+            declared extract (a plan's refused source, a run's failure,
+            `/status`). Absent when the finding has no declared target, as on
+            a describe request that names none.
 
     ExtractFix:
       type: object
@@ -16912,6 +17059,14 @@ components:
             declaration's `into=` names: one the environment does not
             configure (or is still creating), or one no storage destination
             builds extracts for.
+        into:
+          $ref: "#/components/schemas/ExtractInto"
+          description: >-
+            The target the declaration's `into=` names, on every finding the
+            binder makes about a declaration whose `into=` parsed. Absent on a
+            finding with no such target: an `into=` that does not parse
+            (`extract-into-invalid`), and a note the scan cannot read as a
+            declaration.
         detail:
           type: string
           description: >-

@@ -220,7 +220,6 @@ const ENTRY_EXPORTS = [
    "./plan_lifecycle:reportRefusedLoadPlan",
    "./reads/gate_reads:gateReadsOfSource",
    "./reads/gate_reads:queryFilterReadsOfQuery",
-   "./plan/rollup_plan:rollupSourceIDOfNote",
    "./run/extract_catalog:snapshotsChangingTables",
    "./run/manifest_loader:isUsableTableName",
    "./run/materialization_build_session:removeStaleBuildDirs",

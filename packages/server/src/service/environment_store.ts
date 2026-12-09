@@ -8,12 +8,7 @@ import {
 } from "./load_findings";
 type DegradedPackage = components["schemas"]["DegradedPackage"];
 import { codesOfLines } from "./annotation_reader";
-import {
-   initFailedLine,
-   redactPgSecrets,
-   redactSignedUrlParams,
-   redactStorageUrls,
-} from "../pg_helpers";
+import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import { Mutex } from "async-mutex";
 import crypto from "crypto";
@@ -1060,8 +1055,9 @@ export class EnvironmentStore
                   throw error;
                }
             } catch (error) {
-               const message = redactPgSecrets(
+               const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
+                  "operator",
                );
                logger.error(
                   `Failed to publish configured package "${configured.name}" as a version; skipping it`,
@@ -1158,7 +1154,7 @@ export class EnvironmentStore
          // Redacted: bound for an HTTP response body.
          this.failedEnvironments.set(
             environmentName,
-            redactPgSecrets(
+            redactSecrets(
                error instanceof Error ? error.message : String(error),
             ),
          );
@@ -1366,9 +1362,7 @@ export class EnvironmentStore
       } catch (error) {
          markNotReady();
          // Redacted because initialization errors can carry connection strings.
-         this.initError = redactSignedUrlParams(
-            redactPgSecrets(messageWithFilesystemCause(error)),
-         );
+         this.initError = redactSecrets(messageWithFilesystemCause(error));
          // A store the migration runner refused is an operator's outcome with a
          // coded reason, not a crash: logged once, without a stack trace.
          const code = (error as { code?: unknown } | null)?.code;
@@ -2486,7 +2480,7 @@ export class EnvironmentStore
       return loadErrors.map((e) => ({
          ...e,
          ...(e.message !== undefined
-            ? { message: redactStorageUrls(e.message) }
+            ? { message: redactSecrets(e.message) }
             : {}),
       }));
    }
@@ -2955,7 +2949,10 @@ export class EnvironmentStore
          `Failed to download or mount location "${location}"`,
          extractErrorDataFromError(error),
       );
-      const message = redactPgSecrets(messageWithFilesystemCause(error));
+      const message = redactSecrets(
+         messageWithFilesystemCause(error),
+         "operator",
+      );
       for (const packageName of packageNames) {
          mountErrors.set(packageName, message);
       }

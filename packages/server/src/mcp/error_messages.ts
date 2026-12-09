@@ -7,7 +7,7 @@ import {
    InvalidQueryRequestError,
    logInternalFailure,
 } from "../errors";
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    isRestrictedByMessage,
    matchMalloyErrorText,
@@ -96,7 +96,7 @@ export function getInternalError(
       };
    }
    // Driver text can quote a storage URL: never in an answer.
-   const errorMessage = redactStorageUrls(
+   const errorMessage = redactSecrets(
       error instanceof Error ? error.message : String(error),
    );
    return {
@@ -166,7 +166,7 @@ export function getMalloyErrorDetails(
 
       // Driver text can quote a storage URL (bucket, organization and
       // database paths): never in an answer.
-      baseMessage = `Error during ${operation} for resource '${modelIdentifier}': ${redactStorageUrls(error.message)}`;
+      baseMessage = `Error during ${operation} for resource '${modelIdentifier}': ${redactSecrets(error.message)}`;
 
       // What Publisher's own errors say they are, read as data; then what a
       // Malloy message says, read as text (malloy_error_text.ts).

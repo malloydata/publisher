@@ -110,8 +110,10 @@ import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
+   routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
+   writesPath,
    type PackageAnnotationFinding,
    type RefusalKey,
 } from "../../annotation_reader";
@@ -420,7 +422,7 @@ function declaredRollupNotes(
 }
 
 /** One `#(rollup)` line, read. */
-export interface Declaration {
+interface Declaration {
    measure: string;
    grain: string[];
    /**
@@ -435,14 +437,15 @@ export interface Declaration {
 }
 
 /**
- * Read one note as a declaration, or a refusal. Unknown keys are malformed on
+ * Read one declaration (a note, with any notes that only delete its keys:
+ * `routeDeclarations`) as a declaration, or a refusal. Unknown keys are malformed on
  * this route (the key set is closed); so is a grain that is not a list of
  * names, a `name=` with no container to place its table in, and an `@env.`
  * reference,
  * which is never read from a route Publisher owns. Each fails the load.
  */
-export function readRollupDeclaration(
-   note: AnnotationNote,
+function readDeclaration(
+   notes: readonly AnnotationNote[],
    measure: string,
    sourceName: string,
 ): Declaration | RollupRefusal {
@@ -453,16 +456,13 @@ export function readRollupDeclaration(
       sourceName,
       measure,
    });
-   if (/@env\./.test(note.text)) {
+   if (notes.some((note) => /@env\./.test(note.text))) {
       return refuse(
          ROLLUP_INVALID_CODE,
          "reads the environment (`@env.`); write the value itself",
       );
    }
-   const { tag, log } = readNotes(
-      [note],
-      routeOfNote(note.text) ?? ROLLUP_ROUTE,
-   );
+   const { tag, log } = readNotes(notes, ROLLUP_ROUTE);
    const errors = log.filter((m) => m.severity === "error");
    if (errors.length > 0) {
       return refuse(
@@ -470,12 +470,14 @@ export function readRollupDeclaration(
          `does not parse (${errors.map((e) => e.message).join("; ")})`,
       );
    }
-   const keys = [...tag.entries()].map(([k]) => k);
+   // The keys it writes: a deleted key (`-name`) is not one.
+   const keys = [...tag.entries()]
+      .map(([k]) => k)
+      .filter((k) => writesPath(tag, k));
    // The retired `namespace=`, in any case, fails below with its rewrite.
    const namespaceKey = keys.find((k) => k.toLowerCase() === "namespace");
    // The `freshness` group is read below, by the freshness grammar.
    const unknown = unreadRouteKeys(tag, ROLLUP_ROUTE, {
-      countDeleted: true,
       countOldForms: true,
    })
       .filter((key) => key.group === undefined)
@@ -748,8 +750,8 @@ function rollupDeclarationsOf(
          refused.push(notAMeasure(name, sourceName));
          continue;
       }
-      for (const note of notes) {
-         const read = readRollupDeclaration(note, name, sourceName);
+      for (const declaration of routeDeclarations(notes, ROLLUP_ROUTE)) {
+         const read = readDeclaration(declaration, name, sourceName);
          if ("outcome" in read) refused.push(read);
          else declarations.push(placed(read));
       }
@@ -2167,48 +2169,4 @@ export function joinOneKeysOf(map: SourceMap): Set<string> {
       }
    }
    return keys;
-}
-
-/**
- * The plan's sourceID for the rollup a `#(rollup)` note on `measure` of the
- * base `baseName` (declared in `modelPath`, at `modelURL`) would plan: its
- * generated name in the base file's rollup companion. Where the note does
- * not read, the measure's path, as a rollup refused before it is planned is
- * keyed. For listing a rollup whose base a load refused.
- */
-export function rollupSourceIDOfNote(
-   noteText: string,
-   measure: string,
-   baseName: string,
-   modelPath: string,
-   modelURL: string,
-): { name: string; sourceID: string } {
-   const companion =
-      rollupCompanionURLOf(modelURL)?.href ??
-      `${modelURL}${ROLLUP_COMPANION_SUFFIX}`;
-   const decl = readRollupDeclaration(
-      {
-         text: noteText,
-         at: {
-            url: modelURL,
-            range: {
-               start: { line: 0, character: 0 },
-               end: { line: 0, character: 0 },
-            },
-         },
-      } as AnnotationNote,
-      measure,
-      baseName,
-   );
-   if ("grain" in decl) {
-      const name = rollupName(
-         baseName,
-         `${baseName}@${modelPath}`,
-         decl.grain,
-         decl,
-      );
-      return { name, sourceID: `${name}@${companion}` };
-   }
-   const name = `${baseName}.${measure}`;
-   return { name, sourceID: `${name}@${companion}` };
 }

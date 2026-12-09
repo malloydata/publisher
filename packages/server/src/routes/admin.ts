@@ -21,6 +21,7 @@ import { loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { type CatalogAdmin, CatalogAdminError } from "../service/catalog_admin";
 import { BadRequestError } from "../errors";
+import { redactSecrets, redactSecretsDeep } from "../redaction";
 import {
    apiRoute,
    logRefusal,
@@ -61,9 +62,11 @@ function adminRoute(
             if (error.headers) res.set(error.headers);
             res.status(error.status).json({
                code: error.status,
-               message: error.message,
+               message: redactSecrets(error.message, "operator"),
                reason: error.reason,
-               ...(error.detail ? { detail: error.detail } : {}),
+               ...(error.detail
+                  ? { detail: redactSecretsDeep(error.detail, "operator") }
+                  : {}),
             });
             return;
          }

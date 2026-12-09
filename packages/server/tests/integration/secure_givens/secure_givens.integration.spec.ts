@@ -15,7 +15,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { Package } from "../../../src/service/package";
 import { startRestE2E } from "../../harness/rest_e2e";
 import { bootMainServer } from "../../harness/main_server";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
@@ -39,10 +38,7 @@ import "shared.malloy"
 
 source: orders is base extend { dimension: tagged is concat(role, $REGION) }
 `;
-import {
-   parseEnvironmentName,
-   parsePackageName,
-} from "../../../src/service/identity";
+import { parseEnvironmentName } from "../../../src/service/identity";
 
 /** A notebook whose cells declare a secure given no model declares. */
 const NOTEBOOK_ONLY = `>>>malloy
@@ -109,15 +105,6 @@ describe("secureGivens on the package responses", () => {
          status: res.status,
          json: (await res.json()) as Record<string, unknown>,
       };
-   }
-
-   async function getPackage(name: string): Promise<Package> {
-      const { environmentStore } = await bootMainServer();
-      const environment = await environmentStore.getEnvironment(
-         parseEnvironmentName(ENV_NAME),
-         false,
-      );
-      return environment.getPackage(parsePackageName(name), false);
    }
 
    async function get(
@@ -222,7 +209,7 @@ describe("secureGivens on the package responses", () => {
          EXPECTED,
       );
    }, 120_000);
-   it("follows the models through a reload in place and a new version", async () => {
+   it("follows the models through each new version", async () => {
       const location = writePackage("editable", {
          "shared.malloy": SHARED,
          "orders.malloy": ORDERS,
@@ -231,16 +218,19 @@ describe("secureGivens on the package responses", () => {
       expect(created.status).toBe(200);
       expect(created.json.secureGivens as SecureGiven[]).toEqual(ROLES_ONLY);
 
-      // In place: the same Package recompiles the tree it serves, as a
-      // materialization refresh or a manifest rebind does, and the summary
-      // must follow the models it installs rather than the ones it replaced.
-      const pkg = await getPackage("editable");
-      const installed = pkg.getPackagePath();
+      // A new version: the summary follows the models it serves rather
+      // than the ones it replaced.
+      const version = (v: string) =>
+         fs.writeFileSync(
+            path.join(location, "publisher.json"),
+            JSON.stringify({ name: "editable", version: v }),
+         );
       fs.writeFileSync(
-         path.join(installed, "shared.malloy"),
+         path.join(location, "shared.malloy"),
          SHARED_WITH_TENANT,
       );
-      await pkg.reloadAllModels({});
+      version("1.0.1");
+      expect((await publish("editable", location)).status).toBe(200);
       const withTenant: SecureGiven[] = [
          ...ROLES_ONLY,
          {
@@ -253,39 +243,41 @@ describe("secureGivens on the package responses", () => {
          withTenant,
       );
 
-      // A new version from the location: ROLES is no longer secure.
+      // Another: ROLES is no longer secure.
       fs.writeFileSync(
          path.join(location, "shared.malloy"),
          SHARED_WITHOUT_SECURE,
       );
-      fs.writeFileSync(
-         path.join(location, "publisher.json"),
-         JSON.stringify({ name: "editable", version: "1.1.0" }),
-      );
+      version("1.1.0");
       const next = await publish("editable", location);
       expect(next.status).toBe(200);
       expect(next.json.secureGivens).toEqual([]);
       expect((await get("editable")).secureGivens).toEqual([]);
    }, 120_000);
 
-   it("is absent while any model fails to compile, and back once it does", async () => {
+   it("keeps the summary of the version that serves through a version the load refuses", async () => {
       const location = writePackage("partial", {
          "shared.malloy": SHARED,
          "orders.malloy": ORDERS,
       });
       expect((await publish("partial", location)).status).toBe(200);
-      const pkg = await getPackage("partial");
-      const orders = path.join(pkg.getPackagePath(), "orders.malloy");
+      const orders = path.join(location, "orders.malloy");
+      const version = (v: string) =>
+         fs.writeFileSync(
+            path.join(location, "publisher.json"),
+            JSON.stringify({ name: "partial", version: v }),
+         );
 
-      // A reload in place keeps a placeholder for the broken file, so the
-      // package serves with one model's givens unknown.
       fs.writeFileSync(orders, `${ORDERS}\nsource: oops is base extend {`);
-      await pkg.reloadAllModels({});
-      const partial = await get("partial");
-      expect(partial).not.toHaveProperty("secureGivens");
+      version("1.0.1");
+      expect((await publish("partial", location)).status).not.toBe(200);
+      expect((await get("partial")).secureGivens as SecureGiven[]).toEqual(
+         ROLES_ONLY,
+      );
 
       fs.writeFileSync(orders, ORDERS);
-      await pkg.reloadAllModels({});
+      version("1.0.2");
+      expect((await publish("partial", location)).status).toBe(200);
       expect((await get("partial")).secureGivens as SecureGiven[]).toEqual(
          ROLES_ONLY,
       );

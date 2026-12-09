@@ -268,6 +268,16 @@ query: g_extract is pg.table('t') -> { select: * }
       expect(scan.findings.at(-1)?.message).toBe(
          "#(extract) on g_extract: freshness.max= is shorter than its freshness window (1d): an extract would fail before it is ever stale",
       );
+      // A finding made once into= has parsed carries its target; the
+      // into-invalid one, and the key checks before it parses, carry none.
+      expect(scan.findings.map((f) => f.into)).toEqual([
+         undefined,
+         undefined,
+         undefined,
+         undefined,
+         undefined,
+         { connection: "credible", table: "g" },
+      ]);
    });
 
    it("reads an incremental extract's keys, and refuses each that is wrong", async () => {
@@ -381,6 +391,10 @@ query: again is pg.table('public.orders') -> { select: id }`,
       expect(scan.findings.map((f) => f.message)).toEqual([
          "orders_extract extracts into credible.orders, as again (n.malloy) does: give each extract its own into= target",
          "again extracts into credible.ORDERS, as orders_extract (m.malloy) does: give each extract its own into= target",
+      ]);
+      expect(scan.findings.map((f) => f.into)).toEqual([
+         { connection: "credible", table: "orders" },
+         { connection: "credible", table: "ORDERS" },
       ]);
    });
 

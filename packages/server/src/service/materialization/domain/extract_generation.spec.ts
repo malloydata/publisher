@@ -34,6 +34,7 @@ const planned = (over: Partial<PlannedExtract> = {}): PlannedExtract => ({
    sourceID: "orders_extract@a.malloy",
    target: "credible.orders",
    connection: "credible",
+   table: "orders",
    address: ADDRESS,
    queryName: "orders_extract",
    modelPath: "a.malloy",
@@ -564,6 +565,7 @@ describe("a refused extract's finding", () => {
          message: "m",
          why: "w",
          fix: [],
+         into: { connection: "credible", table: "orders" },
       });
       expect(extractFindingOf(planned())).toBeUndefined();
    });
