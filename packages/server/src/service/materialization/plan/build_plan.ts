@@ -3186,7 +3186,10 @@ function asOfBuildOf(
          name: table.source.name,
          ...(table.modelPath ? { modelPath: table.modelPath } : {}),
          reads: currentTimeReadsOf(table.source),
-         ...(table.materialize ? { materialize: true as const } : {}),
+         ...(table.materialize ||
+         (table.kind !== "rollup" && table.spelling === "materialize")
+            ? { materialize: true as const }
+            : {}),
       };
    }
    return out;

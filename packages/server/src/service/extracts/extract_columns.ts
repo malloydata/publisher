@@ -151,6 +151,17 @@ function isNestResult(field: FieldDef): boolean {
    );
 }
 
+/**
+ * `field`'s type as a refusal names it: a native column by the origin's own
+ * type (`GEOGRAPHY`), as the describe's refusal names it, else Malloy's.
+ */
+function typeNameOf(field: FieldDef): string {
+   const def = field as unknown as TypeDef;
+   return def.type === "sql native" && def.rawType
+      ? def.rawType.toUpperCase()
+      : String(def.type);
+}
+
 /** The predictor that reads Malloy's result types. */
 export const malloyTypePredictor: ExtractColumnPredictor = {
    async predict(query, declaration) {
@@ -161,7 +172,7 @@ export const malloyTypePredictor: ExtractColumnPredictor = {
          // A nest: result is refused, but its stand-in keeps its record
          // type, so a reader through its rows compiles and is refused.
          if (duckdbType === undefined || isNestResult(field)) {
-            unmapped.push({ name: field.name, type: String(field.type) });
+            unmapped.push({ name: field.name, type: typeNameOf(field) });
          }
          columns.push({
             name: field.name,

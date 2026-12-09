@@ -979,7 +979,7 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
       );
       expect(errorReason(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
-         "(extract-type-unmapped: tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
+         "(extract-type-unmapped: tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly",
       );
       expect(
          (await served.runSQL(`SELECT id FROM credible.extracts.${sibling}`))
@@ -1001,7 +1001,7 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
             "credible.tagged",
             "refused",
             "extract-type-unmapped",
-            "tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
+            "tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly",
          ],
       ]);
       // Nothing builds it: its plan entry carries the refusal.
@@ -1032,7 +1032,7 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
             modelPath: "r.malloy",
             subject: "tagged_extract",
             message:
-               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
+               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
          },
       ]);
    });

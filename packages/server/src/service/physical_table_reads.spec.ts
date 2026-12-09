@@ -28,9 +28,17 @@ const EXTRACT = "orders__x0123456789abcdef__g3";
 
 let connection: DuckDBConnection;
 let runtime: Runtime;
+let workingDirectory: string;
 
 beforeAll(async () => {
-   connection = new DuckDBConnection("wh", ":memory:");
+   // db-duckdb shares one `:memory:` instance per working directory across
+   // the process, so a directory of this file's own keeps its tables apart.
+   workingDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "physical-wh-"));
+   connection = new DuckDBConnection({
+      name: "wh",
+      databasePath: ":memory:",
+      workingDirectory,
+   });
    for (const table of [STORED, EXTRACT, "orders"]) {
       await connection.runSQL(`CREATE TABLE ${table} AS SELECT 1 AS n`);
    }
@@ -42,6 +50,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
    await connection?.close();
+   await fs.rm(workingDirectory, { recursive: true, force: true });
 });
 
 async function readsOf(text: string) {
