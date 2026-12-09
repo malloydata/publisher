@@ -6052,15 +6052,19 @@ components:
             table at its address clears it.
         serves:
           type: string
-          enum: [serves, after_build, live, not_judged]
+          enum: [serves, after_build, live, extract, not_judged]
           description: >-
             How queries on it are answered right now. `serves`: from its
             bound table. `after_build`: nothing is bound yet; they are
             answered live now and from its table once a build binds one.
             `live`: answered live, for `reason`, and a build alone does not
             change that (a failed item with nothing bound is `live`).
-            `not_judged`: no serve verdict was computed: a refused item, or a
-            draft a compile planned without binding.
+            `extract`: a `refused` item with no table of its own whose queries
+            are answered from the copy of the extract it reads, never live
+            (`reason` `extract_reader_stored`). `not_judged`: no serve verdict
+            was computed: any other refused item, or a draft a compile planned
+            without binding. Releases before 0.23.0 said `not_judged` for an
+            `extract` item.
         queries:
           type: array
           items:
@@ -6166,7 +6170,7 @@ components:
                 enum: [built, awaiting_build, not_buildable, refused, failed]
               serves:
                 type: string
-                enum: [serves, after_build, live, not_judged]
+                enum: [serves, after_build, live, extract, not_judged]
               reason:
                 type: string
                 description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.
@@ -6216,8 +6220,14 @@ components:
             its table once a build binds it (unlike a `*-not-built` package
             warning, which names a declaration that is refused and is never
             built here). `live`: no query is answered from it, for `reason`,
-            until something changes. `not_built` is retained, no longer
-            produced: releases before this one said it for `awaiting_build`.
+            until something changes. `extract`: a stored source refused
+            because it reads an extract's reader (`RefusedSource.reason`
+            `extract_reader_stored`), which has no table of its own and whose
+            queries are answered from the extract's copy, never live; it
+            carries no `reason` and no `fixes` (releases before 0.23.0 said
+            `live` with `reason` `refused`). `not_built` is retained, no
+            longer produced: releases before this one said it for
+            `awaiting_build`.
         reason:
           type: string
           description: >-
@@ -6338,6 +6348,7 @@ components:
             declared from the plan's output columns (no table is built):
             `served_copy` (the served copy re-roots it on its table, or reads
             it through a base it re-roots), `rollup` (a rollup the rollup leg
+            reads), `extract` (an `extract` verdict: the extract's copy it
             reads), or `live`, with `servePathReason`. An open string, so a
             later release can add a path; treat an unknown value as `live`.
         servePathReason:

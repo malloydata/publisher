@@ -50,6 +50,7 @@ const SERVES_TEXT: Record<string, string> = {
   serves: "served from its table",
   after_build: "served from its table once built",
   live: "answered live",
+  extract: "answered from the extract it reads",
   not_judged: "serving not judged",
 };
 
