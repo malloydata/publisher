@@ -8,12 +8,10 @@
  * (`<leaf>__p<hash>`, where it would read `<pkg>__<file>__<base>_by_<grain>`),
  * as a `name=` does under `scope: "version"`; the hash, and so uniqueness,
  * stays Publisher's.
- * `namespace=`, the older spelling of the container, is read for one more
- * release with a `deprecated-rollup-namespace` warning, in the same
- * container under the readable prefix. A
- * rollup with no placement of its own inherits its base's database `name=`
- * container, from `#@ persist` or `#(materialize)`, so the two spellings land
- * in one schema. A rollup's table never takes its base's table, whatever the
+ * `namespace=`, the older spelling of the container, is retired: it fails
+ * the load, naming the `name=` to write. A rollup with no placement of its
+ * own inherits its base's database `name=` container, from `#@ persist` or
+ * `#(materialize)`. A rollup's table never takes its base's table, whatever the
  * two `name=`s say (#1794's distinct-name rules).
  */
 

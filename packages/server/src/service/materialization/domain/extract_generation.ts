@@ -161,9 +161,8 @@ export interface PlannedExtract {
    /** The retired `storage=` declaration it was generated from, when it was. */
    generatedFrom?: ExtractPlanWire["generatedFrom"];
    /**
-    * A generated extract's `query_metadata`, from the declaration it was
-    * generated from: its origin reads carry it over the package's. Never on
-    * the wire.
+    * Its `#(extract)`'s `query_metadata`: its origin reads carry it over the
+    * package's. Never on the wire.
     */
    queryMetadata?: Record<string, string>;
    /**

@@ -889,7 +889,7 @@ describe("an extract build's origin reads", () => {
       expect(bags).toEqual([expected, expected]);
    });
 
-   it("carry a rewritten storage= declaration's query_metadata over the package's, the enforced layer still winning", async () => {
+   it("carry an #(extract)'s query_metadata, hand-written or rewritten from storage=, over the package's, the enforced layer still winning", async () => {
       const bags: unknown[] = [];
       const built = await build(
          planned({ queryMetadata: { team: "growth", billing: "mine" } }),
@@ -900,7 +900,7 @@ describe("an extract build's origin reads", () => {
       expect(bags).toEqual([{ ...expected, team: "growth" }]);
    });
 
-   it("carry their file's ## and source's #@ query_metadata as a query against that source does: package, file, source, then a generated extract's own, the enforced layer still winning", async () => {
+   it("carry their file's ## and source's #@ query_metadata as a query against that source does: package, file, source, then the #(extract)'s own, the enforced layer still winning", async () => {
       const bags: unknown[] = [];
       const built = await build(
          planned({

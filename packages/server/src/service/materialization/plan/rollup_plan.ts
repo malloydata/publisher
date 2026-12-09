@@ -110,8 +110,8 @@ import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
-   ROLLUP_ROUTE_KEYS,
    routeOfNote,
+   unreadRouteKeys,
    type PackageAnnotationFinding,
    type RefusalKey,
 } from "../../annotation_reader";
@@ -473,9 +473,14 @@ function readDeclaration(
    const keys = [...tag.entries()].map(([k]) => k);
    // The retired `namespace=`, in any case, fails below with its rewrite.
    const namespaceKey = keys.find((k) => k.toLowerCase() === "namespace");
-   const unknown = keys.filter(
-      (k) => !ROLLUP_ROUTE_KEYS.has(k) && k !== namespaceKey,
-   );
+   // The `freshness` group is read below, by the freshness grammar.
+   const unknown = unreadRouteKeys(tag, ROLLUP_ROUTE, {
+      countDeleted: true,
+      countOldForms: true,
+   })
+      .filter((key) => key.group === undefined)
+      .map(({ path }) => path)
+      .filter((path) => path !== namespaceKey);
    if (unknown.length > 0) {
       return refuse(
          "rollup-unknown-key",

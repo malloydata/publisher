@@ -678,10 +678,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          (w) => w.code === "storage-rewritten",
       );
       expect(rewritten?.message).toContain(
-         `write \`#(extract) into="credible.${table("keys", "keyed")}" refresh="incremental" watermark="id" merge_key=["id"]\``,
-      );
-      expect(rewritten?.message).toContain(
-         "its query_metadata (team) rides its extract's origin reads",
+         `write \`#(extract) into="credible.${table("keys", "keyed")}" refresh="incremental" watermark="id" merge_key=["id"] query_metadata.team="growth"\``,
       );
    });
 

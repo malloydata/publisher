@@ -52,8 +52,8 @@ import {
 } from "../../utils";
 import {
    declaresRoute,
-   EXTRACT_KEYS,
    sigilLineNames,
+   unreadRouteKeys,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -64,6 +64,7 @@ import {
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
 import type { QueryMetadata } from "../query_metadata";
+import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
 import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
@@ -85,9 +86,6 @@ import {
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
-
-/** The keys of `#(extract)`'s `freshness` group. */
-const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
 
 /**
  * An `into=` part: a letter or underscore, then letters, digits and
@@ -128,11 +126,7 @@ export interface ExtractDeclaration {
     * and a finding that refuses it fails the package's load.
     */
    generatedFrom?: GeneratedFrom;
-   /**
-    * A generated extract's `query_metadata`, from the declaration it was
-    * generated from: its origin reads carry it. A hand-written `#(extract)`
-    * takes none.
-    */
+   /** Its `#(extract)`'s `query_metadata`, which its origin reads carry. */
    queryMetadata?: QueryMetadata;
    /**
     * The names a query-shaped source target's access gates, and its
@@ -2722,9 +2716,6 @@ function declarationsOf(
                     gateReads: gateSource ? gateReadsOf(file, gateSource) : [],
                  }
                : {}),
-            ...(rewrite?.queryMetadata
-               ? { queryMetadata: { ...rewrite.queryMetadata } }
-               : {}),
             queryText,
             compileQueryName:
                target.kind === "query" ? def.name : EXTRACT_QUERY_NAME,
@@ -3531,6 +3522,7 @@ function readDeclaration(
         | "freshnessWindow"
         | "freshnessMax"
         | "incrementalBuild"
+        | "queryMetadata"
      >
    | undefined {
    let ok = true;
@@ -3538,24 +3530,15 @@ function readDeclaration(
       ok = false;
       finding(code, message);
    };
-   for (const [k] of tag.entries()) {
-      if (!tag.has(k)) continue;
-      if (!EXTRACT_KEYS.has(k)) {
-         fail(
-            "extract-unknown-key",
-            `${k}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`,
-         );
-      }
-   }
-   const freshness = tag.tag("freshness");
-   for (const [k] of freshness?.entries() ?? []) {
-      if (!freshness?.has(k)) continue;
-      if (!EXTRACT_FRESHNESS_KEYS.has(k)) {
-         fail(
-            "extract-unknown-key",
-            `freshness.${k}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`,
-         );
-      }
+   for (const { path, group } of unreadRouteKeys(tag, "extract", {
+      countOldForms: true,
+   })) {
+      fail(
+         "extract-unknown-key",
+         group !== undefined
+            ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
+            : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
+      );
    }
    const into = tag.text("into");
    const parts = into?.split(".") ?? [];
@@ -3588,6 +3571,12 @@ function readDeclaration(
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
+   const metadata = tag.has("query_metadata")
+      ? readQueryMetadataGroup(tag.tag("query_metadata"))
+      : undefined;
+   if (metadata && "problem" in metadata) {
+      fail("extract-invalid", metadata.problem);
+   }
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
@@ -3595,6 +3584,9 @@ function readDeclaration(
       ...(incrementalBuild ? { incrementalBuild } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
+      ...(metadata && "queryMetadata" in metadata
+         ? { queryMetadata: metadata.queryMetadata }
+         : {}),
    };
 }
 

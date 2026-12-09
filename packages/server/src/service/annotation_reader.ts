@@ -224,20 +224,24 @@ export function tagPayloadKeys(payload: string): string[] {
    return [...new Set(keys)];
 }
 
-/**
- * `#(index)`'s keys, as dotted paths: the ones the hosted indexer reads. A
- * closed set: any other key is `index-unknown-key`, which fails the load
- * (service/index_note.ts).
- */
-export const INDEX_KEY_PATHS: readonly string[] = [
-   "refresh",
-   "freshness.window",
-   "freshness.fallback",
-];
+/** `#(index)`'s top-level keys: `freshness` is a group ({@link INDEX_GROUPS}). */
+const INDEX_KEYS: ReadonlySet<string> = new Set(["refresh", "freshness"]);
 
-/** `#(index)`'s top-level keys, from {@link INDEX_KEY_PATHS}. */
-const INDEX_KEYS: ReadonlySet<string> = new Set(
-   INDEX_KEY_PATHS.map((path) => path.split(".")[0] ?? path),
+/** `#(index)`'s groups and their keys, as on `#(materialize)`. */
+const INDEX_GROUPS: Readonly<Record<string, ReadonlySet<string>>> = {
+   freshness: FRESHNESS_KEYS,
+};
+
+/**
+ * `#(index)`'s keys, as dotted paths: the ones the hosted indexer reads,
+ * from its key set and groups. A closed set: any other key is
+ * `index-unknown-key`, which fails the load (service/index_note.ts).
+ */
+export const INDEX_KEY_PATHS: readonly string[] = [...INDEX_KEYS].flatMap(
+   (key) => {
+      const group = INDEX_GROUPS[key];
+      return group ? [...group].map((k) => `${key}.${k}`) : [key];
+   },
 );
 
 /** The one spelling the index reads: `#(index)`, then a space or the end. */
@@ -338,7 +342,7 @@ export function isIndexFamilyNote(text: string): boolean {
 }
 
 /** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
-const AGENT_HIDDEN_ROUTE = "agent-hidden";
+export const AGENT_HIDDEN_ROUTE = "agent-hidden";
 
 /**
  * Every spelling of the mark that hides, past Malloy's own route: a malformed
@@ -438,6 +442,11 @@ export interface RouteSpec {
    grammar: string;
    /** For a `tag` payload: every top-level key the route accepts. */
    keys?: ReadonlySet<string>;
+   /**
+    * A key of {@link keys} that is a group of keys (`freshness.window=`):
+    * the group's closed key set. Any other key in it does nothing.
+    */
+   groups?: Readonly<Record<string, ReadonlySet<string>>>;
    /** Keys the route no longer accepts, each with what to write instead. */
    retiredKeys?: Readonly<Record<string, string>>;
    /**
@@ -455,7 +464,194 @@ export interface RouteSpec {
     * note on it fails the load, with the rewrite to the route it aliases.
     */
    retired?: true;
+   /**
+    * Whether the registry's own findings on this route fail the load
+    * (`"fail"`, the default) or warn (`"warn"`): the placement, parse,
+    * key and deprecation checks. A route warns while deployed packages still
+    * write it, and moves to `"fail"` once none would stop loading.
+    */
+   enforcement?: "warn" | "fail";
+   /**
+    * The route is deprecated as a whole, and this is what to write instead.
+    * Every note on it, where the route attaches, is one finding, set by
+    * {@link deprecation}.
+    */
+   replacedBy?: string;
+   /**
+    * With {@link replacedBy}: whether a note on the route warns
+    * `deprecated-<route>` (`"warn"`), still read, or fails the load as
+    * `<route>-retired` (`"fail"`).
+    */
+   deprecation?: "warn" | "fail";
+   /**
+    * On the `#` route: the tags Publisher owns there, by top-level key, each
+    * where it attaches. Malloy's render tags on the route stay Malloy's.
+    */
+   ownedTags?: Readonly<Record<string, OwnedTag>>;
 }
+
+/**
+ * A MOTLY tag Publisher owns on the `#` route where it attaches: `## artifact
+ * { … }` on the model, `# drill { … }` on a field, `# label="…"` on a given.
+ */
+export interface OwnedTag {
+   /** Where Publisher reads it. Anywhere else, the tag is Malloy's, or nothing's. */
+   attachesTo: readonly Placement[];
+   /**
+    * Its properties' closed key set: any other is `<tag>-unknown-key`
+    * ({@link ownedTagUnknownKeyCode}). Absent, its properties are the author's
+    * own names (`givens { REGION=… }`), or it takes a value and no properties.
+    */
+   keys?: ReadonlySet<string>;
+   /**
+    * Its own reader checks its keys, against {@link keys}: what it reports.
+    * The registry's key check leaves the tag to it.
+    */
+   ownKeyCheck?: string;
+   /** A key its own reader reports, which the key check leaves to it. */
+   reportedElsewhere?: Readonly<Record<string, string>>;
+   /** What to write for a key that lands in the tag by mistake. */
+   hints?: Readonly<Record<string, string>>;
+   /** What it holds, in a sentence: the reference page shows it. */
+   grammar: string;
+   /**
+    * Whether an unknown key fails the load or warns. Every owned tag warns
+    * today: a package that loads must not stop loading on a key nothing read.
+    */
+   enforcement: "warn" | "fail";
+}
+
+/** Where a query's result carries a tag: on the query, a view or a field. */
+const RESULT_PLACEMENTS: ReadonlySet<Placement> = new Set([
+   "query",
+   "view",
+   "dimension",
+   "measure",
+]);
+
+/** The `#` route's owned tags ({@link RouteSpec.ownedTags}). */
+const OWNED_TAGS: Readonly<Record<string, OwnedTag>> = {
+   // On a named query, the original single-query dashboard form, still read
+   // as a grid report.
+   artifact: {
+      attachesTo: ["model", "query"],
+      keys: new Set(["title", "tiles", "givens", "autorun", "layout"]),
+      reportedElsewhere: { kind: "`report-kind-removed`" },
+      hints: {
+         dashboard:
+            "The grid width is a sibling of the artifact tag, not a property of it: close the artifact braces first, as `## artifact { … } dashboard { columns=N }`.",
+         dashboard_columns:
+            "The grid width is written beside the artifact tag: `## artifact { … } dashboard { columns=N }`.",
+      },
+      ownKeyCheck: "the report lint's `does nothing in Publisher` warning",
+      grammar:
+         "A report: `layout` `grid` or `linear`, `title`, `tiles` the list of tiles, `givens` starting values, `autorun`.",
+      enforcement: "warn",
+   },
+   dashboard: {
+      attachesTo: ["model"],
+      keys: new Set(["columns"]),
+      grammar:
+         "A grid report's width, beside the artifact tag: `## dashboard { columns=N }`. On a query or a view, `# dashboard` is Malloy's render tag.",
+      enforcement: "warn",
+   },
+   drill: {
+      attachesTo: ["dimension", "measure", "view", "query"],
+      keys: new Set(["to", "given"]),
+      grammar:
+         "Report click-through: `to` the report or reports to open, `given` the given the clicked value sets.",
+      enforcement: "warn",
+   },
+   givens: {
+      attachesTo: ["model"],
+      grammar:
+         "Starting values for a report's controls, keyed by given name: `## givens { REGION=f'US' }`.",
+      enforcement: "warn",
+   },
+   query_metadata: {
+      attachesTo: ["model"],
+      grammar:
+         'Properties written into every query this file runs, keyed by property name: `## query_metadata.team="growth"`.',
+      enforcement: "warn",
+   },
+   label: {
+      attachesTo: ["given"],
+      grammar: "A given's control label.",
+      enforcement: "warn",
+   },
+   description: {
+      attachesTo: ["given"],
+      grammar: "A given's help text.",
+      enforcement: "warn",
+   },
+   control: {
+      attachesTo: ["given"],
+      grammar: "A given's control: `select` or `multiselect`.",
+      enforcement: "warn",
+   },
+   range_min: {
+      attachesTo: ["given"],
+      grammar: "A numeric given's lowest value.",
+      enforcement: "warn",
+   },
+   range_max: {
+      attachesTo: ["given"],
+      grammar: "A numeric given's highest value.",
+      enforcement: "warn",
+   },
+   suggest: {
+      attachesTo: ["given"],
+      keys: new Set(["query", "source", "dimension"]),
+      grammar:
+         "Where a given's control finds its options: a `query`, or a `source` and a `dimension`.",
+      enforcement: "warn",
+   },
+};
+
+/**
+ * The code of an unknown key on an owned tag: `given-control-unknown-key`
+ * on a given, where every key of the `#` tag is Publisher's, and
+ * `<tag>-unknown-key` elsewhere (`drill-unknown-key`).
+ */
+export function ownedTagUnknownKeyCode(tag: string): string {
+   const owned = OWNED_TAGS[tag];
+   return owned?.attachesTo.every((p) => p === "given")
+      ? GIVEN_CONTROL_UNKNOWN_KEY_CODE
+      : `${tag.replaceAll("_", "-")}-unknown-key`;
+}
+
+/** A key on a given's `#` tag that is not a control's. */
+export const GIVEN_CONTROL_UNKNOWN_KEY_CODE = "given-control-unknown-key";
+
+/**
+ * A deprecated route's code, spelled with the route itself (an alias's own
+ * name): `deprecated-<route>` while its `deprecation` is `"warn"`,
+ * `<route>-retired` once it is `"fail"`.
+ */
+export function deprecatedRouteCode(route: string): string {
+   const word = route.replaceAll("_", "-");
+   return PUBLISHER_ROUTES[route]?.deprecation === "warn"
+      ? `deprecated-${word}`
+      : `${word}-retired`;
+}
+
+/** The owned tags that attach to `placement`, by name. */
+export function ownedTagsAt(placement: Placement): [string, OwnedTag][] {
+   return Object.entries(OWNED_TAGS).filter(([, tag]) =>
+      tag.attachesTo.includes(placement),
+   );
+}
+
+/**
+ * The top-level keys Publisher owns on a query's result: the owned tags that
+ * attach to a query, a view or a field, which the renderer reports as
+ * unknown render tags because it does not read them. A model-level tag
+ * (`## query_metadata`) never reaches a result as Publisher's, so the
+ * renderer's warning on one there stands.
+ */
+export const OWNED_RESULT_TAGS: readonly string[] = Object.entries(OWNED_TAGS)
+   .filter(([, tag]) => tag.attachesTo.some((p) => RESULT_PLACEMENTS.has(p)))
+   .map(([name]) => name);
 
 /** The `#@` persistence route's keys: `persist` and its directives. */
 export const PERSIST_KEYS: ReadonlySet<string> = new Set([
@@ -510,8 +706,9 @@ export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * `#(extract)`'s keys: the target it builds into (`into=`), its `freshness`
- * group (`window`, `max`), and the incremental build's keys (`refresh=`,
- * `watermark=`, `merge_key=`, `lookback=`). A closed set: any other key is a
+ * group (`window`, `max`), the incremental build's keys (`refresh=`,
+ * `watermark=`, `merge_key=`, `lookback=`), and the `query_metadata` its
+ * origin reads carry. A closed set: any other key is a
  * finding that fails the load (service/extracts/extract_scan.ts). How an
  * output column compares is declared on the column (`#(column) compare=`).
  */
@@ -522,7 +719,22 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
    "watermark",
    "merge_key",
    "lookback",
+   "query_metadata",
 ]);
+
+/**
+ * `#(extract)`'s `freshness` group: an extract is never answered live, so it
+ * takes a window and a `max`, never a fallback.
+ */
+export const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
+   "window",
+   "max",
+]);
+
+/** The `freshness` group of a route that reads it as `#(materialize)` does. */
+const FRESHNESS_GROUP: Readonly<Record<string, ReadonlySet<string>>> = {
+   freshness: FRESHNESS_KEYS,
+};
 
 /**
  * `#(column)`'s keys: how an extract's output column compares
@@ -639,6 +851,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          'MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`.',
       keys: INDEX_KEYS,
+      groups: INDEX_GROUPS,
       // Package-level knobs a dimension may not set.
       retiredKeys: {
          sharing: "set materialization.scope in publisher.json",
@@ -652,6 +865,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["dimension"],
       grammar: "Retired: write `#(index)`.",
       keys: INDEX_KEYS,
+      groups: INDEX_GROUPS,
       aliasOf: "index",
       retired: true,
    },
@@ -673,12 +887,15 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
    },
    // The report prose spelling `(markdown)` replaced, read only as a
-   // floating `##(text)` note.
+   // floating `##(text)` note. Retired: a note on it fails the load.
    text: {
       payload: "prose",
       attachesTo: ["model"],
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
       aliasOf: "markdown",
+      replacedBy:
+         "write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else",
+      deprecation: "fail",
    },
    "@": {
       payload: "tag",
@@ -689,6 +906,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source for one release; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `rollup-invalid`, with the `#(rollup)` line to write instead.",
       keys: PERSIST_KEYS,
+      groups: FRESHNESS_GROUP,
       retiredKeys: {
          sharing: SHARING_RETIRED,
          schedule: SCHEDULE_RETIRED,
@@ -705,6 +923,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live` or `stale_ok`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
       keys: MATERIALIZE_KEYS,
+      groups: FRESHNESS_GROUP,
       retiredKeys: {
          sharing: SHARING_RETIRED,
          schedule: SCHEDULE_RETIRED,
@@ -719,6 +938,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
+      groups: FRESHNESS_GROUP,
    },
    // `#(rollup)`'s retired spelling, registered so every note on it fails
    // the load (service/retired_preaggregate.ts) with the rewrite to
@@ -730,6 +950,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       keys: ROLLUP_ROUTE_KEYS,
       aliasOf: "rollup",
       retired: true,
+      groups: FRESHNESS_GROUP,
    },
    // An extract anywhere else is refused by the extract scan itself
    // (`extract-invalid`).
@@ -737,8 +958,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source", "query", "view"],
       grammar:
-         "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.",
+         "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key`, `lookback` and `query_metadata` as on `#(materialize)`.",
       keys: EXTRACT_KEYS,
+      groups: { freshness: EXTRACT_FRESHNESS_KEYS },
    },
    // How an extract's output column compares. On a source or the model it
    // is misplaced; its own reader checks its keys and its parse.
@@ -748,6 +970,42 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
       keys: COLUMN_KEYS,
+   },
+   // Deprecated. Hides a source from agent retrieval and the agent catalog;
+   // it stays queryable by name (retrieval/model/catalog.ts,
+   // entities/source_extraction.ts). Read in every spelling
+   // `marksAgentHidden` lists, and each one warns.
+   "agent-hidden": {
+      payload: "none",
+      attachesTo: ["model", "source"],
+      grammar:
+         "None. On a source it keeps the source out of agent retrieval and the agent catalog; `##(agent-hidden)` on a model file does so for every source the file declares. The source stays queryable by name. Still read while it warns.",
+      replacedBy:
+         "where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now",
+      deprecation: "warn",
+      enforcement: "warn",
+   },
+   // Deprecated, still read (service/filter.ts): every source declaring one
+   // warns `deprecated-filter-annotation` with the rewrite to `given:`.
+   filter: {
+      payload: "tag",
+      attachesTo: ["source"],
+      grammar:
+         'Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement: `dimension` the dimension to filter, `type` one of `equal`, `in`, `like`, `greater_than`, `less_than`, `name` the filter\'s name (the dimension\'s, by default), and `implicit` and `required`, each a bare flag (`required`, never `required=true`). Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.',
+      keys: new Set(["name", "dimension", "type", "implicit", "required"]),
+      enforcement: "warn",
+   },
+   // Deprecated: a notebook's filter panel, which Publisher no longer has.
+   // Publisher reads nothing on it.
+   filters: {
+      payload: "list",
+      attachesTo: ["model"],
+      grammar:
+         'Deprecated: a list of `"source.dimension"` names that configured a notebook\'s filter panel. Publisher reads nothing on it.',
+      replacedBy:
+         "declare a `given:` for each filter and read it in the source, which every report renders as a control (docs/givens.md)",
+      deprecation: "warn",
+      enforcement: "warn",
    },
    test: RESERVED,
    dbt: RESERVED,
@@ -761,7 +1019,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    "": {
       payload: "tag",
       attachesTo: EVERY_PLACEMENT,
-      grammar: "Malloy's MOTLY tags, read by the renderer and by Publisher.",
+      grammar:
+         "Malloy's MOTLY tags, read by the renderer, and the tags Publisher owns where they attach (below). On a given every key is Publisher's.",
+      ownedTags: OWNED_TAGS,
    },
 };
 
@@ -926,39 +1186,42 @@ export function readRouteTag(
    const accepted = keys ?? spec?.keys;
    const findings: AnnotationFinding[] = [];
    const spelled = routeSpelling(route);
+   const retiredKeyCode = `${route === "@" ? "persist" : route}-retired-key`;
    if (accepted) {
+      const unread = unreadRouteKeys(tag, route, {
+         keys: accepted,
+         countDeleted: true,
+      });
+      const unknown = ({ path, near }: UnreadKey): AnnotationFinding => ({
+         route,
+         // Every route's key set is closed: a typo (`nmae=`) would otherwise
+         // build under a defaulted name.
+         outcome: "malformed",
+         code: `${routeCodeWord(route)}-unknown-key`,
+         message: `\`${path}=\` is not a key \`${spelled}\` reads, so it does nothing${didYouMean(route, near)}`,
+      });
       for (const [key] of tag.entries()) {
          const retired = retiredRewrite(spec, key);
          if (retired !== undefined) {
             findings.push({
                route,
                outcome: "malformed",
-               code: `${route === "@" ? "persist" : route}-retired-key`,
+               code: retiredKeyCode,
                message: `\`${key}=\` is no longer read on \`${spelled}\``,
                rewrite: retired,
                key,
             });
-         } else if (!accepted.has(key) && !OLD_FORM_KEYS.has(key)) {
-            const near = nearestKey(key, accepted);
-            findings.push({
-               route,
-               // Every materialization route's key set is closed: a typo
-               // (`nmae=`) would otherwise build under a defaulted name.
-               outcome: "malformed",
-               code: `${routeCodeWord(route)}-unknown-key`,
-               message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${didYouMean(route, near)}`,
-            });
+            continue;
          }
+         const top = unread.find((u) => !u.group && u.path === key);
+         if (top) findings.push(unknown(top));
       }
-      // `freshness` is a group of two keys on every route that carries it
-      // (`freshness.window=`, `freshness.fallback=`); another key in it does
-      // nothing.
-      const group = accepted.has("freshness")
-         ? tag.tag("freshness")
-         : undefined;
       // A value the publisher cannot read is invalid, on `#@ persist` as on
       // every route that takes the group (`#(materialize)` and the rollup
       // routes check theirs where they are planned).
+      const group = accepted.has("freshness")
+         ? tag.tag("freshness")
+         : undefined;
       const problem =
          route === "@" && group ? freshnessValueProblem(group) : undefined;
       if (problem !== undefined) {
@@ -969,18 +1232,76 @@ export function readRouteTag(
             message: `\`#@ persist\` ${problem}`,
          });
       }
-      for (const [key] of group?.entries() ?? []) {
-         if (FRESHNESS_KEYS.has(key)) continue;
-         const near = nearestKey(key, FRESHNESS_KEYS);
-         findings.push({
-            route,
-            outcome: "malformed",
-            code: `${routeCodeWord(route)}-unknown-key`,
-            message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${didYouMean(route, near && `freshness.${near}`)}`,
+      for (const u of unread) if (u.group) findings.push(unknown(u));
+   }
+   return { tag, log, findings };
+}
+
+/** A key a route's key sets leave unread, with the accepted key it is nearest. */
+export interface UnreadKey {
+   /** `nmae`, or `freshness.windw` for a key in a group. */
+   path: string;
+   /** The accepted key within edit distance 2, spelled as `path` is. */
+   near?: string;
+   /** The group the key is in (`freshness`), for a key in one. */
+   group?: string;
+}
+
+/**
+ * The keys `tag` sets that `route` does not read, in the order written: each
+ * top-level key outside its key set (or `keys`, when narrower), then each
+ * key in one of its groups (`freshness`) outside the group's set. A retired
+ * key is not one: it has its own finding. Every route's readers ask this
+ * here, and word their findings themselves.
+ */
+export function unreadRouteKeys(
+   tag: Tag,
+   route: string,
+   {
+      keys,
+      countDeleted = false,
+      countOldForms = false,
+   }: {
+      /** The keys to accept, when narrower than the route's. */
+      keys?: ReadonlySet<string>;
+      /** Count a deleted key (`-name`) as written. */
+      countDeleted?: boolean;
+      /**
+       * Count an old key form (`queryMetadata`), which the old-key-form check
+       * otherwise reports with its rewrite.
+       */
+      countOldForms?: boolean;
+   } = {},
+): UnreadKey[] {
+   const spec = PUBLISHER_ROUTES[route];
+   const accepted = keys ?? spec?.keys;
+   if (!accepted) return [];
+   const written = (t: Tag) =>
+      [...t.entries()]
+         .map(([key]) => key)
+         .filter((key) => countDeleted || t.has(key));
+   const out: UnreadKey[] = [];
+   for (const key of written(tag)) {
+      if (accepted.has(key) || retiredRewrite(spec, key) !== undefined)
+         continue;
+      if (!countOldForms && OLD_FORM_KEYS.has(key)) continue;
+      out.push({ path: key, near: nearestKey(key, accepted) });
+   }
+   for (const [name, groupKeys] of Object.entries(spec?.groups ?? {})) {
+      if (!accepted.has(name)) continue;
+      const group = tag.tag(name);
+      if (!group) continue;
+      for (const key of written(group)) {
+         if (groupKeys.has(key)) continue;
+         const near = nearestKey(key, groupKeys);
+         out.push({
+            path: `${name}.${key}`,
+            group: name,
+            ...(near ? { near: `${name}.${near}` } : {}),
          });
       }
    }
-   return { tag, log, findings };
+   return out;
 }
 
 /**

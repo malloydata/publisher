@@ -90,7 +90,7 @@ describe("annotationNearMisses", () => {
          ["# index", "index-invalid", "#(index)"],
          ["# secure", "secure-invalid", "#(secure)"],
          ["## markdown prose", "markdown-invalid", "##(markdown) prose"],
-         ["## text prose", "markdown-invalid", "##(text) prose"],
+         ["## text prose", "markdown-invalid", "##(markdown) prose"],
          ["# index=false", "index-invalid", null],
          ['# doc="Revenue, net"', "doc-invalid", '#(doc) "Revenue, net"'],
          [

@@ -70,8 +70,13 @@ import {
    type Placement,
 } from "./annotation_reader";
 import {
+   agentHiddenPlacementFinding,
+   deprecatedRouteFinding,
+   enforced,
    invalidCode,
    misplacedRouteFindings,
+   ownedTagFindings,
+   readsAsAgentHidden,
    statementRouteFindings,
    unparseableRouteFindings,
    type NoteStatement,
@@ -98,6 +103,7 @@ import {
    isRetiredPreaggregate,
    retiredPreaggregateFinding,
 } from "./retired_preaggregate";
+import { filterNoteFindings } from "./filter";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -127,7 +133,8 @@ export const ANNOTATION_GATE_NEAR_MISS_CODE = "annotation-gate-near-miss";
 const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
    .filter(
       ([route, spec]) =>
-         !isReservedRoute(route) && (!spec.aliasOf || spec.retired),
+         !isReservedRoute(route) &&
+         ((!spec.aliasOf && !spec.replacedBy) || spec.retired === true),
    )
    .map(([route]) => route)
    .sort();
@@ -135,7 +142,10 @@ const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
 /** The route to write for `route`: the one a retired spelling was retired for. */
 function currentRoute(route: string): string {
    const spec = PUBLISHER_ROUTES[route];
-   return (spec?.retired && spec.aliasOf) || route;
+   return spec?.aliasOf !== undefined &&
+      (spec.retired === true || spec.deprecation === "fail")
+      ? spec.aliasOf
+      : route;
 }
 
 /** Whether Publisher reads `route`. */
@@ -454,6 +464,30 @@ export function annotationNearMisses(
          );
          continue;
       }
+      // An output field's note sits on a field, as a declared one does.
+      const placement =
+         note.placement ?? (note.output ? ("dimension" as const) : undefined);
+      if (publisherRouteOf(note.text.trimStart()) === "filter") {
+         findings.push(
+            ...filterNoteFindings(note.text, placement, note.at).map((f) => ({
+               ...f,
+               ...where,
+            })),
+         );
+         continue;
+      }
+      const deprecated = deprecatedRouteFinding({ ...note, placement });
+      // On an output field only a retired route's finding is made: a
+      // deprecated one there is read by nothing either way.
+      if (deprecated && (!note.output || deprecated.outcome === "malformed")) {
+         findings.push(deprecated);
+         continue;
+      }
+      if (readsAsAgentHidden(note.text)) {
+         const misplaced = agentHiddenPlacementFinding(note, placement);
+         if (misplaced) findings.push({ ...misplaced, ...where });
+         continue;
+      }
       if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
       const intended = intendedRoute(note.text);
       if (intended === undefined) continue;
@@ -543,14 +577,15 @@ export function annotationNearMisses(
       (note) => !note.unread && !isRetiredPreaggregate(note.text),
    );
    const declared = read.filter((note) => !note.output);
-   return [
+   return enforced([
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
+      ...ownedTagFindings(read),
       ...statementRouteFindings(read),
       ...oldKeyFormFindings(read),
-   ];
+   ]);
 }
 
 /**
