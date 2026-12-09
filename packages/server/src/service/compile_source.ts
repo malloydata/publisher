@@ -30,14 +30,13 @@ import {
    isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
-   PackageManifestError,
    RenderTagRefusedError,
-   ServiceUnavailableError,
    UnparseableTextError,
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
 import { redactSecrets } from "../redaction";
+import { loadOutcomeOrThrow } from "./package_load_gates";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
@@ -1849,8 +1848,10 @@ async function gateReplacementOnMainThread(ctx: CompileContext): Promise<void> {
  */
 async function loadPackageInWorker(ctx: CompileContext) {
    const { source, modelName } = ctx;
-   try {
-      return await getPackageLoadPool().loadPackage({
+   // The load's own split: compile, manifest and extract declaration errors
+   // keep their 4xx, and only an infrastructure failure reads as an outage.
+   return loadOutcomeOrThrow(
+      getPackageLoadPool().loadPackage({
          upstreamSchemas: readUpstreamSchemas,
          targetContainers: readTargetContainers,
          packagePath: ctx.packagePath,
@@ -1877,26 +1878,8 @@ async function loadPackageInWorker(ctx: CompileContext) {
                  })),
               }
             : {}),
-      });
-   } catch (error) {
-      // Same split as Package.loadViaWorker: compile errors and an
-      // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage. A refusal (a busy
-      // database, a DuckDB instance being replaced) keeps its own 503 kind.
-      if (
-         error instanceof MalloyError ||
-         error instanceof ModelCompilationError ||
-         error instanceof PackageManifestError ||
-         isLoadRefusal(error)
-      ) {
-         throw error;
-      }
-      throw new ServiceUnavailableError(
-         `Package compile worker unavailable: ${
-            error instanceof Error ? error.message : String(error)
-         }`,
-      );
-   }
+      }),
+   );
 }
 
 /**
