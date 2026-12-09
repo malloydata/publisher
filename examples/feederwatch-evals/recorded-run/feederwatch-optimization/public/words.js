@@ -341,6 +341,35 @@ export function leadChange(cands) {
   const newest = (list) => list.reduce((a, c) => (!a || new Date(c.last_event_at) > new Date(a.last_event_at) ? c : a), null)
   return newest(mine.filter((c) => ['confirmed', 'published', 'merged'].includes(c.status))) || newest(mine)
 }
+/** Kept, or further along: the statuses a change keeps once the keep rule or a confirm check accepted it. */
+export const KEPT_STATUSES = ['kept', 'pr_opened', 'merged', 'published', 'confirmed']
+/**
+ * The newest kept change of `kind` ('quality' or 'latency') that came after the newest measurement (`at`, a
+ * timestamp), or null. A headline leads with it, because the newest measurement is then of the model before it.
+ */
+export function keptAfter(cands, kind, at) {
+  const kept = (cands || []).filter((c) => c.kind === kind && c.candidate_id && KEPT_STATUSES.includes(c.status) && (!at || new Date(c.last_event_at) > new Date(at)))
+  return kept.reduce((a, c) => (!a || new Date(c.last_event_at) > new Date(a.last_event_at) ? c : a), null)
+}
+const tries = (a, b) => (a === b || b === null || b === undefined ? `${a}` : `${Math.min(a, b)} to ${Math.max(a, b)}`)
+/**
+ * A kept quality edit as a headline, from its own check of every question beside the baseline check it beat:
+ * "Kept Candidate 2: 33 to 35 of 40 answers right before it, 37 of 40 with it (two tries each)." Null when the
+ * candidate carries no such check (one kept on focus questions only).
+ */
+export function keptQualityLine(c) {
+  if (!c || c.base_a === null || c.base_a === undefined || c.cand_a === null || c.cand_a === undefined || !c.out_of) return null
+  return `Kept ${c.title || c.candidate_id}: ${tries(c.base_a, c.base_b)} of ${c.out_of} answers right before it, ${tries(c.cand_a, c.cand_b)} of ${c.out_of} with it (two tries each).`
+}
+/**
+ * A confirmed latency change as a headline, against the replay of the model without it on the same server:
+ * "Confirmed Candidate 1: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s." Null without both replays.
+ */
+export function keptLatencyLine(c) {
+  if (!c || c.baseline_p50_ms === null || c.baseline_p50_ms === undefined || c.confirm_p50_ms === null || c.confirm_p50_ms === undefined) return null
+  const p95 = secsChange(c.baseline_p95_ms, c.confirm_p95_ms)
+  return `Confirmed ${c.title || c.candidate_id}: typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}${p95 ? `, slowest 5% ${p95}` : ''}, each against a replay without it on the same server.`
+}
 /** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
 export const refusedShort = (n) => (n ? `Refused: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
 export const isScored = (q) => ['verified', 'repaired'].includes(q?.key_status)
