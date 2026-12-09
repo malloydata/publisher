@@ -316,9 +316,9 @@ export function sourceIncrementalRefresh(
 /**
  * The lineage a source's declaration implies, or undefined when this source is
  * not a candidate for a delta: build it the ordinary way and leave the ledger
- * alone. A declared-incremental source failing these checks is normally REJECTED
- * at publish (see incremental_policy.ts); one that reaches a build anyway builds
- * full.
+ * alone. A declared-incremental source failing these checks is REJECTED at
+ * publish and at every load (see incremental_policy.ts); one that reaches a
+ * build anyway builds full.
  */
 export function incrementalLineage(params: {
    declaration: IncrementalDeclaration | undefined;

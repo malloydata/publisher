@@ -3,7 +3,7 @@
 
 // `#(rollup)` over a real package (materialization v2, phase 4): the build
 // plan lists each rollup once however many models import its base (review bug
-// 8), a malformed declaration is refused at publish, a rollup over a stored
+// 8), a malformed declaration fails the load, a rollup over a stored
 // base is planned (#6293), and with the switch off nothing of it runs.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
