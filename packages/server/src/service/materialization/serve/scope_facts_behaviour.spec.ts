@@ -436,7 +436,9 @@ describe("scope facts behaviour", () => {
       const bad = { ...table("bad") } as Record<string, unknown>;
       Object.defineProperty(bad, "blockNotes", {
          get: () => {
-            throw new Error("unreadable IR");
+            throw Object.assign(new Error("unreadable IR"), {
+               code: "E_SCOPE_FIXTURE",
+            });
          },
          enumerable: true,
       });
@@ -449,11 +451,8 @@ describe("scope facts behaviour", () => {
          modelDef: s.m.modelDef,
          snapshot: shape.snapshot,
       });
-      // The source and its error's code, never the message.
-      expect(out.failed).toHaveLength(1);
-      expect(out.failed[0].source).toBe("bad");
-      expect(typeof out.failed[0].code).toBe("string");
-      expect(out.failed[0].code).not.toContain("unreadable IR");
+      // The source and its error's own code, never the message.
+      expect(out.failed).toEqual([{ source: "bad", code: "E_SCOPE_FIXTURE" }]);
       const facts = scopeFactsOf(runtime, shape.snapshot)!;
       expect(recordedReads(facts, "bad", new Set(), new Set())).toBe(
          "unrecorded",
