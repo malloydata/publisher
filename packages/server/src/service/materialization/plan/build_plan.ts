@@ -65,7 +65,7 @@ import {
    MATERIALIZE_QUERY_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
-   sigilLineOpens,
+   routeDeletesKey,
 } from "../../annotation_reader";
 import {
    materializeNotes,
@@ -1698,10 +1698,13 @@ function ownAtTag(annotations: unknown): ReturnType<typeof readNotesIfAny> {
 
 /** Whether a source's own notes opt it out of a stored table (`#@ -persist`). */
 function ownNotesOptOut(annotations: unknown): boolean {
-   return ownNotes(annotations).some(
-      (note) =>
-         typeof (note as { text?: unknown })?.text === "string" &&
-         sigilLineOpens((note as { text: string }).text, "@", "-persist"),
+   return routeDeletesKey(
+      ownNotes(annotations).flatMap((note) => {
+         const text = (note as { text?: unknown })?.text;
+         return typeof text === "string" ? [text] : [];
+      }),
+      "@",
+      "persist",
    );
 }
 

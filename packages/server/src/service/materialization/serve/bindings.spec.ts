@@ -10,21 +10,27 @@ import type { DerivedSourceDef } from "../text/author_model";
 import { planSourceIds } from "../domain/source_aliases";
 
 describe("optsOutOfPersist", () => {
-   const withNote = (text: string) =>
+   const withNotes = (blockNotes: string[], notes: string[] = []) =>
       optsOutOfPersist({
-         annotations: { blockNotes: [{ text }] },
+         annotations: {
+            blockNotes: blockNotes.map((text) => ({ text })),
+            notes: notes.map((text) => ({ text })),
+         },
       } as unknown as DerivedSourceDef);
+   const withNote = (text: string) => withNotes([text]);
 
-   it("reads `#@ -persist` and the glued `#@-persist` as the opt-out", () => {
+   it("reads a deletion of persist wherever the @ route writes it, as Malloy does", () => {
       expect(withNote("#@ -persist")).toBe(true);
-      expect(withNote("#@-persist")).toBe(true);
       expect(withNote("  #@\t-persist name=x")).toBe(true);
+      expect(withNote('#@ name="t" -persist')).toBe(true);
+      expect(withNote("#|@ -persist")).toBe(true);
+      expect(withNotes([], ["#@ -persist"])).toBe(true);
    });
 
-   it("never reads `#@ - persist`, a key after another, or another key", () => {
+   it("never reads the glued `#@-persist`, which Malloy routes nowhere, or another key", () => {
+      expect(withNote("#@-persist")).toBe(false);
       expect(withNote("#@ - persist")).toBe(false);
       expect(withNote("#@- persist")).toBe(false);
-      expect(withNote('#@ name="t" -persist')).toBe(false);
       expect(withNote("#@ -persisted")).toBe(false);
       expect(withNote("#@ persist")).toBe(false);
    });

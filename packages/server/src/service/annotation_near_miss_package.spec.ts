@@ -306,6 +306,49 @@ source: orders is raw extend {
    );
 
    it(
+      "reads a glued #(secure) as secure on every path, and only warns",
+      async () => {
+         const givens = `##! experimental.givens
+#(secure)x
+given: TENANT :: string
+`;
+         const pkg = await loadPackage({
+            "model.malloy": `${givens}${BASE.replace("##! experimental { persistence }\n", "")}`,
+            "report.malloy": `##! experimental.givens
+## artifact { layout="linear" tiles=["by_tenant"] }
+#(secure)x
+given: TENANT :: string
+source: r is duckdb.sql("""SELECT 'a' AS t""") extend { where: t = $TENANT }
+query: by_tenant is r -> { aggregate: n is count() }
+`,
+         });
+         expect(pkg.getPackageMetadata().secureGivens).toEqual([
+            {
+               name: "TENANT",
+               type: "string",
+               modelPaths: ["model.malloy", "report.malloy"],
+            },
+         ]);
+         const report = await pkg.getReport("report.malloy");
+         expect(report?.givens?.find((g) => g.name === "TENANT")?.secure).toBe(
+            true,
+         );
+         expect(
+            coded(pkg, ANNOTATION_NEAR_MISS_CODE).map((w) => [
+               w.model,
+               w.severity,
+               w.subject,
+            ]),
+         ).toEqual([
+            ["model.malloy", "warn", "TENANT"],
+            ["report.malloy", "warn", "TENANT"],
+         ]);
+         expect(formatPublishRejections(pkg)).toBeFalsy();
+      },
+      { timeout: 30000 },
+   );
+
+   it(
       "reports a near miss in a shared import once, against the file that wrote it",
       async () => {
          const pkg = await loadPackage({

@@ -81,3 +81,10 @@ export function readProseNote(
    if (docString) return { route: '"', payload: docString[1] };
    return undefined;
 }
+
+/** The closer of the block note `line` opens (`|#` for `#|`, `|##` for `##|`), or undefined when it opens none. */
+export function blockNoteCloser(line: string): "|#" | "|##" | undefined {
+   const opener = /^\s*(##?)\|/.exec(line);
+   if (!opener) return undefined;
+   return opener[1] === "##" ? "|##" : "|#";
+}

@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { readProseNote } from "../../utils/annotationRoute";
+import { blockNoteCloser, readProseNote } from "../../utils/annotationRoute";
+import { closesBlock } from "../../utils/malloyText";
 import { escapeRegExp } from "./malloyText";
 
 /**
@@ -32,10 +33,16 @@ export function stripDocAnnotations(code: string): string {
       if (!line.startsWith("#")) break;
       const route = readProseNote(line)?.route;
       const doc = route === '"' || route === "doc";
-      // A block note runs to its `|#`, and every line of it goes with it.
+      // A block note runs to its closer, and every line of it goes with it.
+      // A slice cut from a model file loses the opener's column, so any
+      // indent closes it.
       let last = first;
-      if (/^##?\|/.test(line)) {
-         while (last < lines.length - 1 && !/^\|##?$/.test(lines[last].trim()))
+      const closer = blockNoteCloser(line);
+      if (closer) {
+         while (
+            last < lines.length - 1 &&
+            !closesBlock(lines[last], undefined, closer)
+         )
             last += 1;
       }
       if (!doc) kept.push(...lines.slice(first, last + 1));
