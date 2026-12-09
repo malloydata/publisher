@@ -201,6 +201,70 @@ reasons:
   (`--materialize-simulate`, which a scaffolded workspace's `npm start` sets), which makes no
   materialization write. Not transient: restart without it to build a real table.
 
+## Error reasons
+
+An error body's `reason` names the condition when the status alone does not. It is an open string:
+read a value you do not know as the status's generic case. Every value the server answers is below;
+`errors.ts` declares the same set (`ErrorReason`), and the v0 spec lists it under `Error.reason`.
+
+| Reason                            | Status             | Meaning |
+| --------------------------------- | ------------------ | ------- |
+| `TABLE_NOT_FOUND`                 | 404                | No table holds the name a table route was given: the resource is absent, not on another server. |
+| `CONNECTION_FAILED`               | 502                | The database could not be reached, so the query never ran. Retry once, then report it. |
+| `CONNECTION_AUTH_FAILED`          | 424                | The database rejected the connection's credentials. |
+| `CONNECTION_NOT_FOUND`            | 424                | The model names a connection the environment does not have. |
+| `CONNECTION_CRASHED_BY_QUERY`     | 400                | The request crashed its connection's DuckDB engine. Do not resend it. |
+| `CONNECTION_SETUP_CRASHED`        | 424                | The connection's own setup crashes its DuckDB engine. |
+| `CONNECTION_REPLACING`            | 503                | The connection's DuckDB instance is being replaced, or its DuckLake catalog is gone from it. `Retry-After: 5`. |
+| `CONNECTION_UNRECOVERABLE`        | 503                | This server does not reopen the connection until it restarts. No `Retry-After`; another replica can answer. |
+| `STORE_UNRECOVERABLE`             | 503                | This server's own database (`publisher.db`) cannot be reopened. `Retry-After: 30`. |
+| `ADMISSION_REFUSED`               | 503                | This server, or a database a package load reads, has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
+| `EXTRACT_CATALOG_UNREADABLE`      | 503                | An extract's destination catalog could not be read here, with nothing served from it before. `Retry-After: 5`. |
+| `STORAGE_ACCESS_DENIED`           | 403                | The object store under an operator-configured data path refused the read. |
+| `PATH_ACCESS_DENIED`              | 403                | The object store at a path the query or model names refused access. |
+| `STORED_DATA_MISSING`             | 409                | A data file of a stored table or extract the query read is gone. It answers once the table is rebuilt. |
+| `ACCESS_DENIED`                   | 403                | A gate (`#(authorize)`, `#(access_filter)`) refused the caller, or could not be decided. |
+| `INHERITED_FILTER_UNVERIFIED`     | 403                | A `where:` the source inherits could not be verified against the fields it was written for. |
+| `MATERIALIZATION_REFUSED`         | 422                | A valid materialization declaration this server will not build; `refusalReason` says why. |
+| `TABLE_OWNED_ELSEWHERE`           | 409                | A build's `name=`, or a table drop, names a table this package does not own. |
+| `TABLE_OWNERSHIP_UNVERIFIED`      | 409                | Who holds that table could not be read, so nothing proves it is this package's. |
+| `TABLE_IN_USE`                    | 409                | A table drop refused: a committed run or a loaded package's binding names the table. |
+| `BUILD_INSTRUCTIONS_INVALID`      | 400                | A materialization create's body or build instructions are not a run this package can take. |
+| `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. |
+| `BUILD_PLAN_UNAVAILABLE`          | 409                | The package's build plan could not be derived at load. Reload the package. |
+| `BUILD_PLAN_REFRESHING`           | 503                | The build plan is being derived again after a connection change. `Retry-After: 5`. |
+| `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location (400), not a build manifest (422), a transient database error (503, `Retry-After: 5`), or another server-side failure (500). |
+| `INDEX_SOURCE_UNBUILT`            | 409                | An index query's source has no ready stored table; `unbuiltReason` says why. |
+| `EXTRACT_AWAITING_BUILD`          | 409                | The extract the query read is not built here yet. |
+| `EXTRACT_REFUSED`                 | 409                | The extract the query read was refused when the package loaded. |
+| `EXTRACT_EXPIRED`                 | 409                | The extract the query read is older than its `freshness.max=`. |
+| `EXTRACT_TARGET_REFUSED`          | 400                | A package-scoped read of a table the package declares an extract target. |
+| `EXTRACT_REFINEMENT_REFUSED`      | 400                | A refinement of an extract's target that its stored copy cannot answer. |
+| `EXTRACT_TIMEZONE_REFUSED`        | 400                | A `timezone:` query reads a stored zone-dependent truncation of an extract. |
+| `EXTRACT_DESCRIBE_ORIGIN_REFUSED` | 400                | The extract describe route was asked about a DuckDB, DuckLake or MotherDuck connection. |
+| `SKILL_SETS_UNAVAILABLE`          | 409                | The package's skill sets could not be read at load. Reload the package. |
+| `WORKFLOW_NOT_SERVED`             | 404                | The manifest declares the workflow and the package refuses it. |
+| `WORKFLOW_NOT_DECLARED`           | 404                | The manifest declares no workflow of that name. |
+| `SKILL_SET_NOT_SERVED`            | 404                | The manifest declares the skill set and the package refuses it. |
+| `SKILL_SET_NOT_DECLARED`          | 404                | The manifest declares no skill set of that name. |
+| `PACKAGE_INSTALLED_FROM_LOCATION` | 409                | A write to a package a reload fetches again from its location, which would discard it. |
+| `FILE_EXISTS`                     | 409                | A create-only report write found a file at the path. |
+| `SIMULATION_ACTIVE`               | 409                | Simulated materialization is on, so the server makes no materialization write. |
+| `RESULT_TRUNCATED`                | 502                | The database answered with fewer rows than it reported, and no row limit cut them. |
+| `RESULT_SHAPE_MISMATCH`           | 502                | The database answered, but a row does not fit the schema Malloy declared for the result. |
+| `PACKAGE_VERSION_MISSING`         | 400                | A versioned publish whose `publisher.json` has no `version`. |
+| `PACKAGE_VERSION_INVALID`         | 400                | A versioned publish whose `version` is not a semantic version. |
+| `VERSION_ID_INVALID`              | 400                | A requested `versionId` is not a semantic version. |
+| `VERSION_NOT_FOUND`               | 404                | The package has no such version. |
+| `VERSION_CONFLICT`                | 409                | That version is already published with different content. |
+| `PACKAGE_IS_VERSIONED`            | 409                | The package has published versions, which are immutable, so it cannot be changed in place. |
+| `PACKAGE_NOT_VERSIONED`           | 409                | A package update named a new `location` for a package with no versions: publish it as a version. |
+| `VERSION_IS_LATEST`               | 409                | The version is `latest`, so it cannot be archived, or deleted while other versions remain. |
+| `VERSION_IS_LAST_ACTIVE`          | 409                | The version is the package's last in service, so it cannot be archived, or deleted while archived ones remain. |
+| `VERSION_BUILDING`                | 409                | A materialization of the version is running, so it cannot be archived or deleted yet. |
+| `VERSION_NOT_LATEST`              | 409                | An auto-run of a version other than `latest` in a package whose versions share their tables. |
+| `VERSION_ARCHIVED`                | 410                | The version is archived. |
+
 ## Live API explorer
 
 The running server hosts the full, interactive **Swagger UI** and the OpenAPI 3.1 spec:

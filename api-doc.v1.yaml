@@ -1756,6 +1756,9 @@ paths:
           $ref: "#/components/responses/Internal"
         "502":
           $ref: "#/components/responses/DatabaseUnreachable"
+          description: "The database could not be reached (`CONNECTION_FAILED`), so nothing ran; or it answered with a row
+            that does not fit the schema Malloy declared for the result (`RESULT_SHAPE_MISMATCH`), so no result was built.
+            `reason`: `CONNECTION_FAILED`, `RESULT_SHAPE_MISMATCH`."
         "503":
           $ref: "#/components/responses/Unavailable"
         "504":

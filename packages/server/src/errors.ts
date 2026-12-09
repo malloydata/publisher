@@ -109,6 +109,8 @@ export function logInternalFailure(
  * handling.
  */
 export type ErrorReason =
+   // 404: no table holds the name a table route was given (a resource that is
+   // absent, not a server that does not host it).
    | "TABLE_NOT_FOUND"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
@@ -245,6 +247,9 @@ export type ErrorReason =
    // 502: the database answered with fewer rows than it reported, and no row
    // limit cut them (a BigQuery results page cut at its byte size).
    | "RESULT_TRUNCATED"
+   // 502: the database answered, but a row does not fit the schema Malloy
+   // declared for the result, so the result could not be built; the cause is
+   // logged.
    | "RESULT_SHAPE_MISMATCH"
    // Package versions; each is raised only as a PackageVersionError, whose
    // reason fixes its status (see PACKAGE_VERSION_ERROR_STATUS).

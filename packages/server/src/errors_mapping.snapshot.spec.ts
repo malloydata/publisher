@@ -959,6 +959,30 @@ describe("error mapping snapshot", () => {
       expect(rendered).toBe(golden);
    });
 
+   it("documents every reason it answers, in the v0 spec and the docs table", () => {
+      const repo = path.join(import.meta.dir, "..", "..", "..");
+      const spec = fs.readFileSync(path.join(repo, "api-doc.yaml"), "utf8");
+      const known = spec.slice(spec.indexOf("Known values:"));
+      const docs = fs.readFileSync(
+         path.join(repo, "docs", "api-overview.md"),
+         "utf8",
+      );
+      const answered = new Set(
+         Object.values(snapshot).flatMap((s) => {
+            const http = s.http as { json?: { reason?: string } } | null;
+            const reason = http?.json?.reason;
+            return reason ? [reason] : [];
+         }),
+      );
+      const undocumented = [...answered].filter(
+         (reason) =>
+            !new RegExp(`\\b${reason}\\b`).test(
+               known.slice(0, known.indexOf("problems:")),
+            ) || !docs.includes(`| \`${reason}\``),
+      );
+      expect(undocumented).toEqual([]);
+   });
+
    it("covers every error class errors.ts exports", () => {
       const exported = Object.entries(errors).filter(
          ([, value]) =>
