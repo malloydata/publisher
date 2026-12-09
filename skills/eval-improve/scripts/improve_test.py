@@ -7,6 +7,8 @@ exited 2 every time and the acceptance check reported BLOCKED for every cluster
 that made an edit. These tests run the real verifier through the real command
 builder, so a missing required argument fails here rather than in a run."""
 import argparse
+import contextlib
+import io
 import json
 import pathlib
 import shutil
@@ -534,6 +536,47 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.assertIn("REJECTED", self.prompt)
         self.assertIn("rejected because: no regression: keep in a", self.prompt)
         self.assertEqual(r["duplicateOf"]["what"], "doc net sales")
+
+    def test_a_leak_stops_the_check_until_the_conductor_gives_a_reason(self):
+        r = self.improve("  #(doc) Net sales, about 464,861 last year")
+        self.assertEqual(len(improve.blocking([r])), 1)
+        art = self.root / "run" / "artifacts"
+        a = argparse.Namespace(leak_ok=set(), repeat_ok=set(), why="")
+        improve.record_overrides(r, a, art)
+        self.assertEqual(len(improve.blocking([r])), 1)  # no --leak-ok: still stopped
+        why = "business constant: the 2025 sales target, set by finance, not the answer"
+        a = argparse.Namespace(leak_ok={"q1"}, repeat_ok=set(), why=why)
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, a, art)
+        self.assertEqual(improve.blocking([r]), [])
+        self.assertEqual(r["leakOk"], {"q1": why})
+        stored = json.loads((art / "clusters" / "r:c1" / "result.json").read_text())
+        self.assertEqual(stored["leakOk"], {"q1": why})
+        # A suspect golden still stops it: that is the answer key's honesty.
+        r["goldenSuspect"] = [{"qid": "q1"}]
+        self.assertEqual(len(improve.blocking([r])), 1)
+
+    def test_a_repeat_of_a_rejected_edit_goes_on_with_what_differs(self):
+        first = self.improve("  #(doc) Net sales. Excludes returned lines.")
+        patch = (self.root / "run" / first["patchPath"]).read_text()
+        shutil.rmtree(self.root / "run")
+        rejected = improve.attempts.row(
+            what="doc net sales", outcome="rejected", baseline="b", candidates=["a", "b2"],
+            targets=["q1"], failed={"no regression": "keep in a"},
+            effect={"targets": 1, "targetsFixed": 1, "regressions": ["keep in a"]}, diff=patch)
+        r = self.improve("  #(doc) Net sales. Excludes returned lines.", prior=[rejected])
+        self.assertEqual(len(improve.blocking([r])), 1)
+        why = "the regression was a key since repaired; the edit is the same, the key is not"
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, argparse.Namespace(leak_ok=set(), repeat_ok={"r:c1"}, why=why),
+                                     self.root / "run" / "artifacts")
+        self.assertEqual((improve.blocking([r]), r["repeatOk"]), ([], why))
+
+    def test_an_override_needs_a_reason(self):
+        for flag in ("--leak-ok", "--repeat-ok"):
+            with self.assertRaises(SystemExit) as e:
+                improve.run(["--run", str(self.root), "--set", str(self.set), flag, "q1"], {})
+            self.assertIn("--why", str(e.exception))
 
     def test_with_an_experiment_the_agents_helper_republishes_the_working_tree(self):
         self.improve("  #(doc) Net sales.", experiment="imp1")

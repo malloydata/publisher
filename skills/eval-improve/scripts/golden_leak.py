@@ -26,9 +26,10 @@ cluster that states another case's answer leaks just the same. A text value
 is not checked. "Outerwear" in a doc is a fact about the data, and telling a
 category name from an answer needs a reader.
 
-A report is a reason for a person to look, not proof. The number may be a
-real constant of the business. That is the person's call: `improve.py` stops
-the acceptance check until it is made.
+A report is a reason to look, not proof. The number may be a real constant
+of the business. That is the conductor's call: `improve.py` stops the
+acceptance check until the edit drops the figure, or `--leak-ok <qid> --why
+"..."` records why it is not the answer.
 
 `redact` is the same question asked of prose an agent wrote for a reader who
 must not see goldens (the conductor of an improve loop reading a diagnosis): every

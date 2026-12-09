@@ -202,8 +202,9 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # What a script found in the diff itself: a case's answer
                      # stated in it (golden_leak.py), the rejected attempt that
                      # made this same edit (attempts.py), and the hash the two
-                     # are matched by.
-                     "goldenLeak", "duplicateOf", "patchSha"},
+                     # are matched by. `leakOk` and `repeatOk` are the
+                     # conductor's reasons to go on past either one.
+                     "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk"},
     },
     "acceptance_check": {
         "required": {"decision", "baselineRunId", "finalRunIds",

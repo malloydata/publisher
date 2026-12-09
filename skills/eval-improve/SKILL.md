@@ -273,16 +273,21 @@ accepted, and the rule it failed if not. Read them before Step 3.
 
 - Do not make a rejected edit again, and do not make it again in other words.
   If the rejection names a regression, your edit has to be one that could not
-  cause it. If you think the rejection was noise, say so in `disagreement` and
-  make no edit: a person decides that, not a second attempt.
+  cause it. If you think the rejection was noise, or something has changed
+  since (a repaired key, a different base), say so in `disagreement` and say
+  what differs. The conductor decides whether the same edit is tried again
+  (`improve.py --repeat-ok`, with that reason).
 - An accepted edit is already in the model. Build on it.
 
 Two things about your diff are checked by a script when you finish, and
-either one stops the acceptance check until a person has looked:
+either one stops the acceptance check until the conductor has looked. It goes
+on only with a written reason (`--leak-ok <qid>` or `--repeat-ok <issue>`,
+with `--why`), stored on the cluster's result.
 
-- **It states a case's answer.** A number in a line you added that equals a
-  number in any case's key (five significant digits or more), or a golden
-  query pasted whole. A doc says what a field MEANS and how it is computed. It
+- **It states a case's answer.** A number in a line you added that states a
+  number some case accepts, at the precision written: one of three or more
+  significant digits and at least 100 (a year is not one), a decimal of five
+  or more, or a suffixed figure such as 489K. Or a golden query pasted whole. A doc says what a field MEANS and how it is computed. It
   does not say what it currently adds up to. A value in a doc passes the case
   that asks for it and teaches the model nothing, and it is wrong by next
   month.

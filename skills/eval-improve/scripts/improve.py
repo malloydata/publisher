@@ -641,6 +641,52 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     return res
 
 
+def split_ids(text: str) -> set[str]:
+    return {x.strip() for x in (text or "").split(",") if x.strip()}
+
+
+def record_overrides(r: dict[str, Any], a: argparse.Namespace,
+                     art: pathlib.Path) -> None:
+    """Write the conductor's reasons to go past this cluster's leak or repeat
+    stop (--leak-ok, --repeat-ok, --why) onto its result, and into its
+    result.json, so a cached result keeps them. Only a stop the result has
+    is recorded."""
+    leaked = {x.get("qid") for x in r.get("goldenLeak") or []}
+    leak_ok = {q: a.why for q in sorted(leaked & getattr(a, "leak_ok", set()))}
+    repeat_ok = (a.why if r.get("duplicateOf")
+                 and r["issue_id"] in getattr(a, "repeat_ok", set()) else None)
+    if not leak_ok and not repeat_ok:
+        return
+    r.update({**({"leakOk": {**(r.get("leakOk") or {}), **leak_ok}} if leak_ok else {}),
+              **({"repeatOk": repeat_ok} if repeat_ok else {})})
+    for q in leak_ok:
+        print(f"  going past the leak stop for {q}: {a.why}")
+    if repeat_ok:
+        print(f"  going past the repeat stop: {a.why}")
+    out = art / "clusters" / r["issue_id"].replace("/", "_") / "result.json"
+    if out.is_file():
+        out.write_text(json.dumps({k: v for k, v in r.items() if k != "_cached"}, indent=2))
+
+
+def open_leaks(r: dict[str, Any]) -> list[dict[str, Any]]:
+    """The leaks of a result the conductor has not given a reason for."""
+    ok = r.get("leakOk") or {}
+    return [x for x in r.get("goldenLeak") or [] if x.get("qid") not in ok]
+
+
+def blocking(results: list[dict[str, Any]]) -> list[tuple[dict, list, dict]]:
+    """(result, golden suspects, golden audit) for each cluster that stops the
+    acceptance check. A leak or a repeat the conductor gave a reason for does
+    not; a suspect golden or an audit that failed or never ran always does."""
+    out = []
+    for r in results:
+        g, aud = r.get("goldenSuspect") or [], r.get("goldenAudit") or {}
+        if (g or (aud.get("ran") and not aud.get("clean")) or aud.get("couldNotRun")
+                or open_leaks(r) or (r.get("duplicateOf") and not r.get("repeatOk"))):
+            out.append((r, g, aud))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     """`run`, then take down the experiment it started, however it ended."""
     started: dict[str, Any] = {}
@@ -723,6 +769,17 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--force", action="store_true",
                     help="redo clusters that already have a result")
+    ap.add_argument("--leak-ok", default="", metavar="QIDS",
+                    help="go on past the golden-leak stop for these questions: "
+                         "the figure is a constant of the business, not the "
+                         "answer. Needs --why; recorded on the cluster result")
+    ap.add_argument("--repeat-ok", default="", metavar="ISSUE_IDS",
+                    help="go on past the repeat stop for these clusters: the "
+                         "edit repeats a rejected one, and something else "
+                         "differs. Needs --why, saying what; recorded on the "
+                         "cluster result")
+    ap.add_argument("--why", default="",
+                    help="the reason for --leak-ok or --repeat-ok")
     ap.add_argument("--no-isolate", dest="isolate", action="store_false",
                     help="keep each edit in the tree instead of reverting")
     ap.add_argument("--manifest", default=None,
@@ -743,6 +800,12 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                          "the edit ladder assumes -- malloy-gotchas-modeling "
                          "above all -- is NOT loaded")
     a = ap.parse_args(argv)
+    a.leak_ok, a.repeat_ok, a.why = (split_ids(a.leak_ok), split_ids(a.repeat_ok),
+                                     " ".join(a.why.split()))
+    if (a.leak_ok or a.repeat_ok) and not a.why:
+        raise SystemExit("--leak-ok and --repeat-ok go past a stop, so they need "
+                         "a reason. Fix: --why \"<why the figure is not the "
+                         "answer, or what differs from the rejected edit>\"")
     cfg = config.load(a.set_dir)
     a.model_dir = cfg.need(a.model_dir, "model", "repo", "--model-dir")
     a.environment = cfg.need(a.environment, "model", "environment",
@@ -843,6 +906,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         print(f"\n[{n}/{len(issues)}] {issue['issue_id']}  {len(qids)} cases")
         print(f"  {(issue.get('diagnosis') or '')[:100]}")
         r = improve_cluster(issue, cases, a, art)
+        record_overrides(r, a, art)
         results.append(r)
         if r.get("_cached"):
             print("  (cached; --force to redo)")
@@ -895,6 +959,8 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         goldenLeak=r.get("goldenLeak") or [],
         duplicateOf=r.get("duplicateOf"),
         patchSha=r.get("patchSha"),
+        leakOk=r.get("leakOk") or {},
+        repeatOk=r.get("repeatOk"),
         improvedBy=a.model,
         at=ledger.now(),
     ) for r in results]
@@ -920,12 +986,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     # and the report below keeps them apart, but neither is a pass. Letting an
     # unrun check through was the same false-green the exit-code split fixed one
     # layer down.
-    blocked = [(r, r.get("goldenSuspect") or [],
-                (r.get("goldenAudit") or {}))
-               for r in results]
-    blocked = [(r, g, aud) for r, g, aud in blocked
-               if g or (aud.get("ran") and not aud.get("clean"))
-               or aud.get("couldNotRun") or r.get("goldenLeak") or r.get("duplicateOf")]
+    blocked = blocking(results)
     if blocked:
         print(f"\nACCEPTANCE CHECK BLOCKED: {len(blocked)} cluster(s) either may "
               f"have invalidated a golden, were never checked, state a case's "
@@ -934,14 +995,15 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
               f"verification that failed to start, before re-answering.")
         for r, g, aud in blocked:
             print(f"  {r['issue_id']}")
-            for x in r.get("goldenLeak") or []:
+            for x in open_leaks(r):
                 print(f"    the edit states {x['qid']}'s answer ({x['kind']}: {x['found']}). "
                       f"Re-asking that case would pass it for nothing. Take the value out "
-                      f"of the edit, or confirm it is a constant of the business and not "
-                      f"the answer")
-            if r.get("duplicateOf"):
+                      f"of the edit; or, when it is a constant of the business and not "
+                      f"the answer, --leak-ok {x['qid']} --why \"business constant: ...\"")
+            if r.get("duplicateOf") and not r.get("repeatOk"):
                 print(f"    the same edit was rejected on {r['duplicateOf'].get('at')}; "
-                      f"read why in {attempts.path(a.set_dir)} before paying to reject it again")
+                      f"read why in {attempts.path(a.set_dir)} before paying to reject it again. "
+                      f"To try it again anyway: --repeat-ok {r['issue_id']} --why \"<what differs>\"")
             if aud.get("ran") and not aud.get("clean"):
                 print(f"    verify_goldens failed; see "
                       f"artifacts/clusters/*/verify_goldens.txt")
