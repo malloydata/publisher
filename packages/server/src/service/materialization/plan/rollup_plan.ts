@@ -113,6 +113,7 @@ import {
    routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
+   writesPath,
    type PackageAnnotationFinding,
    type RefusalKey,
 } from "../../annotation_reader";
@@ -469,7 +470,10 @@ function readDeclaration(
          `does not parse (${errors.map((e) => e.message).join("; ")})`,
       );
    }
-   const keys = [...tag.entries()].map(([k]) => k);
+   // The keys it writes: a deleted key (`-name`) is not one.
+   const keys = [...tag.entries()]
+      .map(([k]) => k)
+      .filter((k) => writesPath(tag, k));
    // The retired `namespace=`, in any case, fails below with its rewrite.
    const namespaceKey = keys.find((k) => k.toLowerCase() === "namespace");
    // The `freshness` group is read below, by the freshness grammar.

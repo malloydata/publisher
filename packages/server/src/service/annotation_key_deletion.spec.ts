@@ -97,6 +97,7 @@ function planned(pkg: Package) {
       name: s.name,
       fields: s.annotationFields,
       grain: s.preaggregate?.grainDimensions,
+      ...(s.freshness?.window ? { window: s.freshness.window } : {}),
    }));
 }
 
@@ -104,6 +105,41 @@ describe("one -key policy on every route", () => {
    const settings = installSettings({ env: {} });
    usePackageLoadPool();
    afterAll(() => settings.restore());
+
+   it(
+      "loads the consistency scan's deletions fixture as the scan reports it, line by line",
+      async () => {
+         const fixture = fs.readFileSync(
+            path.resolve(
+               __dirname,
+               "../../../../scripts/consistency-scan/fixtures/org/env/deletions/model.malloy",
+            ),
+            "utf8",
+         );
+         // The header is one line above the fixture's own.
+         const failed = await failure(`${HEADER}${fixture}`);
+         expect(failed).toContain("model.malloy line 3: `#(index) -bogus`");
+         expect(failed).toContain("[index-unknown-key]");
+         expect(failed).toContain(
+            '#(materialize) on source "unknown" is invalid: `bogus=`',
+         );
+         expect(failed.match(/\[[a-z-]+\]/g)).toEqual([
+            "[materialize-unknown-key]",
+            "[index-unknown-key]",
+         ]);
+         const loads = await load(
+            `${HEADER}${fixture
+               .replace("#(index) -bogus", "")
+               .replace("#(materialize) -bogus", "")}`,
+         );
+         expect(
+            (loads.getPackageMetadata().warnings ?? []).map(
+               (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
+            ),
+         ).toEqual(["warn annotation-deleted-key-reset line 18"]);
+      },
+      { timeout: 60000 },
+   );
 
    it(
       "#(materialize) -storage deletes the key: the source plans without it",
@@ -145,6 +181,64 @@ describe("one -key policy on every route", () => {
             `${HEADER}source: orders is ${ROWS} extend {\n  measure: total is amount.sum()\n  #(materialize) name="t"\n  #(materialize) -storage\n  view: by_category is { group_by: category; aggregate: total }\n}\n`,
          );
          expect(codes(view)).toEqual([]);
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "a key written into a deleted group is read by its full path, in either form",
+      async () => {
+         for (const op of ["=", ":="]) {
+            const notes = `#(materialize) freshness.window="1h"\n#(materialize) -freshness\n#(materialize) freshness.window${op}"2h"`;
+            const pkg = await load(materialized(notes));
+            expect([notes, codes(pkg)]).toEqual([notes, []]);
+            expect([notes, planned(pkg)]).toEqual([
+               notes,
+               [
+                  {
+                     name: "orders",
+                     fields: { name: "orders" },
+                     grain: undefined,
+                     window: "2h",
+                  },
+               ],
+            ]);
+            const metadata = `#(materialize) query_metadata.a="x"\n#(materialize) -query_metadata\n#(materialize) query_metadata.b${op}"y"`;
+            const tagged = await load(materialized(metadata));
+            expect([metadata, codes(tagged)]).toEqual([metadata, []]);
+            expect([
+               metadata,
+               Object.values(tagged.getBuildPlan()?.sources ?? {}).map(
+                  (s) => s.queryMetadata,
+               ),
+            ]).toEqual([metadata, [{ b: "y" }]]);
+            const rollup = onMeasure(
+               // One line: each `#(rollup)` line is its own grain.
+               `  #(rollup) grain=["category"] freshness.window="1h" -freshness freshness.window${op}"2h"`,
+            );
+            const rolled = await load(rollup);
+            expect([rollup, codes(rolled)]).toEqual([rollup, []]);
+            expect([rollup, planned(rolled)]).toEqual([
+               rollup,
+               [
+                  expect.objectContaining({
+                     grain: ["category"],
+                     window: "2h",
+                  }),
+               ],
+            ]);
+         }
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "never warns on or changes Malloy's render tags",
+      async () => {
+         const pkg = await load(
+            `${HEADER}source: orders is ${ROWS} extend {\n  measure: total is amount.sum()\n  # bar_chart\n  # -bar_chart -viz line_chart\n  # bar_chart\n  view: by_category is { group_by: category; aggregate: total }\n}\n`,
+         );
+         expect(codes(pkg)).toEqual([]);
       },
       { timeout: 60000 },
    );
@@ -380,10 +474,13 @@ describe("annotation-deleted-key-reset", () => {
       ]);
       expect(
          codes(
-            '#(materialize) freshness.window="1h"\n#(materialize) -freshness\n#(materialize) freshness.window="2h"',
+            '#(materialize) freshness.window="1h"\n#(materialize) -freshness.window\n#(materialize) freshness.window="2h"',
             "materialize",
          ),
       ).toEqual([["annotation-deleted-key-reset", "unservable", 2]]);
+      expect(codes('# drill.to="a"\n# -drill.to\n# drill.to="b"', "")).toEqual([
+         ["annotation-deleted-key-reset", "unservable", 2],
+      ]);
       const [finding] = deletedKeyResets(
          notesOf('#(materialize) -name\n#(materialize) name="u"'),
          "materialize",
@@ -397,6 +494,22 @@ describe("annotation-deleted-key-reset", () => {
       expect(
          codes('#(materialize) -name\n#(materialize) name:="u"', "materialize"),
       ).toEqual([]);
+      // A key written into a deleted group is set, as the compiler applies
+      // it, in either form.
+      for (const op of ["=", ":="]) {
+         expect(
+            codes(
+               `#(materialize) freshness.window="1h"\n#(materialize) -freshness\n#(materialize) freshness.window${op}"2h"`,
+               "materialize",
+            ),
+         ).toEqual([]);
+         expect(
+            codes(
+               `#(materialize) -freshness.window\n#(materialize) freshness { window${op === "=" ? ":=" : op}"2h" }`,
+               "materialize",
+            ),
+         ).toEqual([]);
+      }
       expect(
          codes(
             '#(materialize) -refresh\n#(materialize) name="u"',
@@ -412,5 +525,14 @@ describe("annotation-deleted-key-reset", () => {
       expect(
          codes("#(filter) -required\n#(filter) required", "filter"),
       ).toEqual([]);
+   });
+
+   it("never reads Malloy's render tags", () => {
+      for (const text of [
+         "# bar_chart\n# -bar_chart\n# bar_chart",
+         "# bar_chart\n# -bar_chart -viz line_chart\n# viz=bar",
+      ]) {
+         expect([text, codes(text, "")]).toEqual([text, []]);
+      }
    });
 });

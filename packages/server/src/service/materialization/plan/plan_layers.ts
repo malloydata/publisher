@@ -30,6 +30,7 @@ type FreshnessLayer = DeclaredFreshness;
 export interface ReadableTag {
    text(...path: string[]): string | undefined;
    tag(...path: string[]): ReadableTag | undefined;
+   has?(...path: string[]): boolean;
    entries?(): Iterable<[string, { text(): string | undefined }]>;
 }
 
@@ -169,6 +170,8 @@ function tagQueryMetadataLayer(tag: ReadableTag | undefined): QueryMetadata {
    const layer: QueryMetadata = {};
    try {
       for (const [name, value] of subtree.entries()) {
+         // A deleted property is not written, whatever it held.
+         if (typeof subtree.has === "function" && !subtree.has(name)) continue;
          const text = value.text();
          if (text !== undefined) layer[name] = text;
       }

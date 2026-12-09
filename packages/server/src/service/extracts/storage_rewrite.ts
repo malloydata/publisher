@@ -68,13 +68,12 @@ import {
 } from "../materialization/domain/query_metadata_group";
 import {
    declaresRoute,
+   keyStatementSpans,
    payloadOfNote,
    routeDeclarations,
    routeDeletesKey,
+   writesPath,
 } from "../annotation_reader";
-// A deep import: the statement parser, which keeps each statement's span, is
-// not on the package's public index (see old_key_forms.ts).
-import { parse as parseStatements } from "@malloydata/motly-ts-parser/build/parser/src/parser";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
 export interface StorageNote {
@@ -245,8 +244,8 @@ export interface StorageRewriteResult {
    warnings: StorageWarning[];
 }
 
-/** Cheap: whether a file's text could hold a `storage=` declaration at all. */
-export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
+/** Cheap: whether a file's text could hold a `storage=` (or `storage:=`) declaration at all. */
+export const MAY_DECLARE_STORAGE = /\bstorage\s*:?=/;
 
 /** What every `storage-rewritten` warning ends its own text with. */
 const FAILS_IN_FUTURE = "This will fail the load in a future release.";
@@ -633,7 +632,11 @@ function writtenKeys(own: readonly StorageNote[], route: string): WrittenKey[] {
       const walk = (t: Tag, at: string[], inPersist: boolean) => {
          for (const [key, node] of t.entries()) {
             const path = [...at, key];
-            if (!t.has(key) || !merged.has(...path) || deletedAfter(i, path)) {
+            if (
+               !t.has(key) ||
+               !writesPath(merged, ...path) ||
+               deletedAfter(i, path)
+            ) {
                continue;
             }
             if (route === "@" && key === "persist" && !inPersist) {
@@ -926,21 +929,10 @@ function storageStatements(text: string): { start: number; end: number }[] {
    const payload = payloadOfNote(text);
    if (!text.endsWith(payload)) return [];
    const offset = text.length - payload.length;
-   try {
-      return parseStatements(payload)
-         .filter(
-            (st) =>
-               st.kind === "setEq" &&
-               st.path.length === 1 &&
-               st.path[0] === "storage",
-         )
-         .map((st) => ({
-            start: offset + st.span.begin.offset,
-            end: offset + st.span.end.offset,
-         }));
-   } catch {
-      return [];
-   }
+   return keyStatementSpans(payload, "storage").map(({ start, end }) => ({
+      start: offset + start,
+      end: offset + end,
+   }));
 }
 
 /** Rewrite every `storage=` declaration in `files` (see the module comment). */

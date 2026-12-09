@@ -34,6 +34,7 @@ import {
    payloadsOnRoute,
    publisherRouteOf,
    PUBLISHER_ROUTES,
+   writesPath,
    tagPayloadKeys,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -259,8 +260,9 @@ function keyFindings(
    for (const [key, value] of tag.entries()) {
       const path = prefix ? `${prefix}.${key}` : key;
       // A deletion (`-key`) declares nothing: of a key the route reads or
-      // has retired, it is fine; of any other, it is the unknown key.
-      if (!tag.has(key)) {
+      // has retired, it is fine; of any other, it is the unknown key. A
+      // group a later note writes into is read below, key by key.
+      if (!tag.has(key) && !writesPath(tag, key)) {
          const retired = PUBLISHER_ROUTES.index?.retiredKeys;
          const known =
             INDEX_KEY_PATHS.some(

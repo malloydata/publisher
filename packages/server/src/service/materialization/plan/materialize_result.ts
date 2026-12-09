@@ -32,6 +32,7 @@ import {
    MATERIALIZE_VIEW_INVALID_CODE,
    MATERIALIZE_VIEW_UNPARSEABLE_CODE,
    readRouteTag,
+   writesPath,
    routeOfNote,
 } from "../../annotation_reader";
 import type { AnnotationNote } from "../../annotations";
@@ -116,7 +117,7 @@ export function readMaterializeResult(
    // The keys it sets: a deleted key (`-name`) is not one.
    const keys = [...tag.entries()]
       .map(([key]) => key)
-      .filter((key) => tag.has(key));
+      .filter((key) => writesPath(tag, key));
    const keyProblems: ResultProblem[] = readRouteTag(
       new Annotations({ notes } as ConstructorParameters<
          typeof Annotations

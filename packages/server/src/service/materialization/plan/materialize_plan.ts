@@ -52,6 +52,8 @@ import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    routeOfNote,
    readRouteTag,
+   routeGroup,
+   writesPath,
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    type AnnotationFinding,
@@ -266,7 +268,7 @@ function readMaterializeDeclaration(
       tag,
       keys: [...tag.entries()]
          .map(([key]) => key)
-         .filter((key) => tag.has(key)),
+         .filter((key) => writesPath(tag, key)),
       ...(findings[0] ? { keyFinding: findings[0] } : {}),
       errors: log
          .filter((entry) => entry.severity === "error")
@@ -341,7 +343,9 @@ export function carriedPersistKeys(
    for (const group of CARRIED_GROUPS) {
       if (!declaration.keys.includes(group)) continue;
       if (group === "query_metadata") {
-         const read = readQueryMetadataGroup(declaration.tag.tag(group));
+         const read = readQueryMetadataGroup(
+            routeGroup(declaration.tag, group),
+         );
          if ("problem" in read) {
             return {
                reason: `#(materialize) ${read.problem}`,
@@ -353,7 +357,9 @@ export function carriedPersistKeys(
          }
          continue;
       }
-      const written = [...(declaration.tag.tag(group)?.entries() ?? [])];
+      const written = [
+         ...(routeGroup(declaration.tag, group)?.entries() ?? []),
+      ];
       // A deleted property (`-freshness.window`) is not written.
       const properties = written.filter(([property]) =>
          declaration.tag.has(group, property),
@@ -365,7 +371,9 @@ export function carriedPersistKeys(
          };
       }
       if (group === "freshness") {
-         const problem = freshnessValueProblem(declaration.tag.tag(group)!);
+         const problem = freshnessValueProblem(
+            routeGroup(declaration.tag, group)!,
+         );
          if (problem !== undefined)
             return { reason: `#(materialize) ${problem}` };
       }

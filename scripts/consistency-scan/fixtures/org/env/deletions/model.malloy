@@ -26,3 +26,15 @@ source: unknown is base -> { group_by: a }
 #@ persist
 #@ -name
 source: persisted is base -> { group_by: a }
+
+#(materialize) freshness.window="1h"
+#(materialize) -freshness
+#(materialize) freshness.window:="2h"
+source: regrouped is base -> { group_by: a }
+
+source: charts is base extend {
+  # bar_chart
+  # -bar_chart -viz line_chart
+  # bar_chart
+  view: by_a is { group_by: a1; aggregate: c is count() }
+}

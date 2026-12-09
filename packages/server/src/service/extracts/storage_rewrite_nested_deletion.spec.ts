@@ -114,6 +114,13 @@ describe("a rollup's storage= over a base that is not rewritten", () => {
       });
    });
 
+   it("is dropped when written storage:=, as the warning says", async () => {
+      expect(await rollup('  #(rollup) grain=["id"] storage:="lake"')).toEqual({
+         warnings: ["storage-rewritten"],
+         text: ['  #(rollup) grain=["id"]'],
+      });
+   });
+
    it("is found by the tag parser, never inside a quoted value", async () => {
       const { warnings } = await rollup(
          '  #(rollup) grain=["id"] name="s.storage=a"',

@@ -172,6 +172,60 @@ export function routeDeclarations<T extends { text: string }>(
    return out;
 }
 
+/**
+ * Whether `path` is written on `tag` as the compiler applies it: set, or with
+ * a key set below it. A group a `-freshness` deleted that a later
+ * `freshness.window=` writes into reads `has("freshness")` false and
+ * `has("freshness", "window")` true, so a reader reads each value by its
+ * full path and never gates a key on its group.
+ */
+export function writesPath(tag: Tag, ...path: string[]): boolean {
+   if (tag.has(...path)) return true;
+   return [...(routeGroup(tag, ...path)?.entries() ?? [])].some(([key]) =>
+      writesPath(tag, ...path, key),
+   );
+}
+
+/**
+ * The node at `path` of `tag`, deleted or not: `tag.tag()` answers nothing
+ * for a group a `-freshness` deleted, though a later note writes keys into
+ * it. Read each key of it by its full path ({@link writesPath}).
+ */
+export function routeGroup(tag: Tag, ...path: string[]): Tag | undefined {
+   let node: Tag | undefined = tag;
+   for (const key of path) {
+      node = [...(node?.entries() ?? [])].find(([k]) => k === key)?.[1];
+   }
+   return node;
+}
+
+/**
+ * The offsets in `payload` of each top-level statement that sets `key`
+ * (`storage="lake"`, its trailing space included), found by MOTLY's own
+ * statement parser, so never inside a quoted value. None when it does not
+ * parse.
+ */
+export function keyStatementSpans(
+   payload: string,
+   key: string,
+): { start: number; end: number }[] {
+   try {
+      return parseStatements(payload)
+         .filter(
+            (st) =>
+               (st.kind === "setEq" || st.kind === "assignBoth") &&
+               st.path.length === 1 &&
+               st.path[0] === key,
+         )
+         .map((st) => ({
+            start: st.span.begin.offset,
+            end: st.span.end.offset,
+         }));
+   } catch {
+      return [];
+   }
+}
+
 /** The code of {@link deletedKeyResets}' warning. */
 export const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
 
@@ -193,12 +247,19 @@ function keyStatements(
    for (const statement of statements) {
       if (statement.kind === "clearAll") continue;
       const path = [...prefix, ...statement.path];
-      out.push({
-         path,
-         deletes: statement.kind === "define" && statement.deleted,
-         note,
-         line: statement.span.begin.line,
-      });
+      // A block (`key { … }`, `key: { … }`) writes the keys inside it, each
+      // its own statement; the block itself sets nothing.
+      if (
+         statement.kind !== "updateProperties" &&
+         statement.kind !== "replaceProperties"
+      ) {
+         out.push({
+            path,
+            deletes: statement.kind === "define" && statement.deleted,
+            note,
+            line: statement.span.begin.line,
+         });
+      }
       if ("properties" in statement && statement.properties) {
          keyStatements(statement.properties, path, note, out);
       }
@@ -222,6 +283,9 @@ export function deletedKeyResets(
    const spec = PUBLISHER_ROUTES[route];
    // `#(filter)` is read by its own frozen tokenizer, not merged as MOTLY.
    if (spec?.payload !== "tag" || route === "filter") return [];
+   const owned = spec.ownedTags
+      ? new Set(Object.keys(spec.ownedTags))
+      : undefined;
    const findings: AnnotationFinding[] = [];
    for (const declaration of routeDeclarations(notes, route)) {
       const payloads = declaration.map((note) =>
@@ -229,26 +293,26 @@ export function deletedKeyResets(
       );
       const { tag, messages } = parseBounded(payloads.map((p) => `# ${p}`));
       if (!tag || messages.length > 0) continue;
-      const ops: KeyStatement[] = [];
+      const all: KeyStatement[] = [];
       try {
          payloads.forEach((payload, i) =>
-            keyStatements(parseStatements(payload), [], i, ops),
+            keyStatements(parseStatements(payload), [], i, all),
          );
       } catch {
          continue;
       }
+      // On the `#` route only the tags Publisher owns (`# drill`, a given's
+      // controls) are Publisher's: Malloy's render tags are never checked.
+      const ops = owned ? all.filter((op) => owned.has(op.path[0])) : all;
       const lineOf = (op: KeyStatement) => {
          const at = declaration[op.note].at;
          return at ? at.range.start.line + op.line + 1 : undefined;
       };
       const reported = new Set<string>();
       ops.forEach((write, i) => {
-         // Set only when every key on its path is: a deleted parent keeps
-         // its deletion, whatever is written below it.
-         const set = write.path.every((_, j) =>
-            tag.has(...write.path.slice(0, j + 1)),
-         );
-         if (write.deletes || set) return;
+         // A write the compiler applies (`key:=`, or a key below a deleted
+         // group) reads as set: no warning.
+         if (write.deletes || tag.has(...write.path)) return;
          const deletion = ops
             .slice(0, i)
             .find(
@@ -1496,7 +1560,7 @@ export function readRouteTag(
       // every route that takes the group (`#(materialize)` and the rollup
       // routes check theirs where they are planned).
       const group = accepted.has("freshness")
-         ? tag.tag("freshness")
+         ? routeGroup(tag, "freshness")
          : undefined;
       const problem =
          route === "@" && group ? freshnessValueProblem(group) : undefined;
@@ -1566,7 +1630,7 @@ export function unreadRouteKeys(
    }
    for (const [name, groupKeys] of Object.entries(spec?.groups ?? {})) {
       if (!accepted.has(name)) continue;
-      const group = tag.tag(name);
+      const group = routeGroup(tag, name);
       if (!group) continue;
       for (const key of written(group)) {
          if (groupKeys.has(key)) continue;
