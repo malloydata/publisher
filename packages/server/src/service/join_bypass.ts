@@ -44,7 +44,7 @@ import {
 } from "./authorize_grammar";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { isDeniedToAll, isDenyAll } from "./classification";
-import { packageSources } from "./classification_report";
+import { packageSources, type PackageSource } from "./classification_report";
 import {
    MAX_JOIN_PATHS,
    MAX_JOIN_RECURSION_DEPTH,
@@ -234,6 +234,27 @@ function packageHasGate(models: ReadonlyMap<string, Model>): boolean {
 }
 
 /**
+ * Each source declaration once, however many listed models export it: as
+ * the model that declares it exports it, when that model is listed, else as
+ * the first that does.
+ */
+function declaredOnce(sources: Iterable<PackageSource>): PackageSource[] {
+   const byDeclaration = new Map<string, PackageSource>();
+   const declaresIt = (source: PackageSource, key: string) =>
+      key.split("#")[0].endsWith(`/${source.modelPath}`);
+   for (const source of sources) {
+      const key =
+         source.model.definitionIdentity(source.sourceInfo.name) ??
+         `${source.modelPath}\0${source.sourceInfo.name}`;
+      const held = byDeclaration.get(key);
+      if (!held || (!declaresIt(held, key) && declaresIt(source, key))) {
+         byDeclaration.set(key, source);
+      }
+   }
+   return [...byDeclaration.values()];
+}
+
+/**
  * Every author join in the package that bypasses a gate, one message each,
  * in the words the author fixes it by. Empty when there are none.
  */
@@ -244,7 +265,9 @@ export function joinBypasses(
 ): string[] {
    const messages: string[] = [];
    const truncated: string[] = [];
-   for (const source of packageSources(models, isListed, includeHidden)) {
+   for (const source of declaredOnce(
+      packageSources(models, isListed, includeHidden),
+   )) {
       const { modelPath, sourceInfo, apiSource, modelDef } = source;
       const entry = source.ir as IrJoin;
       if (apiSource && isDeniedToAll(apiSource)) continue;

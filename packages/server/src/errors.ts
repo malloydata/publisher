@@ -435,8 +435,12 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * wrapper's text was never vetted. FATAL/PANIC is skipped: it ends the
  * session and is never raised by the caller's SELECT.
  *
- * Postgres only: other drivers carry SQLSTATE elsewhere (Snowflake's
+ * Postgres by SQLSTATE; other drivers carry it elsewhere (Snowflake's
  * `sqlState`, whose 42S02 also means "not authorized") or lose it (MySQL).
+ * BigQuery by its job error's `reason`: `invalidQuery` is a statement it
+ * could not parse or resolve (a syntax error, a reserved word as an alias,
+ * an unknown name), answered 400 with its message; every other reason
+ * (access, a missing table, quota) keeps its status.
  */
 export function statementRejection(
    error: unknown,
@@ -447,6 +451,9 @@ export function statementRejection(
          severity?: unknown;
       };
       if (severity === "FATAL" || severity === "PANIC") return undefined;
+      if (isBigQueryInvalidQuery(current)) {
+         return new InvalidArgumentError(current.message);
+      }
       if (typeof code !== "string" || !POSTGRES_STATEMENT_SQLSTATES.has(code)) {
          continue;
       }
@@ -457,6 +464,20 @@ export function statementRejection(
          : new InvalidArgumentError(message);
    }
    return undefined;
+}
+
+/** Whether `error` is BigQuery's rejection of the statement itself. */
+function isBigQueryInvalidQuery(error: Error): boolean {
+   const errors = (error as Error & { errors?: unknown }).errors;
+   return (
+      Array.isArray(errors) &&
+      errors.some(
+         (e) =>
+            typeof e === "object" &&
+            e !== null &&
+            (e as { reason?: unknown }).reason === "invalidQuery",
+      )
+   );
 }
 
 /**
@@ -1466,16 +1487,21 @@ export class VersionFilesMissingError extends Error {
 
 /**
  * The package's publisher.json cannot be used as written, so the package is not
- * served. 424, like a model that does not compile. The worker flags it
- * `isManifestError` so the pool restores the class instead of reporting the
- * author's typo as a 503 outage.
+ * served. 424, like a model that does not compile; 400 for a materialization
+ * mistake (`materialization.freshness`), as the same mistake on an annotation
+ * answers. The worker flags it `isManifestError`, with its status, so the
+ * pool restores the class instead of reporting the author's typo as a 503
+ * outage.
  */
 export class PackageManifestError extends Error {
    get kind(): "package_manifest" {
       return "package_manifest";
    }
 
-   constructor(message: string) {
+   constructor(
+      message: string,
+      readonly status: 400 | 424 = 424,
+   ) {
       super(message);
       this.name = "PackageManifestError";
    }
@@ -3100,7 +3126,7 @@ const CONNECTION = {
    status: 502,
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
-   // Postgres, see statementRejection), because ConnectionError does not
+   // Postgres and BigQuery, see statementRejection), because ConnectionError does not
    // distinguish a rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
@@ -3475,7 +3501,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    version_files_missing: { status: 424, mcp: { advice: "internal" } },
    package_manifest: {
-      status: 424,
+      status: (error) => error.status,
       mcp: {
          // An unusable publisher.json: neither "retry" (internal) nor
          // "check your .malloy files" (Malloy) applies.
