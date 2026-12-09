@@ -18,6 +18,7 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   DefinitionChangedError,
    UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
@@ -59,6 +60,7 @@ import {
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ExtractCatalogUnreadableError,
+   ExtractDeclarationsRefusedError,
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
@@ -452,6 +454,15 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "DefinitionChangedError",
+      () =>
+         new DefinitionChangedError(
+            "c_mat",
+            "c_mat__ead66b000000",
+            "c_mat__8cc09a000000",
+         ),
+   ],
+   [
       "SchemaIncompatibleError",
       () =>
          new SchemaIncompatibleError(
@@ -514,6 +525,23 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ExtractCatalogUnreadableError(
             "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+         ),
+   ],
+   [
+      "ExtractDeclarationsRefusedError",
+      () =>
+         new ExtractDeclarationsRefusedError(
+            "The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+            [
+               {
+                  code: "extract-destination-unconfigured",
+                  modelPath: "m.malloy",
+                  line: 2,
+                  message:
+                     "lake.orders: lake is not a connection this environment configures",
+                  connection: "lake",
+               },
+            ],
          ),
    ],
    [

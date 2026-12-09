@@ -3377,43 +3377,9 @@ export class Model {
     */
    private servedCopyEnabled(): boolean {
       // A notebook or report is not a model file the served copy can load.
-      // Nor is a model an extract target is re-rooted in: the copy compiles
-      // its files as written, which would answer the target live.
-      return (
-         this.modelType === "model" &&
-         !this.isNotebook() &&
-         !this.readsRerootedExtracts()
-      );
-   }
-
-   /** Whether this model compiled any file the extracts compile re-roots. */
-   private readsRerootedExtracts(): boolean {
-      const rewritten =
-         extractBinderOf(this.servedCopyContext?.[1])?.rerootedModelPaths() ??
-         [];
-      if (rewritten.length === 0 || !this.modelDef) return false;
-      // Every file the compile read: this one, and every import, however deep.
-      const read = new Set<string>([this.modelDef.modelID ?? ""]);
-      const walk = (tree: Record<string, unknown> | undefined) => {
-         for (const [url, inner] of Object.entries(tree ?? {})) {
-            if (read.has(url)) continue;
-            read.add(url);
-            walk(inner as Record<string, unknown>);
-         }
-      };
-      walk(
-         (this.modelDef as { dependencies?: Record<string, unknown> })
-            .dependencies,
-      );
-      return [...read].some((url) => {
-         let decoded: string;
-         try {
-            decoded = decodeURI(url);
-         } catch {
-            decoded = url;
-         }
-         return rewritten.some((p) => decoded.endsWith(`/${p}`));
-      });
+      // A model an extract target is re-rooted in is: the copy starts from
+      // each such file as the package's compile reads it.
+      return this.modelType === "model" && !this.isNotebook();
    }
 
    /**

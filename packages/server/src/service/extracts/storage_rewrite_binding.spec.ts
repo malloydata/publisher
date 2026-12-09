@@ -437,7 +437,9 @@ source: order_rows is raw -> { select: id, name, amount }
          `source: orders is credible.table('${table("m.malloy", "orders")}') -> { select: id, name, amount } extend {`,
       );
       expect(lines.length).toBe(ORDERS.split("\n").length);
-      expect(binder.rerootedModelPaths()).toEqual(["m.malloy"]);
+      expect([...(await binder.rerootedTexts())]).toEqual([
+         ["m.malloy", compiled],
+      ]);
       // An edit not yet scanned never compiles live.
       await expect(
          binder.rerootedText("m.malloy", ORDERS.replace("1h", "2h")),

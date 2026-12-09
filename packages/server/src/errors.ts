@@ -127,6 +127,9 @@ export type ErrorReason =
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
    // reason); retry shortly.
    | "CONNECTION_REPLACING"
+   // 503: a query read an extract whose destination's catalog could not be
+   // read here, with no generation served here before; retry shortly.
+   | "EXTRACT_CATALOG_UNREADABLE"
    // 503: this server cannot reopen the connection until it restarts; other
    // connections, and other replicas, are unaffected.
    | "CONNECTION_UNRECOVERABLE"
@@ -564,6 +567,8 @@ export interface HttpErrorAnswer {
       finding?: LoadFinding;
       /** A load that refused: every finding, operator detail included. */
       findings?: LoadFinding[];
+      /** A refused package's `#(extract)` declaration findings. */
+      extractFindings?: ExtractDeclarationFinding[];
       problems?: ReturnType<typeof toQueryTextProblem>[];
    };
 }
@@ -625,6 +630,10 @@ export function internalErrorToHttpError(
    const findings = row.findings?.(error);
    if (findings !== undefined && findings.length > 0) {
       answer.json.findings = findings;
+   }
+   const extractFindings = row.extractFindings?.(error);
+   if (extractFindings !== undefined) {
+      answer.json.extractFindings = [...extractFindings];
    }
    return headers ? { ...answer, headers } : answer;
 }
@@ -764,6 +773,44 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 export class ExtractDescribeOriginRefusedError extends BadRequestError {
    override get kind(): "extract_describe_origin_refused" {
       return "extract_describe_origin_refused";
+   }
+}
+
+/** One `#(extract)` declaration finding a package's load failed on. */
+export interface ExtractDeclarationFinding {
+   code: string;
+   modelPath: string;
+   /** 1-based line of the declaration, when it has one. */
+   line?: number;
+   message: string;
+   /**
+    * The connection the finding is about, when it names one: for
+    * `extract-destination-unconfigured`, the connection `into=` names.
+    */
+   connection?: string;
+   /**
+    * For an operator, what the message leaves out, in full: for an origin
+    * that could not describe the extract's query, the connection, the
+    * query as sent and the warehouse's error.
+    */
+   detail?: string;
+}
+
+/**
+ * A package's `#(extract)` declarations cannot be bound: its load fails,
+ * the author's to fix. 400 with `extractFindings`, each finding the
+ * message lists, in its order.
+ */
+export class ExtractDeclarationsRefusedError extends BadRequestError {
+   override get kind(): "extract_declarations_refused" {
+      return "extract_declarations_refused";
+   }
+
+   constructor(
+      message: string,
+      readonly findings: readonly ExtractDeclarationFinding[],
+   ) {
+      super(message);
    }
 }
 
@@ -1718,6 +1765,35 @@ export class SchemaIncompatibleError extends Error {
    ) {
       super(message);
       this.name = "SchemaIncompatibleError";
+   }
+}
+
+/**
+ * An instructed source whose definition no longer compiles to the address
+ * the instruction was dispatched for: what it reads changed at its origin
+ * (an upstream table gained or lost a column) since the plan the host read.
+ * Nothing is built, and the failure is reported under the dispatched
+ * address, never the new one: SourceFailure code `definition_changed`,
+ * `retryable: false` until the host reads the plan again and dispatches
+ * the new address.
+ */
+export class DefinitionChangedError extends Error {
+   get kind(): "definition_changed" {
+      return "definition_changed";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "definition_changed";
+
+   constructor(
+      readonly sourceName: string,
+      readonly dispatched: string,
+      readonly compiled: string,
+   ) {
+      super(
+         `'${sourceName}' is not built: its definition changed underneath it at its origin (what it reads changed since the plan was read), so it no longer compiles to the address ${dispatched} it was dispatched for (it compiles to ${compiled} now). Read the build plan again and build the address it names`,
+      );
+      this.name = "DefinitionChangedError";
    }
 }
 
@@ -2870,6 +2946,7 @@ type BadRequestKind =
    | "extract_refinement_refused"
    | "extract_timezone_refused"
    | "extract_describe_origin_refused"
+   | "extract_declarations_refused"
    | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
@@ -2910,6 +2987,7 @@ interface ErrorByKind {
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError;
+   extract_declarations_refused: ExtractDeclarationsRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
@@ -2953,6 +3031,7 @@ interface ErrorByKind {
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
    schema_incompatible: SchemaIncompatibleError;
+   definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
@@ -3024,6 +3103,7 @@ const ERROR_CLASSES: {
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError,
+   extract_declarations_refused: ExtractDeclarationsRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
@@ -3067,6 +3147,7 @@ const ERROR_CLASSES: {
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
    schema_incompatible: SchemaIncompatibleError,
+   definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
@@ -3187,6 +3268,8 @@ export interface ErrorMapping<E> {
    finding?: (error: E) => LoadFinding | undefined;
    /** The HTTP body's `findings`: a refused load's, operator detail included. */
    findings?: (error: E) => LoadFinding[] | undefined;
+   /** The HTTP body's `extractFindings`: a declaration refusal's findings. */
+   extractFindings?: (error: E) => readonly ExtractDeclarationFinding[];
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -3291,6 +3374,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
+   extract_declarations_refused: {
+      ...BAD_REQUEST,
+      extractFindings: (error) => error.findings,
+   },
    extract_describe_origin_refused: {
       status: 400,
       reason: "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
@@ -3893,6 +3980,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    extract_catalog_unreadable: {
       status: 503,
+      reason: "EXTRACT_CATALOG_UNREADABLE",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
       mcp: {
          advice: "fixed",
@@ -3933,6 +4021,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
+   definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,
    publisher_config: UNHANDLED,
    write_verify: UNHANDLED,

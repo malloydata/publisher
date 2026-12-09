@@ -41,7 +41,10 @@ import {
    classificationNotKept,
    gateDeclaringSourceResolves,
 } from "../../filter_binding_guard";
-import { keyedOverlay } from "../../overlay_key";
+import { realpath } from "fs/promises";
+import * as path from "path";
+import { extractRerooterOf } from "../../extracts/extract_rerooter";
+import { keyedOverlay, overlayKey, overlayKeyOfPath } from "../../overlay_key";
 import {
    conflictingSqlEmbeds,
    ownSqlEmbedReach,
@@ -353,6 +356,25 @@ function rerootFailureKey(
       hash.update(url).update("\0").update(text).update("\0");
    }
    return `${packagePath}\0${modelPath}\0${hash.digest("hex")}`;
+}
+
+/**
+ * Each re-rooted file of a package, keyed by its overlay key under every
+ * spelling of the package's directory a compile may read it by (as
+ * configured, and its realpath, which the package's reader also accepts),
+ * so an import through either reads the re-rooted text.
+ */
+export function rerootedOverlay(
+   packageDirs: readonly string[],
+   texts: ReadonlyMap<string, string>,
+): Map<string, string> {
+   const out = new Map<string, string>();
+   for (const dir of new Set(packageDirs)) {
+      for (const [modelPath, text] of texts) {
+         out.set(overlayKeyOfPath(path.join(dir, modelPath)), text);
+      }
+   }
+   return out;
 }
 
 /** One model's served copy. */
@@ -1899,6 +1921,15 @@ export class ServedCopyServe {
          modelDef,
          compiledTextReader(modelDef, this.packagePath),
       );
+      // Each file whose extract targets the package's compile re-roots, as
+      // that compile reads it: the copy starts from it, so a target is
+      // answered from its stored copy here too, never live.
+      const extractRerooted = await this.extractRerootedFiles(
+         this.packagePath,
+         this.packageConfig,
+      );
+      const fileText = (u: string) =>
+         extractRerooted.get(overlayKey(u)) ?? lift.fileText(u);
       const prepared = this.rerootCandidates(
          bindings,
          map,
@@ -1931,7 +1962,7 @@ export class ServedCopyServe {
          if (pass > 0) await yielder.maybeYield();
          const copy = buildServedCopy(
             state.candidates.map((c) => c.reroot),
-            (u) => lift.fileText(u),
+            fileText,
          );
          const refused = new Set(
             copy.refused.map((r) => `${r.url}\u0000${r.sourceName}`),
@@ -1958,7 +1989,7 @@ export class ServedCopyServe {
             };
          }
          const rerooted = state.candidates.map((c) => c.binding);
-         const overlay = new Map(copy.files);
+         const overlay = new Map([...extractRerooted, ...copy.files]);
          const config = servedCopyConfig(this.packageConfig);
          const load = this.passLoader(this.packagePath, config, rerooted);
          const loaded = await this.loadCopy(state, copy, overlay, load);
@@ -2013,6 +2044,22 @@ export class ServedCopyServe {
          rerooted: [],
          problems,
       };
+   }
+
+   /**
+    * The package files whose extract targets the package's compile re-roots,
+    * each by its overlay key, with its re-rooted text.
+    */
+   private async extractRerootedFiles(
+      packagePath: string,
+      packageConfig: ModelConnectionInput,
+   ): Promise<Map<string, string>> {
+      const texts = await extractRerooterOf(packageConfig)?.rerootedTexts?.();
+      if (!texts || texts.size === 0) return new Map();
+      return rerootedOverlay(
+         [packagePath, await realpath(packagePath).catch(() => packagePath)],
+         texts,
+      );
    }
 
    /**

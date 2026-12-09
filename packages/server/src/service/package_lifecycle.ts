@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ExtractDeclarationFinding } from "../errors";
 import { logger } from "../logger";
 import { externalEnv } from "../settings/external";
 
@@ -25,6 +26,8 @@ export interface PackageInfo {
 export interface StaleCompileError {
    message: string;
    failedAt: string;
+   /** The `#(extract)` declaration findings the reload failed on, if any. */
+   extractFindings?: readonly ExtractDeclarationFinding[];
 }
 
 /**
@@ -62,6 +65,10 @@ type RegisteredPhaseKind = Exclude<PackagePhaseKind, "failed">;
 interface PackageProblems {
    /** A load reached from a listing failed (what `listPackages` records). */
    loadError?: Recorded<string>;
+   /** The `#(extract)` declaration findings that load failed on, if any. */
+   loadExtractFindings?: Recorded<readonly ExtractDeclarationFinding[]>;
+   /** The `#(extract)` declaration findings a mount failed on, if any. */
+   mountExtractFindings?: Recorded<readonly ExtractDeclarationFinding[]>;
    /** The configured location never mounted, or a runtime add failed. */
    mountError?: Recorded<string>;
    /** The latest reload failed to compile; the last good model serves. */
@@ -107,8 +114,16 @@ export type PackageLifecycleEvent =
    | { type: "unregister" }
    /** Forget every recorded problem; the registration is unchanged. */
    | { type: "clearProblems" }
-   | { type: "recordLoadError"; message: string }
-   | { type: "recordMountError"; message: string };
+   | {
+        type: "recordLoadError";
+        message: string;
+        extractFindings?: readonly ExtractDeclarationFinding[];
+     }
+   | {
+        type: "recordMountError";
+        message: string;
+        extractFindings?: readonly ExtractDeclarationFinding[];
+     };
 
 type EventType = PackageLifecycleEvent["type"];
 
@@ -241,6 +256,28 @@ export class PackageLifecycle {
    }
 
    /**
+    * The `#(extract)` declaration findings of each package whose reported
+    * failure (`failures()`) is a load that failed on them.
+    */
+   failureExtractFindings(): ReadonlyMap<
+      string,
+      readonly ExtractDeclarationFinding[]
+   > {
+      const out = new Map<string, readonly ExtractDeclarationFinding[]>();
+      for (const [name, entry] of this.entries) {
+         const { loadExtractFindings, mountError, mountExtractFindings } =
+            entry.problems;
+         // The reported failure's: a mount error's when there is one.
+         const findings =
+            mountError !== undefined
+               ? mountExtractFindings
+               : loadExtractFindings;
+         if (findings) out.set(name, findings.value);
+      }
+      return out;
+   }
+
+   /**
     * Whether `failures()` holds `packageName`, without building it: a
     * listing asks this once per package.
     */
@@ -353,12 +390,28 @@ export class PackageLifecycle {
                next.problems.loadError,
                event.message,
             );
+            if (event.extractFindings) {
+               next.problems.loadExtractFindings = this.record(
+                  next.problems.loadExtractFindings,
+                  event.extractFindings,
+               );
+            } else {
+               delete next.problems.loadExtractFindings;
+            }
             break;
          case "recordMountError":
             next.problems.mountError = this.record(
                next.problems.mountError,
                event.message,
             );
+            if (event.extractFindings) {
+               next.problems.mountExtractFindings = this.record(
+                  next.problems.mountExtractFindings,
+                  event.extractFindings,
+               );
+            } else {
+               delete next.problems.mountExtractFindings;
+            }
             break;
       }
       if (next.problems.mountError === undefined) {
@@ -386,6 +439,7 @@ export class PackageLifecycle {
       if (entry?.problems.mountError === undefined) return;
       const problems = { ...entry.problems };
       delete problems.mountError;
+      delete problems.mountExtractFindings;
       this.store(packageName, { ...entry, problems });
    }
 

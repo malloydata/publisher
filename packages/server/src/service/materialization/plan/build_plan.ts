@@ -84,6 +84,7 @@ import {
 } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
+import { redactDriverText } from "../../../pg_helpers";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 import {
    createGateClassificationDeps,
@@ -3449,9 +3450,28 @@ function upstreamUnread(
       });
       if (unread.length === 0) continue;
       dropped.add(sourceID);
+      reportPlanDiagnostic(
+         "warn",
+         "upstream_unread",
+         "A source is refused: a table it reads could not be read from its warehouse's catalog",
+         {
+            sourceID,
+            tables: unread.map((t) => ({
+               connectionName: t.connectionName,
+               table: t.table,
+            })),
+         },
+      );
       const tables = unread
          .map((t) => `"${t.table}" on connection "${t.connectionName}"`)
          .join(", ");
+      // What the catalog read said, each table's, in full.
+      const errors = unread.flatMap((t) => {
+         const reading = readings[upstreamTableKey(t)];
+         return reading && "unread" in reading && reading.detail
+            ? [`"${t.table}": ${redactDriverText(reading.detail)}`]
+            : [];
+      });
       const overExtract = unread.some((t) => namesExtractAddress(t.table));
       // A source over an extract's reader is answered from its author's
       // model, which reads the extract's own table and never its origin, so
@@ -3474,9 +3494,10 @@ function upstreamUnread(
                  sourceID,
                  "upstream_unread",
                  `the columns of ${tables}, which its build reads, could not ` +
-                    "be read from the warehouse's catalog, so its table's " +
-                    "address is not known; it is planned once a reload, or a " +
-                    "plan refresh, reads them",
+                    "be read from the warehouse's catalog" +
+                    (errors.length > 0 ? ` (${errors.join("; ")})` : "") +
+                    ", so its table's address is not known; it is planned " +
+                    "once a reload, or a plan refresh, reads them",
               ),
       );
    }

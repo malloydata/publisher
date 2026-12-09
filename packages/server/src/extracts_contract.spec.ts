@@ -392,6 +392,7 @@ describe("the extracts contract", () => {
                "freshnessMaxSeconds",
                "expiresAt",
                "finding",
+               "findings",
                "problem",
             ]),
          );
@@ -415,6 +416,7 @@ describe("the extracts contract", () => {
                "code",
                "scope",
                "cause",
+               "detail",
                "severity",
                "location",
                "message",

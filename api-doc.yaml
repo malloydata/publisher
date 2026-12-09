@@ -5657,6 +5657,15 @@ components:
                   `rollup-invalid`), in order, each once, so a client never
                   parses the message for them. Absent when the message carries
                   none.
+              extractFindings:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ExtractDeclarationFinding"
+                description: >-
+                  When the package's load failed because its `#(extract)`
+                  declarations cannot be bound: each finding the message lists,
+                  in its order, so a client never parses the message for them.
+                  Absent otherwise.
               stale:
                 type: boolean
                 description: >-
@@ -12165,6 +12174,14 @@ components:
             With `reason` MODEL_UNAVAILABLE or SOURCE_UNAVAILABLE (each a
             409): the finding that refused the part the query reached, as a
             caller reads it (no `detail`). Absent otherwise.
+        extractFindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractDeclarationFinding"
+          description: >-
+            On a 400 refusing a package whose `#(extract)` declarations cannot
+            be bound (a publish, its dry run, a reload): each finding the
+            message lists, in its order. Absent otherwise.
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
@@ -12198,6 +12215,14 @@ components:
             retry shortly. The fault is this pod's own, so a router reruns the
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
+
+            EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
+            the query reads an extract whose storage destination's catalog
+            could not be read on this server just now, and no generation of
+            it was served here before (its `/status` state is
+            `catalog_unreadable`). The query is fine and the extract is not
+            known to be unbuilt; retry shortly. The refusal is the
+            destination's, not this pod's.
 
             CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
             the connection's DuckDB instance was invalidated by a fatal error
@@ -12495,7 +12520,8 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+            CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
+            CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
@@ -15055,6 +15081,15 @@ components:
             it (`upstream_table_unusable`); the source is `retryable`.
             `upstream_contract_insufficient` and `upstream_contract_unread`
             are retained, no longer produced.
+            `definition_changed` (an instruction matched to its source by
+            `sourceID` whose definition no longer compiles to the
+            `sourceEntityId` it was dispatched for: what it reads changed at
+            its origin, an upstream table gaining or losing a column, since
+            the plan the host read). Nothing is written, and the failure is
+            keyed by the dispatched `sourceEntityId`, never the address the
+            source compiles to now, which no entry ever names; not
+            `retryable` until the host reads the plan again and dispatches the
+            address it names.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
             `retryable` until the caller reads the plan again). Every
@@ -16164,6 +16199,15 @@ components:
             Why the extract was refused: present when `state` is `refused`,
             and on a `bound` extract kept serving past a finding from the
             origin's state.
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractFinding"
+          description: >-
+            Every finding of the kind `finding` is, `finding` first: present
+            with `finding`. An origin's describe may find several (one per
+            column it cannot copy exactly, each with its own `fix`), so an
+            author can fix them all in one publish.
         problem:
           type: string
           description: >-
@@ -16487,6 +16531,14 @@ components:
         why:
           type: string
           description: Why it matters.
+        detail:
+          type: string
+          description: >-
+            For an operator, what `message` leaves out, in full. On
+            `extract-origin-unreachable` and `extract-origin-incompatible`
+            from an origin that could not describe the extract's query: the
+            connection, the query as sent (or that it did not compile) and the
+            warehouse's error, never cut short. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
@@ -16761,6 +16813,44 @@ components:
         path:
           type: string
           description: The column, or a path into it.
+
+    ExtractDeclarationFinding:
+      type: object
+      description: >-
+        One `#(extract)` declaration finding a package's load failed on, as
+        its message lists it (`<modelPath>:<line>: [<code>] <message>`).
+      required: [code, modelPath, message]
+      properties:
+        code:
+          type: string
+          description: >-
+            The finding's code, such as `extract-into-invalid` or
+            `extract-destination-unconfigured` (docs/extracts.md lists them).
+            An open set.
+        modelPath:
+          type: string
+          description: The package file the declaration is in.
+        line:
+          type: integer
+          description: The declaration's 1-based line, when it has one.
+        message:
+          type: string
+          description: The finding's message, after its code.
+        connection:
+          type: string
+          description: >-
+            The connection the finding is about, when it names one. On
+            `extract-destination-unconfigured`, the connection the
+            declaration's `into=` names: one the environment does not
+            configure (or is still creating), or one no storage destination
+            builds extracts for.
+        detail:
+          type: string
+          description: >-
+            For an operator, what `message` leaves out, in full: on an origin
+            that could not describe the extract's query, the connection, the
+            query as sent (or that it did not compile) and the warehouse's
+            error, credentials and storage URLs redacted. Absent otherwise.
 
     ExtractUnavailableDetails:
       type: object
