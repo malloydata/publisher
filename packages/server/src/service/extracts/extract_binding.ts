@@ -2858,7 +2858,6 @@ function describeFailureDetail(
    return `connection: ${connection}; query: ${sql ?? "(not sent: it did not compile)"}; error: ${failureTextOf(error)}`;
 }
 
-
 /**
  * Whether `error` says an origin could not be reached (a refused or lost
  * connection, a timeout), as against an origin that answered.
