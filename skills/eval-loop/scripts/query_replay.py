@@ -390,7 +390,7 @@ def answering_version(base: str, environment: str, package: str) -> dict[str, An
 def served_by(path: Any) -> dict[str, Any]:
     """What answered a query, from its path report: `kind` (`live` when no
     table did; `rollup`, `materialized`, `view`, `query`, `extract`
-    otherwise), and for a table its `tableId`, `origin` and `tier`, the
+    otherwise), and for a table its `tableId`, `origin`, `tier` and (a rollup) `grain`, the
     table's `mode` (`simulated` when the server simulates materialization)
     and `measuredOn`: `table` when the table answered, `live` when the rows,
     time and bytes came from the warehouse instead (a simulated table, which
@@ -401,7 +401,7 @@ def served_by(path: Any) -> dict[str, Any]:
     sb = (path or {}).get("servedBy") if isinstance(path, dict) else None
     if not isinstance(sb, dict):
         return {"kind": None}
-    out = {k: sb.get(k) for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn")
+    out = {k: sb.get(k) for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn", "grain")
            if sb.get(k) is not None}
     read = [{k: e.get(k) for k in ("target", "generation", "dataAsOf") if e.get(k) is not None}
             for e in sb.get("extracts") or [] if isinstance(e, dict)]
@@ -455,7 +455,7 @@ def skipped(path: Any) -> list[dict[str, Any]]:
         if not isinstance(c, dict) or not c.get("reason"):
             continue
         item = {k: c.get(k) for k in ("kind", "tableId", "outcome", "reason", "code", "detail",
-                                      "declineCode", "comparison")
+                                      "declineCode", "comparison", "grain")
                 if c.get(k)}
         key = json.dumps(item, sort_keys=True)
         if key not in seen:

@@ -813,6 +813,28 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
         self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (1, [], ["q2"]))
         self.assertEqual(got["tables_not_in_replay"], ["materialized of fw"])
 
+    def test_a_rollup_of_the_same_source_at_another_grain_is_another_build(self):
+        s = self.sim()
+        s["options"][0]["tables"] = [{"kind": "rollup", "source": "obs", "name": "r1", "grain": ["season"]}]
+        other = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40,
+                  "served_by": {"kind": "rollup", "grain": ["state"]}}]
+        with self.assertRaises(SystemExit) as e:
+            sim.check(s, other, option="A")
+        self.assertIn("measured a different build", str(e.exception))
+        same = [{**other[0], "served_by": {"kind": "rollup", "grain": ["season"]}}]
+        self.assertEqual(sim.check(s, same, option="A")["grain_unchecked"], [])
+        # A server that reports no grain: matched on kind and source, and said.
+        bare = [{**other[0], "served_by": {"kind": "rollup"}}]
+        self.assertEqual(sim.check(s, bare, option="A")["grain_unchecked"], ["rollup of obs by season"])
+
+    def test_an_option_that_plans_no_table_is_refused(self):
+        s = self.sim()
+        s["options"][0]["tables"] = []
+        with self.assertRaises(SystemExit) as e:
+            sim.check(s, [{"qid": "q1", "source": "obs", "median_ms": 9, "served_by": {"kind": "live"}}],
+                      option="A")
+        self.assertIn("plans no table", str(e.exception))
+
 
 class DistinctCountRollups(unittest.TestCase):
     """With rollup_distinct_counts (Publisher #2140), a distinct count of a

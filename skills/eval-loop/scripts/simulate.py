@@ -2038,13 +2038,34 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
         return r.get("source") or (r.get("shape") or {}).get("sourceName")
     # A table the router passed over (`skipped`) was built too: its reasons
     # are what the check learns from.
-    in_replay = ({(rules.kind(r), src(r)) for r in replay_rows
+    # A table is its kind, source and, for a rollup, its grain: two rollups
+    # of one source are two tables. The path report names a rollup's grain
+    # (query_replay keeps it); a replay from a server that does not is
+    # matched on kind and source alone, and the check says which.
+    def grain(x: dict[str, Any]) -> tuple[str, ...] | None:
+        g = x.get("grain")
+        return tuple(sorted(g)) if g else None
+    in_replay = ({(rules.kind(r), src(r), grain(r.get("served_by") or {})) for r in replay_rows
                   if rules.kind(r) not in (rules.LIVE, None)}
-                 | {(k.get("kind"), src(r)) for r in replay_rows for k in r.get("skipped") or []
+                 | {(k.get("kind"), src(r), grain(k)) for r in replay_rows for k in r.get("skipped") or []
                     if k.get("kind")})
-    planned = {(t.get("kind"), t.get("source")) for t in opt.get("tables") or []}
-    absent = sorted(f"{k} of {s_}" for k, s_ in planned - in_replay)
-    if planned and not planned & in_replay:
+    planned = {(t.get("kind"), t.get("source"), grain(t) if t.get("kind") == "rollup" else None)
+               for t in opt.get("tables") or []}
+    if not planned:
+        raise SystemExit(
+            f"Invalid --check: {opt['option']} plans no table, so a replay can check nothing "
+            f"about it. Fix: name an option that builds a table with --option")
+
+    def same(p_: tuple, r_: tuple) -> bool:
+        return p_[:2] == r_[:2] and (p_[2] is None or r_[2] is None or p_[2] == r_[2])
+
+    def name(t: tuple) -> str:
+        return f"{t[0]} of {t[1]}" + (f" by {', '.join(t[2])}" if t[2] else "")
+    found = {p_ for p_ in planned if any(same(p_, r_) for r_ in in_replay)}
+    absent = sorted(name(p_) for p_ in planned - found)
+    grain_unchecked = sorted(name(p_) for p_ in found if p_[2] is not None and not any(
+        same(p_, r_) and r_[2] == p_[2] for r_ in in_replay))
+    if not found:
         raise SystemExit(
             f"Invalid --against: the replay never used any of {opt['option']}'s tables "
             f"({', '.join(absent)}), so it measured a different build and can check nothing "
@@ -2054,10 +2075,10 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
         if p["option"] != opt["option"] or p["qid"] not in measured:
             continue
         m = measured[p["qid"]]
-        got = (rules.kind(m), src(m))
+        got = (rules.kind(m), src(m), grain(m.get("served_by") or {}))
         if (p.get("answered_by") not in (None, rules.LIVE)
-                and (p["answered_by"], p.get("source")) not in in_replay) or (
-                got[0] not in (rules.LIVE, None) and got not in planned):
+                and not any(r_[:2] == (p["answered_by"], p.get("source")) for r_ in in_replay)) or (
+                got[0] not in (rules.LIVE, None) and not any(same(p_, got) for p_ in planned)):
             skipped.append(p["qid"])
             continue
         kind = (m.get("served_by") or {}).get("kind")
@@ -2117,7 +2138,7 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
         calibration["refused_fields"] = {k: sorted(v) for k, v in refused.items()}
     banded = [c for c in hits if c["in_band"] is not None]
     return {"option": opt["option"], "queries": len(out), "coverage_wrong": wrong,
-            "tables_not_in_replay": absent, "skipped": skipped,
+            "tables_not_in_replay": absent, "skipped": skipped, "grain_unchecked": grain_unchecked,
             "table_reads": len(hits),
             "table_reads_in_band": sum(1 for c in banded if c["in_band"]),
             "out_of_band": [{k: c[k] for k in ("qid", "method", "predicted_ms", "warm_ms")}
@@ -2876,6 +2897,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ! the replay never used {', '.join(got['tables_not_in_replay'])}: "
                   f"{len(got['skipped'])} predictions about them (or about tables the option does "
                   f"not have) are left out")
+        if got["grain_unchecked"]:
+            print(f"  ! the replay's server did not report a rollup's grain, so "
+                  f"{', '.join(got['grain_unchecked'])} matched on kind and source alone")
         print("which guess was furthest off, in warehouse ms a day:")
         for g in got["guesses"]:
             print(f"  {g['error_ms_per_day']:+g}  {g['guess']}")
