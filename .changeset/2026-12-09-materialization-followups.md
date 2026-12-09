@@ -13,3 +13,5 @@ Stricter `#(extract)` keys, and follow-up fixes to extracts and stored tables
 **What to do.** Quote the value: `query_metadata.cost_center="42"`.
 
 **[fix] A nested deletion on a retired `storage=` declaration is honoured.** A later note's `#@ -freshness.window` (or `freshness { -window }`, or `-query_metadata.team`) now removes that key from the `#(extract)` the declaration is rewritten to, as the tag parser removes it from the declaration. It was carried before.
+
+**[fix] A source a `.malloynb` notebook declares with `#(filter)` gets the `deprecated-filter-annotation` warning**, once, naming the notebook, as a `.malloy` file's does. It got none before. The package still loads.
