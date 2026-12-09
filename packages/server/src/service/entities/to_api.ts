@@ -170,9 +170,6 @@ function toApiSources(result: ModelCompileResult): ApiSourceEntities[] {
          case "DOCS":
             if (row.metadata !== "") entry.doc = row.metadata;
             break;
-         case "AGENT_HIDDEN":
-            entry.agentHidden = true;
-            break;
          case "NOT_QUERYABLE":
             entry.queryable = false;
             if (row.servedFrom) {
