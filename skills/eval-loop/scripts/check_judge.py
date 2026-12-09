@@ -56,6 +56,9 @@ sys.path.insert(0, str(HERE))
 import run_baseline as rb  # noqa: E402
 import ledger  # noqa: E402
 
+DEFAULT_JUDGE = "sonnet"
+VERDICTS = ("match", "near_match", "no_match", "needs_human")
+
 
 # The judge decisions a run's verdicts actually turn on, and therefore the
 # classes a fixture file has to cover before it can be said to check anything.
@@ -148,9 +151,16 @@ def judge_sample(a: argparse.Namespace) -> int:
     re-checks unsure verdicts and changed ones.
 
     The report holds verdicts and counts only, never the judge's reasons, which
-    quote the key."""
+    quote the key.
+
+    The judge is the run's own (its `judgeModel`) unless --judge-model names
+    another: a check of a different judge says nothing about this run's
+    verdicts. A judgement that came back with no verdict (an error, an
+    unreadable reply) is counted as an error, not as the judge changing its
+    mind. Exit 1 when nothing was judged: a check of zero answers is no check."""
     run = a.from_run
     meta = json.loads((run / "run.json").read_text())
+    a.judge_model = a.judge_model or meta.get("judgeModel") or DEFAULT_JUDGE
     conf = rb.config.load(a.set_dir)
     a.publisher = a.publisher or meta.get("publisher") or conf.model_publisher()
     a.environment = a.environment or meta.get("environment") or conf.need(
@@ -178,26 +188,37 @@ def judge_sample(a: argparse.Namespace) -> int:
             finally:
                 shutil.rmtree(art, ignore_errors=True)
         sure = isinstance(s["confidence"], int) and s["confidence"] > rb.LOW_CONFIDENCE
+        judged = [g for g in got if g in VERDICTS]
         rows.append({"qid": s["qid"], "recorded": s["recorded"],
                      "confidence": s["confidence"], "sure": sure, "got": got,
-                     "changed": any(g != s["recorded"] for g in got),
-                     "stable": len(set(got)) == 1})
+                     "errors": len(got) - len(judged),
+                     "changed": any(g != s["recorded"] for g in judged),
+                     "stable": len(set(judged)) <= 1})
         print(f"  {'changed' if rows[-1]['changed'] else 'same   '} {s['qid']:34s} "
               f"recorded {s['recorded']} (confidence {s['confidence']}) "
               f"got {'/'.join(str(g) for g in got)}")
-    sure_rows = [r for r in rows if r["sure"]]
+    errors = sum(r["errors"] for r in rows)
+    # An answer every judgement of which failed tells nothing about the judge.
+    rows_judged = [r for r in rows if r["errors"] < len(r["got"])]
+    sure_rows = [r for r in rows_judged if r["sure"]]
     report = {"mode": "sample", "run": run.name, "datasetSha": meta.get("datasetSha"),
-              "judgeModel": a.judge_model, "repeat": a.repeat, "sampled": len(rows),
+              "judgeModel": a.judge_model, "repeat": a.repeat, "sampled": len(rows_judged), "judgeErrors": errors,
               "sure": len(sure_rows),
               "sureChanged": sum(1 for r in sure_rows if r["changed"]),
-              "changed": sum(1 for r in rows if r["changed"]),
-              "unstable": sum(1 for r in rows if not r["stable"]),
+              "changed": sum(1 for r in rows_judged if r["changed"]),
+              "unstable": sum(1 for r in rows_judged if not r["stable"]),
               "rows": rows}
     print(f"\n{report['sampled']} answers judged {a.repeat} times: "
           f"{report['sureChanged']} of {report['sure']} verdicts the judge was sure of "
-          f"came out differently; {report['unstable']} split across repeats.")
+          f"came out differently; {report['unstable']} split across repeats."
+          + (f" {errors} judgement(s) failed and are not counted." if errors else ""))
     if a.out:
         a.out.write_text(json.dumps(report, indent=2))
+    if not rows_judged:
+        print(f"\nnothing was judged: {len(rows)} answer(s) sampled from {run.name}, "
+              f"{errors} judgement(s) failed. A check of zero answers is no check. Fix: name a "
+              f"run with judged answers, or read the judge's errors above", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -215,7 +236,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="default: [model] package in eval.toml, else set.json "
                          "targetPackage")
     ap.add_argument("--model-path", default=None, help="default: from set.json")
-    ap.add_argument("--judge-model", default="sonnet")
+    ap.add_argument("--judge-model", default=None,
+                    help=f"default: with --from-run the run's own judge, else {DEFAULT_JUDGE}")
     ap.add_argument("--skills-root", default=None,
                     help="a skills tree to load the judge's doctrine from "
                          "instead of this checkout's, searched first (also "
@@ -265,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     a.no_code_scorer, a.judge_once = True, True
     if a.from_run:
         return judge_sample(a)
+    a.judge_model = a.judge_model or DEFAULT_JUDGE
 
     fx_path = a.fixtures or (a.set_dir / "judge-regressions.jsonl")
     if not fx_path.exists():

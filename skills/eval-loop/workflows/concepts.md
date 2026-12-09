@@ -396,7 +396,9 @@ when it asks for judgement. Read `../reference/keep-rule.md` before your first
 `R decide`.
 
 **Before the first candidate, check the judge.** `R judge-check` judges every
-baseline answer 3 times. Mixed verdicts on one answer are a rubric problem.
+baseline answer 3 times, with the run's own judge model. A judgement that
+fails is counted as an error, not as a mixed verdict, and a check that judged
+nothing fails. Mixed verdicts on one answer are a rubric problem.
 While more than 10% of answers get them, `R candidate` refuses: usually fix
 those rubrics, then `R judge-check --again`. When repairs cannot get it under,
 `R candidate --why "..."` goes ahead and leaves those questions out of its

@@ -81,6 +81,65 @@ class SampleAnswers(unittest.TestCase):
             shutil.rmtree(run.parent, ignore_errors=True)
 
 
+class JudgeSample(unittest.TestCase):
+    """--from-run: the run's own judge, errors apart from instability, and
+    nothing judged is a failure."""
+
+    def setUp(self):
+        import json
+        import tempfile
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text('{"qid": "q0", "split": "dev"}\n{"qid": "q1", "split": "dev"}\n')
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        self.run = self.root / "run"
+        self.run.mkdir()
+        (self.run / "run.json").write_text(json.dumps({"judgeModel": "haiku", "publisher": "http://h",
+                                                       "environment": "e", "package": "p"}))
+        ev = []
+        for q in ("q0", "q1"):
+            ev += [{"kind": "attempt", "qid": q, "final_query": "run: s", "answer_text": "a"},
+                   {"kind": "score", "qid": q, "verdict": "match", "confidence": 9}]
+        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def check(self, verdicts, *extra):
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+        seen, out = [], self.root / "r.json"
+        it = iter(verdicts)
+
+        def judge(c, att, a, *rest):
+            seen.append(a.judge_model)
+            return {"verdict": next(it)}
+        with mock.patch.object(cj.rb, "run_judge", judge), \
+                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
+                          "--out", str(out), *extra])
+        return rc, json.loads(out.read_text()), seen
+
+    def test_the_runs_own_judge_and_errors_are_not_instability(self):
+        rc, r, seen = self.check(["match", None, "match", "match"])
+        self.assertEqual((rc, set(seen), r["judgeModel"]), (0, {"haiku"}, "haiku"))
+        self.assertEqual((r["sampled"], r["unstable"], r["changed"], r["judgeErrors"]), (2, 0, 0, 1))
+
+    def test_a_judge_named_on_the_line_wins(self):
+        _, r, seen = self.check(["match"] * 4, "--judge-model", "opus")
+        self.assertEqual(set(seen), {"opus"})
+
+    def test_nothing_judged_fails(self):
+        rc, r, _ = self.check([None] * 4)
+        self.assertEqual((rc, r["sampled"], r["judgeErrors"]), (1, 0, 4))
+
+
 class RepeatDefault(unittest.TestCase):
     """`--repeat` defaults to 3 under --from-run, and only when it is not given."""
 

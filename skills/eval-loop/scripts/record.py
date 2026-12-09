@@ -4490,7 +4490,8 @@ def cmd_judge_check(a) -> int:
                   "--sample", str(a.sample or EVERY_ANSWER), "--repeat", str(a.repeat), "--out", str(report)],
                  a.env_file)
     if rc != 0 or not report.is_file():
-        raise Refused(f"check_judge.py exited {rc} and wrote no report.", "read its output above, fix, run again")
+        raise Refused(f"check_judge.py exited {rc}" + ("" if report.is_file() else " and wrote no report") + ".",
+                      "read its output above, fix, run again")
     r = json.loads(report.read_text())
     write(a.out, "judge_check", label, [{
         **base_row(st), "run_id": label, "set_sha": sha, "at": now(),
