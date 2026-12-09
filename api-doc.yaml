@@ -7498,9 +7498,10 @@ components:
             so in a second `filter-invalid` (`error`, the package still
             loads); one per annotation, `model` naming its file and
             `subject` the source or field.
-            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, still
-            read (one per mark; `warn`); `index.malloy` curation replaces
-            it only where answering 404 by name is acceptable.
+            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
+            no effect and is ignored (one per mark; `warn`); `index.malloy`
+            curation keeps a source from agents, and also makes it
+            unqueryable by name.
             `deprecated-filters`: a model file's `##(filters)`, which
             nothing reads (one per note; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
@@ -7510,8 +7511,8 @@ components:
             `range_min`, `range_max`, `suggest` and its keys); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
-            `agent-hidden-invalid`: a `#(agent-hidden)` where nothing
-            reads it, on a field (`warn`).
+            `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
+            attach, on a field (`warn`).
             `workflow-not-served`: a workflow the manifest declares and
             Publisher refuses, or lists an undeclared or refused set
             (`subject` the workflow's name; the message is the refusal, and
@@ -9514,9 +9515,10 @@ components:
           description: The source's own `#(doc)` text, when it has any.
         agentHidden:
           type: boolean
+          deprecated: true
           description: >-
-            The source, or the model file declaring it, carries
-            `#(agent-hidden)`.
+            Always false since 0.23.0, when `#(agent-hidden)` stopped having
+            any effect; removed no earlier than 0.24.0.
         queryable:
           type: boolean
           description: >-

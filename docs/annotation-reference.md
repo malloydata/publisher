@@ -101,10 +101,10 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 
 ### `#(agent-hidden)`
 
-Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns while the route is still read, with the rewrite: where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now.
+Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
 
 - **Attaches to:** The model file (`##`) or a source. Anywhere else: `agent-hidden-invalid`, which warns (the route's enforcement is `warn`).
-- **Payload:** None. On a source it keeps the source out of agent retrieval and the agent catalog; `##(agent-hidden)` on a model file does so for every source the file declares. The source stays queryable by name. Still read while it warns.
+- **Payload:** None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.
 
 ### `#(authorize)`
 
