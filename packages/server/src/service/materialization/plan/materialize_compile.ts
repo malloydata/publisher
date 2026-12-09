@@ -636,6 +636,8 @@ async function compileCompanion(
       modelPath: string;
       getRuntime: SynthesizedRuntimeFactory;
       foreign?: CrossFileParents;
+      /** The author model's compiled contents, whose `#@` lines are blanked. */
+      contents: Readonly<Record<string, unknown>>;
    },
    plans: MaterializePlan[],
    copies: ReadonlyMap<string, BuildCopy>,
@@ -704,7 +706,14 @@ async function compileCompanion(
         )
       : files.entry;
    const url = materializeCompanionURL(args.packagePath, args.modelPath);
-   const overlay = new Map([[url.href, text]]);
+   // The author's files with their source-level `#@` lines blanked: a
+   // `#@ persist` on a source is `#(materialize)`'s synonym, which the
+   // companion's build must never ask Malloy to read from a table of its own.
+   const generatedFiles = GeneratedFiles.over(args.getRuntime);
+   const authorFiles =
+      (await generatedFiles.blanked({ contents: args.contents })) ??
+      new Map<string, string>();
+   const overlay = new Map([...authorFiles, [url.href, text]]);
    const dir = path.dirname(modelFile);
    // The companions of the files a cross-file parent is declared in, which
    // a build copy's re-rooted parent imports its build source from, at
@@ -724,9 +733,7 @@ async function compileCompanion(
    for (const [name, level] of files.levels) {
       overlay.set(pathToFileURL(path.join(dir, name)).href, level);
    }
-   const { runtime, materializer } = await GeneratedFiles.over(
-      args.getRuntime,
-   ).load(url, overlay);
+   const { runtime, materializer } = await generatedFiles.load(url, overlay);
    const copyOwners = new Map(
       [...used].flatMap(([sourceID, c]) => [
          [pathToFileURL(path.join(dir, c.fileName)).href, sourceID] as const,
