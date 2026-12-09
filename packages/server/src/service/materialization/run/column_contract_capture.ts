@@ -186,8 +186,8 @@ export async function describedNativeTypes(
    if (!read) return undefined;
    const result = await runAsInternalStatement(read.statement, () =>
       connection.runSQL(read.statement, {
-         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
          ...(abortSignal ? { abortSignal } : {}),
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
       }),
    );
    return read.typesOf(result.rows as Record<string, unknown>[]);
@@ -214,8 +214,8 @@ export async function builtCollationIdentities(
    if (!read) return undefined;
    const result = await runAsInternalStatement(read.statement, () =>
       connection.runSQL(read.statement, {
-         rowLimit: 1,
          ...(abortSignal ? { abortSignal } : {}),
+         rowLimit: 1,
       }),
    );
    const row = result.rows[0] as { row?: unknown } | undefined;

@@ -28,6 +28,12 @@ query: aggregates is orders -> {
 }
 query: staged is orders -> { group_by: account_id; aggregate: total } -> { select: total, t2 is total, t3 is total * 2 }
 query: over_sql is by_sql -> { aggregate: s is v.sum(); group_by: v }
+query: windowed is orders -> {
+  group_by: account_id, amt
+  calculate: next_amt is lead(amt) { order_by: amt }, doubled_next is lead(amt) * 2,
+    rounded_next is round(lead(amt), 1), ranked is rank(),
+    spread is lead(amt) - lag(amt)
+}
 `;
 
 let duckdb: DuckDBConnection;
@@ -115,6 +121,30 @@ describe("extractColumnShapes", () => {
       expect(s.t2.aggregate).toEqual({ fn: "sum", operand: amount });
       expect(s.t3.aggregate).toBeUndefined();
       expect(s.t3.projection).toBeUndefined();
+   });
+
+   it("reads a calculate: output as a window calculation, naming the window function it calls, inside another expression or not", async () => {
+      const s = await shapes("windowed");
+      expect(s.next_amt).toEqual({
+         name: "next_amt",
+         code: "lead(amt) { order_by: amt }",
+         calculation: { functions: ["lead"] },
+      });
+      expect(s.doubled_next).toEqual({
+         name: "doubled_next",
+         code: "lead(amt) * 2",
+         calculation: { functions: ["lead"], wrapped: true },
+      });
+      expect(s.rounded_next.calculation).toEqual({
+         functions: ["lead"],
+         wrapped: true,
+      });
+      expect(s.spread.calculation).toEqual({
+         functions: ["lead", "lag"],
+         wrapped: true,
+      });
+      expect(s.ranked.calculation).toEqual({ functions: ["rank"] });
+      expect(s.amt.calculation).toBeUndefined();
    });
 
    it("reads a SQL source's column as SQL", async () => {

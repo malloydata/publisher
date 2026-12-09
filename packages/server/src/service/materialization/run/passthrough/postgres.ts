@@ -46,6 +46,7 @@ import { STORAGE_DIALECT } from "../../domain/dialect";
 import { errorCodeOf } from "../../../../error_code";
 import { fromSubselect } from "../../subselect";
 import { errMessage } from "../../../../utils";
+import { runSQLBounded } from "../../../bounded_sql";
 
 /** DuckDB's widest DECIMAL. */
 const DECIMAL_MAX_PRECISION = 38;
@@ -155,7 +156,7 @@ export async function postgresNumericColumns(
       `SELECT * FROM postgres_query('${escapeSQL(handle)}', '${escapeSQL(sql)}')`;
    try {
       const described = rowsOf(
-         await session.runSQL(`DESCRIBE (${passthrough(innerSQL)})`),
+         await runSQLBounded(session, `DESCRIBE (${passthrough(innerSQL)})`),
       ).map((r) => ({
          name: String(r.column_name),
          type: String(r.column_type),
@@ -175,7 +176,7 @@ export async function postgresNumericColumns(
             .join(", ")} ` +
          `FROM (SELECT 1) AS one LEFT JOIN ` +
          `(SELECT * ${fromSubselect(innerSQL, "b")} LIMIT 0) AS q ON true`;
-      const [types] = rowsOf(await session.runSQL(passthrough(probe)));
+      const [types] = rowsOf(await runSQLBounded(session, passthrough(probe)));
       const numeric = doubles.filter((_, i) => types?.[`t${i}`] === "numeric");
       return { columns, numeric, described };
    } catch (err) {
@@ -229,7 +230,8 @@ export async function stageNumericColumns(
    };
    try {
       const [row] = rowsOf(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             `SELECT ${numericColumns.map(statsSelect).join(", ")} FROM ${stage}`,
          ),
       );

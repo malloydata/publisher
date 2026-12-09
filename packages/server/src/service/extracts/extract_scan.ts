@@ -64,6 +64,7 @@ import {
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
 import type { QueryMetadata } from "../query_metadata";
+import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
 import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
@@ -128,11 +129,7 @@ export interface ExtractDeclaration {
     * and a finding that refuses it fails the package's load.
     */
    generatedFrom?: GeneratedFrom;
-   /**
-    * A generated extract's `query_metadata`, from the declaration it was
-    * generated from: its origin reads carry it. A hand-written `#(extract)`
-    * takes none.
-    */
+   /** Its `#(extract)`'s `query_metadata`, which its origin reads carry. */
    queryMetadata?: QueryMetadata;
    /**
     * The names a query-shaped source target's access gates, and its
@@ -2728,9 +2725,6 @@ function declarationsOf(
                     gateReads: gateSource ? gateReadsOf(file, gateSource) : [],
                  }
                : {}),
-            ...(rewrite?.queryMetadata
-               ? { queryMetadata: { ...rewrite.queryMetadata } }
-               : {}),
             queryText,
             compileQueryName:
                target.kind === "query" ? def.name : EXTRACT_QUERY_NAME,
@@ -3537,6 +3531,7 @@ function readDeclaration(
         | "freshnessWindow"
         | "freshnessMax"
         | "incrementalBuild"
+        | "queryMetadata"
      >
    | undefined {
    let ok = true;
@@ -3549,7 +3544,7 @@ function readDeclaration(
       if (!EXTRACT_KEYS.has(k)) {
          fail(
             "extract-unknown-key",
-            `${k}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`,
+            `${k}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
          );
       }
    }
@@ -3594,6 +3589,12 @@ function readDeclaration(
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
+   const metadata = tag.has("query_metadata")
+      ? readQueryMetadataGroup(tag.tag("query_metadata"))
+      : undefined;
+   if (metadata && "problem" in metadata) {
+      fail("extract-invalid", metadata.problem);
+   }
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
@@ -3601,6 +3602,9 @@ function readDeclaration(
       ...(incrementalBuild ? { incrementalBuild } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
+      ...(metadata && "queryMetadata" in metadata
+         ? { queryMetadata: metadata.queryMetadata }
+         : {}),
    };
 }
 
