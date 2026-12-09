@@ -216,7 +216,7 @@ It opens both apps in new tabs:
 - the optimization app:
   http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch
 
-What was recorded, and how, is in `examples/feederwatch-evals/recorded-run/README.md`.
+What was recorded, and how, is in `examples/feederwatch-evals/recorded-run/README.md`. The agent links each page it talks about (the kept edit's page, the speed change's page with its build and each query before and after) and shows the code of each kept change in the chat.
 
 ## Step 6: "Check it with an agent."
 

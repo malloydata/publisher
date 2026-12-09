@@ -168,6 +168,22 @@ When you report what each person may see, link the model page of every source yo
 (`…/index.malloy?source=<source>`) and the app as each person (the app's persona picker sets it
 in the address), so the person can check every row of your table themselves.
 
+## Lab 2: the links and the code
+
+Give every Lab 2 page as its full address, and show the code of each kept change in the chat (the
+diff, then a sentence on what it does), with the file's full path:
+
+| What | Address or file |
+|---|---|
+| The optimization app | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch |
+| Quality: every question, measurement and edit | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/quality |
+| The kept quality edit, with its reruns | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/candidate/261209191328_67b9e8_c2 |
+| Its code, and the flaw it undoes | `examples/feederwatch-evals/recorded-run/edits/quality-candidate-c2-kept.diff`, `examples/feederwatch-evals/recorded-run/edits/quality-planted-flaw.diff` |
+| Latency: the slow queries and what was stored | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/latency |
+| The confirmed speed change: the tables, their build time, each query before and after | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/candidate/261209190903_915bf2_c1 |
+| The run that built the tables and replayed the queries | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/run/261209190903_915bf2 |
+| Its code | `examples/feederwatch-evals/recorded-run/edits/latency-candidate-c1-confirmed.diff` |
+
 ## Rules that hold throughout
 
 - Work only in `examples/intro-to-publisher/work/`. Never edit the reference model in
