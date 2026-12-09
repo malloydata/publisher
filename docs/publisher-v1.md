@@ -1183,7 +1183,7 @@ Annotations live in users' model files, so each gets the same treatment: in step
 | `##(filters)` (model; configured a notebook's filter panel) | givens | The panel is gone (`docs/givens.md`). No server reader; Credible's report view reads it through the SDK. Warned (`deprecated-filters`). |
 | `#(agent-hidden)` (source, model) | `index.malloy` curation, where 404 by name is acceptable | Still read. Warned (`deprecated-agent-hidden`). |
 | `##(text)` (model) | `##(markdown)` | Retired: fails the load (`text-retired`), with the rewrite. |
-| `#(index_values …)` | `#(index)` | Fails the load (`index-invalid`), as does any spelling of `#(index)` but the exact one, a bare word, an unknown key and another note on its line. |
+| `#(index_values …)` | `#(index)` | Fails the load (`index-values-retired`); `index-invalid` for any spelling of `#(index)` but the exact one, a bare word, an unknown key and another note on its line. |
 | `# artifact` on a `query:` (the original dashboard form) | `## artifact { layout="grid" tiles=["<query>"] }` | Read as a grid report; the spec calls it deprecated. No warning or metric. |
 | `dashboard_columns=N` in the artifact tag | `## artifact { … } dashboard { columns=N }` | Read with a hint. Goes with the query-level form. |
 | A `"` note below the `## artifact` tag | Move it above the tag | Read as a fallback; the lint flags it. |

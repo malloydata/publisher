@@ -106,6 +106,7 @@ export const ANNOTATION_FINDING_CODES = [
    "doc-invalid",
    "extract-invalid",
    "index-invalid",
+   "index-values-retired",
    "index-unparseable",
    "index-unknown-key",
    "index-retired-key",
