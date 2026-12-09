@@ -123,8 +123,8 @@ function nodeAt(tag: TagNode, path: readonly string[]): TagNode | undefined {
  * The group at `path` of a parsed tag (`# drill`, `## artifact`), as Malloy
  * applies it: present when it is set or a key below it is, so a `# drill`
  * deleted and then written into (`# -drill`, `# drill.to="b"`) is read, as
- * the server reads it (`routeGroup` in annotation_reader.ts;
- * `scripts/annotation-routes.spec.ts` holds the two to one rule).
+ * the server reads it (`routeGroup` in annotation_reader.ts; the server's
+ * `annotation_key_deletion.spec.ts` holds the two to one rule).
  * `tag.tag()` answers nothing for such a group. A stand-in with no
  * `entries()` (a test's) is read through its `tag()`.
  */
