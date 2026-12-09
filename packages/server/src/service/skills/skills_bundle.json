@@ -564,8 +564,8 @@
                "size": 31847
             },
             "scripts/rules.py": {
-               "digest": "sha256:20b57cdc74dbd8e229792e65fcebf66141d1077a48a0daf8b0b255328d59d01f",
-               "size": 14491
+               "digest": "sha256:a7a7bf3e26b9aef3b1702176cfb5199521b16e236b0bd0bdcd4675de9557a6d7",
+               "size": 19463
             },
             "scripts/run_baseline.py": {
                "digest": "sha256:8ea662c7928cda0c9b91d17a3c308a3ff8d684051464ade6aa5f633b5df2daea",
@@ -596,8 +596,8 @@
                "size": 16858
             },
             "scripts/simulate.py": {
-               "digest": "sha256:f8345a069ff9a6c2582b431b10f3caeda249433e22234c25bc2b1de0af2f53a9",
-               "size": 180175
+               "digest": "sha256:34c32cf8ca88fe6a7a8462c85b0c9fee90a55502feb92163366c47363cc8fdc0",
+               "size": 180660
             },
             "scripts/topic_map.py": {
                "digest": "sha256:a9884dab380f43f29b37838013b5862d0a2d41aa0aa22a74dd2a47cb99fada98",
@@ -1201,8 +1201,8 @@
                "size": 10273
             },
             "assets/data-app/kit/core.js": {
-               "digest": "sha256:df7bc3954eff2638ba3563a989892778cc8d1cc6781ce83a0d6c8dce93ab9e36",
-               "size": 10257
+               "digest": "sha256:eba59459b949474c84b30819f67f00889c10e21ac9980a4a7b9ead434c8b1247",
+               "size": 10397
             },
             "assets/data-app/kit/draw.js": {
                "digest": "sha256:f030083ef323baa8c87706522fb706fc37bc0315cbca324fd909fb4d54d478a5",

@@ -85,7 +85,7 @@ export function modelDocOf(
    if (!sourceText) return undefined;
    const lines = sourceText
       .split("\n")
-      .filter((line) => /^##(\(doc\)|")/.test(line.trim()))
+      .filter((line) => line.trim().startsWith("##"))
       .map((value) => ({ value }));
    return getModelDocString(lines);
 }

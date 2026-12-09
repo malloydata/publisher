@@ -417,14 +417,23 @@ def source_distinct_needs(repo: pathlib.Path | None) -> dict[str, dict[str, set[
     """distinct_needs for each source, from its own measures."""
     return {s: needs_of({n: e.split("\n")[0] for n, e in d.items()})
             for s, d in source_measure_defs(repo).items()}
-ROLLUP_TAG = re.compile(r"#\(rollup\)[^\n]*?grain\s*=\s*\[([^\]]*)\]")
+# The retired spellings (`#(preaggregate)`, `#@ preaggregate`) fail the load, so they declare nothing.
+ROLLUP_TAGS = ("#(rollup)",)
+GRAIN = re.compile(r"""grain\s*=\s*(?:\[([^\]]*)\]|"([^"]*)"|'([^']*)')""")
+
+
+def source_at(text: str, line: int) -> str | None:
+    """The source declared last before 1-based `line` in a model's text."""
+    found = SOURCE_DEF.findall(rules.code_only("\n".join(text.splitlines()[:line])))
+    return found[-1][0] if found else None
 
 
 def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
     """The tables the model already declares, read from its tags:
     `materialized` (source -> its `storage=` destination, or "" for the
     source's own warehouse) for `#(materialize)` and `#@ persist`, and
-    `rollups`, each (source, sorted grain) of a `#(rollup)`, and `extracts`,
+    `rollups`, each (source, sorted grain) of a `#(rollup)`, in its line,
+    bracket or block spelling, and `extracts`,
     each source with an `#(extract)`. Locally nothing is built, so a replay
     never shows these served; they are not proposed again, and their effect
     is measured only on a host."""
@@ -432,19 +441,21 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
     if not repo or not repo.is_dir():
         return out
     for f in config.malloy_files(repo):
-        for a in rules.table_annotations(f.read_text()):
+        text = f.read_text()
+        for a in rules.table_annotations(text):
             if a["on"] == "source" and a["tag"] in ("#(materialize)", "#@ persist"):
                 st = re.search(r"""storage\s*=\s*["']?([\w.-]+)""", a["tags"])
                 out["materialized"][a["name"]] = st.group(1) if st else ""
             if a["on"] == "source" and a["tag"] == "#(extract)" and a["name"] not in out["extracts"]:
                 out["extracts"].append(a["name"])
-        text = re.sub(r"//[^\n]*", "", f.read_text())
-        sources = [(m.start(), m.group(1)) for m in SOURCE_DEF.finditer(text)]
-        for m in ROLLUP_TAG.finditer(text):
-            src = next((n for at, n in reversed(sources) if at < m.start()), None)
-            grain = sorted(g.strip().strip("'\"") for g in m.group(1).split(",") if g.strip())
-            if src and (src, tuple(grain)) not in out["rollups"]:
-                out["rollups"].append((src, tuple(grain)))
+            grain = GRAIN.search(a["payload"]) if a["tag"] in ROLLUP_TAGS else None
+            src = source_at(text, a["line"]) if grain else None
+            if grain and src:
+                cols = sorted(x.strip().strip("'\"") for x in
+                              (grain.group(1) or grain.group(2) or grain.group(3) or "").split(",")
+                              if x.strip())
+                if (src, tuple(cols)) not in out["rollups"]:
+                    out["rollups"].append((src, tuple(cols)))
     return out
 
 
