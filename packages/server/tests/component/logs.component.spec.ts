@@ -323,6 +323,31 @@ describe("logs store", () => {
       expect(meta.map((r) => r.key)).toEqual(["schema_version", "server_id"]);
    }, 300_000);
 
+   it("stores a refused query with its outcome and status, and no decision or source", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-refused-");
+      cleanups.push(cleanup);
+      const server = await start(root, { config: config(source()) });
+      // A query that does not parse is refused before any source is read, so
+      // its access record carries outcome and status but no decision.
+      const refused = await restQuery(
+         server,
+         ENV,
+         PKG,
+         "nums.malloy",
+         "run: nums -> { aggregate: c is count(* }",
+         { "x-publisher-caller": REST_CALLER },
+      );
+      expect(refused.status).toBe(400);
+      await stopGracefully(server);
+      const stored = await storedRows(
+         root,
+         `SELECT outcome, status, decision FROM server.query WHERE caller = '${REST_CALLER}'`,
+      );
+      expect(stored).toEqual([
+         { outcome: "bad_request", status: 400, decision: null },
+      ]);
+   }, 300_000);
+
    it("with the package off, serves no logs package and still writes the rows", async () => {
       const { dir: root, cleanup } = tempDir("logs-component-off-");
       cleanups.push(cleanup);
