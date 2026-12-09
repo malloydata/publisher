@@ -25,8 +25,18 @@ import {
 } from "../../src/service/materialization/serve/scope_facts";
 import { testSourceID } from "../../src/test_helpers/test_file_url";
 
-const JOINS = Number(process.argv[2] ?? 28);
-const ROUNDS = Number(process.argv[3] ?? 2_000);
+/** A command-line count: a safe integer of at least `min`, else exit. */
+function count(arg: string | undefined, fallback: number, min: number): number {
+   const n = arg === undefined ? fallback : Number(arg);
+   if (!Number.isSafeInteger(n) || n < min) {
+      console.error(`expected a whole number of at least ${min}, got ${arg}`);
+      process.exit(2);
+   }
+   return n;
+}
+
+const JOINS = count(process.argv[2], 28, 0);
+const ROUNDS = count(process.argv[3], 2_000, 1);
 
 const REGION_US = {
    e: {

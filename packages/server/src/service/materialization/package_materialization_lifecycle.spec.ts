@@ -269,17 +269,23 @@ describe("the order commits run in", () => {
          databaseAsGiven: true,
          observed: readAs({ columns: COLUMNS }),
       });
-      await settle();
-      expect(order).toEqual(["commit records"]);
-      (
-         m as unknown as { binding: { publish(models?: "installed"): void } }
-      ).binding.publish("installed");
-      await settle();
-      // The commit is still recording: the publish has not begun.
-      expect(order).toEqual(["commit records"]);
-      release();
-      await commit;
-      await settle();
+      try {
+         await settle();
+         expect(order).toEqual(["commit records"]);
+         (
+            m as unknown as {
+               binding: { publish(models?: "installed"): void };
+            }
+         ).binding.publish("installed");
+         await settle();
+         // The commit is still recording: the publish has not begun.
+         expect(order).toEqual(["commit records"]);
+      } finally {
+         // Never leave the commit suspended, even when an assertion failed.
+         release();
+         await commit;
+         await settle();
+      }
       expect(order).toEqual([
          "commit records",
          "commit recorded",

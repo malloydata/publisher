@@ -34,7 +34,8 @@
  *
  * The tree checks the invariant as well as resting on it: a walk whose
  * questions leave the path its answers lead to was not decided by them, and
- * that source records nothing (see {@link RecordedScopeFacts}).
+ * that source's gate reads are not recorded (its flags, read without a
+ * walk, still are; see {@link RecordedScopeFacts}).
  */
 
 import type { ModelDef } from "@malloydata/malloy";
@@ -295,7 +296,9 @@ export interface RecordedScopeFacts {
     * Sources a walk of which was not decided by its answers (it asked a
     * question the tree's path did not, or stopped or went on where the
     * path did not): the invariant on `IdMembership` does not hold for
-    * them, so nothing is recorded and read admission walks them live.
+    * them, so no gate-read tree is recorded and read admission walks their
+    * gate reads live. Their flags, read without a walk, are still recorded
+    * (unlike a failed source's).
     */
    readonly undecided: readonly string[];
    /**

@@ -441,6 +441,8 @@ describe("scope facts behaviour", () => {
          enumerable: true,
       });
       (s.m.modelDef.contents as Record<string, unknown>).bad = bad;
+      // A source after it, which a recording that stopped at `bad` would miss.
+      (s.m.modelDef.contents as Record<string, unknown>).after = table("after");
       const shape = s["tablename-nsets"];
       const runtime = {};
       const out = await recordScopeFacts(runtime, {
@@ -458,6 +460,10 @@ describe("scope facts behaviour", () => {
       );
       expect(facts.flags.has("bad")).toBe(false);
       expect(recordedReads(facts, "hub", new Set(), new Set())).not.toBe(
+         "unrecorded",
+      );
+      expect(facts.flags.has("after")).toBe(true);
+      expect(recordedReads(facts, "after", new Set(), new Set())).not.toBe(
          "unrecorded",
       );
    });
@@ -480,6 +486,8 @@ describe("scope facts behaviour", () => {
          enumerable: true,
       });
       (s.m.modelDef.contents as Record<string, unknown>).bad = bad;
+      // A source after it, which a recording that stopped at `bad` would miss.
+      (s.m.modelDef.contents as Record<string, unknown>).after = table("after");
       const shape = s["tablename-nsets"];
       const runtime = {};
       const out = await recordScopeFacts(runtime, {
@@ -489,6 +497,10 @@ describe("scope facts behaviour", () => {
       expect(out.failed).toEqual([{ source: "bad", code: "Error" }]);
       const facts = scopeFactsOf(runtime, shape.snapshot)!;
       expect(recordedReads(facts, "hub", new Set(), new Set())).not.toBe(
+         "unrecorded",
+      );
+      expect(facts.flags.has("after")).toBe(true);
+      expect(recordedReads(facts, "after", new Set(), new Set())).not.toBe(
          "unrecorded",
       );
    });
