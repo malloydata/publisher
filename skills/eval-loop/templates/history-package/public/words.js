@@ -486,7 +486,8 @@ export function runOutcome(w) {
  * One sentence for a rejected candidate. `c` carries the stored reason codes (`rejected_because`, comma-joined) and
  * their words from the model (`rejected_because_words`, '; '-joined, in the same order); `st` is its evidence:
  * `targets` { n, bf, ba, cf, ca } (failures out of tries before and with it, pooled over the targets) and
- * `regressions` (questions that always passed before and failed with it).
+ * `regressions` (questions that always passed before and failed with it), and `score` { gained, lost, net } (dev
+ * questions that passed more often, less often, and the difference) when its decision stored them.
  * A code with stored evidence is said from the evidence; any other takes the model's words.
  */
 export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
@@ -497,6 +498,7 @@ export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
   const words = pairs.map((x) => x[1])
   const t = st?.targets
   const said = codes.map((code, i) => {
+    if (code === 'score_rises' && st?.score) return `the dev questions did not pass more often with it: it gained ${st.score.gained}, lost ${st.score.lost}, net ${signed(st.score.net)}`
     if (code === 'no_regression' && st?.regressions?.length) return `${plural(st.regressions.length, 'question')} that passed every try before failed with it: ${st.regressions.map(regressed).join('; ')}`
     if (code === 'targets_fixed' && t && t.ca) {
       const its = t.n === 1 ? 'its target' : `its ${t.n} targets`
@@ -509,6 +511,26 @@ export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
     return words[i] || code.replace(/_/g, ' ')
   })
   return said.length ? `Rejected: ${said.join('. Also, ')}.` : 'Rejected; no reason was recorded.'
+}
+
+const signed = (n) => (n > 0 ? `+${n}` : String(n))
+// What a trigger of the keep rule asked the conductor to judge (record.EXPLAIN_TRIGGERS).
+export const TRIGGER_WORDS = { movement: 'a lot of movement (it lost at least as many questions as its net)', easy_lost: 'it lost a question that passed every try before', critical_lost: 'it lost a question tagged critical', flip: 'it undid an earlier kept edit' }
+/**
+ * One sentence for a kept quality candidate, from its decision: `st.score` { gained, lost, net, triggers, explanation },
+ * `st.lost` (the questions it lost) and `st.targets` as rejectedWhy reads them. Every lost question is named, and when
+ * the keep rule asked for judgement, so are the triggers and the conductor's explanation.
+ */
+export function keptWhy(st, name = (r) => `“${r.question || r.qid}”`) {
+  const sc = st?.score
+  const t = st?.targets
+  const tl = t && t.ca ? `its ${plural(t.n, 'target')} failed ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it` : ''
+  if (!sc || sc.net == null) return `Kept by the keep rule${tl ? `: ${tl}, and no other question regressed.` : '.'}`
+  const lost = (st.lost || []).map(name)
+  const triggers = String(sc.triggers || '').split(',').filter(Boolean).map((k) => TRIGGER_WORDS[k] || k.replace(/_/g, ' '))
+  return `Kept by the keep rule: it gained ${sc.gained}, lost ${sc.lost}, net ${signed(sc.net)}${tl ? `; ${tl}` : ''}.`
+    + (lost.length ? ` Lost: ${lost.join('; ')}.` : '')
+    + (triggers.length ? ` The rule asked for judgement because ${triggers.join(', and ')}. The explanation: “${sc.explanation || 'none recorded'}”` : '')
 }
 
 // ---- A try measured in parts ----

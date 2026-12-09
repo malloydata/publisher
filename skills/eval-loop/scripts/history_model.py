@@ -907,10 +907,15 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
 # For each candidate and question: the keep rule's evidence as its latest
 # round stored it (record.py's decision_question), never worked out again
 # here: failures out of attempts on the base and on the candidate, and the
-# question's role. `decision_statistic` (the rise in the targets' pass rate) and `decision_result` are that round's.
+# question's role, and what it did in the score (`moved`: gained, lost or
+# same) and the earlier kept edit it undoes (`flip`). `decision_statistic`
+# (the rise in the pass rate over every dev question; on a row stored before
+# the score decided, the targets'), `decision_result`, and the round's
+# gained, lost and net counts, the triggers that asked the conductor for
+# judgement and the conductor's explanation, are that round's.
 # The failed answer and its judge's reason come from the candidate's runs.
 CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_key, c.question,
-      d.role = 'target' as is_target, d.role = 'regression' as regression,
+      d.role = 'target' as is_target, d.role = 'regression' as regression, d.moved = 'lost' as lost,
       -- the question by question comparison: fixed (failed every try before,
       -- passed every try with it, or an unstable target that passed every one
       -- of at least accept.REGRESSION_ATTEMPTS tries with it), regressed (the
@@ -924,6 +929,8 @@ CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_k
                 or (d.candidate_failed > 0 and d.candidate_failed < d.candidate_attempts) then 'unstable'
            else 'same' end as change,
       k.statistic as decision_statistic, k.result as decision_result,
+      k.gained as decision_gained, k.lost as decision_lost, k.net as decision_net,
+      k.explain_triggers as decision_triggers, k.explanation as decision_explanation,
       f.failed_answer_key, f.failed_judge_reason
     from (select * from ({decision_question})
           qualify "round" = max("round") over (partition by candidate_id)) d
@@ -2068,21 +2075,23 @@ source: candidate_status is {db}.sql(\"\"\"{candidate_status}\"\"\") extend {{
 // attempts on the base and on the candidate, pooled over every run of each.
 source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend {{
   primary_key: evidence_key
-  // One candidate's targets, regressions and every question that failed on
-  // it, filtered by candidate_id.
+  // One candidate's targets, regressions, lost questions and every question
+  // that failed on it, filtered by candidate_id.
   view: by_question is {{
-    where: is_target or regression or candidate_failed > 0
-    select: qid, question, split, role, is_target, regression, base_failed, base_attempts, candidate_failed,
-      candidate_attempts, failed_answer_key, failed_judge_reason, decision_statistic
+    where: is_target or regression or lost or candidate_failed > 0
+    select: qid, question, split, role, is_target, regression, moved, flip, base_failed, base_attempts,
+      candidate_failed, candidate_attempts, failed_answer_key, failed_judge_reason, decision_statistic
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
   }}
-  // Every candidate's targets and regressions: what the candidates list
-  // writes its "why" from.
+  // Every candidate's targets, regressions and lost questions, with its
+  // decision's gained, lost and net and the conductor's explanation: what
+  // the candidates list writes its "why" from.
   view: story is {{
-    where: is_target or regression
-    select: candidate_id, qid, question, is_target, regression, base_failed, base_attempts, candidate_failed,
-      candidate_attempts, decision_statistic, decision_result
+    where: is_target or regression or lost
+    select: candidate_id, qid, question, is_target, regression, lost, flip, base_failed, base_attempts,
+      candidate_failed, candidate_attempts, decision_statistic, decision_result, decision_gained, decision_lost,
+      decision_net, decision_triggers, decision_explanation
     order_by: candidate_id, qid
     limit: 5000
   }}
@@ -2109,7 +2118,7 @@ source: decisions is {db}.sql(\"\"\"{decision}\"\"\") extend {{
   // One candidate's rounds, filtered by candidate_id.
   view: by_round is {{
     select: `round`, `at`, result, statistic, failed_rules, base_failed, base_attempts, candidate_failed,
-      candidate_attempts
+      candidate_attempts, gained, lost, net, regressions, explain_triggers, explanation
     order_by: `round`
   }}
 }}

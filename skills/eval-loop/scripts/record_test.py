@@ -58,6 +58,8 @@ class FakeEval:
         self.qids = QIDS  # the set's questions: what a run of every question answers
         self.default = {q: "match" for q in QIDS}
         self.accept_rules: dict = {}  # the `rules` accept writes into its result
+        self.accept_explain: dict = {}  # the `explain` triggers accept writes into its result
+        self.accept_questions: list | None = None  # the `questions` it writes; None: q1 gained, q3 regressed
         self.covered: list[dict] = []  # sample_logs.py's covered.jsonl: groups the set already holds
         self.accept_rc = 0
         self.accept_out = ""
@@ -161,12 +163,16 @@ class FakeEval:
                                            "evidence": {"baselineFailures": 2, "baselineAttempts": 2,
                                                         "candidateFailures": 0, "candidateAttempts": 2,
                                                         "rise": 0.5},
-                                           "questions": [{"qid": "q1", "split": "dev", "role": "target",
-                                                          "baseFailures": 2, "baseAttempts": 2,
-                                                          "candidateFailures": 0, "candidateAttempts": 2},
-                                                         {"qid": "q3", "split": "dev", "role": "regression",
-                                                          "baseFailures": 0, "baseAttempts": 2,
-                                                          "candidateFailures": 2, "candidateAttempts": 2}]}))
+                                           "score": {"rise": 0.25, "gained": ["q1"], "lost": ["q3"], "net": 0},
+                                           "regressions": ["q3 (2 of 2 candidate attempts failed)"],
+                                           "explain": self.accept_explain,
+                                           "questions": self.accept_questions or [
+                                               {"qid": "q1", "split": "dev", "role": "target", "moved": "gained",
+                                                "baseFailures": 2, "baseAttempts": 2,
+                                                "candidateFailures": 0, "candidateAttempts": 2},
+                                               {"qid": "q3", "split": "dev", "role": "regression", "moved": "lost",
+                                                "baseFailures": 0, "baseAttempts": 2,
+                                                "candidateFailures": 2, "candidateAttempts": 2}]}))
             return self.accept_rc, self.accept_out
         if words[:2] == ["SCRIPT", "sample_logs.py"]:
             d = pathlib.Path(flag("--out"))
@@ -1057,7 +1063,7 @@ class SelectionTest(SelectionBase):
         ck = {r["check_n"]: r for r in self.rows("opt_check__")}
         self.assertEqual((ck["3"]["cases"], ck["3"]["role"]), ("40", "candidate"))
         self.assertEqual(self.state()["candidates"]["1"]["check"], 2)  # its own check stays the focus one
-        self.fake.accept_rules = {"no regression": {"ok": True, "detail": "none"}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
         self.R("decide")
         accept = [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1]
         names = lambda flag: [pathlib.Path(accept[i + 1]).name for i, w in enumerate(accept) if w == flag]  # noqa: E731
@@ -1068,14 +1074,15 @@ class SelectionTest(SelectionBase):
         self.assertEqual(self.state()["confirm"]["decided"], "confirmed")
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
 
-    def test_a_regression_at_the_confirm_check_rejects_every_kept_edit(self):
+    def test_a_holdout_drop_at_the_confirm_check_rejects_every_kept_edit(self):
         wf = self.kept_on_focus()
         self.R("measure"), self.R("measure"), self.R("check")
         self.fake.accept_rc = 1
-        self.fake.accept_rules = {"no regression": {"ok": False, "detail": "s07 (2 of 2 candidate attempts failed)"}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"},
+                                  "holdout held": {"ok": False, "detail": "holdout regressed: s07 (2 of 2 ...)"}}
         self.R("decide")
         events = {(r["candidate_id"], r["event"]): r for r in self.rows("opt_candidate_event__")}
-        self.assertEqual(events[(f"{wf}_c1", "rejected")]["reason"], "no_regression")
+        self.assertEqual(events[(f"{wf}_c1", "rejected")]["reason"], "holdout_held")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "rejected")
         self.assertIn("no candidate is kept", self.refused("pr", "--url", "https://x/pull/9"))
 
@@ -3528,12 +3535,13 @@ class DecisionTest(Base):
         for _ in range(2 * record.RERUNS):
             self.R("measure", "--rerun")
         self.fake.accept_rc = 0
-        self.fake.accept_rules = {"twice": {"ok": True}, "no regression": {"ok": False}}
+        self.fake.accept_rules = {"twice": {"ok": True}, "score rises": {"ok": True}}
         self.R("decide")
         ds = sorted(self.rows("opt_decision__"), key=lambda r: r["round"])
         self.assertEqual([(d["round"], d["result"]) for d in ds], [("0", "more_runs"), ("1", "kept")])
         self.assertEqual((ds[1]["statistic"], ds[1]["rule"], ds[1]["failed_rules"]),
-                         ("0.5", "pass_rate_rises", "no_regression"))
+                         ("0.25", "dev_pass_rate_rises", ""))
+        self.assertEqual((ds[1]["gained"], ds[1]["lost"], ds[1]["net"], ds[1]["regressions"]), ("1", "1", "0", "q3"))
         roles = {(q["round"], q["qid"]): q["role"] for q in self.rows("opt_decision_question__")}
         self.assertEqual(roles[("1", "q3")], "regression")
         if not shutil.which("duckdb"):
@@ -3545,7 +3553,80 @@ class DecisionTest(Base):
                             f"select qid, \"round\", is_target, regression, decision_statistic, change from ({body}) order by qid"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.5|fixed", "q3|1|false|true|0.5|regressed"])
+        self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.25|fixed", "q3|1|false|true|0.25|regressed"])
+
+
+class JudgementTest(Base):
+    """R decide asks the conductor to explain an edit before it keeps one the
+    keep rule flags: a lot of movement, a lost stable pass or critical
+    question, or a flip of an earlier kept edit."""
+
+    def decide_one(self, targets="q1"):
+        self.R("candidate", "--targets", targets, "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+
+    def test_plus_one_minus_zero_is_kept_with_no_explanation(self):
+        self.baseline()
+        self.decide_one()
+        self.fake.accept_questions = [{"qid": "q1", "split": "dev", "role": "target", "moved": "gained",
+                                       "baseFailures": 2, "baseAttempts": 2, "candidateFailures": 0,
+                                       "candidateAttempts": 2}]
+        self.R("decide")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual((d["explain_triggers"], d["explanation"]), ("", ""))
+
+    def test_a_ton_of_movement_is_refused_without_an_explanation_and_recorded_with_one(self):
+        self.baseline()
+        self.decide_one()
+        self.fake.accept_explain = {"movement": [f"l{i}" for i in range(199)]}
+        msg = self.refused("decide")
+        self.assertIn("asks for your judgement", msg)
+        self.assertIn("a lot of movement", msg)
+        self.assertIn("and 179 more", msg)
+        self.assertIn("R reject --reason trade", msg)
+        # Refused: nothing recorded, the candidate still open.
+        self.assertEqual((self.rows("opt_decision__"), self.state()["candidates"]["1"]["last"]), ([], "open"))
+        why = "It now reads the fiscal year everywhere; the losses were calendar-year readings."
+        self.R("decide", "--explain", why)
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual((d["result"], d["explain_triggers"], d["explanation"]), ("kept", "movement", why))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+
+    def lost(self, trigger):
+        self.baseline()
+        self.decide_one()
+        self.fake.accept_explain = {trigger: ["q3"]}
+        self.assertIn("q3", self.refused("decide"))
+        self.R("decide", "--explain", "q3 failed on a cut-off answer both times; read them.")
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual(d["explain_triggers"], trigger)
+
+    def test_a_lost_stable_pass_asks_for_an_explanation(self):
+        self.lost("easy_lost")
+
+    def test_a_lost_critical_question_asks_for_an_explanation(self):
+        self.lost("critical_lost")
+
+    def test_undoing_an_earlier_kept_edit_is_named_and_asks_for_an_explanation(self):
+        self.baseline()
+        self.decide_one("q1")
+        self.R("decide")   # kept: q1 gained
+        self.decide_one("q2")
+        # This edit fails q1, which the kept c1 gained.
+        self.fake.accept_questions = [
+            {"qid": "q2", "split": "dev", "role": "target", "moved": "gained", "baseFailures": 2,
+             "baseAttempts": 2, "candidateFailures": 0, "candidateAttempts": 2},
+            {"qid": "q1", "split": "dev", "role": "other", "moved": "same", "baseFailures": 2,
+             "baseAttempts": 2, "candidateFailures": 2, "candidateAttempts": 2}]
+        wf = self.state()["workflow"]
+        msg = self.refused("decide")
+        self.assertIn(f"q1 was gained by the earlier kept {wf}_c1, and fails 2 of 2 tries with this one", msg)
+        self.R("decide", "--explain", "c1 answered q1 by a doc this edit replaced; restored in the same edit.")
+        ds = [d for d in self.rows("opt_decision__") if d["candidate_id"] == f"{wf}_c2"]
+        self.assertEqual(ds[0]["explain_triggers"], "flip")
+        flips = {q["qid"]: q["flip"] for q in self.rows("opt_decision_question__") if q["candidate_id"] == f"{wf}_c2"}
+        self.assertEqual(flips, {"q1": f"{wf}_c1", "q2": ""})
 
 
 class OverrideTest(Base):
@@ -4034,7 +4115,8 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(have | {("answer_override", "reason"), ("timing", "error"), ("build", "error"),
                                 ("timing", "skipped"), ("timing_call", "error"), ("tool_call", "arguments"),
                                 ("tool_call", "error"), ("search_target", "search_text"),
-                                ("host_build_unit", "message"), ("host_build", "error")},
+                                ("host_build_unit", "message"), ("host_build", "error"),
+                                ("decision", "explanation")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)

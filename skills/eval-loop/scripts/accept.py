@@ -12,31 +12,43 @@ run (`--run`, repeated) the other, and a case counts once per run that scored it
   twice          at least two different candidate runs of one model (the same
                  run named twice, the baseline named as a candidate, or
                  candidates whose model content differs, is refused)
-  targets fixed  the targets' pass rate, pooled over every target and every
-                 run on each side, is higher on the candidate than on the
-                 baseline. Each target needs 3 tries on each side first (5
-                 when it is the edit's only target); until then the check
-                 asks for reruns. A target that passed every candidate try is
-                 solved; one that passed some (2 of 3) is still open: the
-                 edit is kept, the question is not solved. Default targets:
-                 the cases a baseline run did not pass. Only dev cases (or
-                 cases with no split) can be targets
-  no regression  a stable pass (it passed every one of 3 or more baseline
-                 tries) is a regression when it fails 2 or more of its
-                 candidate attempts: it passes at most 1 of 3. A failure is
-                 any verdict that is not a pass, near_match included. A case
-                 voided on every candidate try (no verdict) is rerun; with
-                 --final it makes the check inconclusive. One that failed
-                 once (2 of 3) is rerun on the candidate until it has 6
-                 tries; failing once in those is noise. A case short of 3
-                 baseline tries is rerun on the baseline first; one that
+  score rises    the decision. Over every dev question both sides scored,
+                 targets included, the pass rate pooled over tries on each
+                 side is higher on the candidate, and net is above 0. A
+                 question is GAINED when it passes a larger share of its
+                 tries with the candidate, LOST when a smaller one; net is
+                 gained minus lost. A drop rejects, whatever the targets did
+  holdout held   no holdout question that passed every one of 3 or more
+                 baseline tries fails 2 or more candidate tries
+  targets tried  each target has 3 tries on each side (5 when it is the
+                 edit's only target); until then the check asks for reruns.
+                 Their pooled pass rate is reported and decides nothing by
+                 itself. A target that passed every candidate try is solved;
+                 one that passed some (2 of 3) is still open. Default
+                 targets: the cases a baseline run did not pass. Only dev
+                 cases (or cases with no split) can be targets
+  regressions    a stable pass (it passed every one of 3 or more baseline
+                 tries) regresses when it fails 2 or more of its candidate
+                 attempts. A failure is any verdict that is not a pass,
+                 near_match included. A case voided on every candidate try
+                 is rerun; with --final it makes the check inconclusive. One
+                 that failed once (2 of 3) is rerun on the candidate until it
+                 has 6 tries; failing once in those is noise. A case short of
+                 3 baseline tries is rerun on the baseline first; one that
                  fails on the baseline too is unstable on both, never a
-                 regression
+                 regression. A dev regression does not reject: it is listed,
+                 and it makes the conductor explain the edit
   both splits    the candidates answered holdout cases as well as dev, when the
                  set has holdout. A case with no split is a dev case
   one change     the runs differ from the baseline only in the model: same
                  judge, judge prompt, answerer, turn cap and effort
   rows held      a query replay of the edit changed no stored answer (--replay)
+
+EXPLAIN. The result's `explain` names each trigger that fired and its
+questions: `movement` (lost is at least CHURN_LOST_PER_NET times net),
+`easy_lost` (a dev regression), `critical_lost` (a lost case tagged
+`critical`). `R decide` adds `flip` and refuses to record "kept" while any
+fired, until the conductor writes one explanation of the trade.
 
 MORE RUNS NEEDED. When a target has fewer tries than it needs on a side, or a
 case that passed before failed with the candidate and has not had its reruns,
@@ -214,6 +226,13 @@ MIN_ATTEMPTS = 3              # tries of each target on each side before the rat
 MIN_ATTEMPTS_ONE_TARGET = 5   # the same, when the edit has a single target
 REGRESSION_FAILS = 2          # candidate failures that make a regression
 REGRESSION_ATTEMPTS = 6       # a case that failed once is rerun until it has this many candidate attempts
+# A ton of movement: lost is at least this many times net. The conductor
+# must then explain the edit to keep it. At 1, +200/-199 fires and
+# +100/-2 and +12/-4 do not.
+CHURN_LOST_PER_NET = 1
+# A case is critical when its `tags` hold this: a loss on it makes the
+# conductor explain the edit.
+CRITICAL_TAG = "critical"
 
 
 def tally(runs: dict[str, dict[str, dict[str, Any]]], q: str) -> tuple[int, int]:
@@ -280,10 +299,11 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     rules["twice"] = {"ok": len(candidates) >= 2,
                       "detail": f"{len(candidates)} candidate run(s)"}
 
-    # Targets: their pass rate, pooled over every target and every run on
-    # each side, must rise. Each target needs MIN_ATTEMPTS tries on each side
-    # first (MIN_ATTEMPTS_ONE_TARGET when it is the only one): until then the
-    # check asks for reruns of the ones short of it.
+    # Targets: each needs MIN_ATTEMPTS tries on each side
+    # (MIN_ATTEMPTS_ONE_TARGET when it is the only one) before the check
+    # decides; until then it asks for reruns of the ones short of it. Their
+    # pooled pass rate is reported, and no longer decides by itself: the
+    # score over every dev question does ("score rises", below).
     need = MIN_ATTEMPTS_ONE_TARGET if len(targets) == 1 else MIN_ATTEMPTS
     short_base = [q for q in targets if tally(Bs, q)[1] < need]
     short_cand = [q for q in targets if tally(runs, q)[1] < need]
@@ -293,7 +313,6 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     nc = sum(tally(runs, q)[1] for q in targets)
     rate_b = (nb - fb) / nb if nb else None
     rate_c = (nc - fc) / nc if nc else None
-    rises = rate_b is not None and rate_c is not None and rate_c > rate_b
     solved = [q for q in targets if tally(runs, q)[1] and not tally(runs, q)[0]]
     still_open = [f"{q} ({tally(runs, q)[1] - tally(runs, q)[0]} of {tally(runs, q)[1]})" for q in targets
                   if 0 < tally(runs, q)[0] < tally(runs, q)[1]]
@@ -304,31 +323,27 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     rerun_base: list[str] = []
     rerun_cand: list[str] = []
     if not targets:
-        ok, detail = False, ("every target is set aside, held for repair or not a dev case: its "
-                             "question or key changed, the judge doubts its key, or it is on holdout or test"
-                             if set_aside_targets or not_dev or held_targets else
-                             "no targets: every baseline run passed every case answered. "
-                             "Name them with --targets")
+        ok, detail = True, ("every target is set aside, held for repair or not a dev case: its "
+                            "question or key changed, the judge doubts its key, or it is on holdout or test"
+                            if set_aside_targets or not_dev or held_targets else "no targets")
     elif not nc:
-        ok, detail = False, "no candidate run answered a target"
+        ok, detail = True, "no candidate run answered a target"
     elif (short_base or short_cand) and not final:
         ok, detail = None, (f"more runs needed: each target needs {need} tries on each side; {evidence}")
         rerun_base, rerun_cand = list(short_base), list(short_cand)
-    elif not rises and nb and not fb:
-        ok, detail = False, f"the baseline never failed the targets, so passing shows nothing; {evidence}"
-    elif not rises:
-        ok, detail = False, f"the targets' pass rate did not rise; {evidence}"
     elif short_base or short_cand:
-        ok, detail = None, (f"inconclusive: the pass rate rose, but each target needs {need} tries on each "
-                            f"side and the reruns allowed are done; {evidence}{outcome}")
+        ok, detail = None, (f"inconclusive: each target needs {need} tries on each side and the reruns "
+                            f"allowed are done; {evidence}{outcome}")
     else:
-        ok, detail = True, f"the targets' pass rate rose; {evidence}{outcome}"
-    rules["targets fixed"] = {"ok": ok, "detail": detail}
+        ok, detail = True, evidence + outcome
+    rules["targets tried"] = {"ok": ok, "detail": detail}
 
     # Regressions: a stable pass (it passed MIN_ATTEMPTS or more baseline
     # tries, every one) that fails 2 or more candidate tries, so it passes at
     # most 1 of 3. Failing once (2 of 3) is rerun on the candidate until it
-    # has REGRESSION_ATTEMPTS tries; failing once in those is noise.
+    # has REGRESSION_ATTEMPTS tries; failing once in those is noise. A dev
+    # regression is a loss on an easy question: listed, and the conductor
+    # must explain the edit to keep it. A holdout regression rejects.
     regressions, noise, suspects, suspect_base, unstable_both = [], [], [], [], []
     suspect_cand: list[str] = []
     unmeasured: list[str] = []
@@ -364,25 +379,70 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                 suspect_cand.append(q)
         elif f == 1:
             noise.append(f"{q} (1 of {n})")
-    if regressions:
-        rules["no regression"] = {"ok": False, "detail": ", ".join(regressions)}
-    elif suspects:
-        rules["no regression"] = {"ok": None, "detail": "more runs needed: failed with the candidate, which "
-                                  "cannot yet tell a regression from a question unstable on both models; "
-                                  f"rerun: {', '.join(suspects + unmeasured)}"}
+    holdout_regressions = [r for r in regressions if split.get(r.split(" (")[0]) == "holdout"]
+    if suspects:
+        rules["regressions"] = {"ok": None, "detail": "more runs needed: failed with the candidate, which "
+                                "cannot yet tell a regression from a question unstable on both models; "
+                                f"rerun: {', '.join(suspects + unmeasured)}"}
         rerun_cand += [q for q in suspect_cand + unmeasured if q not in rerun_cand]
         rerun_base += [q for q in suspect_base if q not in rerun_base]
     elif unmeasured:
-        rules["no regression"] = {"ok": None, "detail": (
+        rules["regressions"] = {"ok": None, "detail": (
             "inconclusive: " if final else "more runs needed: ") + "a stable pass got no verdict on "
             f"any candidate try (voided), so whether it held is unknown: {', '.join(unmeasured)}"}
         if not final:
             rerun_cand += [q for q in unmeasured if q not in rerun_cand]
     else:
-        rules["no regression"] = {"ok": True, "detail": "none" + (
+        rules["regressions"] = {"ok": True, "detail": (", ".join(regressions) or "none") + (
             f" (failed once, noise: {', '.join(noise)})" if noise else "") + (
             f" (unstable on both, not a regression: {', '.join(unstable_both)})" if unstable_both else "")}
 
+    # The score: every dev question both sides scored (targets included;
+    # holdout, test, set-aside and held questions left out), pooled over
+    # tries on each side. Per question, it is gained when it passes a larger
+    # share of its tries with the candidate, lost when a smaller one. The
+    # edit is kept only when the pooled pass rate rises and net (gained minus
+    # lost) is above 0.
+    scored = [q for q in answered if (split.get(q) or "dev") == "dev" and q not in set_aside
+              and q not in held and tally(Bs, q)[1] and tally(runs, q)[1]]
+
+    def share(side: dict[str, dict[str, dict[str, Any]]], q: str) -> float:
+        f, n = tally(side, q)
+        return (n - f) / n
+    gained = [q for q in scored if share(runs, q) > share(Bs, q)]
+    lost = [q for q in scored if share(runs, q) < share(Bs, q)]
+    net = len(gained) - len(lost)
+    sfb = sum(tally(Bs, q)[0] for q in scored)
+    snb = sum(tally(Bs, q)[1] for q in scored)
+    sfc = sum(tally(runs, q)[0] for q in scored)
+    snc = sum(tally(runs, q)[1] for q in scored)
+    srise = ((snc - sfc) / snc - (snb - sfb) / snb) if snb and snc else None
+    score_words = (f"dev questions passed {snb - sfb} of {snb} tries before and {snc - sfc} of {snc} with it; "
+                   f"gained {len(gained)}, lost {len(lost)}, net {net:+d}" if scored else
+                   "no dev question was scored on both sides")
+    pending = any(r["ok"] is None for r in rules.values())
+    if pending and not final:
+        rules["score rises"] = {"ok": None, "detail": "more runs needed first; " + score_words}
+    else:
+        rules["score rises"] = {"ok": bool(srise is not None and srise > 0 and net > 0),
+                                "detail": score_words}
+    # The holdout must not drop: no holdout stable pass regresses. Kept as it
+    # was, per question, not as a pooled rate: one noisy failure among
+    # stable holdout passes would drop a pooled rate and reject a good edit.
+    rules["holdout held"] = {"ok": not holdout_regressions,
+                             "detail": ("no holdout question that passed every try before failed with it"
+                                        if not holdout_regressions else
+                                        "holdout regressed: " + ", ".join(holdout_regressions))}
+
+    # What makes the conductor explain the edit before it is kept
+    # (concepts.md, "The keep rule"). The flip trigger needs earlier
+    # decisions, which R decide reads and adds.
+    critical = {c["qid"] for c in ledger.read_cases(cfg.set_dir) if CRITICAL_TAG in (c.get("tags") or [])}
+    easy = [r.split(" (")[0] for r in regressions if r not in holdout_regressions]
+    triggers = {k: v for k, v in (
+        ("movement", lost if lost and len(lost) >= CHURN_LOST_PER_NET * max(net, 0) else []),
+        ("easy_lost", easy),
+        ("critical_lost", [q for q in lost if q in critical])) if v}
     has_holdout = "holdout" in split.values()
     splits = {split.get(q) or "dev" for q in answered}   # no split field is a dev case
     rules["both splits"] = {"ok": not has_holdout or {"dev", "holdout"} <= splits,
@@ -427,7 +487,9 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     def role(q: str) -> str:
         return ("held" if q in held else "set_aside" if q in set_aside else "target" if q in targets
                 else "regression" if q in regressed else "other")
-    questions = [{"qid": q, "split": split.get(q) or "", "role": role(q),
+    def moved(q: str) -> str:
+        return "gained" if q in gained else "lost" if q in lost else "same" if q in scored else ""
+    questions = [{"qid": q, "split": split.get(q) or "", "role": role(q), "moved": moved(q),
                   "baseFailures": tally(Bs, q)[0], "baseAttempts": tally(Bs, q)[1],
                   "candidateFailures": tally(runs, q)[0], "candidateAttempts": tally(runs, q)[1]}
                  for q in dict.fromkeys([*targets, *answered])]
@@ -448,6 +510,10 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
             "rerun": {"baseline": rerun_base, "candidate": rerun_cand},
             "rerunTries": {"baseline": {q: more_tries(Bs, q, base=True) for q in rerun_base},
                            "candidate": {q: more_tries(runs, q, base=False) for q in rerun_cand}},
+            "score": {"baselineFailures": sfb, "baselineAttempts": snb, "candidateFailures": sfc,
+                      "candidateAttempts": snc, "rise": round(srise, 6) if srise is not None else None,
+                      "gained": gained, "lost": lost, "net": net},
+            "explain": triggers,
             "rules": rules, "decision": decision, "questions": questions,
             "accepted": decision == "kept"}
 
@@ -537,6 +603,11 @@ def main(argv: list[str] | None = None) -> int:
     for name, rule in r["rules"].items():
         tag = "ok  " if rule["ok"] else "MORE" if rule["ok"] is None else "FAIL"
         print(f"  {tag} {name:<14} {rule['detail']}")
+    sc = r["score"]
+    if sc["lost"]:
+        print(f"  lost ({len(sc['lost'])}): {', '.join(sc['lost'])}")
+    for k, qs in r["explain"].items():
+        print(f"  EXPLAIN {k}: {', '.join(qs)}")
     if r["unstable"]:
         print(f"  unstable in the baseline (passed in one run, failed in another): "
               f"{', '.join(r['unstable'])}")
@@ -589,6 +660,9 @@ def main(argv: list[str] | None = None) -> int:
                     "regressions": r["regressions"], "unstable": len(r["unstable"])},
             diff=diff, lesson=a.lesson))
         print(f"  recorded in {where}")
+    if r["accepted"] and r["explain"]:
+        print("\nevery rule holds, and a trigger above fired: write down what the edit changed in "
+              "behaviour and why its gains outweigh its losses before you keep it (R decide --explain).")
     if r["accepted"]:
         print("\nevery rule holds. Checkpoint with:\n")
         print(commit_message(r, a.what))
@@ -603,8 +677,8 @@ def main(argv: list[str] | None = None) -> int:
               + (f" {times(tc)} on the candidate" if tc else "")
               + ", then check again naming every run.")
     elif r["decision"] == "inconclusive":
-        print("\ninconclusive: the targets never failed on the candidate, but there are too few "
-              "runs to show it fixed them. Not a rejection.")
+        print("\ninconclusive: the score rose, but there are too few runs of the targets or of a "
+              "question that passed before to say. Not a rejection.")
     else:
         print("\nnot accepted: fix the failing rule, or revert the edit.")
     return EXIT[r["decision"]]

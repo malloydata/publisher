@@ -308,10 +308,9 @@ has none, and means `all`.
   question that passed both runs of the baseline check, and as many dev
   questions that passed both, drawn by a hash seeded with the workflow run.
   Every candidate of a workflow run gets the same guard; only its targets
-  differ. That is all the keep rule reads: the targets, no regression on
-  questions that passed before, and both dev and holdout answered (a set
-  with no holdout passes that rule). It saves the questions that pass every
-  time.
+  differ. The keep rule's score is then over the targets and that dev
+  sample, and the holdout guard over those holdout questions. It saves the
+  questions that pass every time.
 - **`rerun`**: the questions `R decide` asked to rerun.
 
 `focus` **falls back to `all`** for that candidate, and the measurement
@@ -344,11 +343,11 @@ the published model, without any edit of this workflow run (`R measure
 **Confirm check.** When any candidate of the run was screened on `focus` and
 one was kept, measure every question once more before the pull request:
 `R measure` (it is `all`), `R measure`, `R check`, then `R decide`. It
-measures the editable copy with every kept edit, and applies the
-regression rule on every question against the baseline check: a question
-that passed both baseline runs and fails both confirm runs is a regression.
-A regression rejects every kept candidate, since their edits stack, and
-there is no pull request. `R pr` refuses until the confirm check passed. Its
+measures the editable copy with every kept edit, and applies the keep rule's
+guards on every question against the baseline check: net above 0, and no
+holdout question that passed both baseline runs failing both confirm runs.
+A failure rejects every kept candidate, since their edits stack, and there
+is no pull request. `R decide` lists what the kept edits lost together. `R pr` refuses until the confirm check passed. Its
 test split is the improve result the pull request reports. No confirm check
 is needed when no candidate was screened on `focus`.
 
@@ -380,56 +379,18 @@ asked figures only by whether their ranges overlap.
 
 ## The keep rule (quality)
 
-`R decide` applies it, by running `eval.py accept`; you never decide it
-yourself. The evidence is **pooled**: every run of the base (its check, and
-its reruns) is one side, every run of the candidate the other. For each side
-it counts passes out of tries. A near_match is a failure for a target,
-which must pass outright.
+> Look at gains and losses, and typically pick the best net result, but if
+> there is a ton of movement, or bad failures or losses on easy or critical
+> questions, then use judgement.
+
+`R decide` applies it: net above 0, no holdout drop, and your explanation
+when it asks for judgement. Read `../reference/keep-rule.md` before your first
+`R decide`.
 
 **Before the first candidate, check the judge.** `R judge-check` judges every
 baseline answer 3 times. Mixed verdicts on one answer are a rubric problem.
 While more than 10% of answers get them, `R candidate` refuses: fix those
 rubrics, then `R judge-check --again`.
-
-A candidate is **kept** only if:
-
-- both its check and the base's check are VALID;
-- its targets pass more often with it: their pass rate, pooled over every
-  target and every try, is higher on the candidate than on the base. Each
-  target needs 3 tries on each side first, or 5 when the candidate has one
-  target; until then `R decide` asks for reruns. A target that passed every
-  try with it is **solved**. One that passed some (2 of 3) stays **open**:
-  the edit is kept, and the question is not marked solved;
-- there is no regression. A **stable pass** is a question that passed every
-  one of 3 or more base tries. It regresses when it fails 2 or more tries
-  with the candidate, so it passes 1 of 3 or fewer. One that fails 1 of 3
-  is rerun 3 more times on the candidate, and failing once in 6 is noise.
-  A question that fails on both models is unstable, not a regression. This
-  is what "the holdout does not drop" means;
-- nothing but the model changed (same judge, answerer, turn limit);
-- no golden the judge doubted is involved, unless a candidate run matched
-  it. A base run's match does not clear it, since an edit can change what a
-  golden means. A doubt the judge also raised on a base run came before the
-  edit, so the edit did not cause it: that question is **held for repair**,
-  left out of every rule, and blocks only itself (a held target does not
-  count as fixed). A doubt raised only on the candidate still rejects it.
-
-The test split is never used to decide. The base's side is the runs the
-candidate's base was measured with (Selection, "Stacking", for a base
-screened on `focus`).
-
-When the evidence cannot decide yet, `R decide` answers **more runs needed**,
-and says what to rerun on each model: a target short of its tries, and a
-question that passed before and failed with the candidate. Each round reruns
-those questions 3 times on each model it names, with `R measure --rerun`.
-Then `R decide` again. After 2 rounds it decides on what is there: a pass
-rate that rose on too few tries makes the candidate **inconclusive**, and a
-question that failed once stays noise.
-
-Otherwise it is **rejected**, with the rules that failed.
-
-**Rerunning is measurement, never the fix.** Say why a target fails before
-changing anything, and fix that cause (`improve-quality.md`, step 2.1).
 
 ## Latency
 

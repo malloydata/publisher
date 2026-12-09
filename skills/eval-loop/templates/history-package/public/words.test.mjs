@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -282,4 +282,19 @@ test('a search target reads as its type, its text and what came back', () => {
   assert.equal(targetLine({ target_type: 'measure', search_text: null, entities_returned: null }), 'measure: (no text: every one of the type)')
   assert.ok(MISS_REASON.never_asked.startsWith('Never asked'))
   assert.equal(SEARCH_MODE.ranked, 'searched')
+})
+
+test('a kept candidate names what it gained and lost, and the explanation when the rule asked for one', () => {
+  const t = { n: 1, bf: 5, ba: 5, cf: 0, ca: 5 }
+  assert.equal(keptWhy({ targets: t, lost: [], score: { gained: 1, lost: 0, net: 1, triggers: '', explanation: '' } }),
+    'Kept by the keep rule: it gained 1, lost 0, net +1; its 1 target failed 5 of 5 tries before and 0 of 5 with it.')
+  assert.equal(keptWhy({ targets: null, lost: [{ qid: 'q7', question: 'What is revenue?' }], score: { gained: 40, lost: 1, net: 39, triggers: 'easy_lost,critical_lost', explanation: 'q7 was cut off twice.' } }),
+    'Kept by the keep rule: it gained 40, lost 1, net +39. Lost: “What is revenue?”. The rule asked for judgement because it lost a question that passed every try before, and it lost a question tagged critical. The explanation: “q7 was cut off twice.”')
+  // A decision stored before the score decided says what it can.
+  assert.equal(keptWhy({ targets: t, lost: [], score: null }), 'Kept by the keep rule: its 1 target failed 5 of 5 tries before and 0 of 5 with it, and no other question regressed.')
+})
+
+test('a candidate rejected on the score says what it gained and lost', () => {
+  assert.equal(rejectedWhy({ rejected_because: 'score_rises', rejected_because_words: 'x' }, { targets: null, regressions: [], score: { gained: 2, lost: 4, net: -2 } }),
+    'Rejected: the dev questions did not pass more often with it: it gained 2, lost 4, net -2.')
 })

@@ -106,7 +106,7 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(r["baseline"], "base-01")
         # q2 failed in the record, and it is a holdout case: never a target.
         self.assertEqual((r["targets"], r["notDevTargets"]), ([], ["q2"]))
-        self.assertTrue(r["rules"]["no regression"]["ok"], r["rules"])
+        self.assertTrue(r["rules"]["regressions"]["ok"], r["rules"])
 
     def test_a_replays_results_and_summary_come_back(self):
         d = self.root / "w" / "runs" / "perf-01"

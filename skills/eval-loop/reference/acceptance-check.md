@@ -44,38 +44,19 @@ Cheap and deterministic, every edit:
    already knows proves only that the edit exists.
 
 Acceptance rules (replacing any vague "results improve"). `eval.py accept --run
-<a> --run <b>` checks the ones a script can decide (twice, the targets fixed,
-no regression, both splits, nothing but the model changed, and a query
-replay's rows when given `--replay`), against `--baseline record` by default,
-and prints the checkpoint message. The judge's doubts about a key stay yours.
+<a> --run <b>` checks the ones a script can decide, against `--baseline record`
+by default, and prints the checkpoint message. The rule is
+`keep-rule.md`: gains and losses over every dev question decide,
+net must be above 0, the holdout must not drop, and a lot of movement, a lost
+stable pass or a lost critical question asks you for judgement (`explain` in
+the result). Exit 4 asks for reruns (`rerun`); with `--final`, too few
+tries is `inconclusive` (exit 5), not a rejection. The `test` split decides
+nothing. The judge's doubts about a key stay yours.
 
-The evidence is pooled. Every baseline run (`--baseline`, repeated, and a
-second run found by its pins or named with `--aa`) is one side; every
-candidate run is the other. The targets are fixed when their pass rate,
-pooled over every target and every try, is higher on the candidate than on
-the baseline. Each target needs 3 tries on each side first, or 5 when the
-edit has a single target. A target that passed every candidate try is
-solved; one that passed some is still open, and the edit is kept with it
-open. A **stable pass** (it passed every one of 3 or more baseline tries) is
-a regression when it fails 2 or more of its candidate tries. A failure is
-any verdict that is not a pass, so a `near_match` counts as one. A try with
-no verdict (out of turns, an unreadable judge) is a void, not a pass: a
-stable pass voided on every candidate try is rerun, and under `--final` it
-makes the check `inconclusive`. One that failed
-once is rerun on the candidate until it has 6 tries, and failing once in
-those is noise; one that fails on the baseline too is unstable, not a
-regression. When the evidence cannot decide yet, the check exits 4 and names
-what to rerun on each model (`rerun` in the result). After the last allowed
-rerun, `--final` makes it decide: a pass rate that rose on too few tries is
-`inconclusive` (exit 5), which is not a rejection. A case on the `test`
-split is left out of every rule, and only dev cases can be targets.
-
-The result names every question it read, with its role (target, regression,
-held, set aside, or read only for regressions) and its failures of attempts
-on each side. `R decide` stores each round as a `decision` row (its result,
-including `more_runs`, and the rise in the targets' pass rate it decided on) and a
-`decision_question` row per question. The history app shows those rows; it
-never works the rule out again.
+The result names every question it read, with its role, its failures of
+attempts on each side, and whether it was gained or lost. `R decide` stores
+each round as a `decision` row and a `decision_question` row per question.
+The history app shows those rows; it never works the rule out again.
 
 Every check that decides (accepted, rejected or inconclusive) is appended to `<set>/attempts.jsonl`: the
 edit (`--what`, `--patch`), the issue (`--issue`), the cases it aimed at, the
@@ -94,11 +75,8 @@ baseline is set aside and listed, not counted as fixed. It exits 0 when every
 rule holds, 1 when one does not, 3 when it could not check at all, 4 when it
 needs more runs and 5 when it is inconclusive.
 
-- **Per-case, not aggregate.** No previously-passing case may regress: diff the
-  new run's verdicts against the baseline, case by case (`jq` over the two
-  `events.jsonl` files). `regressions` on the acceptance check event must be
-  empty to accept, and the regressed qids go in the checkpoint commit message
-  if you proceed anyway after a human call.
+- **Per case.** Read `lost` and `regressions`, not only the net. Name the
+  lost qids, and any explanation, in the checkpoint commit message.
 - **Confident verdicts only.** `needs_human` and null verdicts are neither
   passes nor failures; the delta is computed without them.
 - **Both splits.** The acceptance check runs the affected dev cases AND the holdout

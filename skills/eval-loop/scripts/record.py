@@ -219,14 +219,20 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "needs_person": "incomplete: a question needs a person",
                      "key_read": "an agent of the run read a held-out answer key"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
-REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "other")
+REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
 # accept.py's rule names, as enums. A rejection stores these and nothing else.
-ACCEPT_RULES = ("twice", "no_regression", "targets_fixed", "both_splits", "one_change", "rows_held",
-                "doubted_golden")
+# `no_regression` and `targets_fixed` are the keep rule's old rules, kept so a
+# rejection stored before the score decided still reads.
+ACCEPT_RULES = ("twice", "score_rises", "holdout_held", "targets_tried", "regressions", "no_regression",
+                "targets_fixed", "both_splits", "one_change", "rows_held", "doubted_golden")
 # Why a candidate was not kept, in words: accept.py's rules and R reject's reasons.
 REASON_LABEL = {"twice": "fewer than two runs of the candidate",
                 "no_regression": "a question that passed on the base failed on the candidate",
                 "targets_fixed": "its targets did not pass more often with it",
+                "score_rises": "the dev questions did not pass more often with it: net was 0 or less",
+                "holdout_held": "a holdout question that passed every try before failed with it",
+                "targets_tried": "its targets had too few tries",
+                "regressions": "a question that passed every try before could not be measured",
                 "both_splits": "the runs did not answer both dev and holdout questions",
                 "one_change": "something besides the model changed between the runs",
                 "rows_held": "the replay returned different rows",
@@ -235,7 +241,8 @@ REASON_LABEL = {"twice": "fewer than two runs of the candidate",
                 "no_table_serves": "no table serves the queries",
                 "worse_than_predicted": "the replay was slower than predicted",
                 "serving_rule": "it stores a table where the [performance] serving setting does not allow",
-                "constraint": "it broke a constraint", "other": "another reason (see the pull request or notes)"}
+                "constraint": "it broke a constraint",
+                "trade": "the conductor judged that it only traded which questions pass", "other": "another reason (see the pull request or notes)"}
 FLIP_CLASSES = ("model_ambiguous", "question_or_rubric", "key_wrong", "run_failed", "answerer_slip")
 FLIP_OWNER = {"model_ambiguous": "model", "question_or_rubric": "set", "key_wrong": "set",
               "run_failed": "harness", "answerer_slip": "skills"}
@@ -321,7 +328,16 @@ ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
 # (its question or key changed), or read only to look for regressions.
 DECISION_RESULTS = ("kept", "rejected", "more_runs", "inconclusive")
 DECISION_ROLES = ("target", "unstable", "regression", "held", "set_aside", "other")
-DECISION_RULE = "pass_rate_rises"
+# The statistic a decision row stores: since the score decides, the rise in
+# the pass rate over every dev question both sides scored. Rows stored
+# before it carry `pass_rate_rises`, the rise in the targets' pass rate.
+DECISION_RULE = "dev_pass_rate_rises"
+# What a question did in a decision's score: passed a larger share of its
+# tries with the candidate, a smaller one, the same, or was not in it.
+DECISION_MOVES = ("gained", "lost", "same", "")
+# The triggers that make R decide ask the conductor for an explanation
+# before it keeps an edit: accept.py's, and the flip R decide finds.
+EXPLAIN_TRIGGERS = ("movement", "easy_lost", "critical_lost", "flip")
 # The kinds of gap a diagnosis names: eval-diagnose's primary codes, as its
 # SKILL.md tables list them. A code not in the list is stored as OTHER.
 # PERSIST-NOT-BUILT and PERSIST-REFUSED are the old names of TABLE-NOT-BUILT
@@ -616,23 +632,30 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, ""))]),
     # Each time the keep rule read a quality candidate's runs (`R decide`):
     # its result (DECISION_RESULTS; `more_runs` asks for a rerun round), the
-    # statistic it decided on (`rule` names it: today the rise in the
-    # targets' pooled pass rate), the pooled target tallies, and
-    # the rules that failed. The app reads these, never working the rule out
-    # again.
+    # statistic it decided on (`rule` names it: today the rise in the pass
+    # rate over every dev question), the pooled target tallies, the rules
+    # that failed, how many dev questions it gained and lost and the net,
+    # the regressions (qids, comma-joined), the triggers that asked for an
+    # explanation (EXPLAIN_TRIGGERS, comma-joined) and the conductor's
+    # explanation. The app reads these, never working the rule out again.
     "decision": (("candidate_id", "round"), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("round", "integer", V), ("at", "timestamp", V), ("rule", "varchar", V),
         ("result", "varchar", DECISION_RESULTS), ("statistic", "double", V), ("failed_rules", "varchar", V),
         ("base_failed", "integer", V), ("base_attempts", "integer", V),
-        ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V)]),
-    # Each question that decision read: its role (DECISION_ROLES) and its
-    # failures of attempts on the base and on the candidate.
+        ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
+        ("gained", "integer", V), ("lost", "integer", V), ("net", "integer", V),
+        ("regressions", "varchar", V), ("explain_triggers", "varchar", V), ("explanation", "varchar", V)]),
+    # Each question that decision read: its role (DECISION_ROLES), its
+    # failures of attempts on the base and on the candidate, what it did in
+    # the score (DECISION_MOVES), and, when it undoes an earlier kept edit,
+    # that edit's candidate id (`flip`).
     "decision_question": (("candidate_id", "round", "qid"), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("round", "integer", V), ("qid", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
         ("role", "varchar", DECISION_ROLES), ("base_failed", "integer", V), ("base_attempts", "integer", V),
-        ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V)]),
+        ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
+        ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V)]),
     # One read of the logs over a window: questions for a quality set, or
     # queries for a latency workload.
     "log_sample": (("sample_id",), [
@@ -832,7 +855,7 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("timing", "skipped"): 4000, ("timing_call", "error"): 4000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
-               ("host_build", "error"): 1000}
+               ("host_build", "error"): 1000, ("decision", "explanation"): 2000}
 CUT = " […]"
 
 
@@ -3524,12 +3547,34 @@ def cmd_decide(a) -> int:
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
              "--no-record", "--result", str(result), *(["--final"] if final else [])]
     rc, out = call(words, a.env_file, capture=True)
+    explain: dict[str, list[str]] = {}
+    flips: dict[str, str] = {}
+    if rc in (0, 1, 5):
+        siblings(a, st, c)
+    if rc == 0:
+        r = read_result(result)
+        flips = flip_questions(a, st, c, r)
+        explain = {**(r.get("explain") or {}), **({"flip": sorted(flips)} if flips else {})}
+        if explain and not (a.explain or "").strip():
+            sc = r.get("score") or {}
+            told = "; ".join(f"{EXPLAIN_WORDS[k]}: {', '.join(v[:20])}" + (f" and {len(v) - 20} more" if len(v) > 20 else "")
+                             for k, v in explain.items())
+            told += "".join(f"; {q} was {how}" for q, how in flips.items())
+            raise Refused(f"the keep rule would keep {c['id']} (gained {len(sc.get('gained') or [])}, lost "
+                          f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}), but it asks for your judgement "
+                          f"first. {told}. Nothing is recorded.",
+                          "read a sample of the lost questions' answers, then either R decide --explain "
+                          "\"<what changed in behaviour, and why the gains outweigh the losses>\", or R reject "
+                          "--reason trade when it only reshuffles which questions pass")
     if rc in (0, 1, 4, 5):
-        write_decision(a, st, c["id"], rounds, result)
+        write_decision(a, st, c["id"], rounds, result, explain=explain, flips=flips,
+                       explanation=(a.explain or "").strip() if rc == 0 else "")
     if rc == 0:
         event(a, st, c["id"], "kept")
         c["last"] = "kept"
-        notes(a, c["id"], "Kept by the keep rule.")
+        notes(a, c["id"], "Kept by the keep rule." + (
+            f" Asked for judgement ({', '.join(explain)}); the conductor's explanation: {a.explain.strip()}"
+            if explain else ""))
         # Edits stack only when kept: this candidate is the next one's base.
         st["baseline_check"] = c["check"]
         st["base_labels"] = cand
@@ -3567,30 +3612,116 @@ def cmd_decide(a) -> int:
     return 0
 
 
-def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path) -> None:
+EXPLAIN_WORDS = {"movement": "a lot of movement, lost at least as many as net", "easy_lost": "lost a question "
+                 "that passed every try before", "critical_lost": "lost a question tagged critical",
+                 "flip": "undoes an earlier kept edit"}
+
+
+def read_result(result: pathlib.Path) -> dict:
+    try:
+        return json.loads(result.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
+    """The questions on which this candidate undoes an earlier kept edit of
+    the same target: one an earlier kept edit gained that this candidate
+    fails 2 or more tries of, or one an earlier kept edit lost (or
+    regressed) that this candidate passes every try of. Read from the stored
+    decision rows: this run's in <out>, and with local storage every earlier
+    run's. An edit rejected after it was kept (at a confirm check) does not
+    count. Returns {qid: words naming the earlier candidate}."""
+    cid, target = c["id"], st.get("target")
+    rejected = {e.get("candidate_id") for e in stored_rows(a, "candidate_event") if e.get("event") == "rejected"}
+    kept = {(d.get("candidate_id"), str(d.get("round"))) for d in stored_rows(a, "decision")
+            if d.get("result") == "kept" and d.get("candidate_id") != cid and d.get("candidate_id") not in rejected
+            and (target is None or d.get("target") in (target, "", None))}
+    fixed: dict[str, str] = {}
+    broke: dict[str, str] = {}
+
+    def num(x) -> int:
+        try:
+            return int(float(x))
+        except (TypeError, ValueError):
+            return 0
+    for q in stored_rows(a, "decision_question"):
+        if (q.get("candidate_id"), str(q.get("round"))) not in kept:
+            continue
+        bf, ba, cf, ca = (num(q.get(k)) for k in ("base_failed", "base_attempts", "candidate_failed",
+                                                  "candidate_attempts"))
+        moved = q.get("moved") or ("gained" if ba and ca and cf / ca < bf / ba else
+                                   "lost" if ba and ca and cf / ca > bf / ba else "")
+        if moved == "gained":
+            fixed[q["qid"]] = q["candidate_id"]
+        elif moved == "lost" or q.get("role") == "regression":
+            broke[q["qid"]] = q["candidate_id"]
+    out: dict[str, str] = {}
+    for q in r.get("questions") or []:
+        qid, cf, ca = q.get("qid"), q.get("candidateFailures") or 0, q.get("candidateAttempts") or 0
+        if qid in fixed and cf >= 2:
+            out[qid] = f"gained by the earlier kept {fixed[qid]}, and fails {cf} of {ca} tries with this one"
+        elif qid in broke and ca >= 2 and not cf:
+            out[qid] = f"lost by the earlier kept {broke[qid]}, and passes every try with this one"
+    return out
+
+
+def siblings(a, st: State, c: dict) -> None:
+    """Print the net of every other decided candidate of this run that
+    shares a target with this one, beside this one's: all else equal, the
+    best net is the one to prefer (concepts.md, "The keep rule")."""
+    mine = set(c.get("targets") or [])
+    rows = []
+    for _, o in sorted(st.cands().items(), key=lambda x: int(x[0])):
+        if o.get("kind") != "quality" or not (mine & set(o.get("targets") or [])):
+            continue
+        r = read_result(a.out / "accept" / f"{o['id']}_{int(o.get('rounds') or 0)}.json")
+        sc = r.get("score") or {}
+        if "net" in sc:
+            rows.append(f"{o['id']} ({o.get('last')}): gained {len(sc['gained'])}, lost {len(sc['lost'])}, "
+                        f"net {sc['net']:+d}")
+    if len(rows) > 1:
+        print("# candidates for the same targets, by net:\n#   " + "\n#   ".join(rows), file=sys.stderr)
+
+
+def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
+                   explain: dict | None = None, flips: dict | None = None, explanation: str = "") -> None:
     """The keep rule's result for one round, from accept.py's --result:
     a `decision` row and a `decision_question` row per question it read."""
-    try:
-        r = json.loads(result.read_text())
-    except (OSError, ValueError):
-        return
+    r = read_result(result)
     if r.get("decision") not in DECISION_RESULTS:
         return
     ev = r.get("evidence") or {}
+    sc = r.get("score") or {}
+    explain = explain if explain is not None else (r.get("explain") or {})
+    flips = flips or {}
     batch = f"{cid}_d{round_}{resumed_tag(st)}"
     write(a.out, "decision", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
-        "result": r["decision"], "statistic": ev.get("rise"),
+        "result": r["decision"], "statistic": sc.get("rise"),
         "failed_rules": ",".join(sorted(slug(k) for k, v in (r.get("rules") or {}).items()
                                         if isinstance(v, dict) and v.get("ok") is False)),
         "base_failed": ev.get("baselineFailures"), "base_attempts": ev.get("baselineAttempts"),
-        "candidate_failed": ev.get("candidateFailures"), "candidate_attempts": ev.get("candidateAttempts")}])
+        "candidate_failed": ev.get("candidateFailures"), "candidate_attempts": ev.get("candidateAttempts"),
+        "gained": len(sc.get("gained") or []) if sc else None, "lost": len(sc.get("lost") or []) if sc else None,
+        "net": sc.get("net"),
+        "regressions": ",".join(x.split(" (")[0] for x in r.get("regressions") or []),
+        "explain_triggers": ",".join(k for k in EXPLAIN_TRIGGERS if k in explain),
+        "explanation": clip("decision", "explanation", explanation)}])
     write(a.out, "decision_question", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "qid": q["qid"], "split": q.get("split") or "",
         "role": q.get("role") if q.get("role") in DECISION_ROLES else "other",
         "base_failed": q.get("baseFailures"), "base_attempts": q.get("baseAttempts"),
-        "candidate_failed": q.get("candidateFailures"), "candidate_attempts": q.get("candidateAttempts")}
+        "candidate_failed": q.get("candidateFailures"), "candidate_attempts": q.get("candidateAttempts"),
+        "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
+        "flip": flip_cid(flips.get(q["qid"]))}
         for q in r.get("questions") or [] if q.get("qid")])
+
+
+def flip_cid(words: str | None) -> str:
+    """The earlier candidate's id out of flip_questions' words."""
+    m = re.search(r"earlier kept (\S+?)(?:,|$)", words or "")
+    return m[1] if m else ""
 
 
 def decide_confirm(a, st: State, cf: dict) -> int:
@@ -3617,25 +3748,31 @@ def decide_confirm(a, st: State, cf: dict) -> int:
              *(["--targets", ",".join(targets)] if targets else []), "--no-record", "--result", str(result),
              "--final"]
     rc, _ = call(words, a.env_file, capture=True)
-    try:
-        rule = (json.loads(result.read_text()).get("rules") or {}).get("no regression") or {}
-    except (OSError, ValueError):
-        rule = None
-    if rc not in (0, 1, 5) or rule is None or "ok" not in rule:
+    got = read_result(result)
+    rules_ = got.get("rules") or {}
+    if rc not in (0, 1, 5) or not all("ok" in (rules_.get(k) or {}) for k in ("score rises", "holdout held")):
         raise Refused(f"eval.py accept could not check the confirm check (exit {rc}); nothing recorded.",
                       "read its message above; usually a run to measure again")
-    if rule["ok"] is False:
+    failed = [k for k in ("score rises", "holdout held") if rules_[k]["ok"] is False]
+    rule = {"detail": "; ".join(f"{k}: {rules_[k]['detail']}" for k in failed)}
+    sc = got.get("score") or {}
+    if sc.get("lost"):
+        print(f"# confirm check {cf['check']}: lost against the baseline check: {', '.join(sc['lost'])}",
+              file=sys.stderr)
+    if failed:
         for c in kept:
-            event(a, st, c["id"], "rejected", reason="no_regression")
+            event(a, st, c["id"], "rejected", reason=",".join(slug(k) for k in failed))
             c["last"] = "rejected"
             notes(a, c["id"], f"Rejected at the confirm check (check {cf['check']}): with every kept edit, "
-                              f"a question that passed both runs of the baseline check failed on every question.")
+                              f"measured on every question against the baseline check, {rule['detail']}.")
         cf["decided"] = "regressed"
-        print(f"# confirm check {cf['check']}: a regression on every question ({rule.get('detail', '')}); "
+        print(f"# confirm check {cf['check']}: the kept edits together fail the keep rule ({rule['detail']}); "
               f"every kept candidate is rejected and there is nothing to put in a pull request.", file=sys.stderr)
     else:
         cf["decided"] = "confirmed"
-        print(f"# confirm check {cf['check']}: no regression on every question against the baseline check. "
+        print(f"# confirm check {cf['check']}: the kept edits together hold the keep rule on every question "
+              f"against the baseline check (gained {len(sc.get('gained') or [])}, lost {len(sc.get('lost') or [])}, "
+              f"net {sc.get('net', 0):+d}). "
               f"Report its test split as the improve result.", file=sys.stderr)
     st.save()
     return 0
@@ -5134,6 +5271,11 @@ def parser() -> argparse.ArgumentParser:
 
     d = P("decide", "quality: keep or reject the open candidate, by eval.py accept")
     d.add_argument("--targets", default="", help="only when state was rebuilt and lost them")
+    d.add_argument("--explain", default="",
+                   help="one written explanation of the trade, needed to keep an edit when the keep rule "
+                        "asks for judgement (a lot of movement, a lost stable pass or critical question, or "
+                        "a flip of an earlier kept edit): what changed in behaviour, and why the gains "
+                        "outweigh the losses")
 
     pr = P("predict", "latency: the open candidate's predicted effect")
     pr.add_argument("--metric", required=True, choices=METRICS)

@@ -104,7 +104,12 @@ of up to 3 candidates and what became of each. Candidates are screened on
       now, for example an edit to a default most questions read. When `R`
       prints that `focus` fell back to every question, note the reason for
       your reply.
-   5. **Decide:** `R decide`. It answers one of four:
+   5. **Decide:** `R decide` (`../reference/keep-rule.md`). When it refuses to keep the
+      edit until you explain it, read a sample of the lost questions'
+      answers, then `R decide --explain "<what changed in behaviour, and why
+      the gains outweigh the losses>"`, or `R reject --reason trade`. When
+      candidates tried the same targets, prefer the best net, all else
+      equal. It answers one of four:
       - **kept**: the next candidate builds on it. Back to 1.
       - **rejected**: write in its note what the next attempt should know.
         Back to 1.
@@ -137,9 +142,9 @@ of up to 3 candidates and what became of each. Candidates are screened on
    on `focus` (its check answered only its focus questions; one whose check
    fell back to `all` was not), serve the editable copy with every kept edit and measure every
    question: `R measure`, `R measure`, `R check`, `R decide`. `R decide`
-   applies the regression rule on every question against the baseline
-   check. A regression rejects every kept candidate: say so, and there is no
-   pull request. An INVALID confirm check decides nothing: measure it again,
+   applies the keep rule's guards on every question against the baseline
+   check: net above 0, and the holdout does not drop. A failure rejects every
+   kept candidate: say so, and there is no pull request. An INVALID confirm check decides nothing: measure it again,
    or stop and report it. Skip this step when no candidate was screened on
    `focus`: each kept candidate's own check already answered every question.
 4. **Pull request.** If an edit was kept (and confirmed, after step 3), and
@@ -178,6 +183,7 @@ the next step for the set's owner.
 
 **Reply:** first, this run's page in the history app. Then each candidate:
 what it targeted and why, what it answered (`focus`, `all`, or `focus` that
-fell back, with the reason), and kept, rejected (with the failed rules) or
+fell back, with the reason), its gained, lost and net, and kept (with your
+explanation, when one was asked for), rejected (with the failed rules) or
 inconclusive; the confirm check; and the pull request, or the kept edits
 left in the editable copy for a person to publish.

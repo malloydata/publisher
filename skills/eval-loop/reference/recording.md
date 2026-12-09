@@ -93,8 +93,8 @@ Storage holds two kinds of rows:
     join in order. Nothing is cut off.
   - Per diagnosed issue: its kind (`code`, one of eval-diagnose's codes, or
     `OTHER`) and `issue_key`, which names the same gap in every run.
-  - Per keep-rule round: what it decided, the statistic it decided on, and
-    each question's role and tallies (`decision`, `decision_question`).
+  - Per keep-rule round: its decision, gains and losses, each question's
+    tallies, and `--explain` (2,000) (`decision`, `decision_question`).
   - Per candidate: `R candidate`'s `--title` (200) and `--what` (2,000).
     Write `--what` for the person who reviews the pull request: what the
     edit is and why, with no golden value in it.
