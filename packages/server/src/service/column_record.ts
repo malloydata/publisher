@@ -92,16 +92,15 @@ function tablesOf(
 function relationKey(struct: FieldLike): string | undefined {
    if (typeof struct.connection !== "string") return undefined;
    if (struct.type === "table" && typeof struct.tablePath === "string") {
-      // An extract's reader is compiled to its target's address but named as
-      // the reader wrote it (`credible:orders`): keyed by that name, which
-      // survives a lost destination and every new generation.
+      // A table compiled to another address than its reader wrote (an
+      // extract's reader, read at its target's generation) is named as
+      // written (`credible:orders`): keyed by that name, which survives a
+      // lost destination and every new generation.
       const name = (struct as { name?: unknown }).name;
-      const prefix = `${struct.connection}:`;
       if (
          typeof name === "string" &&
-         name.startsWith(prefix) &&
-         struct.tablePath.startsWith(`${struct.connection}.`) &&
-         !struct.tablePath.endsWith(name.slice(prefix.length))
+         name.startsWith(`${struct.connection}:`) &&
+         name !== `${struct.connection}:${struct.tablePath}`
       ) {
          return name;
       }
