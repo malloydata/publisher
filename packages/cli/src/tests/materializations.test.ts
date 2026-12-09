@@ -1,9 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, test, expect, mock, beforeEach } from "bun:test";
+import { describe, test, expect, mock, beforeEach, spyOn } from "bun:test";
 import { PublisherClient } from "../api/client";
 import * as materializationCommands from "../commands/materializations";
+import { logger } from "../utils/logger";
 
 describe("Materialization Commands", () => {
   beforeEach(() => {
@@ -289,6 +290,100 @@ describe("Materialization Commands", () => {
       "env",
       "pkg",
       { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+    );
+    expect(code).toBe(0);
+  });
+
+  /** A settled run whose summary names `items` and counts `hidden` more. */
+  function hiddenClient(
+    items: unknown[],
+    hiddenItems: number,
+    counts: Record<string, number>,
+  ) {
+    const client = settledClient(items) as unknown as {
+      getPackageStatus: unknown;
+    };
+    client.getPackageStatus = mock(() =>
+      Promise.resolve({
+        name: "pkg",
+        materializationSummary: { mode: "local", counts, hiddenItems, items },
+      }),
+    );
+    return client as unknown as PublisherClient;
+  }
+
+  const servedItem = {
+    name: "orders",
+    kind: "materialize",
+    tier: "storage",
+    state: "built",
+    serves: "serves",
+  };
+
+  test("materialize with wait exits 1 when an item off the published surface failed", async () => {
+    const warn = spyOn(logger, "warn");
+    try {
+      const code = await materializationCommands.materialize(
+        hiddenClient([servedItem], 2, { built: 2, failed: 1 }),
+        "env",
+        "pkg",
+        { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+      );
+      expect(code).toBe(1);
+      expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toContain(
+        "Materialization m1 built, but 1 item off the package's published surface failed to build",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("materialize with wait exits 1 when a named item failed in the run", async () => {
+    const code = await materializationCommands.materialize(
+      hiddenClient(
+        [
+          servedItem,
+          {
+            ...servedItem,
+            name: "returns",
+            state: "failed",
+            serves: "live",
+            reason: "build_failed",
+          },
+        ],
+        0,
+        { built: 1, failed: 1 },
+      ),
+      "env",
+      "pkg",
+      { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+    );
+    expect(code).toBe(1);
+  });
+
+  test("materialize with wait exits 0 when every hidden item built", async () => {
+    const code = await materializationCommands.materialize(
+      hiddenClient([servedItem], 2, { built: 3 }),
+      "env",
+      "pkg",
+      { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+    );
+    expect(code).toBe(0);
+  });
+
+  test("a hidden failure is not this run's when the run named its sources", async () => {
+    // A run of named sources builds only those, so a hidden item's failed
+    // state may be an earlier run's: warned, not the run's exit code.
+    const code = await materializationCommands.materialize(
+      hiddenClient([servedItem], 1, { built: 1, failed: 1 }),
+      "env",
+      "pkg",
+      {
+        wait: true,
+        pollIntervalMs: 1,
+        timeoutMs: 1000,
+        sourceNames: ["orders"],
+      },
     );
     expect(code).toBe(0);
   });

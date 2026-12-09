@@ -12,4 +12,5 @@ Five skill gaps fixed, each reproduced on Publisher 0.22.1
 - malloy-reports: a report over a gated source imports its givens, and the report route takes the
   file name with `.malloy`.
 - malloy-html-data-apps: the data-app kit sends givens with every query and caches per set of
-  givens (kit 1.1.0).
+  givens (kit 1.1.0). A block's info mark describes the answer for the givens in force, so it never
+  shows another caller's served-from or timing.

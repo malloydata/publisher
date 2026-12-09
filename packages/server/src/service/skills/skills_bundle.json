@@ -1185,8 +1185,8 @@
                "size": 943
             },
             "assets/data-app/kit/blocks.js": {
-               "digest": "sha256:7ca828c3105241650447f675c6b37fffd9688323e6f1ec3d0ffa97d6428b19de",
-               "size": 69135
+               "digest": "sha256:ca636ae8d0a97b0aea56c9ec9f03fc1d3e1401cd24189ee43a168a71d4b5a31e",
+               "size": 69136
             },
             "assets/data-app/kit/charts.css": {
                "digest": "sha256:af0bfffdcb416895797a52e618686a723f5812eddd46480bf07ff87bcb909dc8",
@@ -1201,8 +1201,8 @@
                "size": 10273
             },
             "assets/data-app/kit/core.js": {
-               "digest": "sha256:d63992b86dff43b4cf93314b22c68c6b09661797282d2365dbe6519a83d9f3db",
-               "size": 10975
+               "digest": "sha256:b89d580dda9aea6c25c66d8cc0668c3465a12b21f0574bbfafeb3c8e50615a49",
+               "size": 11374
             },
             "assets/data-app/kit/draw.js": {
                "digest": "sha256:f030083ef323baa8c87706522fb706fc37bc0315cbca324fd909fb4d54d478a5",

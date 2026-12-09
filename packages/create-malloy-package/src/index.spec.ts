@@ -754,6 +754,26 @@ describe("formatSuccess: --client none", () => {
       expect(output).not.toContain("Trust this workspace");
    });
 
+   test("names the agent files an earlier run left here, which still pin the old ports", () => {
+      // A folder scaffolded earlier with agent files, then again with none.
+      runHere({ name: "first" });
+      const output = formatSuccess(runHere({ host: "none" }));
+      expect(output).toContain(
+         "! This folder already has .mcp.json, AGENTS.md, CLAUDE.md, .claude/skills/ " +
+            "from an earlier run or your own setup, left as they were.",
+      );
+      expect(output).not.toContain("You asked for none");
+      expect(output).toContain(
+         "--client none left the .mcp.json already here as it was.",
+      );
+      // The port hint keeps the file to edit, since that file is still read.
+      expect(output).toContain(
+         "and edit the url in .mcp.json to the new MCP port.",
+      );
+      expect(output).not.toContain("point your agent at the new MCP port");
+      expect(output).not.toContain("No MCP config was written here");
+   });
+
    test("the bin accepts it and writes a runnable workspace", () => {
       const proc = spawnSync(
          process.execPath,

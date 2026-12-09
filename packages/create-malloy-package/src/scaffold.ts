@@ -278,12 +278,19 @@ export interface ScaffoldResult {
     * the caller warns, and `--client none` is how the user opts out.
     */
    parentAgentWorkspace?: ParentAgentWorkspace;
+   /**
+    * Agent files already in cwd that a `--client none` run left as they were:
+    * an earlier run's, or the user's own. An agent session started here still
+    * reads them, and an MCP config among them may name other ports. Empty for
+    * any other client, which writes or merges these files itself.
+    */
+   agentFilesHere: string[];
 }
 
 export interface ParentAgentWorkspace {
    /** Absolute path of the nearest such directory. */
    dir: string;
-   /** What it holds, from `.claude/skills/` and `AGENTS.md`. */
+   /** What it holds: `.claude/skills/`, `AGENTS.md`, `CLAUDE.md`, `.mcp.json`. */
    found: string[];
 }
 
@@ -596,6 +603,7 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
       mcpOtherServers: 0,
       mcpEntryReplaced: false,
       skillsInstalled: 0,
+      agentFilesHere: [],
    };
 
    const configPath = path.join(options.cwd, "publisher.config.json");
@@ -641,20 +649,35 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
    result.envPackageCount = environmentPackageCount(config, ENV_NAME);
    if (options.host !== "none") {
       result.parentAgentWorkspace = findParentAgentWorkspace(options.cwd);
+   } else {
+      result.agentFilesHere = AGENT_FILES_HERE.filter((file) =>
+         fs.existsSync(path.join(options.cwd, file)),
+      );
    }
    return result;
 }
 
+/** The agent files a session started in a folder reads, as the output names them. */
+const AGENT_FILES_HERE = [
+   ".mcp.json",
+   ".cursor/mcp.json",
+   "AGENTS.md",
+   MALLOY_AGENTS_FILE,
+   "CLAUDE.md",
+   ".claude/skills/",
+];
+
 /**
  * The nearest directory above cwd that already sets agents up: it has
- * `.claude/skills/` or an `AGENTS.md`. The walk stops at the git root, which is
+ * `.claude/skills/`, an `AGENTS.md`, a `CLAUDE.md` or a `.mcp.json`. The walk stops at the git root, which is
  * checked, or at the filesystem root. cwd itself is not checked, because this
  * run already handles its own AGENTS.md.
  *
  * The home directory is never counted. `~/.claude/skills/` is where Claude Code
- * keeps a user's own skills, which every session loads wherever it starts, so
- * reading it as a project's agent setup would warn on nearly every run outside
- * a repository.
+ * keeps a user's own skills, which every session loads wherever it starts, and
+ * a user's own `CLAUDE.md` or `.mcp.json` there is the same, so reading any of
+ * them as a project's agent setup would warn on nearly every run outside a
+ * repository.
  */
 export function findParentAgentWorkspace(
    cwd: string,
@@ -675,8 +698,10 @@ export function findParentAgentWorkspace(
       if (isDirectory(path.join(dir, ".claude", "skills"))) {
          found.push(".claude/skills/");
       }
-      if (fs.existsSync(path.join(dir, "AGENTS.md"))) {
-         found.push("AGENTS.md");
+      for (const file of ["AGENTS.md", "CLAUDE.md", ".mcp.json"]) {
+         if (fs.existsSync(path.join(dir, file))) {
+            found.push(file);
+         }
       }
       if (found.length > 0) {
          return { dir, found };

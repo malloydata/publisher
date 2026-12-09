@@ -754,12 +754,27 @@ export function formatSuccess(result: ScaffoldResult): string {
          `${log.yellow("!")} Wrote no agent files (--client none): ` +
             AGENT_FILES_LEFT_OUT.join(", "),
       );
-      lines.push(
-         log.dim(
-            "  You asked for none, so an agent working here uses only the agent\n" +
-               "  setup of the folders above this one.",
-         ),
-      );
+      if (result.agentFilesHere.length > 0) {
+         lines.push(
+            log.yellow(
+               `! This folder already has ${result.agentFilesHere.join(", ")} ` +
+                  `from an earlier run or your own setup, left as they were.`,
+            ),
+         );
+         lines.push(
+            log.dim(
+               "  An agent session started here still reads them, and they may\n" +
+                  "  name other ports than this run's. Delete them if they are not wanted.",
+            ),
+         );
+      } else {
+         lines.push(
+            log.dim(
+               "  You asked for none, so an agent working here uses only the agent\n" +
+                  "  setup of the folders above this one.",
+            ),
+         );
+      }
    } else if (result.mcpWired) {
       lines.push(
          `${log.green("✓")} Wired the agent workspace (${result.host}) in ${
@@ -978,6 +993,12 @@ export function formatSuccess(result: ScaffoldResult): string {
    // The boot it offers is the one this run actually needs: with --init when a
    // reset is pending, since a plain start on new ports would serve the
    // persisted package list and silently omit the package just created.
+   // With --client none, the MCP config already here (if any) is still the one
+   // an agent session started here reads, so it is still the file to edit.
+   const mcpConfigToEdit =
+      result.host === "none"
+         ? result.agentFilesHere.find((file) => file.endsWith("mcp.json"))
+         : result.mcpConfigPath;
    lines.push(
       log.dim(
          `  If port ${result.publisherPort} is taken by a Publisher serving a ` +
@@ -987,9 +1008,9 @@ export function formatSuccess(result: ScaffoldResult): string {
                   ? resetPortOverrideCommandFor(result)
                   : portOverrideCommandFor(result)
             }\n` +
-            (result.host === "none"
+            (mcpConfigToEdit === undefined
                ? `  and point your agent at the new MCP port.`
-               : `  and edit the url in ${result.mcpConfigPath} to the new MCP port.`) +
+               : `  and edit the url in ${mcpConfigToEdit} to the new MCP port.`) +
             // The reset branch above has already said this, at more length.
             (result.needsReset
                ? ""
@@ -1049,8 +1070,11 @@ export function formatSuccess(result: ScaffoldResult): string {
    if (result.host === "none") {
       lines.push(
          log.dim(
-            "  No MCP config was written here (--client none). Point your agent\n" +
-               "  at the endpoint above, or add it to the agent setup you already have.",
+            mcpConfigToEdit === undefined
+               ? "  No MCP config was written here (--client none). Point your agent\n" +
+                    "  at the endpoint above, or add it to the agent setup you already have."
+               : `  --client none left the ${mcpConfigToEdit} already here as it was.\n` +
+                    "  Check that its malloy url names the endpoint above.",
          ),
       );
       lines.push("");
