@@ -327,7 +327,9 @@ describe("persist annotation findings", () => {
          annotationsOf(['#@ persist name="t" mergekey="id"']),
          "daily",
       );
-      expect(finding?.message).toContain("did you mean `#(materialize) merge_key=`?");
+      expect(finding?.message).toContain(
+         "did you mean `#(materialize) merge_key=`?",
+      );
       // Nothing near: no suggestion.
       const [far] = persistAnnotationFindings(
          annotationsOf(['#@ persist name="t" colour="red"']),
