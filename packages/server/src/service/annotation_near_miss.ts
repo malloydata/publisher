@@ -70,8 +70,13 @@ import {
    type Placement,
 } from "./annotation_reader";
 import {
+   agentHiddenPlacementFinding,
+   deprecatedRouteFinding,
+   enforced,
    invalidCode,
    misplacedRouteFindings,
+   ownedTagFindings,
+   readsAsAgentHidden,
    statementRouteFindings,
    unparseableRouteFindings,
    type NoteStatement,
@@ -94,6 +99,7 @@ import {
    oldKeyForms,
 } from "./old_key_forms";
 import { indexNoteFindings } from "./index_note";
+import { filterNoteFindings } from "./filter";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -119,7 +125,10 @@ export const ANNOTATION_GATE_NEAR_MISS_CODE = "annotation-gate-near-miss";
  * itself, and must not be what a near miss of `#(test)` is pointed at.
  */
 const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
-   .filter(([route, spec]) => !isReservedRoute(route) && !spec.aliasOf)
+   .filter(
+      ([route, spec]) =>
+         !isReservedRoute(route) && !spec.aliasOf && !spec.replacedBy,
+   )
    .map(([route]) => route)
    .sort();
 
@@ -292,7 +301,13 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          BARE_ROUTE_WORDS.has(opening) &&
          !/^##?\|/.test(trimmed)
       ) {
-         return { spelling: `#(${opening})`, route: opening, bare: true };
+         // A retired spelling is never suggested: the route it aliases is.
+         const spec = PUBLISHER_ROUTES[opening];
+         const route =
+            spec?.aliasOf !== undefined && spec.deprecation === "fail"
+               ? spec.aliasOf
+               : opening;
+         return { spelling: `#(${route})`, route, bare: true };
       }
       // `# (doc) …`: a bracketed route word after a space.
       const bracketed = /^\s*[([{<]\s*([^)\]}>\s]+)\s*[)\]}>]/.exec(payload);
@@ -433,6 +448,30 @@ export function annotationNearMisses(
          );
          continue;
       }
+      // An output field's note sits on a field, as a declared one does.
+      const placement =
+         note.placement ?? (note.output ? ("dimension" as const) : undefined);
+      if (publisherRouteOf(note.text.trimStart()) === "filter") {
+         findings.push(
+            ...filterNoteFindings(note.text, placement, note.at).map((f) => ({
+               ...f,
+               ...where,
+            })),
+         );
+         continue;
+      }
+      const deprecated = deprecatedRouteFinding({ ...note, placement });
+      // On an output field only a retired route's finding is made: a
+      // deprecated one there is read by nothing either way.
+      if (deprecated && (!note.output || deprecated.outcome === "malformed")) {
+         findings.push(deprecated);
+         continue;
+      }
+      if (readsAsAgentHidden(note.text)) {
+         const misplaced = agentHiddenPlacementFinding(note, placement);
+         if (misplaced) findings.push({ ...misplaced, ...where });
+         continue;
+      }
       if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
       const intended = intendedRoute(note.text);
       if (intended === undefined) continue;
@@ -518,14 +557,15 @@ export function annotationNearMisses(
    // An output field's notes are checked for `#(column)` above, and only
    // that: placement and parse are for what a model declares.
    const declared = notes.filter((note) => !note.output && !note.unread);
-   return [
+   return enforced([
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
+      ...ownedTagFindings(notes.filter((note) => !note.unread)),
       ...statementRouteFindings(notes.filter((note) => !note.unread)),
       ...oldKeyFormFindings(notes.filter((note) => !note.unread)),
-   ];
+   ]);
 }
 
 /**

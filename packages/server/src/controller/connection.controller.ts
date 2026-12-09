@@ -290,8 +290,8 @@ function classifyDriverFailure(error: unknown): Error {
  * A failure running SQL the caller sent: a 502 with the driver's text logged
  * and generalized, unless the database was unreachable (502 with
  * `reason: CONNECTION_FAILED`), rejected the credentials (424 with
- * `reason: CONNECTION_AUTH_FAILED`), or -- Postgres only -- rejected the
- * statement itself (400 with the driver's message, or 404 for a table it does
+ * `reason: CONNECTION_AUTH_FAILED`), or -- Postgres and BigQuery only --
+ * rejected the statement itself (400 with the driver's message, or 404 for a table it does
  * not have).
  */
 function sqlRunFailure(
@@ -1963,6 +1963,8 @@ export class ConnectionController {
             try {
                return await metered(() =>
                   runFirstAccepted(statements, (sql) =>
+                     // Its rowLimit is the row cap's, set above.
+                     // eslint-disable-next-line no-restricted-syntax
                      malloyConnection.runSQL(sql, optionsWithSignal),
                   ),
                );

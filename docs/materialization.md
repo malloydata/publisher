@@ -11,7 +11,7 @@ This doc covers the open-source Publisher's materialization surface — how to d
 
 > **How to write it.** Materialize a **source** with `#(materialize)`: the table is built in the source's own warehouse, and `name=` is optional (it sets the start of the table's name, schema or dataset included, the whole name except under `scope: "version"`; without it Publisher names the table). Roll a **measure** up with `#(rollup) grain=[…]` ([preaggregation.md](preaggregation.md)). Store a **view** or a **named query**'s result with `#(materialize)` too ([persisted views](#persisted-views-materialization-v2), [persisted named queries](#persisted-named-queries-materialization-v2)), and `#@ -persist` opts a reader out. Both are always read: there is no server switch. A copy of a source in a lake is an extract, `#(extract) into=` ([extracts.md](extracts.md)). [The served copy](#the-served-copy-materialization-v2) documents how a materialized source is served.
 >
-> **Legacy (v1).** A bare `#@ persist` (Malloy's own directive, with no key) on a source, a view or a named query, and the deprecated `#@ preaggregate` on a measure, still load and serve for existing packages; do not write new ones. A `#@ persist` line that writes one of Publisher's keys (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`), beside `persist` or inside `persist { … }`, is retired. On a view or a named query it fails the publish and the load as `persist-retired-key`. On a source it still builds and serves in this release, with a `deprecated-persist-keys` warning (severity `warn`), and it fails the load in the next release. Either way the message is the `#(materialize)` line carrying the same keys. A source moved from `#@ persist name="t"` to `#(materialize) name="t"` rebuilds once: the same table name and the same rows under a new entity id, answered live until that rebuild. A view or named query moved the same way rebuilds nothing. Where this page states a rule for a v1 source, it says so. [materialization-migration.md](materialization-migration.md) is the recipe for moving them to `#(materialize)` and `#(rollup)`. A source that only inherits `#@ persist` from the source it extends has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table ([the served copy](#the-served-copy-materialization-v2)).
+> **Legacy (v1).** A bare `#@ persist` (Malloy's own directive, with no key) on a source, a view or a named query, and the deprecated `#@ preaggregate` on a measure, still load and serve for existing packages; do not write new ones. A `#@ persist` line that writes one of Publisher's keys (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`), beside `persist` or inside `persist { … }`, is retired. On a view or a named query it fails the publish and the load as `persist-retired-key`. On a source it still builds and serves in this release, with a `deprecated-persist-keys` warning (severity `warn`), and it will fail the load in a future release. Either way the message is the `#(materialize)` line carrying the same keys. A source moved from `#@ persist name="t"` to `#(materialize) name="t"` rebuilds once: the same table name and the same rows under a new entity id, answered live until that rebuild. A view or named query moved the same way rebuilds nothing. Where this page states a rule for a v1 source, it says so. [materialization-migration.md](materialization-migration.md) is the recipe for moving them to `#(materialize)` and `#(rollup)`. A source that only inherits `#@ persist` from the source it extends has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table ([the served copy](#the-served-copy-materialization-v2)).
 
 ## Declare what to persist
 
@@ -108,7 +108,7 @@ A table that is not dropped is logged with the check that kept it (`Keeping a ta
 
 ### `storage=` is rewritten into an extract
 
-`storage=` on a source is rewritten at load into an extract of that destination's catalog, read only from its copy, never live ([extracts.md](extracts.md#rewritten-storage-declarations)). On a rollup, `storage=` is dropped with a `storage-rewritten` warning, and the rollup is built in its base's warehouse. Each `storage-rewritten` warning names its rewrite: **`storage=` fails the load in the next release.** On a view or a named query, `storage=` fails the load (`materialize-retired-key`, `persist-retired-key`), with the `#(extract) into=` line to write instead. A `storage=` that names nothing (empty, only whitespace, a list or a block) fails the publish and the load with the route's `*-invalid` code. A source on a `managed` DuckLake connection is built in that connection, like any database table.
+`storage=` on a source is rewritten at load into an extract of that destination's catalog, read only from its copy, never live ([extracts.md](extracts.md#rewritten-storage-declarations)). On a rollup, `storage=` is dropped with a `storage-rewritten` warning, and the rollup is built in its base's warehouse. Each `storage-rewritten` warning names its rewrite: **`storage=` will fail the load in a future release.** On a view or a named query, `storage=` fails the load (`materialize-retired-key`, `persist-retired-key`), with the `#(extract) into=` line to write instead. A `storage=` that names nothing (empty, only whitespace, a list or a block) fails the publish and the load with the route's `*-invalid` code. A source on a `managed` DuckLake connection is built in that connection, like any database table.
 
 ### Opting a reader out: `#@ -persist`
 
@@ -352,8 +352,9 @@ build saw, and every answer from it is as of that build, not of the query. So th
 older than its last run, such a table is **rebuilt on every run**, scheduled or on demand, and never
 carried forward as unchanged. Its build plan entry says so (`sources[…].asOfBuild: true`): a host
 that instructs its own runs and reuses a ready table by its `sourceEntityId` must rebuild such a
-table on every run too, or it serves the same rows indefinitely. The package carries a `persist-reads-current-time` warning (severity
-`warn`, `subject` the source, the view as `<source> -> <view>`, or the query) that says its answers
+table on every run too, or it serves the same rows indefinitely. The package carries a `persist-reads-current-time` warning, or
+`materialize-reads-current-time` for a view or named query declared with `#(materialize)` (severity
+`warn`, `subject` the source, the view as `<source> -> <view>`, or the query), that says its answers
 are as of its build, names where its relation reads the clock (`` `where: ts ~ f'last 7 days'` ``,
 `` the field `recent` ``), and gives the alternatives below; its serve verdict's message says the same.
 Each statement of a run reads the warehouse clock when it runs, so a build of several statements,
@@ -730,8 +731,10 @@ into serving ([the column contract](#the-column-contract-and-what-a-bind-checks)
 `materialization-table-incompatible` and the serve verdict names the columns. The
 `database-column-type-mismatch` warning is retained, no longer produced. One exception is a fact of
 what the build wrote, not a change: a column a DuckLake table holds as a `DOUBLE` whatever it was
-built as (a 128-bit integer) leaves the table serving, but never that column. Rebuilding the table
-clears it.
+built as (a 128-bit integer) leaves the table serving, but never that column. Rebuilding does not
+clear it: DuckLake writes a 128-bit integer as a `DOUBLE` on every build, so a fresh table holds
+the same `DOUBLE`. To serve the column, cast it in the source to a type DuckLake holds exactly,
+such as a 64-bit integer when its values fit.
 
 ### What moves an address
 
@@ -975,7 +978,7 @@ The code says which outcome it is:
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Fails the load, never a warning                                               | `*-invalid`, `*-unknown-key`, `*-retired-key`, `*-unparseable`, `persist-not-materializable`, `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`, `materialization-table-collision`, `materialization-near-miss` |
 | Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`, `materialize-view-not-built`, `materialize-query-not-built` |
-| Builds and serves, with a deprecation warning                                 | `deprecated-persist-keys`, `deprecated-preaggregate-annotation`, `deprecated-rollup-namespace`, `storage-rewritten` |
+| Builds and serves, with a deprecation warning                                 | `deprecated-persist-keys`, `deprecated-preaggregate-annotation`, `deprecated-rollup-namespace`, `storage-rewritten`, `storage-rewritten-key` |
 
 **A source with an unbound parameter is never stored.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` on every mechanism (`#@ persist`, `#(materialize)`, a `#(rollup)` of it), whether or not its rows read the parameter, and its queries are answered live. A source whose parameters are all bound (`source: east is s(x is 1) -> { select: * }`) is an ordinary source.
 
@@ -1035,6 +1038,11 @@ the build reports the table to the drift handler, which reads the package's tabl
 derives the plan again from them, so the next build is proven over the table as it is, or refused
 at plan. One table generation never fails `schema_incompatible` twice in a row. A `#(materialize)`
 extension holds its parent's table to the parent's recorded columns as any chained build does.
+A host's instruction matched to its source by `sourceID` is built only at the `sourceEntityId` it
+was dispatched for: a source whose definition compiles to another address in the run (what it
+reads changed at its origin since the plan the host read, an upstream table gaining a column, say)
+builds nothing and fails `definition_changed` under the dispatched address, never moved to the new
+one; not `retryable` until the host reads the plan again and dispatches the address it names.
 
 A standalone run of named sources (`sourceNames`) also takes in every persisted upstream they read,
 through the plan's edges. It carries each upstream whose table it can serve and rebuilds the rest:
@@ -1416,7 +1424,9 @@ everywhere else a window or a fallback is written: a model file's own `## freshn
 `## materialization.freshness` group fails with `materialize-invalid`; a source served through its
 base's table that writes its own `#@ freshness` group fails with `persist-invalid`; a `storage=`
 declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
-rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load;
+rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
+and a publish answers 400, as for the same mistake on an annotation (every other unusable
+`publisher.json` key answers 424);
 and a build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback`, or a
 `freshnessWindowSeconds` that is not a whole number greater than zero, is refused with 422
 `MANIFEST_INVALID`. An invalid value is never dropped or read as another one.

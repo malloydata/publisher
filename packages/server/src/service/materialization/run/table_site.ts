@@ -42,6 +42,10 @@ export function databaseTableSite(
    return {
       dialect: connection.dialectName,
       segments: pathSegments,
+      // Runs the ownership mark (`COMMENT ON TABLE`) as well as the probe,
+      // which reads a row per place one name resolves: a `rowLimit` would
+      // wrap the mark in a SELECT on Trino and Presto.
+      // eslint-disable-next-line no-restricted-syntax
       run: async (sql) => rowsOf(await connection.runSQL(sql, runOptions)),
    };
 }
@@ -60,6 +64,9 @@ export function storageTableSite(
       dialect: STORAGE_DIALECT,
       segments: (name) =>
          pathSegments(storageTablePath(destinationName, name, schema)),
+      // The mark and the probe, as on a database site; the session reads
+      // whole (createIsolatedBuildSession).
+      // eslint-disable-next-line no-restricted-syntax
       run: async (sql) => rowsOf(await session.runSQL(sql)),
    };
 }

@@ -97,7 +97,7 @@ import {
    type NotebookReaderError,
 } from "./notebook";
 import {
-   FILTER_ANNOTATION_PREFIX,
+   isFilterNote,
    type FilterDefinition,
    type InvalidFilterNote,
    parseFilterNotes,
@@ -710,7 +710,7 @@ export class Model {
          const own = entry.annotations?.blockNotes ?? [];
          const declares = own.some(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
                this.declaredHere(note.at.url),
          );
@@ -733,9 +733,9 @@ export class Model {
       ) =>
          notes.filter(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
       for (const entry of Object.values(this.modelDef.contents)) {
          if (!isSourceDef(entry)) continue;
@@ -761,6 +761,15 @@ export class Model {
     * paths: a suffix match on {@link modelPath} would take
     * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
     */
+   /**
+    * Whether a note at `url` is this file's own: written in the file, or in
+    * one of its `.malloynb` cells, each compiled as an `internal://`
+    * document, as the annotation scan reads it (`authoredNotes`).
+    */
+   private declaresNote(url: string): boolean {
+      return this.declaredHere(url) || url.startsWith("internal://");
+   }
+
    private declaredHere(url: string): boolean {
       if (this.modelFile === undefined) return false;
       try {
@@ -3197,43 +3206,9 @@ export class Model {
     */
    private servedCopyEnabled(): boolean {
       // A notebook or report is not a model file the served copy can load.
-      // Nor is a model an extract target is re-rooted in: the copy compiles
-      // its files as written, which would answer the target live.
-      return (
-         this.modelType === "model" &&
-         !this.isNotebook() &&
-         !this.readsRerootedExtracts()
-      );
-   }
-
-   /** Whether this model compiled any file the extracts compile re-roots. */
-   private readsRerootedExtracts(): boolean {
-      const rewritten =
-         extractBinderOf(this.servedCopyContext?.[1])?.rerootedModelPaths() ??
-         [];
-      if (rewritten.length === 0 || !this.modelDef) return false;
-      // Every file the compile read: this one, and every import, however deep.
-      const read = new Set<string>([this.modelDef.modelID ?? ""]);
-      const walk = (tree: Record<string, unknown> | undefined) => {
-         for (const [url, inner] of Object.entries(tree ?? {})) {
-            if (read.has(url)) continue;
-            read.add(url);
-            walk(inner as Record<string, unknown>);
-         }
-      };
-      walk(
-         (this.modelDef as { dependencies?: Record<string, unknown> })
-            .dependencies,
-      );
-      return [...read].some((url) => {
-         let decoded: string;
-         try {
-            decoded = decodeURI(url);
-         } catch {
-            decoded = url;
-         }
-         return rewritten.some((p) => decoded.endsWith(`/${p}`));
-      });
+      // A model an extract target is re-rooted in is: the copy starts from
+      // each such file as the package's compile reads it.
+      return this.modelType === "model" && !this.isNotebook();
    }
 
    /**

@@ -82,15 +82,20 @@ import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
+import { errorCodeOf } from "../../error_code";
+import { redactCredentials, redactDriverText } from "../../pg_helpers";
 import { logger } from "../../logger";
 import {
    confinedPackagePath,
    ImportOutsidePackageError,
+   errMessage,
    listPackageTree,
 } from "../../utils";
 import type { components } from "../../api";
 import {
    BadRequestError,
+   ExtractCatalogUnreadableError,
+   ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
    ExtractUnavailableError,
    type ExtractTargetForm,
@@ -168,7 +173,7 @@ import {
    sourceRootOf,
    type SourceRoot,
 } from "../governance/ir/source_root";
-import { identifier } from "../malloy_text";
+import { identifier, noteSource } from "../malloy_text";
 import {
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
@@ -200,12 +205,16 @@ import {
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
 import { viewReadsOf } from "../governance/ir/extract_view_reads";
-import { readPreparedQuery } from "../governance/ir/prepared_query";
+import {
+   readPreparedQuery,
+   runTargetSourceOf,
+} from "../governance/ir/prepared_query";
 import { modelDefOf } from "../governance/ir/compiled_model";
 import { readQueryFieldReads } from "../classification";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
+   hasSyntaxError,
    declaresExtract,
    extractTargetTableOf,
    persistNoteSpans,
@@ -224,6 +233,7 @@ import {
    PUBLISHER_ROUTES,
 } from "../annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
+import { runSQLBounded } from "../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -271,25 +281,25 @@ export interface ExtractEnvironment {
    /** The environment's root, which an identity names local paths relative to. */
    root?: string;
    /**
-    * Each snapshot of DuckLake catalog `catalog` that changed
-    * `schema`.`table`, read through `run` (materialization's
-    * `snapshotsChanging`, the one the build confirms a generation by):
-    * undefined when no such live table exists, and a throw when the
-    * catalog's metadata cannot be read. Given, not imported, since the
-    * materialization module imports this one.
+    * Each snapshot of DuckLake catalog `catalog` that changed each of
+    * `tables` in `schema`, by table, read through `run` in one scan
+    * (materialization's `snapshotsChangingTables`, the one the build
+    * confirms a generation by): a table with no live table absent, and a
+    * throw when the catalog's metadata cannot be read. Given, not imported,
+    * since the materialization module imports this one.
     */
-   snapshotsChanging(
+   snapshotsChangingTables(
       run: (sql: string) => Promise<Record<string, unknown>[]>,
       catalog: string,
       metadataSchema: string | undefined,
       schema: string,
-      table: string,
-   ): Promise<number[] | undefined>;
+      tables: readonly string[],
+   ): Promise<Map<string, number[]>>;
    /**
     * What source `struct`'s gates and `where:` terms read, and every field
     * those are computed from (materialization's `gateReadsOfSource`), or
     * undefined when that cannot be read. Given, not imported, as
-    * {@link snapshotsChanging} is. Absent, a generated extract's gates are
+    * {@link snapshotsChangingTables} is. Absent, a generated extract's gates are
     * unreadable, which refuses every column it would infer exact.
     */
    gateReads?(
@@ -314,10 +324,22 @@ interface ExtractPackage {
 }
 
 /** A declaration that cannot be bound fails the load, with every finding. */
-export class ExtractDeclarationError extends BadRequestError {
+export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
    constructor(findings: Parameters<typeof formatExtractFindings>[0]) {
       super(
-         `${EXTRACT_DECLARATIONS_HEADER}\n${formatExtractFindings(findings)}`,
+         redactCredentials(
+            `${EXTRACT_DECLARATIONS_HEADER}\n${formatExtractFindings(findings)}`,
+         ),
+         findings.map((f) => ({
+            code: f.code,
+            modelPath: f.modelPath,
+            ...(f.line !== undefined ? { line: f.line + 1 } : {}),
+            message: redactCredentials(f.message),
+            ...(f.connection !== undefined ? { connection: f.connection } : {}),
+            ...(f.detail !== undefined
+               ? { detail: redactCredentials(f.detail) }
+               : {}),
+         })),
       );
    }
 }
@@ -333,6 +355,10 @@ interface ExtractRefusal {
    code: string;
    message: string;
    why?: string;
+   /** Every refusal of its kind, itself first: a column each. */
+   findings?: ExtractRefusal[];
+   /** For an operator: what the message leaves out, in full. */
+   detail?: string;
    /** The finding's fixes, when it offers an edit. */
    fix?: components["schemas"]["ExtractFix"][];
 }
@@ -587,9 +613,11 @@ interface ServedGeneration {
  * not. `problem` says why a manifest entry was not accepted, for the log.
  */
 type TargetState =
-   | { state: "bound"; served: ServedGeneration }
+   | { state: "bound"; served: ServedGeneration; problem?: string }
    | { state: "refused"; refusal: ExtractRefusal }
-   | { state: "awaiting_build"; problem?: string };
+   | { state: "awaiting_build"; problem?: string }
+   /** The destination's catalog could not be read, and nothing was bound here before. */
+   | { state: "catalog_unreadable"; problem: string };
 
 /** How many generation tables a bound connection remembers the changing snapshots of. */
 const KNOWN_CHANGING_TABLES = 256;
@@ -964,6 +992,14 @@ function originUnconfigured(q: string, c: string): string {
    return `${q} reads ${c}, which is not a connection this environment configures: configure ${c}, or read the extract's origin through one that is`;
 }
 
+/**
+ * `extract-destination-unconfigured`'s message for `<connection>.<name>`
+ * `declared`, whose connection the environment does not have (yet).
+ */
+function destinationUnknown(declared: string, connection: string): string {
+   return `${declared}: ${connection} is not a connection this environment configures (it may still be being created): configure the managed database ${connection}, or name one this environment has in into=`;
+}
+
 /** `extract-destination-unconfigured`'s message for `<connection>.<name>` `declared`. */
 function destinationUnconfigured(declared: string, connection: string): string {
    return `${declared}: no storage destination builds extracts for ${connection}: configure one over its catalog whose destinationSchema is not main or a schema ${connection} reads`;
@@ -1164,6 +1200,8 @@ export class ExtractBoundConnection implements Connection {
     * newer one this replica has not found yet keeps it serving.
     */
    private readonly lastServed = new Map<string, ServedGeneration>();
+   /** The catalog-unreadable problem last logged, until a read succeeds. */
+   private catalogUnreadableLogged: string | undefined;
    /** The last problem logged for each address, so a problem logs once. */
    private readonly problemLogged = new Map<string, string>();
    /**
@@ -1321,7 +1359,13 @@ export class ExtractBoundConnection implements Connection {
          ? await this.targetStates(
               targets.map((t) => t.target),
               destination,
-           ).catch(() => undefined)
+           ).catch((error: unknown) => {
+              logger.warn("Extract statuses could not be read", {
+                 destination: d?.name,
+                 code: errorCodeOf(error),
+              });
+              return undefined;
+           })
          : undefined;
       const entries = d ? this.args.manifestEntries() : [];
       return targets.map(({ target, refusal }) => {
@@ -1356,15 +1400,33 @@ export class ExtractBoundConnection implements Connection {
             },
             message: found.message,
             why: found.why ?? "",
+            ...(found.detail !== undefined ? { detail: found.detail } : {}),
             fix: found.fix ?? [],
          });
+         // The finding, and every finding of its kind: an origin's describe
+         // may find several (a column each), and an author fixes them all
+         // at once.
+         const reported = (found: ExtractRefusal) => {
+            const all =
+               found.findings ??
+               (found === target.originState
+                  ? (declaration.rewrite?.originFindings ??
+                    declaration.originFindings)
+                  : undefined);
+            return {
+               finding: finding(found),
+               findings: (all && all.length > 0 ? all : [found]).map((f) =>
+                  finding(f as ExtractRefusal),
+               ),
+            };
+         };
          const state = states?.get(target.address);
          const upstream = this.args.upstreamRefusal(target.address);
          if (upstream) {
             return {
                ...base,
                state: "refused" as const,
-               finding: finding(upstream),
+               ...reported(upstream),
                ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             };
          }
@@ -1377,7 +1439,7 @@ export class ExtractBoundConnection implements Connection {
             return {
                ...base,
                state: "refused" as const,
-               finding: finding(held),
+               ...reported(held),
                ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             };
          }
@@ -1386,15 +1448,23 @@ export class ExtractBoundConnection implements Connection {
             ...(manifestGeneration !== undefined ? { manifestGeneration } : {}),
             ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
          };
+         if (state?.state === "catalog_unreadable" || (!states && d)) {
+            return {
+               ...common,
+               state: "catalog_unreadable" as const,
+               problem:
+                  state?.state === "catalog_unreadable"
+                     ? state.problem
+                     : "the destination's catalog could not be read",
+            };
+         }
          if (!state || state.state !== "bound") {
             const problem =
                state?.state === "awaiting_build" && state.problem
                   ? state.problem === "not found"
                      ? `the generation the manifest names, ${String(manifestGeneration)}, was not found in the destination`
                      : state.problem
-                  : !states && d
-                    ? "the destination's catalog could not be read"
-                    : undefined;
+                  : undefined;
             return {
                ...common,
                state: "awaiting_build" as const,
@@ -1411,7 +1481,7 @@ export class ExtractBoundConnection implements Connection {
          return {
             ...common,
             state: expired ? ("expired" as const) : ("bound" as const),
-            ...(outlasted ? { finding: finding(outlasted) } : {}),
+            ...(outlasted ? reported(outlasted) : {}),
             physicalTableName: served.table,
             destination: d!.name,
             generation: served.generation,
@@ -1422,11 +1492,13 @@ export class ExtractBoundConnection implements Connection {
             ...(max !== undefined
                ? { expiresAt: new Date(asOf + max * 1000).toISOString() }
                : {}),
-            ...(lagging
-               ? {
-                    problem: `the generation the manifest names, ${manifestGeneration}, is not in the destination yet; generation ${served.generation} serves until it is`,
-                 }
-               : {}),
+            ...(state.problem
+               ? { problem: state.problem }
+               : lagging
+                 ? {
+                      problem: `the generation the manifest names, ${manifestGeneration}, is not in the destination yet; generation ${served.generation} serves until it is`,
+                   }
+                 : {}),
          };
       });
    }
@@ -1770,7 +1842,7 @@ export class ExtractBoundConnection implements Connection {
          compiled = await this.args.compile(target.declaration);
       } catch (error) {
          return {
-            error: `${target.declared}: its extract query ${target.declaration.queryName} does not compile on its own (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`,
+            error: `${target.declared}: its extract query ${target.declaration.queryName} does not compile on its own (${failureTextOf(error)})`,
          };
       }
       const prediction = await this.args.predictor.predict(
@@ -1916,6 +1988,11 @@ export class ExtractBoundConnection implements Connection {
                target,
                `${state.refusal.code}: ${state.refusal.message}`,
                { findingCode: state.refusal.code },
+            );
+         }
+         if (state.state === "catalog_unreadable") {
+            throw new ExtractCatalogUnreadableError(
+               `${target.declared} cannot be read now: ${state.problem}. Retry shortly`,
             );
          }
          if (state.state === "awaiting_build") {
@@ -2076,24 +2153,44 @@ export class ExtractBoundConnection implements Connection {
          });
       }
       if (wanted.length === 0) return states;
-      const facts = await this.extractFacts(
-         wanted.flatMap((w) => [
-            w.named!.table,
-            ...(w.last ? [w.last.table] : []),
-         ]),
-         destination,
-      );
-      const tags = await this.snapshotTags(
-         wanted.flatMap((w) => [
-            w.named!.snapshot,
-            ...(w.last ? [w.last.snapshot] : []),
-         ]),
-         destination,
-      );
-      const changing = await this.snapshotsChangingTables(
-         wanted.flatMap((w) => [w.named!, ...(w.last ? [w.last] : [])]),
-         destination,
-      );
+      let read: Awaited<ReturnType<typeof this.generationFacts>>;
+      try {
+         read = await this.generationFacts(wanted, destination);
+      } catch (error) {
+         // A catalog that cannot be read says nothing of what it holds:
+         // never "not found". A generation served here before keeps
+         // serving; with none, readers are told to retry.
+         const problem = `the destination's catalog could not be read: ${redactDriverText(this.asWritten(errMessage(error)))}`;
+         // Once per failure, not per statement: logged again only after a
+         // read succeeds, or with another error.
+         if (this.catalogUnreadableLogged !== problem) {
+            this.catalogUnreadableLogged = problem;
+            logger.warn(
+               "Extract binding could not read its destination's catalog",
+               {
+                  destination: d?.name,
+                  code: errorCodeOf(error),
+                  error: redactDriverText(this.asWritten(errMessage(error))),
+                  targets: wanted.length,
+               },
+            );
+         }
+         for (const { target, last } of wanted) {
+            states.set(
+               target.address,
+               last
+                  ? {
+                       state: "bound",
+                       served: last,
+                       problem: `${problem}; generation ${last.generation} serves until it can`,
+                    }
+                  : { state: "catalog_unreadable", problem },
+            );
+         }
+         return states;
+      }
+      this.catalogUnreadableLogged = undefined;
+      const { facts, tags, changing } = read;
       // Its table is one base table, and its snapshot exists, changed that
       // table, and is tagged with its address and generation (docs/
       // extracts.md, "Binding checks the echoed snapshot"): a tag alone
@@ -2309,14 +2406,41 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
+    * What the catalog says of each generation `wanted` names, and the one
+    * it last served: its table, its snapshot's tag, and the snapshots that
+    * changed its table. Throws when the catalog cannot be read.
+    */
+   private async generationFacts(
+      wanted: readonly { named?: ServedGeneration; last?: ServedGeneration }[],
+      destination: Connection,
+   ) {
+      const generations = wanted.flatMap((w) => [
+         w.named!,
+         ...(w.last ? [w.last] : []),
+      ]);
+      const facts = await this.extractFacts(
+         generations.map((g) => g.table),
+         destination,
+      );
+      const tags = await this.snapshotTags(
+         generations.map((g) => g.snapshot),
+         destination,
+      );
+      const changing = await this.snapshotsChangingTables(
+         generations,
+         destination,
+      );
+      return { facts, tags, changing };
+   }
+
+   /**
     * The snapshots of the destination's catalog known to have changed each
     * table among `generations`, found through its metadata in its
     * configured metadata schema. A table is read again only when one of
     * `generations` names a snapshot not yet known to have changed it: a
     * snapshot that changed a table always did, and whether it still exists
-    * is the tag check's, run every time. A table whose metadata cannot be
-    * read, or a catalog with no reader, changed none, so no generation of
-    * it binds.
+    * is the tag check's, run every time. Metadata that cannot be read
+    * throws.
     */
    private async snapshotsChangingTables(
       generations: readonly ServedGeneration[],
@@ -2345,24 +2469,26 @@ export class ExtractBoundConnection implements Connection {
             .map((g) => g.table),
       );
       const changing = new Map<string, ReadonlySet<number>>();
+      // Every table to read, in one scan of the catalog's snapshots. A read
+      // that fails throws: a catalog that cannot be read is never read as a
+      // table no snapshot changed.
+      const fresh =
+         read.size === 0
+            ? new Map<string, number[]>()
+            : await this.args.env.snapshotsChangingTables(
+                 run,
+                 d.name,
+                 d.metadataSchema,
+                 d.schema,
+                 [...read],
+              );
       for (const table of known.keys()) {
          const cached = known.get(table);
          if (!read.has(table) && cached) {
             changing.set(table, cached);
             continue;
          }
-         const ids = await Promise.resolve()
-            .then(() =>
-               this.args.env.snapshotsChanging(
-                  run,
-                  d.name,
-                  d.metadataSchema,
-                  d.schema,
-                  table,
-               ),
-            )
-            .catch(() => undefined);
-         const found = new Set(ids ?? []);
+         const found = new Set(fresh.get(table) ?? []);
          if (found.size > 0) {
             if (this.knownChanging.size >= KNOWN_CHANGING_TABLES) {
                this.knownChanging.clear();
@@ -2391,12 +2517,18 @@ export class ExtractBoundConnection implements Connection {
       );
       const tags = new Map<number, SnapshotTag>();
       if (ids.length === 0) return tags;
-      const rows = (
+      // One row, the snapshots as a list: the connection caps the rows a
+      // statement returns, so a row per snapshot would lose all past it.
+      const [listed] = (
          await this.internalSQL(
             destination,
-            `SELECT snapshot_id, commit_extra_info FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
+            `SELECT list({'snapshot_id': snapshot_id, 'commit_extra_info': commit_extra_info}) AS l FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
          )
-      ).rows as { snapshot_id?: unknown; commit_extra_info?: unknown }[];
+      ).rows as { l?: unknown }[];
+      const rows = (Array.isArray(listed?.l) ? listed.l : []) as {
+         snapshot_id?: unknown;
+         commit_extra_info?: unknown;
+      }[];
       for (const row of rows) {
          const tag = readSnapshotTag(row.commit_extra_info);
          if (tag) tags.set(Number(row.snapshot_id), tag);
@@ -2414,13 +2546,20 @@ export class ExtractBoundConnection implements Connection {
       const where =
          `lower(database_name) = ${literal(d.name.toLowerCase())} ` +
          `AND lower(schema_name) = ${literal(d.schema.toLowerCase())} `;
-      const rows = (
+      // One row, the tables as a list: the connection caps the rows a
+      // statement returns, so a row per table would lose all past it.
+      const [listed] = (
          await this.internalSQL(
             destination,
-            `SELECT lower(table_name) AS t, 'BASE TABLE' AS table_type FROM duckdb_tables() WHERE ${where}AND lower(table_name) IN (${names}) ` +
-               `UNION ALL SELECT lower(view_name) AS t, 'VIEW' AS table_type FROM duckdb_views() WHERE ${where}AND lower(view_name) IN (${names})`,
+            `SELECT list({'t': t, 'table_type': table_type}) AS l FROM (` +
+               `SELECT lower(table_name) AS t, 'BASE TABLE' AS table_type FROM duckdb_tables() WHERE ${where}AND lower(table_name) IN (${names}) ` +
+               `UNION ALL SELECT lower(view_name) AS t, 'VIEW' AS table_type FROM duckdb_views() WHERE ${where}AND lower(view_name) IN (${names}))`,
          )
-      ).rows as { t?: unknown; table_type?: unknown }[];
+      ).rows as { l?: unknown }[];
+      const rows = (Array.isArray(listed?.l) ? listed.l : []) as {
+         t?: unknown;
+         table_type?: unknown;
+      }[];
       const facts = new Map<string, ExtractTableFacts>();
       for (const row of rows) {
          const t = String(row.t);
@@ -2642,7 +2781,10 @@ function withInference(
          orderings: inferred.orderings,
          projects,
          ...(inferred.refusals.length > 0
-            ? { originFinding: inferred.refusals[0] }
+            ? {
+                 originFinding: inferred.refusals[0],
+                 originFindings: inferred.refusals,
+              }
             : {}),
       },
    };
@@ -2706,12 +2848,48 @@ function compileErrorsOf(error: unknown): string {
 }
 
 /** An error's first line that says something: a compile's header and file lines dropped. */
-function firstLineOf(error: unknown): string {
-   return (
-      (error instanceof Error ? error.message : String(error))
-         .split("\n")
-         .map((l) => l.trim())
-         .find((l) => l && !/^(Error\(s\) compiling|FILE:)/.test(l)) ?? ""
+/**
+ * Everything `error` says, on one line: each compile problem's message, or
+ * its message's lines, less a compile error's own headings and the source
+ * lines it echoes. Never cut short: a warehouse's error is often the second
+ * line of its message ("SQL compilation error:" first).
+ */
+function failureTextOf(error: unknown): string {
+   return redactDriverText(unredactedFailureText(error));
+}
+
+/** {@link failureTextOf} before its redaction. */
+function unredactedFailureText(error: unknown): string {
+   const problems = (error as { problems?: unknown })?.problems;
+   if (Array.isArray(problems) && problems.length > 0) {
+      const messages = problems
+         .map((p) => (p as { message?: unknown })?.message)
+         .filter((m): m is string => typeof m === "string" && m.trim() !== "")
+         .map((m) => m.replace(/\s+/g, " ").trim());
+      if (messages.length > 0) return [...new Set(messages)].join("; ");
+   }
+   const text = error instanceof Error ? error.message : String(error);
+   const lines = text
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(
+         (l) =>
+            l !== "" &&
+            !/^(Error\(s\) compiling|FILE:)/.test(l) &&
+            !/^\|/.test(l) &&
+            !/^line \d+:$/.test(l),
+      );
+   return lines.join(" ") || text;
+}
+
+/** An origin's failure to describe a query, for an operator: the connection, the query as sent and the error. */
+function describeFailureDetail(
+   connection: string,
+   sql: string | undefined,
+   error: unknown,
+): string {
+   return redactDriverText(
+      `connection: ${connection}; query: ${sql ?? "(not sent: it did not compile)"}; error: ${failureTextOf(error)}`,
    );
 }
 
@@ -2765,7 +2943,7 @@ function readsRecorded(
 ): Connection {
    const record = (error: unknown) =>
       (unreachableError(error) ? reads.unreachable : reads.incompatible).push(
-         `${name}: ${firstLineOf(error)}`,
+         `${name}: ${failureTextOf(error)}`,
       );
    const failed = (result: unknown) => {
       for (const message of Object.values(
@@ -3354,6 +3532,8 @@ export class ExtractBinder {
       const scanned = scan?.texts?.get(modelPath);
       // A file the scan never read: a declaration it missed, not an edit.
       if (scanned === undefined && !rewrites?.length) {
+         // Text that does not parse never compiles: its errors are the answer.
+         if (hasSyntaxError(text)) return text;
          throw new ExtractUnboundError(modelPath);
       }
       if (scan && scanned !== undefined) {
@@ -3415,15 +3595,30 @@ export class ExtractBinder {
       return scan.readerStored ?? [];
    }
 
-   /** The package files the served scan re-roots (extract targets answered from their copies). */
-   rerootedModelPaths(): string[] {
-      return [
-         ...new Set([
-            ...(this.adopted?.rewrites?.keys() ?? []),
-            ...(this.adopted?.originals?.keys() ?? []),
-         ]),
-      ];
+   /**
+    * Each file the served scan re-roots, by package-relative path, as
+    * {@link rerootedText} gives its text on disk.
+    */
+   async rerootedTexts(): Promise<ReadonlyMap<string, string>> {
+      const scan = await this.current();
+      let texts = this.rerootedTextsOf.get(scan);
+      if (!texts) {
+         // Every re-rooted file of the scan at once: each declaration's
+         // re-root compiled once, not once per file.
+         texts = this.rerootedFiles(scan).then(
+            (files) => new Map(files.map((f) => [f.modelPath, f.source])),
+         );
+         this.rerootedTextsOf.set(scan, texts);
+         texts.catch(() => this.rerootedTextsOf.delete(scan));
+      }
+      return texts;
    }
+
+   /** Each scan's {@link rerootedTexts}, read once per scan. */
+   private readonly rerootedTextsOf = new WeakMap<
+      ExtractScan,
+      Promise<ReadonlyMap<string, string>>
+   >();
 
    /** Read the bound manifest's extract entries through `read`. */
    setManifestEntries(read: () => readonly ExtractManifestEntry[]): void {
@@ -3483,15 +3678,24 @@ export class ExtractBinder {
          const placement = placed.get(d.connection)!;
          if (!("problem" in placement)) continue;
          const declared = `${d.connection}.${d.target}`;
-         findings.push({
-            code: placement.problem,
-            modelPath: d.modelPath,
-            line: d.at.line,
-            message:
-               placement.problem === "extract-into-invalid"
-                  ? `#(extract) on ${d.queryName}: ${INTO_INVALID}`
-                  : destinationUnconfigured(declared, d.connection),
-         });
+         findings.push(
+            placement.problem === "extract-into-invalid"
+               ? {
+                    code: placement.problem,
+                    modelPath: d.modelPath,
+                    line: d.at.line,
+                    message: `#(extract) on ${d.queryName}: ${INTO_INVALID}`,
+                 }
+               : {
+                    code: "extract-destination-unconfigured",
+                    modelPath: d.modelPath,
+                    line: d.at.line,
+                    message: placement.unknown
+                       ? destinationUnknown(declared, d.connection)
+                       : destinationUnconfigured(declared, d.connection),
+                    connection: d.connection,
+                 },
+         );
       }
       // A connection no configuration names leaves its dataset identity
       // unknown, so no address can be computed: the load fails, as for a
@@ -3592,7 +3796,7 @@ export class ExtractBinder {
                         // whatever its error says: unreachable.
                         if (!isUnknownConnection(error)) {
                            reads.unreachable.push(
-                              `${name}: ${firstLineOf(error)}`,
+                              `${name}: ${failureTextOf(error)}`,
                            );
                         }
                         throw error;
@@ -3649,7 +3853,7 @@ export class ExtractBinder {
                                ].join("; "),
                                error: compileErrorsOf(error),
                             }
-                          : { error: firstLineOf(error) },
+                          : { error: failureTextOf(error) },
                   );
                }
             }
@@ -3857,9 +4061,23 @@ export class ExtractBinder {
             found.find(
                (f) => !ORIGIN_STATE_CODES.has(f.code as ExtractFindingCode),
             ) ?? found[0];
+         const full = (f: (typeof found)[number]) => ({
+            code: f.code,
+            message: f.message,
+            ...(f.why ? { why: f.why } : {}),
+            ...(f.detail !== undefined ? { detail: f.detail } : {}),
+            ...(f.fix.length > 0 ? { fix: [...f.fix] } : {}),
+         });
          described.set(d, {
             ...d,
-            originFinding: { code: first.code, message: first.message },
+            originFinding: {
+               code: first.code,
+               message: first.message,
+               ...(first.detail !== undefined ? { detail: first.detail } : {}),
+            },
+            originFindings: [first, ...found.filter((f) => f !== first)].map(
+               full,
+            ),
          });
       }
       if (described.size === 0) return scan;
@@ -3897,6 +4115,9 @@ export class ExtractBinder {
                modelPath: declaration.modelPath,
                line: declaration.at.line,
                message: finding.message,
+               ...(finding.detail !== undefined
+                  ? { detail: finding.detail }
+                  : {}),
             });
          }
       }
@@ -4151,8 +4372,9 @@ export class ExtractBinder {
                findings: [
                   {
                      code: "extract-origin-unreachable",
-                     message: `${c} could not describe ${d.queryName}: ${firstLineOf(opened) || String(opened)}`,
+                     message: `${c} could not describe ${d.queryName}: ${failureTextOf(opened)}`,
                      why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                     detail: describeFailureDetail(c, undefined, opened),
                      location: {},
                      fix: [],
                   },
@@ -4161,9 +4383,12 @@ export class ExtractBinder {
          }
       }
       const describe = this.env.describe;
+      /** The query as sent to its origin, once it compiled. */
+      let sent: { connection: string; sql: string } | undefined;
       try {
          const query = await this.compileGenerated(d, scan);
          const connection = query.getPreparedResult().connectionName;
+         sent = { connection, sql: query.getPreparedResult().sql };
          const asked = {
             sql: query.getPreparedResult().sql,
             columns: extractColumnShapes(query),
@@ -4207,8 +4432,13 @@ export class ExtractBinder {
                      unreachableError(error)
                         ? "extract-origin-unreachable"
                         : "extract-origin-incompatible",
-                  message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
+                  message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${failureTextOf(error)}`,
                   why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                  detail: describeFailureDetail(
+                     sent?.connection ?? d.readsConnections.join(", "),
+                     sent?.sql,
+                     error,
+                  ),
                   location: {},
                   fix: [],
                },
@@ -4239,7 +4469,7 @@ export class ExtractBinder {
          };
       } catch (error) {
          if (isUnknownConnection(error)) return { unknown: true };
-         return { outage: firstLineOf(error) || String(error) };
+         return { outage: failureTextOf(error) };
       }
    }
 
@@ -4270,15 +4500,18 @@ export class ExtractBinder {
    /**
     * Where managed connection `name`'s extracts are built: its connection
     * and the storage destination over its catalog, or which finding refuses
-    * it: `extract-into-invalid` when `name` is not a managed database,
-    * `extract-destination-unconfigured` when no destination over its catalog
-    * builds outside what `name` itself reads.
+    * it: `extract-into-invalid` when `name` is a connection that is not a
+    * managed database, `extract-destination-unconfigured` when the
+    * environment has no connection `name` (`unknown`), or when no
+    * destination over its catalog builds outside what `name` itself reads.
     */
    private async placement(name: string): Promise<
       | { managed: Connection; destination: ExtractDestination }
       | {
            managed?: Connection;
            problem: "extract-into-invalid" | "extract-destination-unconfigured";
+           /** The environment has no connection of the name. */
+           unknown?: true;
         }
    > {
       // Only a name the environment does not have is miswritten: a lookup
@@ -4288,11 +4521,11 @@ export class ExtractBinder {
          if (isUnknownConnection(error)) return undefined;
          throw error;
       });
-      if (!managed || !isManagedConnection(managed)) {
-         return {
-            ...(managed ? { managed } : {}),
-            problem: "extract-into-invalid",
-         };
+      if (!managed) {
+         return { problem: "extract-destination-unconfigured", unknown: true };
+      }
+      if (!isManagedConnection(managed)) {
+         return { managed, problem: "extract-into-invalid" };
       }
       const candidate = destinationFor(
          name,
@@ -4351,7 +4584,9 @@ export class ExtractBinder {
          rerootedText: async (modelPath, text) => {
             if (!declaresExtract(text)) return text;
             const scan = await this.current().catch(() => undefined);
-            if (scan?.texts?.has(modelPath)) return text;
+            if (scan?.texts?.has(modelPath) || hasSyntaxError(text)) {
+               return text;
+            }
             throw new ExtractUnboundError(modelPath);
          },
          boundFiles: () => this.boundFiles(),
@@ -4436,14 +4671,15 @@ export class ExtractBinder {
          byName.set(name, { managed, destination: destinationKey, bound });
          return bound;
       };
-      const unreachable =
-         "problem" in placement
-            ? `${placement.problem}: ${
-                 placement.problem === "extract-into-invalid"
-                    ? INTO_INVALID
-                    : destinationUnconfigured(`${name}.…`, name)
-              }`
-            : undefined;
+      const unreachable = !("problem" in placement)
+         ? undefined
+         : placement.problem === "extract-into-invalid"
+           ? `extract-into-invalid: ${INTO_INVALID}`
+           : `extract-destination-unconfigured: ${
+                placement.unknown
+                   ? destinationUnknown(`${name}.…`, name)
+                   : destinationUnconfigured(`${name}.…`, name)
+             }`;
       const targets = new Map<string, BoundTarget>();
       for (const d of declared) {
          const identities: Record<string, string> = {};
@@ -4712,11 +4948,10 @@ export class ExtractBinder {
             if (!base || base.dialectName !== "postgres") return undefined;
             // Wrapped as Malloy's Postgres connection reads every result:
             // one JSON `row` per row, which it unwraps.
-            const result = await base
-               .runSQL(
-                  "SELECT row_to_json(x) AS row FROM (SELECT current_setting('server_encoding') AS e) x",
-               )
-               .catch(() => undefined);
+            const result = await runSQLBounded(
+               base,
+               "SELECT row_to_json(x) AS row FROM (SELECT current_setting('server_encoding') AS e) x",
+            ).catch(() => undefined);
             const first = result?.rows?.[0] as
                | { e?: unknown; row?: { e?: unknown } }
                | undefined;
@@ -4926,6 +5161,9 @@ export class ExtractBinder {
             targetKind: d.targetKind,
             ...(d.sourceName ? { sourceName: d.sourceName } : {}),
             ...(d.viewName ? { viewName: d.viewName } : {}),
+            ...(!d.sourceName && compiled?.runTargetSource
+               ? { runTargetSource: compiled.runTargetSource }
+               : {}),
             label: targetLabel(d),
             modelPath: d.modelPath,
             line: d.at.line,
@@ -4968,6 +5206,9 @@ export class ExtractBinder {
             exactCompare: [...d.exactCompare],
             ...(d.generatedFrom
                ? { generatedFrom: { ...d.generatedFrom } }
+               : {}),
+            ...(d.queryMetadata
+               ? { queryMetadata: { ...d.queryMetadata } }
                : {}),
             ...(d.decisionDigest ? { decision: d.decisionDigest } : {}),
             ...(refusal
@@ -5049,10 +5290,11 @@ export class ExtractBinder {
          },
          connections: this.connectionsFor(scan),
       });
-      const prepared = await runtime
+      const query = runtime
          .loadModel(d.compileText)
-         .loadQueryByName(d.compileQueryName)
-         .getPreparedResult();
+         .loadQueryByName(d.compileQueryName);
+      const prepared = await query.getPreparedResult();
+      const runTargetSource = await runTargetSourceOf(query);
       const structDef = prepared.resultExplore.structDef as {
          fields: readonly FieldDef[];
          queryTimezone?: string;
@@ -5070,6 +5312,7 @@ export class ExtractBinder {
          ...(structDef.queryTimezone !== undefined
             ? { queryTimezone: structDef.queryTimezone }
             : {}),
+         ...(runTargetSource ? { runTargetSource } : {}),
       };
    }
 
@@ -5172,7 +5415,7 @@ export class ExtractBinder {
     * file the scan read (its notes kept, never re-rooted): `run: q`,
     * `run: s -> v`, or `run: s -> { select: * }`, whose outputs carry `s`'s
     * fields' notes. Its notes are those a copy's output may carry
-    * ({@link carriedNote}), each without its line break; its drill
+    * ({@link carriedNote}), each as Malloy source ({@link noteSource}); its drill
     * metadata is Malloy's ({@link liveCallOf}).
     * Undefined when it does not compile here.
     */
@@ -5222,7 +5465,7 @@ export class ExtractBinder {
                   new Annotations(f.annotations)
                      .texts()
                      .filter(carriedNote)
-                     .map((t) => t.replace(/\n$/, "")),
+                     .map(noteSource),
                ]),
             ),
             ...(call ? { call } : {}),

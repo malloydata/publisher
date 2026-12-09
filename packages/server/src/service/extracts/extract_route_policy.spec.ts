@@ -18,7 +18,7 @@ import {
    ServiceUnavailableError,
    internalErrorToHttpError,
 } from "../../errors";
-import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { ExtractBinder } from "./extract_binding";
 import {
    assertNotDeclaredTarget,
@@ -36,7 +36,7 @@ function binderConfig(packagePath: string): MalloyConfig {
       { packageName: "sales", packagePath },
       {
          environmentName: "e",
-         snapshotsChanging,
+         snapshotsChangingTables,
          destinations: () => [],
          destinationConfig: () => config,
       },

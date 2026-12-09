@@ -80,12 +80,14 @@ source: s2 is raw
 given: OTHER :: string
 `),
       ).toEqual([
+         // A retired route's own finding comes from the scan of each note,
+         // before the placement check's.
+         ["text-retired", "s2"],
          ["secure-invalid", undefined],
          ["index-invalid", "ORG"],
          ["authorize-invalid", "OTHER"],
          ["rollup-invalid", "q"],
          ["secure-invalid", "s"],
-         ["markdown-invalid", "s2"],
          ["materialize-invalid", "s.m"],
       ]);
    });
@@ -130,7 +132,6 @@ source: s is raw extend {
 query: q is raw -> { group_by: a }
 #(materialize) name="q2"
 query: q2 is raw -> { group_by: a }
-##(text) old prose
 ##(markdown) prose
 #(markdown) prose
 source: s2 is raw
@@ -523,8 +524,10 @@ source: s is raw extend {
    });
 
    it("never take #(text) for a near miss of #(test), nor suggest it", () => {
-      expect(scan("##(text) old prose")).toEqual([]);
-      expect(scan("#(text) old prose")).toEqual([]);
+      // `#(text)` is retired: its own finding, never a near miss.
+      for (const text of ["##(text) old prose", "#(text) old prose"]) {
+         expect(scan(text).map((f) => f.code)).toEqual(["text-retired"]);
+      }
       // One edit from both `text` and `test`: only the route is suggested.
       const [finding] = scan("#(tet) x");
       expect(finding?.message).toContain("did you mean `#(test)`?");

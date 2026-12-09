@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Consistency scan
 
-Publisher 0.19.1 checks annotations more strictly. Some annotations that loaded on 0.19.0 now fail the load. A few others still load but warn, and fail in the next release. This scan reads a directory of deployed packages and tells you, before you upgrade, which packages will stop loading, which will warn, and which are clean, with the code and the file and line of each finding.
+Publisher 0.19.1 checks annotations more strictly. Some annotations that loaded on 0.19.0 now fail the load. A few others still load but warn, and will fail in a future release. This scan reads a directory of deployed packages and tells you, before you upgrade, which packages will stop loading, which will warn, and which are clean, with the code and the file and line of each finding.
 
 It reads `.malloy` and `.malloynb` text, `publisher.json`, and other `.json` files (as build manifests), and parses models with Malloy's parser. It never compiles a model, connects to a database, reads data, reads credentials or uses the network. A real package load on 0.19.1 is the authority. The scan tells you which packages to look at.
 
@@ -32,7 +32,7 @@ scripts/consistency-scan/run.sh . examples --depth 1
 | Verdict | Meaning                                                                                                                                                                                                                |
 | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `FAILS` | At least one finding fails the load on 0.19.1. The package will not be served until it is fixed.                                                                                                                       |
-| `WARNS` | Only warnings. The package loads on 0.19.1. `deprecated-persist-keys` and `storage-rewritten` fail the load in the next release; `reserved` marks a note on a reserved route, which loads and which nothing reads yet. |
+| `WARNS` | Only warnings. The package loads on 0.19.1. `deprecated-persist-keys` and `storage-rewritten` will fail the load in a future release; `reserved` marks a note on a reserved route, which loads and which nothing reads yet. |
 | `CLEAN` | Nothing found.                                                                                                                                                                                                         |
 
 Each finding gives its code, `file:line` relative to `<packages-dir>`, and the rewrite where there is one. The report ends with a count of packages per verdict and of findings per code. When two scanners report the same code on the same line, it is listed once.

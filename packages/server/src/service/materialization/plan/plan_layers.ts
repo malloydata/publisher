@@ -36,8 +36,9 @@ export interface ReadableTag {
 /**
  * Read `freshness.window` / `freshness.fallback` from one tag layer, keeping only
  * recognized values. Nested keys, so {@link deriveAnnotationFields} misses them.
- * Per-source `sharing`/`schedule` are rejected at publish
- * (Package.persistencePolicyWarnings), not resolved here.
+ * Per-source `sharing`/`schedule` are retired keys that fail every load
+ * (`<route>-retired-key`, `PUBLISHER_ROUTES` in annotation_reader.ts), not
+ * resolved here.
  */
 export function tagFreshnessLayer(
    tag: ReadableTag | undefined,
@@ -212,12 +213,21 @@ export function composeDeclaredQueryMetadata(layers: {
    modelTag?: ReadableTag;
    sourceTag?: ReadableTag;
 }): QueryMetadata | null {
-   // Least specific first, so later layers overwrite property by property.
-   const ordered: QueryMetadata[] = [
-      layers.packageDeclaration ?? {},
+   return layerDeclaredQueryMetadata(
+      layers.packageDeclaration,
       tagQueryMetadataLayer(layers.modelTag),
       tagQueryMetadataLayer(layers.sourceTag),
-   ];
-   const resolved: QueryMetadata = Object.assign({}, ...ordered);
+   );
+}
+
+/**
+ * Author-declared bags (package, model file, source), least specific first,
+ * composed into the one `model` layer a merge takes: each later bag
+ * overwrites property by property. Null when none declares anything.
+ */
+export function layerDeclaredQueryMetadata(
+   ...layers: (QueryMetadata | null | undefined)[]
+): QueryMetadata | null {
+   const resolved: QueryMetadata = Object.assign({}, ...layers);
    return Object.keys(resolved).length > 0 ? resolved : null;
 }

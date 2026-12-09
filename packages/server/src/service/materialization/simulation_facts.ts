@@ -54,6 +54,7 @@ import { probeSelect } from "./run/warehouse_sql";
 import { fromSubselect } from "./subselect";
 import { packageRelativeSourceID } from "./text/read_text";
 import type { HostCollationReader } from "./serve/source_capability";
+import { runSQLBounded } from "../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -377,7 +378,10 @@ async function countKey(
          const probe = check.keyTypesSql;
          const typed = await budget.run((abortSignal) =>
             mixedKeyTypes(
-               { runSQL: (sql) => connection.runSQL(sql, { abortSignal }) },
+               {
+                  runSQL: (sql, options) =>
+                     connection.runSQL(sql, { ...options, abortSignal }),
+               },
                probe,
                1,
             ),
@@ -393,7 +397,7 @@ async function countKey(
          if (typed.value) return { unique: false, counts: {} };
       }
       const bounded = await budget.run((abortSignal) =>
-         connection.runSQL(countSQL(check, connection.dialectName), {
+         runSQLBounded(connection, countSQL(check, connection.dialectName), {
             abortSignal,
          }),
       );

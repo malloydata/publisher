@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { OWNED_RESULT_TAGS } from "./annotation_reader";
 import { invalidFindingLines } from "./materialization/plan/load_gate_text";
 import { describe, expect, it } from "bun:test";
 import { Annotations } from "@malloydata/malloy";
@@ -137,7 +138,7 @@ describe("the #@ route's keys", () => {
       expect(findings).toEqual([]);
    });
 
-   it("finds an unknown key in a freshness group, and leaves persist { … } to persistKeysRetiredFindings", () => {
+   it("#12: finds an unknown key in a freshness group, and leaves persist { … } to persistKeysRetiredFindings", () => {
       const annotations = annotationsOf([
          `#@ persist { nmae="t" } freshness.windw="1h"`,
       ]);
@@ -150,7 +151,7 @@ describe("the #@ route's keys", () => {
          [
             "persist-unknown-key",
             "malformed",
-            "`freshness.windw=` is not a key `#@` reads, so it does nothing (did you mean `freshness.window=`?)",
+            "`freshness.windw=` is not a key `#@` reads, so it does nothing (did you mean `#(materialize) freshness.window=`? Publisher's keys are written on `#(materialize)`, in place of the `#@ persist` line)",
          ],
       ]);
       // On a view or a named query; on a source it is an old key form
@@ -164,10 +165,20 @@ describe("the #@ route's keys", () => {
       ).toEqual([
          [
             "persist-unknown-key",
-            "`nmae=` is not a key `#@ persist { … }` reads, so it does nothing (did you mean `name=`?)",
+            "`nmae=` is not a key `#@ persist { … }` reads, so it does nothing (did you mean `#(materialize) name=`? Publisher's keys are written on `#(materialize)`, in place of the `#@ persist` line)",
          ],
       ]);
       expect(persistKeysRetiredFindings(nested, "source")).toEqual([]);
+   });
+
+   it("#12: never suggests the retiring storage= for an unknown key: it names #(extract) into=", () => {
+      const messages = persistKeysRetiredFindings(
+         annotationsOf([`#@ persist { storag="lake" }`]),
+         "view",
+      ).map((f) => f.message);
+      expect(messages).toEqual([
+         '`storag=` is not a key `#@ persist { … }` reads, so it does nothing (to copy the result into a managed database, write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line)',
+      ]);
    });
 
    it("finds an unknown key and a retired one, both malformed, and nothing else", () => {
@@ -322,12 +333,14 @@ describe("the materialization v2 routes", () => {
 });
 
 describe("persist annotation findings", () => {
-   it("suggests the key an unknown one is a near miss of", () => {
+   it("#12: suggests the key an unknown one is a near miss of", () => {
       const [finding] = persistAnnotationFindings(
          annotationsOf(['#@ persist name="t" mergekey="id"']),
          "daily",
       );
-      expect(finding?.message).toContain("did you mean `merge_key=`?");
+      expect(finding?.message).toContain(
+         "did you mean `#(materialize) merge_key=`?",
+      );
       // Nothing near: no suggestion.
       const [far] = persistAnnotationFindings(
          annotationsOf(['#@ persist name="t" colour="red"']),
@@ -647,5 +660,11 @@ describe("sigilLineNames", () => {
       ["##@ x preaggregate", false],
    ] as const)("%p: %p", (text, names) => {
       expect(sigilLineNames(text, "@", "preaggregate")).toBe(names);
+   });
+});
+
+describe("OWNED_RESULT_TAGS", () => {
+   it("lists only the owned tags a query's result carries, never a model-level one", () => {
+      expect([...OWNED_RESULT_TAGS].sort()).toEqual(["artifact", "drill"]);
    });
 });

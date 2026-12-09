@@ -5085,7 +5085,8 @@ components:
         (the connection's own setup, an attached database or its setup SQL,
         crashes its DuckDB engine). The query is fine, and a retry fails the
         same way until the connection is fixed; a server restart
-        reruns the same setup. For CONNECTION_AUTH_FAILED the body carries a fixed
+        reruns the same setup, so a restart helps only when the cause was
+        outside the configuration. For CONNECTION_AUTH_FAILED the body carries a fixed
         message, because the driver's text can name a user; it is logged.
       content:
         application/json:
@@ -5496,6 +5497,15 @@ components:
                   `rollup-invalid`), in order, each once, so a client never
                   parses the message for them. Absent when the message carries
                   none.
+              extractFindings:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ExtractDeclarationFinding"
+                description: >-
+                  When the package's load failed because its `#(extract)`
+                  declarations cannot be bound: each finding the message lists,
+                  in its order, so a client never parses the message for them.
+                  Absent otherwise.
               stale:
                 type: boolean
                 description: >-
@@ -5578,7 +5588,7 @@ components:
             dead instance was still draining, when that instance closes. A
             connection whose own setup crashes DuckDB is not listed: it
             answers 424 `CONNECTION_SETUP_CRASHED`, which a restart would
-            rerun, so it is not listed. A connection or destination the environment's
+            usually rerun, so it is not listed. A connection or destination the environment's
             current config no longer names drops out. Names only, never paths. Present only when
             something is down, so a healthy server omits the field.
             `GET /health/liveness?strict=true` reads this same list: it answers
@@ -6972,7 +6982,8 @@ components:
             inline error at query time, or inert where it sits and silently
             ignored. Materialization
             findings: a `storage=` declaration rewritten into an extract
-            (`storage-rewritten`), a `#@ persist`
+            (`storage-rewritten`) and each key of it translated or dropped
+            (`storage-rewritten-key`), a `#@ persist`
             source that was not recognized as materializable, a `#@ persist`
             REFUSED by the compile-time eligibility gate (one entry per
             `BuildPlan.refusedSources` member, carrying that gate's own message),
@@ -7452,15 +7463,37 @@ components:
             `deprecated-filter-annotation`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
-            `filter-annotation-invalid`: a `#(filter)` annotation that does
-            not parse; it is ignored and the source's other filters still
-            apply (`warn`), or, when it is `required` or `implicit`, the
-            source answers no query until it is fixed (`error`); one per annotation, `model`
-            naming its file and `subject` the source.
-            `filter-annotation-not-read`: a `#(filter)` annotation written
-            where filters are not read (on the source's name rather than
-            above its statement), so it does not apply (`warn`); one per
-            annotation, `model` naming its file and `subject` the source.
+            `filter-unparseable`: a `#(filter)` annotation that is read
+            and applied as written, but is not tag properties (spelling
+            advice: quote the value, as `dimension="a.b"`; `warn`).
+            `filter-unknown-key` and `filter-invalid`: a `#(filter)`
+            annotation that sets a parameter or flag the reader does not
+            know, has a missing or bad value, is written where nothing
+            reads it (anywhere but above a `source:` statement, the JSON
+            form on a field or a query's output included, which is a
+            notebook filter-bar setting), or is spelled another way than
+            a `#(filter)` line (a block `#|(filter) … |#`); it is ignored
+            and the source's other filters still apply (`warn`, while the
+            route's enforcement is `warn`). A malformed `required` or
+            `implicit` annotation also makes the source answer no query
+            that does not set `bypassFilters` until it is fixed, and says
+            so in a second `filter-invalid` (`error`, the package still
+            loads); one per annotation, `model` naming its file and
+            `subject` the source or field.
+            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, still
+            read (one per mark; `warn`); `index.malloy` curation replaces
+            it only where answering 404 by name is acceptable.
+            `deprecated-filters`: a model file's `##(filters)`, which
+            nothing reads (one per note; `warn`).
+            `given-control-unknown-key`, `drill-unknown-key` and
+            `dashboard-unknown-key`: a key on a tag Publisher owns on the
+            `#` route that it does not read: on a given, any key that is
+            not a control's (`label`, `description`, `control`,
+            `range_min`, `range_max`, `suggest` and its keys); on
+            `# drill`, any key but `to` and `given`; on the model's
+            `## dashboard`, any key but `columns` (`warn`).
+            `agent-hidden-invalid`: a `#(agent-hidden)` where nothing
+            reads it, on a field (`warn`).
             `deprecated-preaggregate-annotation`: a measure declaring
             `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
             whose v2 spelling is `#(rollup)`; the message names the
@@ -7563,7 +7596,12 @@ components:
             `materialize-invalid` and `rollup-invalid` there too), and on
             a tag that does not parse, with its `-unparseable` code
             (`dbmeta-unparseable`, `index-unparseable`); a `#(dbmeta)`
-            key other than `description=` is `dbmeta-unknown-key`;
+            key other than `description=` is `dbmeta-unknown-key`; a
+            retired route fails with `<route>-retired` and its rewrite
+            (`text-retired`: a `##(text)` note, written `##(markdown)`
+            now); a route whose enforcement is `warn` (`#(filter)`,
+            `#(agent-hidden)`, `##(filters)`) reports these codes as
+            warnings instead;
             docs/annotation-reference.md lists where each route attaches.
             `preaggregate-malformed` is retained and no
             longer produced: it is `rollup-invalid` or
@@ -7695,7 +7733,7 @@ components:
             with no `merge_key=`, so each refresh replaces its watermark
             range (`subject` the source; `warn`).
             `persist-reads-current-time`: a `#@ persist` source,
-            persisted view or persisted named query whose stored
+            or a view or named query persisted with `#@ persist`, whose stored
             relation reads the current time (`now`, or a relative time
             filter string such as `f'last 7 days'`), so its answers are
             as of its last build and it is rebuilt on every run; the
@@ -7704,8 +7742,9 @@ components:
             the view as `<source> -> <view>`, or the query; `warn`).
             `materialize-reads-current-time`: the same, for a
             `#(materialize)` source whose query (outside its own
-            `where:`) reads the current time (`subject` the source;
-            `warn`).
+            `where:`) reads the current time, or a view or named query
+            declared with `#(materialize)` (`subject` the source, the
+            view as `<source> -> <view>`, or the query; `warn`).
             `persist-incremental-shared-address`: sources that compile to
             the same SQL on one connection, so they share one table and
             one boundary, where at least one is incremental (one per
@@ -11894,6 +11933,14 @@ components:
             (the package's build plan refuses to build it; `refusedSources`
             says why). An open set: read an absent or unrecognized value as
             `unbuilt`. Absent otherwise.
+        extractFindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractDeclarationFinding"
+          description: >-
+            On a 400 refusing a package whose `#(extract)` declarations cannot
+            be bound (a publish, its dry run, a reload): each finding the
+            message lists, in its order. Absent otherwise.
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
@@ -11927,6 +11974,14 @@ components:
             retry shortly. The fault is this pod's own, so a router reruns the
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
+
+            EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
+            the query reads an extract whose storage destination's catalog
+            could not be read on this server just now, and no generation of
+            it was served here before (its `/status` state is
+            `catalog_unreadable`). The query is fine and the extract is not
+            known to be unbuilt; retry shortly. The refusal is the
+            destination's, not this pod's.
 
             CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
             the connection's DuckDB instance was invalidated by a fatal error
@@ -11976,10 +12031,12 @@ components:
             CONNECTION_SETUP_CRASHED, on a 424, means the connection's own
             setup (an attached database, its setup SQL, a DuckLake attach, a
             package sandbox's session setup) crashed its DuckDB engine with an
-            INTERNAL or FATAL error; the message names the class but not
-            DuckDB's text, which can quote a value. It is the connection's
+            INTERNAL or FATAL error; the message names the connection and the
+            class but not DuckDB's text, which can quote a value. It is the connection's
             configuration, so no request reruns the setup and a retry fails
-            the same way and a server restart reruns the same setup. Fix the connection; an edit of
+            the same way and a server restart reruns the same setup, so a
+            restart helps only when the cause was outside the configuration
+            (a file the setup reads, say). Fix the connection; an edit of
             that connection clears the latch, and an unrelated edit does not.
             A file connection whose attach crashed also keeps its file refused
             until a restart: a lookup of the edited connection that meets that
@@ -12222,7 +12279,8 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+            CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
+            CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
@@ -14763,6 +14821,15 @@ components:
             it (`upstream_table_unusable`); the source is `retryable`.
             `upstream_contract_insufficient` and `upstream_contract_unread`
             are retained, no longer produced.
+            `definition_changed` (an instruction matched to its source by
+            `sourceID` whose definition no longer compiles to the
+            `sourceEntityId` it was dispatched for: what it reads changed at
+            its origin, an upstream table gaining or losing a column, since
+            the plan the host read). Nothing is written, and the failure is
+            keyed by the dispatched `sourceEntityId`, never the address the
+            source compiles to now, which no entry ever names; not
+            `retryable` until the host reads the plan again and dispatches the
+            address it names.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
             `retryable` until the caller reads the plan again). Every
@@ -15782,7 +15849,7 @@ components:
             Every replica computes the same one for a version.
         state:
           type: string
-          enum: [bound, awaiting_build, refused, expired]
+          enum: [bound, awaiting_build, refused, expired, catalog_unreadable]
           description: |
             What a reader of the target gets here now.
 
@@ -15816,6 +15883,13 @@ components:
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
+            * `catalog_unreadable`: the destination's catalog could not be read
+              here (a metadata read failed), and no generation was
+              served here before; `problem` names the error. What the catalog
+              holds is not known, so it is never reported as unbuilt. Readers
+              fail 503, to retry. A target that served a generation here before
+              stays `bound` to it while the catalog cannot be read, with
+              `problem` saying so.
 
             An open set: read a value you do not know as "not serving".
         physicalTableName:
@@ -15865,6 +15939,15 @@ components:
             Why the extract was refused: present when `state` is `refused`,
             and on a `bound` extract kept serving past a finding from the
             origin's state.
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractFinding"
+          description: >-
+            Every finding of the kind `finding` is, `finding` first: present
+            with `finding`. An origin's describe may find several (one per
+            column it cannot copy exactly, each with its own `fix`), so an
+            author can fix them all in one publish.
         problem:
           type: string
           description: >-
@@ -15989,6 +16072,14 @@ components:
         why:
           type: string
           description: Why it matters.
+        detail:
+          type: string
+          description: >-
+            For an operator, what `message` leaves out, in full. On
+            `extract-origin-unreachable` and `extract-origin-incompatible`
+            from an origin that could not describe the extract's query: the
+            connection, the query as sent (or that it did not compile) and the
+            warehouse's error, never cut short. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
@@ -16139,6 +16230,19 @@ components:
               description: The aggregate function.
             operand:
               $ref: "#/components/schemas/ExtractColumnRef"
+        calculation:
+          type: object
+          description: Present when the column is a window calculation (a `calculate:` output), whose numeric result the describe refuses with a cast of the whole calculation.
+          required: [functions]
+          properties:
+            functions:
+              type: array
+              items:
+                type: string
+              description: The window functions the calculation calls (`lead`), each once, outermost first.
+            wrapped:
+              type: boolean
+              description: True when the calculation is more than one call of one window function (`round(lead(x), 2)`, `lead(x) - lag(x)`).
 
     ExtractColumnRef:
       type: object
@@ -16250,6 +16354,44 @@ components:
         path:
           type: string
           description: The column, or a path into it.
+
+    ExtractDeclarationFinding:
+      type: object
+      description: >-
+        One `#(extract)` declaration finding a package's load failed on, as
+        its message lists it (`<modelPath>:<line>: [<code>] <message>`).
+      required: [code, modelPath, message]
+      properties:
+        code:
+          type: string
+          description: >-
+            The finding's code, such as `extract-into-invalid` or
+            `extract-destination-unconfigured` (docs/extracts.md lists them).
+            An open set.
+        modelPath:
+          type: string
+          description: The package file the declaration is in.
+        line:
+          type: integer
+          description: The declaration's 1-based line, when it has one.
+        message:
+          type: string
+          description: The finding's message, after its code.
+        connection:
+          type: string
+          description: >-
+            The connection the finding is about, when it names one. On
+            `extract-destination-unconfigured`, the connection the
+            declaration's `into=` names: one the environment does not
+            configure (or is still creating), or one no storage destination
+            builds extracts for.
+        detail:
+          type: string
+          description: >-
+            For an operator, what `message` leaves out, in full: on an origin
+            that could not describe the extract's query, the connection, the
+            query as sent (or that it did not compile) and the warehouse's
+            error, credentials and storage URLs redacted. Absent otherwise.
 
     ExtractUnavailableDetails:
       type: object
