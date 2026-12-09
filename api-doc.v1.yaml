@@ -5026,7 +5026,7 @@ components:
             saving, at true file coordinates. "package" runs the same worker compiler and file selection as reload over
             every .malloy file, without swapping the result into the served package; with a source, importers compile
             against the replacement. It also reports the render-tag findings (code "render-tag") and the report, given
-            and drill findings (code "report-lint") a reload would put on the package's warnings, at their own severity
+            and drill findings (each under its own `report-…` code) a reload would put on the package's warnings, at their own severity
             and with no position. The package's other warnings (storage, persist, materialization, explores, surface and
             discovery warnings, among others) are not reported. Package diagnostics can name files hidden from
             discovery. No rows or SQL are returned, and caller-provided source remains subject to authorize gates.
@@ -8551,8 +8551,8 @@ components:
           type: string
           description: "A stable kebab-case name of the check that made the problem (for example `field-not-found`,
             `report-layout-unknown`, `persist-reads-current-time` on a stored source served as of its build (see
-            `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; a report finding whose check
-            names none carries `report-lint`). Absent when the check names none. The set is open: treat a code you do
+            `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
+            `report-…` code of its own). Absent when the check names none. The set is open: treat a code you do
             not know as a problem like any other."
         modelPath:
           type: string

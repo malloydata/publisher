@@ -48,9 +48,6 @@ export type ReportDiscoveryDuring = "load" | "reload" | "compile";
  */
 export type ReportFileStatus = "served" | "tileless" | "invalid" | "dropped";
 
-/** The `code` a finding with none of its own is counted and logged under. */
-export const UNCODED_REPORT_FINDING = "dashboard-lint";
-
 /** What one discovery found: the info log line and the counters both read it. */
 export interface ReportDiscoverySummary {
    /** Served reports, by layout. */
@@ -64,7 +61,7 @@ export interface ReportDiscoverySummary {
 /** Count `files` by status and layout, and `findings` by code and severity. */
 export function summarizeReportDiscovery(
    files: Iterable<{ status: ReportFileStatus; layout?: ReportLayout }>,
-   findings: Iterable<{ code?: string; severity?: string }>,
+   findings: Iterable<{ code: string; severity?: string }>,
 ): ReportDiscoverySummary {
    const summary: ReportDiscoverySummary = {
       reports: { grid: 0, linear: 0 },
@@ -75,10 +72,7 @@ export function summarizeReportDiscovery(
       summary.files[status] += 1;
       if (status === "served" && layout) summary.reports[layout] += 1;
    }
-   for (const {
-      code = UNCODED_REPORT_FINDING,
-      severity = "warn",
-   } of findings) {
+   for (const { code, severity = "warn" } of findings) {
       const bySeverity = (summary.findings[code] ??= {});
       bySeverity[severity] = (bySeverity[severity] ?? 0) + 1;
    }

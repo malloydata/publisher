@@ -154,7 +154,6 @@ import {
    recordReportDiscovery,
    recordReportDiscoveryDuration,
    summarizeReportDiscovery,
-   UNCODED_REPORT_FINDING,
    type ReportDiscoveryDuring,
    type ReportFileStatus,
 } from "../report_metrics";
@@ -396,12 +395,15 @@ interface ReportDiscovery {
    /** Root `index.malloy` files (any letter case) whose artifact tag is ignored. */
    taggedIndexPaths: string[];
    /** Linear reports whose cells the reader refused. */
-   readerWarnings: ApiPackageWarning[];
+   readerWarnings: ReportWarning[];
 }
 
 export type ApiPackage = components["schemas"]["Package"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** A report finding: a package warning that always names its code. */
+type ReportWarning = ApiPackageWarning & { code: string };
 
 /** A file a reload could not recompile and kept serving from its last good model. */
 interface KeptModel {
@@ -792,11 +794,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | undefined;
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
-   private reportWarnings: ApiPackageWarning[] = [];
+   private reportWarnings: ReportWarning[] = [];
    /** Refused `.malloynb` cells the last lint named only in a summary warning. */
    private malloynbCellsUnlisted = 0;
    /** Linear reports whose cells the reader refused; set with the reports. */
-   private readerWarnings: ApiPackageWarning[] = [];
+   private readerWarnings: ReportWarning[] = [];
    // Every served report keyed by path, in path order, computed per load (the
    // tag only changes with the models). A grid report that failed to compile
    // stays, carrying its error. Its keys define what is a report for the query
@@ -1851,6 +1853,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             renderTagWarnings: pkg.surfacedRenderTagWarnings(renderTagWarnings),
             reportWarnings: [
                {
+                  code: "report-lint-incomplete",
                   message:
                      "The report checks did not run, so their findings " +
                      "are unknown rather than clean. Reload the package to " +
@@ -5047,7 +5050,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          logger.debug("Report lint finding", {
             packageName: this.packageName,
             model: finding.model,
-            code: finding.code ?? UNCODED_REPORT_FINDING,
+            code: finding.code,
             severity: finding.severity,
             message: finding.message,
          });
@@ -5303,8 +5306,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private attachNotebookCells(
       models: ReadonlyMap<string, Model>,
       files: ReadonlyMap<string, ReportFile>,
-   ): ApiPackageWarning[] {
-      const warnings: ApiPackageWarning[] = [];
+   ): ReportWarning[] {
+      const warnings: ReportWarning[] = [];
       for (const [modelPath, model] of models) {
          const report = files.get(modelPath)?.report;
          if (report?.layout !== "linear" || report.text === undefined) continue;
@@ -5372,8 +5375,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * cells it names only in a summary are kept in
     * {@link malloynbCellsUnlisted} so the lint metric counts every one.
     */
-   private async lintMalloynbCells(): Promise<ApiPackageWarning[]> {
-      const findings: ApiPackageWarning[] = [];
+   private async lintMalloynbCells(): Promise<ReportWarning[]> {
+      const findings: ReportWarning[] = [];
       const curated = this.queryBoundaryActive();
       const { unexported, fixFor } = this.surfaceFix();
       const home = !curated
@@ -5387,7 +5390,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const yielder = createEventLoopYielder();
       const notebooks: {
          model: string;
-         refusals: { cell: number; finding: ApiPackageWarning }[];
+         refusals: { cell: number; finding: ReportWarning }[];
       }[] = [];
       for (const [modelPath, model] of this.models) {
          if (!isMalloynbPath(modelPath)) continue;
@@ -5412,7 +5415,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             });
             continue;
          }
-         const cells: { cell: number; finding: ApiPackageWarning }[] = [];
+         const cells: { cell: number; finding: ReportWarning }[] = [];
          for (const refusal of refusals) {
             const { source, problem } = refusal;
             let why: string;
@@ -5494,16 +5497,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async lintTilesAgainstSurface(
       modelPath: string,
       manifest: ServedReportManifest,
-   ): Promise<ApiPackageWarning[]> {
+   ): Promise<ReportWarning[]> {
       const model = this.models.get(modelPath);
       if (!model || !this.queryBoundaryActive()) return [];
       const { unexported, fixFor } = this.surfaceFix();
       const checks: {
+         code: "report-tile-off-surface" | "report-givens-suggest-off-surface";
          request: { queryName?: string; query?: string };
          describe: (source: string) => string;
       }[] = [];
       for (const tile of queryTiles(manifest.tiles)) {
          checks.push({
+            code: "report-tile-off-surface",
             // malloy-text: a report tile's query, the author's Malloy, run as written
             request: { query: `run: ${tile.query}` },
             describe: (source) =>
@@ -5523,6 +5528,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               : undefined;
          if (!request) continue;
          checks.push({
+            code: "report-givens-suggest-off-surface",
             request,
             describe: (source) =>
                `Filter ${given.name} on dashboard ${manifest.name} suggests ` +
@@ -5534,11 +5540,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const refusals = await Promise.all(
          checks.map(({ request }) => model.surfaceRefusal(request)),
       );
-      const findings: ApiPackageWarning[] = [];
+      const findings: ReportWarning[] = [];
       refusals.forEach((refusal, i) => {
          if (!refusal) return;
          findings.push({
             model: modelPath,
+            code: checks[i].code,
             subject: manifest.name,
             message: `${checks[i].describe(refusal.source ?? "a source")} ${fixFor(refusal.source)}`,
             severity: "error",
@@ -5555,10 +5562,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async lintReports(
       discovery: ReportDiscovery,
       textLint: boolean,
-   ): Promise<ApiPackageWarning[]> {
+   ): Promise<ReportWarning[]> {
       // Set again by the cell check; a pass that stops before it names none.
       this.malloynbCellsUnlisted = 0;
-      const warnings: ApiPackageWarning[] = [];
+      const warnings: ReportWarning[] = [];
       const files = Array.from(discovery.files).filter(([modelPath]) =>
          modelPath.endsWith(MODEL_FILE_SUFFIX),
       );
@@ -5568,6 +5575,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             if (status !== "dropped") continue;
             warnings.push({
                model: modelPath,
+               code: "report-unreadable",
                subject: name,
                message:
                   `"${modelPath}" carries an artifact tag but could not be ` +
@@ -5585,7 +5593,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             const manifest = file.report?.manifest;
             const facts =
                file.status !== "served" || manifest ? file.facts : undefined;
-            const fileFindings: ApiPackageWarning[] = [];
+            const fileFindings: ReportWarning[] = [];
             if (facts) {
                const findings = manifest
                   ? lintReport(facts, manifest)
@@ -5652,6 +5660,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // A truncated list would read as a cleaner package, so say so. The
          // thrown text, which is unbounded, stays in the log.
          warnings.push({
+            code: "report-lint-incomplete",
             message:
                `Report lint stopped early, so this list is incomplete: an ` +
                `unknown subset of the tile, report, drill, given, curation ` +
@@ -5704,8 +5713,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Curation findings: a tagged root `index.malloy` (the tag is ignored), and a
     * report on the surface, which adds nothing to it.
     */
-   private curationWarnings(discovery: ReportDiscovery): ApiPackageWarning[] {
-      const warnings: ApiPackageWarning[] = [];
+   private curationWarnings(discovery: ReportDiscovery): ReportWarning[] {
+      const warnings: ReportWarning[] = [];
       for (const modelPath of discovery.taggedIndexPaths) {
          warnings.push({
             model: modelPath,
