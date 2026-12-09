@@ -348,6 +348,25 @@ copy. The copy holds the same rows the query part selects, so an `#(authorize)` 
 source's own given-reading `where:` and applies it at read; the copied query part reads no given at
 all. Readers' own gates apply when they read the extract.
 
+## Labelling its origin reads
+
+`query_metadata` labels the reads an extract's build makes against its origin, as it does on
+`#(materialize)`: each property a plain name (a letter or underscore, then letters, digits and
+underscores) with a string value, written dotted or as a block.
+
+```malloy
+#(extract) into="credible.orders" query_metadata.team="growth" query_metadata.tier="gold"
+source: orders is pg.table('public.orders') -> { select: id, account_id, amount }
+```
+
+These properties are the most specific declared layer: over the source's own `#@ query_metadata`,
+the file's `## query_metadata` and the package's `queryMetadata`, property by property, with the
+connection's enforced layer and the run's context still winning
+([query-metadata.md](query-metadata.md)). They label the declaring package's own build only. A
+`query_metadata` with no properties, a value on `query_metadata` itself, a nested property, a list
+or a name that is not plain fails the load (`extract-invalid`), with the problem `#(materialize)`
+reports for it.
+
 ## Origins
 
 An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, a `publisher` proxy
@@ -682,15 +701,12 @@ its place. On a view or a named query `storage=` already fails the load, as
   comma string) and a `lookback=` that is not one duration (`"2 days"`, `"48H"`) fail the load as
   they would on `#(extract)`. Every `lookback=` a source's own route accepted (a whole number and one
   unit) is one `#(extract)` accepts, so none is translated.
-- **Query metadata.** A declaration's `query_metadata` properties ride its extract's origin reads,
-  over its source's own `#@ query_metadata`, its file's `## query_metadata` and the package's
-  `queryMetadata` property by property
-  (the connection's enforced layer and the run's context still win: [query-metadata.md](query-metadata.md)).
-  They are carried beside the `#(extract)` note, never in it: `#(extract)` takes no
-  `query_metadata`, and a hand-written one fails the load (`extract-unknown-key`). The camelCase
+- **Query metadata.** A declaration's `query_metadata` properties are carried onto the
+  `#(extract)` note as `query_metadata.<name>="…"`, and ride its extract's origin reads as a
+  hand-written one's do ([Labelling its origin reads](#labelling-its-origin-reads)). The camelCase
   `queryMetadata` is read as `query_metadata`, with a `storage-rewritten-key` warning; a declaration
-  that writes both fails the load (`extract-invalid`). What a bag of names and text cannot hold (a
-  value on `query_metadata` itself, a nested property, a list) is dropped with a
+  that writes both fails the load (`extract-invalid`). What `#(extract)` cannot read (a value on
+  `query_metadata` itself, a nested property, a list, a name that is not plain) is dropped with a
   `storage-rewritten-key` warning.
 - **Naming the declaration.** A finding the extract's own rules raise on a rewritten declaration
   (a key it refuses, a `merge_key=` of more than one column) names the declaration as its author
@@ -775,15 +791,12 @@ its place. On a view or a named query `storage=` already fails the load, as
   retired: write `<the #(extract) note>`. It is served as that extract now, so it never answers live
   and answers only once its extract is built; on a host that does not build extracts yet it will
   not answer. This fails the load in the next release. ``, the note `#(extract) into="<target>"`
-  with the declaration's `freshness.window=` and incremental keys, then each part that applies,
+  with the declaration's `freshness.window=`, incremental keys and `query_metadata`, then each part that applies,
   in this order: `compare="exact" is inferred on <columns>: each compares case-insensitively at the
   origin, or its comparison could not be read, and the copy compares it exactly.`; `<columns>
   order(s) by code point in the copy, not by the origin's collation.`; per cast `<column> is cast to
   <type>: the origin gives it no fixed scale.`; per BigQuery table `<table> is read in project
-  <project>, the connection's default.`; then `its query_metadata (<names>) rides its extract's
-  origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata,
-  or in a ## query_metadata line of its file where a server's extracts read one, when you write
-  that note.` (see [query-metadata.md](query-metadata.md) for which layers an extract reads) and, per reader, `#@ -persist on <reader> is not applied: <reader>
+  <project>, the connection's default.`; and, per reader, `#@ -persist on <reader> is not applied: <reader>
   reads the copy.` A
   `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten is not an
   extract: its `storage=` is dropped, and it raises `` <file>:<line>: [storage-rewritten] a rollup on
@@ -800,7 +813,8 @@ its place. On a view or a named query `storage=` already fails the load, as
   freshness.max=, so remove it`; `queryMetadata is read as query_metadata, its spelling now, and
   its labels ride its extract's origin reads: write query_metadata`; `<query_metadata as
   written> is dropped: an extract's query metadata holds only name="value" properties, so write
-  it as one`; `<key> is dropped: it has no value, so give it one or remove it`; and, for every
+  it as one`; `<query_metadata.<name> as written> is dropped: an extract's query metadata property
+  is a plain name (a letter or underscore, then letters, digits and underscores), so rename it`; `<key> is dropped: it has no value, so give it one or remove it`; and, for every
   other path, `<path as written> is dropped: an extract does not read it, so remove it`. A path
   written inside `persist { … }` is shown as `persist.<path>`, and one with sub-keys but no value
   as `<path> { … }`.
@@ -1201,8 +1215,8 @@ and `s` for a query-shaped source; `<target>` is the `into=` value.
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
 | `extract-unparseable` | declaration | `#(extract) on <q>: the payload does not parse (<the parser's message>), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`, on the note's own line; its other keys are not checked |
-| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
-| `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
+| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` `` and ``#(extract) on <q>: `query_metadata.<name>` must be a plain name with a string value``, the problems `#(materialize)` reports; `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"` |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
 | `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |

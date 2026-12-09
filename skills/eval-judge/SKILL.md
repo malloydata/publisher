@@ -5,7 +5,7 @@ description: 'Decide whether ONE answer matches its golden, and say whether you 
 
 # The judge
 
-JUDGE_VERSION: 6
+JUDGE_VERSION: 7
 
 This skill IS the judge. One fresh judge subagent is spawned per attempt, with
 this skill installed in its workspace and the case materials in its prompt. It
@@ -67,6 +67,16 @@ intent):
 - the prediction: the rows the CONDUCTOR re-executed from the answerer's
   `final_query` (never the answerer's self-reported rows)
 - the relevant source and field definitions from the model (docs, join list)
+- when the question was asked mid-conversation: the EARLIER MESSAGES of that
+  conversation (each with a short excerpt of its answer), and sometimes WHAT
+  THE PERSON SAID NEXT
+
+A follow-up ("all summers, year over year") means nothing alone. Read it in the
+light of the earlier messages, and list in `depends_on` the numbers of the ones
+it cannot be understood without, directly or through another (`[]` when it
+stands alone). What the person said next is evidence about the answer (a
+correction, the same question asked again), never the verdict by itself: people
+also ask again because they want a chart, and correct answers they misread.
 
 Output, exactly this shape:
 
@@ -77,7 +87,9 @@ Output, exactly this shape:
   "why": "one short paragraph",
   "column_pairing": { "gold_col": "pred_col", ... },
   "gold_status": "verified | verified_benign | suspect | verified_wrong",
-  "gold_note": "why, when not verified"
+  "gold_note": "why, when not verified",
+  "depends_on": [],
+  "model_gap": []
 }
 ```
 
@@ -96,8 +108,9 @@ Output, exactly this shape:
    overlap. If a gold column has no counterpart, say which.
 4. **Rows are a multiset.** Order matters only when the question asks for an
    order. For a "top N" with possible ties, check that the boundary value is
-   right and every returned row legitimately qualifies; any valid tie-break is
-   a match.
+   right and every returned row legitimately qualifies. When the question does
+   not specify a tie-break, any order consistent with the ties is a `match`,
+   even if the golden pinned another.
 5. **Tolerances.** Numeric equality within small rounding (relative 1e-6, or
    the display precision the golden uses). A percentage and its fraction
    (50 and 0.5) are the same value in different units when the pairing says
@@ -108,8 +121,9 @@ Output, exactly this shape:
    than an abstention.
 7. **`near_match` is not a soft pass, and it is not a soft fail.** It is a
    third outcome meaning *defensibly different*: the answer took a reading the
-   rubric allows but did not prefer, broke a tie the other way, or buried a
-   caveat that should have been plain. It is excluded from the pass rate and
+   rubric allows but did not prefer, broke a tie the other way when the
+   QUESTION named how to break it, or buried a caveat that should have been
+   plain. It is excluded from the pass rate and
    from the acceptance check, exactly like `needs_human`.
 
    So do not reach for it to avoid a hard call. If the prediction contains the
@@ -120,8 +134,8 @@ Output, exactly this shape:
 
    **A rubric clause cannot make a wrong VALUE defensible, and a clause that
    tries is a defect in the rubric rather than a licence to you.** `near_match`
-   turns on the answer being right under a reading the QUESTION allows -- a tie
-   broken the other way, a grain the question left open, a basis the question
+   turns on the answer being right under a reading the QUESTION allows -- a
+   grain the question left open, a basis the question
    never fixed. It does not turn on the answer being transparent about how it
    got a figure the question did not ask for. Those two look alike in a rubric
    and are opposites in a report: one is a number a reader can act on, the
@@ -185,6 +199,37 @@ Output, exactly this shape:
    total; the question had never asked for one. A rubric that means "campaign
    total only" must say so as `REQUIRED`, and the question should say so too.
 
+12. **A term the model does not define.** This applies when the question turns
+   on a term ("summer", "active user") that neither the question nor the model
+   definitions you were given define. The answering skill tells the answerer
+   to pick a sensible definition and say both what it used and that the model
+   lacks one.
+   - It says both, and its figures are right at its definition: `match`, even
+     when the golden used another definition. Then also set `gold_status`
+     `suspect`, with a `gold_note` saying the key uses a definition neither the
+     question nor the model states. The set or the model must fix that, not the
+     answerer.
+   - It picks a definition silently: `near_match` when its figures equal the
+     golden's (the caveat was buried), else `no_match`.
+   A term the question or the model does define is not covered here. The
+   company-season example in rule 7 is that case: `no_match`.
+13. **Competing versions.** This applies when the model names more than one
+   version of a term, or its docs disagree with the data (a doc says a filter
+   changes nothing, and the answer's rows show it does). The answer passes
+   (`match`) when it gives each version, labelled, and the golden's version is
+   right among them. Reporting one version silently is `near_match` when it is
+   the golden's version, else `no_match`.
+14. **Hedging a clear question.** When the question or the model defines the
+   term, an answer that still gives several readings instead of one is
+   `near_match` at best, even when one of them is right. Otherwise the cheapest
+   way to pass every question is to hedge every answer.
+15. **`model_gap`.** List each term the model does not define, or defines in
+   competing versions, that the answer depended on (rules 12 and 13). Name the
+   term and the source in a few words ("summer, on orders"), never a value from
+   the golden. `[]` when there is none. Diagnose turns each into an issue for
+   the model, so the loop defines the term and the question then has one
+   reading.
+
 ### Rubric markers
 
 A case rubric marks its alternate readings and disclosures with the words
@@ -215,11 +260,16 @@ requirement).
   gross_revenue, order_count)`. Same categories, revenues equal within
   rounding; the extra count column does not change what the answer says.
   Verdict: match, confidence 9.
-- **near_match**: question "top 5 states by returns"; golden and prediction
-  agree on 4 of 5 states, and the disagreement is at rank 5 where two states
-  tie exactly; the prediction chose the other tie-break. The boundary value
-  is right, the membership defensible, but the golden pinned one tie-break.
-  Verdict: near_match, confidence 7, why names the tie.
+- **match** (a tie): question "top 5 states by returns"; golden and
+  prediction agree on 4 of 5 states, and the disagreement is at rank 5 where
+  two states tie exactly; the prediction chose the other tie-break. The
+  question names no tie-break, so any order consistent with the tie is
+  right. Verdict: match, confidence 8, why names the tie.
+- **near_match**: question "revenue last year"; golden 1.20M gross, and the
+  rubric prefers gross but accepts net when it is labelled net; prediction
+  1.11M, labelled net. The question did not fix the basis, and the rubric
+  clause names the reading. Verdict: near_match, confidence 7, why names the
+  basis.
 - **no_match**: question "revenue in 2024, completed orders only"; golden
   1.2M; prediction 1.9M and the pairing shows the prediction summed all
   statuses. Same shape, wrong population. Verdict: no_match, confidence 9.
@@ -236,6 +286,19 @@ result exactly as the rubric says -- a derived answer that matches the golden is
 answer states what it built, say so in the why. That sentence is what tells
 diagnosis the gap is real and lets `coverage_note` become a model edit rather
 than a guess.
+
+## Confidence, and being asked again
+
+Your confidence decides whether the run asks again. A score of 7 or lower, or
+a verdict that differs from this question's verdict in the previous run, sends
+the same answer to two more judges, who see exactly what you saw; the majority
+verdict counts, and every vote is stored. So say how sure you are, not how sure
+you would like to be: a 9 that should have been a 6 is never checked again. A
+split among the three is recorded as the judge's noise, apart from the
+answer's, and sends the question's rubric or key for review, not the model.
+
+Some answers never reach you: where the key is a value and the re-executed
+rows and the answer both state it exactly, a script scores the match.
 
 ## Versioning and regressions
 

@@ -21,6 +21,7 @@ exist in the flat shape, so the flat shape is the contract.) `kind` is one of:
 | `final_query` | string or null | Required to replay. A named view is recorded as the Malloy it stands for, `run: <source> -> <view>`, so every consumer sees one shape and the query re-executes. |
 | `final_query_source` | string or null | How `final_query` was chosen: `declared` (the answer printed it), `last_ok` (the last call the server answered) or `last`. `last` is a warning: a trailing sanity probe may be standing in for the answer's own query. |
 | `final_givens` | object or null | The `givens` (Publisher runtime parameters, `{name: value}`) the call behind `final_query` was sent with. A query written against a given returns unfiltered rows when re-run without it. Null when the call passed none. |
+| `final_model_path` | string or null | The model file the call behind `final_query` was sent to. A query replay (`query_replay.py`) runs the query there. Null on runs recorded before it was kept, and when the call named none: the run's `modelPath` applies. |
 | `servedRevision` | string or null | From the package actually queried. |
 | `n_get_context` / `n_execute` / `n_execute_errors` | int | |
 | `host_tool_uses` | int | EVERY tool use the host logged, MCP calls included. It counted only the non-MCP ones until 2026-09-03, which made the under-report check below true of almost every clean attempt. |
@@ -31,9 +32,11 @@ exist in the flat shape, so the flat shape is the contract.) `kind` is one of:
 | `input_tokens` / `output_tokens` / `cache_read_tokens` / `cache_write_tokens` | int or null | Answerer token usage, the four counts that reprice a run from its own ledger. Null when the host does not report it. `cost_usd` beside them comes from the CLI's `total_cost_usd`, which prices cache reads and writes at their rates, so it was always cache-inclusive; what was missing was the breakdown that reproduces it. `cache_write_tokens` (`cache_creation_input_tokens` upstream) was never captured before 2026-09-15, and on one analysed run cache writes were 44% of the agent's cost, the single largest line. **Read `input_tokens` with care:** it counts only the tokens after the last cache breakpoint. One run recorded 224 for 24 questions beside 2.4M cache reads; the 224 is not the context volume, and a token total that omits the cache columns is not a size. |
 | `cost_usd` | float or null | Answerer cost for this attempt. |
 | `num_turns` / `wall_seconds` | int, float or null | |
+| `recovered_from` | object, absent unless recovered | Present on an attempt that is a case's second, made by `run --recover`. `reason` is `truncated` or `contaminated`, `cost_usd` and `num_turns` are the first attempt's, `breaches` is what breached, and `max_turns` is the cap this attempt ran under (double the run's for a truncated case). The run's `answererCostUsd` counts both attempts. |
 | `answer_text` | string or null | The answer the judge scored. Kept so a verdict can be re-read without the transcript. |
 | `skills_invoked` | list of string | The skills the answerer invoked through the `Skill` tool, deduplicated and sorted, counted from its own transcript. Always a list on a run that recorded it, so an EMPTY list is the finding: the arm granted a manifest and the agent reached for none of it. Absent on runs written before 2026-09-15, which is why every reader takes `or []`. Only explicit `Skill` calls are counted, and only skills the arm granted -- one outside `--answerer-skills` is a contamination breach and lands in `contamination_reasons` instead. What it is for: a manifest names what an arm GRANTED, and comparing two arms' doctrine is meaningless if the doctrine never loaded. |
 | `transcriptPath` | string | The answerer's transcript under `artifacts/`. |
+| `answer_captured` | bool | Whether the SOURCE of this attempt could carry the agent's prose at all. Absent or true for every spawned run. False only for a transcript rebuilt from a host's request logs, where the tool calls were recorded and the answer was not. **Not the same fact as an empty `answer_text`**: that says the agent produced no prose, this says nobody wrote it down, and conflating them scores a limit of the measurement as a result. False forces `verdict: null` with reason `no_answer_captured`, and it also means `contaminated` is `"unknown"`, because a source that did not see the prose did not see a `Read` of a gold CSV either. |
 
 Token counts sit here rather than being derived later because the claim a
 semantic model makes is about cost as well as correctness -- that a documented
@@ -48,7 +51,9 @@ One event per MCP `get_context` or `execute_query` the attempt made.
 |---|---|---|
 | `tool` | string | `get_context` or `execute_query`. |
 | `traceId` | string or null | `get_context` only; look up in your host's trace store. |
-| `targets` | string, list or null | **What the answerer asked for**: the search terms it sent to `get_context`. Null for `execute_query`. |
+| `targets` | string, list or null | **What the answerer asked for**: the search terms it sent to `get_context`, each `"<target_type>: <search_text>"`. A target with no text is dropped. Null for `execute_query`. |
+| `target_shapes` | list or null | `get_context` only: one `{type, has_text}` per target, the bare ones included. |
+| `search_targets` | list or null | `get_context` only: the targets as sent, one `{target_type, search_text, example_values?}` each, in request order, `search_text` null on a bare target. What `score_targets.py` pairs with a case's `searchTargets`. Absent on runs written before it existed; the scorer then reads `targets` and `target_shapes`, which lose `example_values`. `--rebuild` re-derives it from the transcripts. |
 | `rankedSummary` | object | Copied at capture so evidence survives trace eviction: `entityIds` (identity, in response order), `hits` (one row per entity: `entity_id`, `source`, `relevance`, `matched_targets`, `position`, `position_in_source`), `resultCount`, `docTokens`. On a current Publisher the response order is the ranking (sources best first, each card's entities best first), so `position` orders by source and then by entity, and `relevance` is null: no score is sent. A run against an older server has `relevance` set, and its `position` interleaves cards, because that server sorted globally and then bucketed into cards; ask rank questions of `relevance` there. |
 | `rankedSummary.hits[].matched_targets` | list or null | Which of the caller's search targets matched this entity (with the server's own relevance on an older server; null on a current one). **`null` means no attribution was published**, which is not the same as `[]`: the server attaches it to entities only (a source card's attribution is discarded before an entity object exists) and only on the semantic path, because a lexical score is relative to its own query and comparing two of them means nothing. A lexical run therefore cannot say which target found what, and a reader must report that as unavailable rather than as "never asked". |
 | `retrieval_mode` | string or null | `get_context` only: the `retrieval` field of the response that answered, `semantic` or `lexical`. Null when the server named none, which means no embedding provider. Recorded per call because the semantic path can fall over partway through a run. |
@@ -82,8 +87,12 @@ The answer judge's verdict for one attempt (protocol in
 | Field | Type | Notes |
 |---|---|---|
 | `verdict` | string or null | `match` / `near_match` / `no_match` / `needs_human`; null when the attempt is not scorable. Only `match` and `no_match` are decisions; see below. |
-| `reason` | string | Why, from the judge; for a null verdict, why not scorable, and it is ALWAYS one of these: `not_submitted`, `answerer_truncated`, `contaminated`, `judge_unparseable`, `no_saved_verdict`, `judge_error: <text>`, or `golden_<status>` -- `golden_missing`, `golden_provisional`, `golden_invalid`, `golden_ambiguous`, `golden_verified_wrong`. A null verdict never arrives without one: a nulling that does not say which of these it was is indistinguishable from the field being dropped on the write path, and was read as exactly that from a real run. The `golden_*` reasons and `answerer_truncated` are decided before the judge is called, so neither an unestablished key nor a cut-off attempt costs a judge call. |
-| `confidence` | int or null | 1 to 10. Confidence of 5 or lower forces `needs_human`. |
+| `reason` | string | Why, from the judge; for a null verdict, why not scorable, and it is ALWAYS one of these: `not_submitted`, `answerer_truncated`, `no_answer_captured`, `contaminated`, `judge_unparseable`, `no_saved_verdict`, `judge_error: <text>`, or `golden_<status>` -- `golden_missing`, `golden_provisional`, `golden_invalid`, `golden_ambiguous`, `golden_verified_wrong`. A null verdict never arrives without one: a nulling that does not say which of these it was is indistinguishable from the field being dropped on the write path, and was read as exactly that from a real run. The `golden_*` reasons, `answerer_truncated` and `no_answer_captured` are decided before the judge is called, so neither an unestablished key, a cut-off attempt, nor an attempt whose source never recorded the prose costs a judge call. |
+| `confidence` | int or null | 1 to 10. Confidence of 5 or lower forces `needs_human` for a single vote; for several, when every vote of the majority is 5 or lower. Null when code scored it. |
+| `scorer` | string | `llm` (the judge) or `code`: `run_baseline.code_score` found every value of a `scalar` or `rows` key in the re-executed rows and in the answer, with no rubric (or the golden's `"scorer": "code"`), and no judge was called. Code only ever says `match`. |
+| `judge_votes` | string or null | Every judge vote in order, comma-joined (`no_match,match,match`). One vote unless the first was at confidence 7 or lower or differed from the previous run's verdict on the same key revision; then three, and `verdict` is the majority's (`needs_human` with no majority). Null when code scored it. |
+| `judge_agree` | bool or null | The votes agreed. Null for one vote. `false` is the judge's noise, reported apart from the answer's. |
+| `rejudge_reason` | string or null | Why the judge was asked again: `low_confidence` or `verdict_changed`. |
 | `column_pairing` | object or null | The judge's named gold-to-prediction column correspondence. |
 | `judge_version` / `rubric_sha` | string | Pins which rubric produced this verdict. |
 | `golden_revision` | int | From the case at score time. |
@@ -93,6 +102,7 @@ The answer judge's verdict for one attempt (protocol in
 | `artifactPath` | string | The full judge output under `artifacts/`. |
 | `gold_status` | string | `verified` / `verified_benign` / `suspect` / `verified_wrong`, and never anything else: the case file's `golden.status` is a DIFFERENT vocabulary that shares only `verified` and `verified_wrong`, and only those two fall back into this field. A `provisional` / `invalid` / `ambiguous` key is reported through the verdict's `reason` (`golden_<status>`) instead, so nothing downstream has to match on two vocabularies in one field. **From the judge**, which scored against the golden as written and reports separately whether it believes it; falls back to the case's standing `golden.status` when the judge does not say, written onto the verdict itself so the run summary and the aggregates see it too. `verified_wrong` excludes the case from run aggregates -- from the judge OR from the case file; assigning the fallback into a copy of the verdict meant a key the set had marked wrong stayed in the aggregates unless the judge independently agreed. `suspect` and `verified_wrong` route to the golden side door as `dataset` issues, never to improve. |
 | `gold_note` | string or null | The judge's evidence for a non-`verified` status: the two values, or the model line against the rubric sentence. Null when `verified`. |
+| `model_gap` | list or absent | Terms the answer depended on that the model does not define, or defines in competing versions (`skill:eval-judge` rule 15), a few words each, never a golden's value. `diagnose.py` writes one `UNDEFINED-TERM` issue per term, whatever the verdict. Absent when there is none. |
 
 A `golden_*` reason means the ANSWER KEY is not something a verdict can be
 issued against. A golden the set stamps `provisional`, `invalid` or `ambiguous`
@@ -133,9 +143,18 @@ reasonably concluded the ledger was dropping the field -- it recovered nine
 been voided on purpose.
 
 Both are HARNESS-owned, not model-owned, and a run containing either reports
-`status: incomplete` in `run.json` and **prints no pass rate**. `unscorable`
-(no established golden) and `judge_unparseable` do not suppress the rate: the
-first is a dataset state no arm can fix, and the second already has a retry.
+`status: incomplete` in `run.json` and **prints no pass rate**. `--recover`
+answers each such case once more, a truncated one at double the cap, and marks
+the new attempt `recovered_from` (why the first was voided, what it cost, the
+cap this one ran under). It is the only time an answerer is run twice: a voided
+attempt is not evidence about the model, so a second one is not picking the
+better of two answers. A case voided twice is left out of the rate and named,
+and the run is recorded, unless more than half the cases are voided. `unscorable`
+(no established golden) does not suppress the rate: it is a dataset state no
+arm can fix. `judge_unparseable` and `judge_error` do not suppress it alone,
+but they count with the voided cases: when the voided and unjudged cases are
+more than half, the run is `incomplete`. The routine also reports no number
+when no case was decided.
 
 Aggregates count decided verdicts only. `match` and `no_match` are the pass and
 the fail; **`near_match`, `needs_human` and null are none of the above** and stay

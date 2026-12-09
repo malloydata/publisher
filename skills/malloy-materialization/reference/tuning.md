@@ -55,6 +55,12 @@ Look across several runs, not one: the pattern over the recent history (how ofte
 
 - **How queries were routed.** `publisher_query_route_total{leg, outcome, reason}` on the metrics endpoint counts each serving leg the router considered: `used` when it answered, `skipped` with the reason, and `fallback` when its stored run failed and live answered, plus `leg="extract"` for a query that read an extract, and each query response's `servedFrom` (`database` when a stored table answered) says it per query.
 
+**Proving a persist changed no answer.** When the package has an evaluation
+set, run the queries behind its passing answers before and after the edit, time
+them, and compare their rows: a persist that changes any row is wrong however
+much faster it is. Publisher's eval tooling does this as a query replay. It backs
+a recommendation with measured times on real questions.
+
 ## Step 3: Analyze and recommend
 
 Weigh rebuild cost against query benefit. Common findings:

@@ -1963,6 +1963,8 @@ export class ConnectionController {
             try {
                return await metered(() =>
                   runFirstAccepted(statements, (sql) =>
+                     // Its rowLimit is the row cap's, set above.
+                     // eslint-disable-next-line no-restricted-syntax
                      malloyConnection.runSQL(sql, optionsWithSignal),
                   ),
                );

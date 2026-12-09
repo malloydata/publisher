@@ -165,8 +165,8 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 ### `#(extract)`
 
 - **Attaches to:** A source, a named query or a view. The model file (`##`), a given, a dimension, a measure or a join: `extract-invalid`.
-- **Payload:** MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.
-- **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
+- **Payload:** MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key`, `lookback` and `query_metadata` as on `#(materialize)`.
+- **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `query_metadata`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
 - **Does not parse:** `extract-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `extract-invalid`, which fails the load.
 

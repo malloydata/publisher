@@ -6993,6 +6993,19 @@ components:
               description: The aggregate function.
             operand:
               $ref: "#/components/schemas/ExtractColumnRef"
+        calculation:
+          type: object
+          description: Present when the column is a window calculation (a `calculate:` output), whose numeric result the describe refuses with a cast of the whole calculation.
+          required: [functions]
+          properties:
+            functions:
+              type: array
+              items:
+                type: string
+              description: The window functions the calculation calls (`lead`), each once, outermost first.
+            wrapped:
+              type: boolean
+              description: True when the calculation is more than one call of one window function (`round(lead(x), 2)`, `lead(x) - lag(x)`).
 
     ExtractColumnRef:
       type: object

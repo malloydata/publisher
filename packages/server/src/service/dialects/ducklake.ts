@@ -86,6 +86,7 @@ import type {
    DestinationAttachMode,
    NamedConnection,
 } from "./types";
+import { runSQLBounded } from "../bounded_sql";
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 
@@ -414,7 +415,8 @@ async function preflightDuckLakeCatalogFormat(
          `ATTACH '${escapeSQL(catalog.path)}' AS ${tempDbRef} (TYPE postgres, READ_ONLY${catalog.secret ? `, SECRET ${catalog.secret}` : ""});`,
       );
       if (metadataSchema !== undefined) {
-         const found = await connection.runSQL(
+         const found = await runSQLBounded(
+            connection,
             `SELECT count(*) AS n FROM duckdb_tables() ` +
                `WHERE database_name = '${escapeSQL(tempDb)}' ` +
                `AND schema_name = '${escapeSQL(metadataSchema)}' ` +
@@ -424,7 +426,8 @@ async function preflightDuckLakeCatalogFormat(
             return "absent";
          }
       }
-      const result = await connection.runSQL(
+      const result = await runSQLBounded(
+         connection,
          `SELECT value FROM ${metadataRef} WHERE key = 'version' LIMIT 1;`,
       );
       const value = runSQLRows(result)[0]?.value;
@@ -452,7 +455,10 @@ async function preflightDuckLakeCatalogFormat(
    // check guarantees the pinned engine is covered.
    let engineVersion = "";
    try {
-      const versionResult = await connection.runSQL("SELECT version() AS v;");
+      const versionResult = await runSQLBounded(
+         connection,
+         "SELECT version() AS v;",
+      );
       engineVersion = String(runSQLRows(versionResult)[0]?.v ?? "");
    } catch (error) {
       logger.warn(

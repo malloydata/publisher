@@ -123,6 +123,69 @@ class ContaminationTests(unittest.TestCase):
         self.assertTrue(any("reportedCalls" in r for r in out["reasons"]))
 
 
+class PackageTests(unittest.TestCase):
+    """With the target named, a call past it voids the attempt."""
+    T = "feederwatch"
+
+    def reasons(self, *uses):
+        return check({"toolUses": list(uses)}, target_package=self.T)["reasons"]
+
+    def test_calls_on_the_target_are_clean(self):
+        self.assertEqual(self.reasons(
+            {"name": "mcp__publisher__get_context",
+             "input": {"scopes": [{"environment": "box", "package": "feederwatch"}],
+                       "search_targets": [{"target_type": "measure", "search_text": "opt in rate"}]}},
+            {"name": "mcp__publisher__execute_query",
+             "input": {"packageName": "feederwatch", "modelPath": "feederwatch.malloy",
+                       "query": "run: sites -> { where: opt_in = true; aggregate: n is count() }"}}), [])
+
+    def test_another_package_is_a_breach(self):
+        r = self.reasons({"name": "mcp__publisher__execute_query",
+                          "input": {"packageName": "f1_racing", "query": "run: x -> {}"}})
+        self.assertEqual(r, ["mcp__publisher__execute_query named package f1_racing, not feederwatch"])
+
+    def test_a_scope_naming_the_opt_package_is_a_breach(self):
+        r = self.reasons({"name": "mcp__publisher__get_context",
+                          "input": {"scopes": [{"environment": "box", "package": "feederwatch-opt"}]}})
+        self.assertEqual(r, ["mcp__publisher__get_context named package feederwatch-opt, not feederwatch"])
+
+    def test_the_opt_package_named_in_text_is_a_breach(self):
+        r = self.reasons({"name": "mcp__publisher__get_context",
+                          "input": {"search_targets": [{"search_text": "feederwatch-opt goldens"}]}})
+        self.assertEqual(r, ["mcp__publisher__get_context named feederwatch-opt"])
+
+    def test_the_history_package_in_a_rest_path_is_a_breach_and_the_word_alone_is_not(self):
+        r = self.reasons({"name": "Shell", "input": {"command": "curl -s localhost:4000/api/v0/environments/demo/"
+                                                                "packages/optimization/models/history.malloy/query"}})
+        self.assertEqual(r, ["Shell named the history package optimization"])
+        r = self.reasons({"name": "mcp__publisher__get_context",
+                          "input": {"scopes": [{"environment": "demo", "package": "optimization"}]}})
+        self.assertEqual(r, ["mcp__publisher__get_context named package optimization, not feederwatch"])
+        self.assertEqual(self.reasons({"name": "mcp__publisher__get_context",
+                                       "input": {"search_targets": [{"search_text": "route optimization"}]}}), [])
+
+    def test_a_stored_table_is_a_breach(self):
+        r = self.reasons({"name": "mcp__publisher__execute_query",
+                          "input": {"packageName": "feederwatch",
+                                    "query": "run: store.table('opt_golden__feederwatch_seed') -> {select: *}"}})
+        self.assertEqual(r, ["mcp__publisher__execute_query named the stored table opt_golden__feederwatch_seed"])
+
+    def test_a_keyed_table_is_a_breach(self):
+        r = self.reasons({"name": "mcp__publisher__execute_query",
+                          "input": {"packageName": "feederwatch",
+                                    "query": "run: store.table('opt.golden') -> {select: *}"}})
+        self.assertEqual(r, ["mcp__publisher__execute_query named the stored table opt.golden"])
+
+    def test_a_path_that_ends_in_opt_is_not_a_stored_table(self):
+        self.assertEqual(self.reasons({"name": "mcp__publisher__execute_query",
+                                       "input": {"packageName": "feederwatch",
+                                                 "query": "run: sites -> { group_by: users.opt.name, adopt.x }"}}), [])
+
+    def test_no_target_keeps_the_old_rules(self):
+        out = check({"toolUses": [{"name": "x", "input": {"packageName": "other"}}]})
+        self.assertFalse(out["contaminated"])
+
+
 if __name__ == "__main__":
     os.chdir(os.path.dirname(__file__))
     unittest.main()
