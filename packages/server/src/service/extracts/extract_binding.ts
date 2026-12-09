@@ -209,6 +209,7 @@ import { readQueryFieldReads } from "../classification";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
+   hasSyntaxError,
    declaresExtract,
    extractTargetTableOf,
    persistNoteSpans,
@@ -3357,6 +3358,8 @@ export class ExtractBinder {
       const scanned = scan?.texts?.get(modelPath);
       // A file the scan never read: a declaration it missed, not an edit.
       if (scanned === undefined && !rewrites?.length) {
+         // Text that does not parse never compiles: its errors are the answer.
+         if (hasSyntaxError(text)) return text;
          throw new ExtractUnboundError(modelPath);
       }
       if (scan && scanned !== undefined) {
@@ -4362,7 +4365,9 @@ export class ExtractBinder {
          rerootedText: async (modelPath, text) => {
             if (!declaresExtract(text)) return text;
             const scan = await this.current().catch(() => undefined);
-            if (scan?.texts?.has(modelPath)) return text;
+            if (scan?.texts?.has(modelPath) || hasSyntaxError(text)) {
+               return text;
+            }
             throw new ExtractUnboundError(modelPath);
          },
          boundFiles: () => this.boundFiles(),

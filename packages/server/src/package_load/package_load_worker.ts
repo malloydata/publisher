@@ -52,7 +52,7 @@ import {
 import { isReportEligiblePath, readReportTagOfText } from "../service/report";
 import { HackyDataStylesAccumulator } from "../data_styles";
 import { overlayKey } from "../service/overlay_key";
-import { PackageManifestError } from "../errors";
+import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
 import {
@@ -107,6 +107,7 @@ import {
 } from "../utils";
 import {
    declaresExtract,
+   hasSyntaxError,
    extractTextDigest,
    unboundExtractMessage,
 } from "../service/extracts/extract_scan";
@@ -668,13 +669,17 @@ function makeWorkerUrlReader(
          );
          if (modelPath === undefined) return contents;
          // A declaration the load did not bind is never compiled, whatever
-         // way the compile reached its file.
+         // way the compile reached its file: refused as a compile error,
+         // or, in text that does not parse, left to its own syntax errors.
          if (
             bound &&
             declaresExtract(contents) &&
-            bound.get(modelPath) !== extractTextDigest(contents)
+            bound.get(modelPath) !== extractTextDigest(contents) &&
+            !hasSyntaxError(contents)
          ) {
-            throw new Error(unboundExtractMessage(modelPath));
+            throw new ModelCompilationError({
+               message: unboundExtractMessage(modelPath),
+            });
          }
          const rewritten = rewrites.get(modelPath);
          if (rewritten === undefined) return contents;

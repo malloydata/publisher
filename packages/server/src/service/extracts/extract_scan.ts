@@ -496,6 +496,18 @@ export function declaresExtract(text: string): boolean {
    return new Annotations({ notes }).forRoute(EXTRACT_ROUTE).length > 0;
 }
 
+/**
+ * Whether Malloy text has a syntax error. Its compile then fails with that
+ * error, so nothing in it is ever compiled: a guard refusing an unbound
+ * extract note in it lets the compile report the author's own errors.
+ */
+export function hasSyntaxError(text: string): boolean {
+   return (
+      parseFile("internal://extract.malloy", "extract.malloy", text)
+         ?.syntaxError === true
+   );
+}
+
 /** A file's text digest, as {@link boundExtractFiles} names it. */
 export function extractTextDigest(text: string): string {
    return createHash("sha256").update(text).digest("hex");
