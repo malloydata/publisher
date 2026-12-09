@@ -1,9 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Whether a change touches only documentation, so build.yml and
-// app-playwright.yml can report their required checks as passed without
-// running the suites (.github/workflows/CONTEXT.md, "CI").
+// Whether a change touches only documentation, so a workflow can report its
+// required checks as passed without running the suites. The local action
+// .github/actions/docs-only runs it; .github/workflows/CONTEXT.md, "CI", says
+// how build.yml and app-playwright.yml gate on it.
 //
 // The rule is an allow-list, so a path nobody thought of runs the suites:
 // every changed file must be `.coderabbit.yaml` or a Markdown file that no test

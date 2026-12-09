@@ -33,42 +33,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Whether this change is documentation only (scripts/ci/docs-only.mjs). The
-  # required jobs below skip their work when it is, and still report success,
-  # so a docs-only pull request is not held for the suites. A push to main
-  # always runs everything. If this job fails, `docs_only` is empty and every
-  # job runs: the gate fails closed.
+  # Whether this change is documentation only (.github/actions/docs-only). The
+  # required jobs below skip their work when it is, and still report success.
+  # If this job fails, `docs_only` is empty and every job runs: it fails closed.
   changes:
     name: Docs-only change
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      docs_only: ${{ steps.check.outputs.docs_only }}
+      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name != 'push'
         with:
-          fetch-depth: 0
+          # Full history for the diff, except on a push to main, which always runs everything.
+          fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
           persist-credentials: false
-      - name: Setup Node.js
-        if: github.event_name != 'push'
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - name: Check
-        id: check
-        env:
-          EVENT: ${{ github.event_name }}
-          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-        run: |
-          set -euo pipefail
-          case "$EVENT" in
-            # The checkout is the PR merged into its base as it is now, so the
-            # base is that merge's first parent (as release-check.yml reads it).
-            pull_request) node scripts/ci/docs-only.mjs "$(git rev-parse HEAD^1)" ;;
-            merge_group) node scripts/ci/docs-only.mjs "$QUEUE_BASE_SHA" ;;
-            *) echo "docs_only=false" >> "$GITHUB_OUTPUT" ;;
-          esac
+      - id: docs
+        uses: ./.github/actions/docs-only
 
   lint:
     name: Typecheck

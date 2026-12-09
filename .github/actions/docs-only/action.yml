@@ -1,0 +1,47 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Whether a pull request or a merge-queue entry changes only documentation, so a
+# workflow can report its required checks as passed without running its suites
+# (CONTEXT.md, "CI"). The rule is scripts/ci/docs-only.mjs; this action picks
+# the base to diff from and runs it.
+#
+# Runs after actions/checkout (a local action is read from the checkout) with
+# the full history (`fetch-depth: 0`), so both ends of the diff are present.
+# Any event but `pull_request` and `merge_group` answers "false": a push to
+# main always runs everything.
+
+name: Docs-only change
+description: Output docs_only=true when every changed file is documentation no test reads.
+
+outputs:
+  docs_only:
+    description: >-
+      "true" when the change is documentation only, "false" otherwise. A caller
+      gates on `!= 'true'`, so an empty value (a failed step) runs everything.
+    value: ${{ steps.check.outputs.docs_only }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+    - name: Check
+      id: check
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      run: |
+        set -euo pipefail
+        case "$EVENT" in
+          # The checkout is the PR merged into its base as it is now, so the
+          # base is that merge's first parent (as release-check.yml reads it).
+          pull_request) node scripts/ci/docs-only.mjs "$(git rev-parse HEAD^1)" ;;
+          # The queue's base: the diff also holds the PRs queued ahead of this one.
+          merge_group) node scripts/ci/docs-only.mjs "$QUEUE_BASE_SHA" ;;
+          *) echo "docs_only=false" >> "$GITHUB_OUTPUT" ;;
+        esac

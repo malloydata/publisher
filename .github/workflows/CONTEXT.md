@@ -155,8 +155,9 @@ their jobs are required status checks on `main`, and a filtered-out workflow lea
 pending forever.
 
 **A documentation-only change passes the required checks without running the suites.** Both
-workflows start with a `changes` job (`Docs-only change`) that runs `scripts/ci/docs-only.mjs`
-against the pull request's base (the merge's first parent, as the `Release` check reads it) or the
+workflows start with a `changes` job (`Docs-only change`): a checkout with full history, then the
+local action `.github/actions/docs-only`, which runs `scripts/ci/docs-only.mjs` against the pull
+request's base (the merge's first parent, as the `Release` check reads it) or the
 queue's `base_sha`. A change is documentation only when every file is `.coderabbit.yaml` or a
 Markdown file at the top level or under `docs/`, `changelog/`, `.changeset/` or `.github/`, and
 is added or modified. A deleted or renamed doc, Markdown under `skills/`, `packages/` or
@@ -177,7 +178,8 @@ is:
 
 Every gated job uses `!cancelled() && needs.changes.outputs.docs_only != 'true'`, so a failed
 `changes` job leaves `docs_only` empty and everything runs: the gate fails closed. A push to `main`
-always runs everything. A new required check in these workflows needs the same treatment, and a new
+always runs everything. Another workflow behind a required check reuses it the same way: a
+`changes` job of a checkout and the action, then the gates above. A new required check needs the same treatment, and a new
 spec that reads a top-level or `docs/` Markdown file adds it to `CHECKED_DOCS`.
 
 The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
