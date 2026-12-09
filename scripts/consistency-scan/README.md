@@ -32,7 +32,7 @@ scripts/consistency-scan/run.sh . examples --depth 1
 | Verdict | Meaning                                                                                                                                                                                                                |
 | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `FAILS` | At least one finding fails the load on 0.19.1. The package will not be served until it is fixed.                                                                                                                       |
-| `WARNS` | Only warnings. The package loads on 0.19.1. `deprecated-persist-keys` and `storage-rewritten` fail the load in the next release; `reserved` marks a note on a reserved route, which loads and which nothing reads yet. |
+| `WARNS` | Only warnings. The package loads on 0.19.1. `deprecated-persist-keys` and `storage-rewritten` will fail the load in a future release; `reserved` marks a note on a reserved route, which loads and which nothing reads yet. |
 | `CLEAN` | Nothing found.                                                                                                                                                                                                         |
 
 Each finding gives its code, `file:line` relative to `<packages-dir>`, and the rewrite where there is one. The report ends with a count of packages per verdict and of findings per code. When two scanners report the same code on the same line, it is listed once.

@@ -47,12 +47,12 @@ and `markdown` for its alias `#(text)`.
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `stale_ok` (`"fail"` is retired), or a `freshness.window` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
-| The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; fails the load in the next release |
+| The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; will fail the load in a future release |
 | A bare `#@ persist` | none | read, everywhere |
 | `#(materialize)` on a view or named query: `inline=`, an incremental key, or beside `#@ persist` on the same object | `materialize-view-invalid`, `materialize-query-invalid` | fails the load |
 | `#(materialize) storage=` on a view or named query | `materialize-retired-key`, with the `#(extract) into=` rewrite | fails the load |
 | `#@ persist storage=` on a view or named query | `persist-retired-key`, with the `#(extract) into=` rewrite | fails the load |
-| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-rewritten`, with the `#(extract) into=` rewrite | warns, and is served as that extract; fails the load in the next release |
+| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-rewritten`, with the `#(extract) into=` rewrite | warns, and is served as that extract; will fail the load in a future release |
 | On a rewritten `storage=` source, `merge_key=` naming one column as a string, camelCase `queryMetadata`, a `freshness.*` key other than `window` and `max`, or `query_metadata` a bag of names and text cannot hold | `storage-rewritten-key` | warns: the first two are translated (`merge_key=["id"]`, `query_metadata`), the rest are dropped |
 | `storage="<dest>"` on a rollup | `storage-rewritten` | warns, and is dropped: the rollup is built in its base's warehouse |
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
@@ -222,8 +222,8 @@ column compares is `#(column)`'s, with its own codes.
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
   the load. `storage=` everywhere else is retired but loads, rewritten into an extract with a
   `storage-rewritten` warning ([extracts.md](extracts.md#rewritten-storage-declarations)), and
-  Publisher keys on an `#@ persist` source warn `deprecated-persist-keys`. Both fail the load in the
-  next release.
+  Publisher keys on an `#@ persist` source warn `deprecated-persist-keys`. Both will fail the load in a
+  future release.
 
 ## 5. Line base and severity
 
