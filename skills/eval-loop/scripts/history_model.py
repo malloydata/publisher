@@ -50,7 +50,7 @@ views and lays out what they return:
 
   names -> every                    what the app calls each run, measurement, question and
                                     candidate, in one answer
-  workflows -> run_row, run_detail, work_by_kind
+  workflows -> run_row, run_total, run_detail, work_by_kind
                                     each workflow run: the runs table (its numbers are the
                                     run_facts source, computed once a run), one run in full
   timeline -> by_time               one run's steps, checks and candidate moves, in plain words
@@ -63,7 +63,7 @@ views and lays out what they return:
                                     with its value and both derivation queries, for the person
   set_events -> by_day; set_measured -> by_run
                                     the set over time, and how many questions each run measured
-  candidates -> candidate_row; candidate_evidence -> by_question, by_candidate;
+  candidates -> candidate_row, status_counts; candidate_evidence -> by_question, by_candidate;
   candidate_events -> life; candidate_runs -> of_candidate
                                     each candidate, the keep rule's evidence, its life and
                                     its measurements
@@ -2179,6 +2179,21 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
       candidate_status.baseline_tokens_per_answer, candidate_status.candidate_tokens_per_answer,
       candidate_status.token_change, candidate_status.token_rise_large
     order_by: last_event_at desc, candidate_id desc
+    // The newest candidates: the app says how many of status_counts' total it lists.
+    limit: 500
+  }}
+  // Every candidate counted by where it got to, for a headline that never
+  // depends on how many rows candidate_row lists. `kept` is kept or further
+  // (a pull request, merged, published, confirmed); `predicted` is proposed.
+  view: status_counts is {{
+    aggregate:
+      candidate_total is candidate_count
+      kept_total is count() {{ where: status = 'kept' or status = 'pr_opened' or status = 'merged'
+        or status = 'published' or status = 'confirmed' }}
+      proposed_total is count() {{ where: status = 'predicted' }}
+      rejected_total is count() {{ where: status = 'rejected' }}
+      inconclusive_total is count() {{ where: status = 'inconclusive' }}
+      undecided_total is count() {{ where: candidate_status.undecided or status = 'undecided' }}
   }}
   // Candidates tried and not kept, with the rules or reason that stopped
   // them, for the next agent. Their notes are in each workflow's notes folder.
@@ -2547,6 +2562,12 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
       order_by: candidate_id
     }}
     order_by: started_at desc
+    // The newest runs: the app says how many of `run_total` it lists.
+    limit: 500
+  }}
+  // How many workflow runs there are, beside run_row's newest 500.
+  view: run_total is {{
+    aggregate: runs is workflow_count
   }}
   // One workflow run in full, in one answer. It joins every table of the run
   // at once, so it is slow on a run with many measurements and flips: the

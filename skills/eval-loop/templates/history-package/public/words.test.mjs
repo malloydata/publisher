@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -301,4 +301,10 @@ test('a candidate rejected on the score says what it gained and lost', () => {
 test('the gates a candidate went past read as words', () => {
   assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one run; a target whose key the judge doubted')
   assert.equal(gateWords(''), 'A gate')
+})
+test('a list cut to its newest rows says so, with the total', () => {
+  assert.equal(listedOf(500, 812, 'run'), 'Showing the newest 500 of 812 runs; the older ones are not listed.')
+  assert.equal(listedOf(500, '501', 'candidate'), 'Showing the newest 500 of 501 candidates; the older ones are not listed.')
+  assert.equal(listedOf(12, 12, 'run'), null)
+  assert.equal(listedOf(12, null, 'run'), null)
 })

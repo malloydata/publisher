@@ -42,7 +42,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchRest, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords } from './words.js'
 
@@ -69,7 +69,9 @@ const Q = {
   work: all('workflows', 'work_by_kind'),
   attention: all('attention', 'needs_person'),
   runs: all('workflows', 'run_row'),
+  runTotal: all('workflows', 'run_total'),
   candidates: all('candidates', 'candidate_row'),
+  candidateCounts: all('candidates', 'status_counts'),
   questions: all('questions', 'by_question'),
   options: all('options', 'by_option'),
   setEvents: all('set_events', 'by_day'),
@@ -256,9 +258,9 @@ const picked = new Map()   // each filtered table's chosen chip, kept while the 
  * `hideEmpty` drops the whole block when there are no rows; else `empty` says, in a full sentence, what is missing
  * and what would put it there. `note(option)` is a line under the chips for the chosen one.
  * `fold: { test(row), summary(n) }` keeps the rows that pass `test` out of the table, under a toggle that says how
- * many there are.
+ * many there are. `cut(results)` is the line that says the model listed only the newest rows, or null.
  */
-function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, filter, note = null, empty, hideEmpty = false, span = 12, pageSize = 25, fold = null }) {
+function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, filter, note = null, empty, hideEmpty = false, span = 12, pageSize = 25, fold = null, cut = null }) {
   // The rows as a table, with the folded ones under a toggle after it.
   const table = (into, list) => {
     const shown = fold ? list.filter((r) => !fold.test(r)) : list
@@ -276,6 +278,8 @@ function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, f
     draw: (rs, body) => {
       const all = rows(rs)
       if (!all.length) return hideEmpty ? hide(body) : put(body, state(empty))
+      const said = cut && cut(rs)
+      if (said) put(body, h('p', { class: 'asked', text: said }))
       if (!filter) return table(body, all)
       const holder = h('div')
       const bar = h('div', { class: 'chips' }, h('span', { class: 'chips__label', text: filter.label }))
@@ -471,17 +475,19 @@ function overview() {
       },
     }),
     block({
-      kicker: 'What changed', span: 12, period: false, allowEmpty: true, reserve: 150, queries: () => [Q.candidates],
+      kicker: 'What changed', span: 12, period: false, allowEmpty: true, reserve: 150, queries: () => [Q.candidates, Q.candidateCounts],
       what: 'Every candidate that was kept or went further (a pull request, merged, published, confirmed), newest first, with its effect and its pull request. Proposed, rejected, inconclusive and undecided candidates are counted; the Candidates page lists them with why.',
-      headline: ([rows]) => {
-        const kept = rows.filter(isKept)
-        const n = (st) => rows.filter((c) => c.status === st).length
-        if (!rows.length) return 'No candidate has been tried yet.'
-        return [b(plural(kept.length, 'candidate')), ` kept or in a pull request; ${n('predicted')} proposed and waiting for a person, ${n('rejected')} rejected, ${n('inconclusive')} inconclusive, ${rows.filter((c) => c.undecided || c.status === 'undecided').length} left undecided.`]
+      // The counts are measures over every candidate; the list is of the newest ones candidate_row returns.
+      headline: ([rows, counts]) => {
+        const t = arr(counts)[0] || {}
+        if (!Number(t.candidate_total)) return 'No candidate has been tried yet.'
+        return [b(plural(Number(t.kept_total), 'candidate')), ` kept or in a pull request; ${t.proposed_total} proposed and waiting for a person, ${t.rejected_total} rejected, ${t.inconclusive_total} inconclusive, ${t.undecided_total} left undecided.`]
       },
-      draw: ([rows], body) => {
+      draw: ([rows, counts], body) => {
         const kept = rows.filter(isKept)
         if (!kept.length) return put(body, state(rows.length ? 'No candidate was kept, so nothing changed in the package. The Candidates page says why each one was not kept.' : 'No edit to the package has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.'))
+        const said = listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate')
+        if (said) put(body, h('p', { class: 'asked', text: `${said} Only the kept ones among them are below.` }))
         put(body, h('ul', { class: 'story' }, kept.map((c) => h('li', {}, link('candidate', c.candidate_id, c.title), ' · ', status(c.status, c.status_label), effectWithTokens(c) ? ` · ${effectWithTokens(c)}` : '', c.pr_url ? [' · ', prLink(c)] : ''))))
       },
     }),
@@ -607,7 +613,8 @@ const CANDIDATES = 'Every candidate'
 const stopWords = (k) => `${k.status === 'lost' ? 'no end was recorded' : k.status_label}${k.reason_label ? `: ${k.reason_label}` : ''}`
 function runsTable({ kicker, limit = null }) {
   return tableBlock({
-    kicker, queries: () => [Q.runs], open: { entity: 'run', key: 'workflow_run_id' }, sort: { key: 'started_at', desc: true },
+    kicker, queries: () => [Q.runs, Q.runTotal], open: { entity: 'run', key: 'workflow_run_id' }, sort: { key: 'started_at', desc: true },
+    cut: limit ? null : ([rows, total]) => listedOf(rows.length, arr(total)[0]?.runs, 'run'),
     what: 'One row for each workflow run: what it ran, when, on which version of the package, and what it found, in one sentence. A quality number is counted only from a valid check, as the lower to the higher of its two tries; an improve run says its baseline. A latency number is its replay’s typical query and slowest 5%. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
     rows: ([rows]) => rows.slice(0, limit ?? rows.length).map((w) => ({ ...w, result: runOutcome(w), where: runPlaces(w), kinds_run: arr(w.kinds).map((k) => k.kind) })),
     empty: 'No workflow run has been recorded for this package yet. Each optimize workflow records its run here as it starts.',
@@ -857,7 +864,8 @@ function candidatesPage() {
   const is = (...ss) => (c) => ss.includes(c.status)
   return [pageHead('Candidates', 'Every attempt to improve this package, each listed once. A quality candidate is kept only by the keep rule. A latency candidate is proposed with its prediction, then confirmed by a replay once a person publishes it, refused if that replay changed an answer, or left undecided if the replay settled nothing (the latest replay decides). Open one for what it changed and the evidence.'),
     blocks(tableBlock({
-      kicker: CANDIDATES, queries: () => [Q.candidates, Q.story], open: { entity: 'candidate', key: 'candidate_id' },
+      kicker: CANDIDATES, queries: () => [Q.candidates, Q.story, Q.candidateCounts], open: { entity: 'candidate', key: 'candidate_id' },
+      cut: ([rows, , counts]) => listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate'),
       what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence.',
       rows: ([rows, story]) => rows.map((c) => candidateRow(c, story)), empty: 'No edit to the package has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
       filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept or further', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'rejected', label: 'Rejected', test: is('rejected') },
@@ -1496,7 +1504,8 @@ function latencyPage() {
         columns: OPTION_COLUMNS,
       }),
       tableBlock({
-        kicker: 'Latency candidates', queries: () => [Q.candidates], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
+        kicker: 'Latency candidates', queries: () => [Q.candidates, Q.candidateCounts], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
+        cut: ([rows, counts]) => listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate'),
         what: 'Each candidate that wrote an option: proposed with its prediction, then confirmed by a replay once a person publishes it. A replay that returns different rows on the same data refuses it.',
         rows: ([rows]) => rows.filter((c) => c.kind === 'latency').map((c) => candidateRow(c, [])), columns: CANDIDATE_COLUMNS,
       }),

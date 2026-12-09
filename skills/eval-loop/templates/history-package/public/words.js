@@ -170,6 +170,12 @@ export function outcomeText(outcome) {
 }
 /** n things, with the word in the singular for one: plural(1, 'run') is "1 run". */
 export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`
+/**
+ * The line over a list the model cut to its newest rows: "Showing the newest 500 of 812 runs; the older ones are not
+ * listed." `total` is a count measure, never the number of rows. Null when every row is shown.
+ */
+export const listedOf = (shown, total, word, many) => (total != null && Number(total) > shown
+  ? `Showing the newest ${shown} of ${plural(Number(total), word, many)}; the older ones are not listed.` : null)
 /** "+5", "−2" or "no change": how many more questions a try got right. */
 export const delta = (n) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : 'no change')
 /**
