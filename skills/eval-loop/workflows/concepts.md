@@ -166,10 +166,8 @@ check would stop meaning anything.
 
 **Where the held-out keys are.** Not in the working copy. `pull_set.py`
 writes the set, and it and `R begin` move every holdout and test key, with
-its derivation record, into `<set>/held-out/`. A question moved from
-holdout or test to dev gets its key back on the next seal. Sealing does not
-change the set's version (`datasetSha`): the sealed record keeps each line as
-it was written, and the version is computed from those. The scripts that score,
+its derivation record, into `<set>/held-out/`. A question moved to dev gets
+its key back on the next seal, and sealing never moves `datasetSha`. The scripts that score,
 judge, check or store a key read them from there; their output is
 statuses, counts and question ids. On a laptop you and the scripts run as
 the same user, so the seal is a separate folder plus the key audit below,
@@ -190,8 +188,7 @@ model, a dev key included: describe how to compute the answer. An edit
 made through `eval-improve`'s `improve.py` is checked by `golden_leak.py`
 against every key, held-out included, and stopped when it states one
 (`--leak-ok <qid> --why "business constant: ..."` goes on, for a figure that
-is not the answer). A hit on a held-out key names neither the case nor the
-figure, and `--leak-ok` cannot pass it. An
+is not the answer). A held-out hit names nothing, and `--leak-ok` cannot pass it. An
 edit you write yourself is not checked by a script, so the rule is yours to
 keep.
 
@@ -213,10 +210,9 @@ the model is not a hit, and neither is any text you receive: only where a
 tool call reads counts. The read stays in your transcript, so a new run in
 the same session is void too: start again from a fresh session that has
 never read a held-out key. Your own `R` and `eval.py` commands are not
-counted, but another command on the same shell line is. When the audit
-cannot find your transcript, it decides nothing and says how to fix it (`R
-begin --mark`). With no transcript at all, it records the run as not
-audited (`key_audit_skipped`) and says so. `../reference/recording.md`, "The
+counted, but another command on their line is. When the audit cannot tell
+which transcript is yours, it says how to fix it (`R begin --mark`); with no
+transcript at all, it records `key_audit_skipped`. `../reference/recording.md`, "The
 key audit", says what it catches and what it cannot.
 
 ## When a quality number counts
@@ -396,9 +392,8 @@ when it asks for judgement. Read `../reference/keep-rule.md` before your first
 `R decide`.
 
 **Before the first candidate, check the judge.** `R judge-check` judges every
-baseline answer 3 times, with the run's own judge model. A judgement that
-fails is counted as an error, not as a mixed verdict, and a check that judged
-nothing fails. Mixed verdicts on one answer are a rubric problem.
+baseline answer 3 times with the run's own judge; a failed judgement is an
+error, not a mixed verdict. Mixed verdicts on one answer are a rubric problem.
 While more than 10% of answers get them, `R candidate` refuses: usually fix
 those rubrics, then `R judge-check --again`. When repairs cannot get it under,
 `R candidate --why "..."` goes ahead and leaves those questions out of its
