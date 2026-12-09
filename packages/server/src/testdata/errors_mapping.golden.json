@@ -3497,7 +3497,7 @@
         "code": 409,
         "message": "Source \"orders\" declares a stored table, and index queries on it are answered only from that table, which is not ready: it has not been built yet, or is not bound to this version. The query was not run against the warehouse. Retry once the table is built.",
         "reason": "INDEX_SOURCE_UNBUILT",
-        "unbuiltReason": "unbuilt"
+        "unbuiltReason": "awaiting_build"
       },
       "logged": false,
       "logs": []

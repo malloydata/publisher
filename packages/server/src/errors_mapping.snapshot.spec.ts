@@ -620,7 +620,7 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "IndexSourceUnbuiltError unbuilt",
-      () => new IndexSourceUnbuiltError("orders", "unbuilt"),
+      () => new IndexSourceUnbuiltError("orders", "awaiting_build"),
    ],
    [
       "IndexSourceUnbuiltError refused",

@@ -11806,12 +11806,12 @@ components:
           type: string
           description: >-
             With `reason: INDEX_SOURCE_UNBUILT`: why the queried source's
-            stored table is not ready. `unbuilt` (none is built yet, or none
+            stored table is not ready. `awaiting_build` (none is built yet, or none
             is bound to the version that answered), `building` (a build of it
             is in progress), `failed` (its last build failed) or `refused`
             (the package's build plan refuses to build it; `refusedSources`
             says why). An open set: read an absent or unrecognized value as
-            `unbuilt`. Absent otherwise.
+            `awaiting_build`. Absent otherwise.
         extractFindings:
           type: array
           items:

@@ -1270,7 +1270,7 @@ value) on a source that declares a stored table of its own (`#(materialize)` on 
 own `#@ persist`; an extension that only inherits one does not count) is never run live. With a
 table of it bound, it is answered as any query is. With none (not built yet, refused by the plan,
 withdrawn by a failed reload), it answers 409 `INDEX_SOURCE_UNBUILT` with `unbuiltReason`
-`unbuilt` or `refused`, after every surface and gate check has admitted the caller, and the index
+`awaiting_build` or `refused`, after every surface and gate check has admitted the caller, and the index
 build retries once the table is built. A bound table the served copy declines for that query
 (another time zone, past its freshness window, a column left out) is still answered live, as is a
 stored run that fails and falls back. See [the API overview](api-overview.md).

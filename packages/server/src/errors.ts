@@ -2039,21 +2039,21 @@ export class MaterializationNotFoundError extends Error {
 
 /**
  * Why an index query's source has no ready stored table
- * ({@link IndexSourceUnbuiltError}): `unbuilt` (none built yet, or none
+ * ({@link IndexSourceUnbuiltError}): `awaiting_build` (none built yet, or none
  * bound, the fallback when nothing more specific is known), `building` (a
  * build is in progress), `failed` (its last build failed) or `refused` (the
  * build plan refused the declaration). A client reads an absent value as
- * `unbuilt`.
+ * `awaiting_build`.
  */
 export type IndexSourceUnbuiltReason =
-   | "unbuilt"
+   | "awaiting_build"
    | "building"
    | "failed"
    | "refused";
 
 /** What each {@link IndexSourceUnbuiltReason} says, in the refusal's message. */
 const INDEX_SOURCE_UNBUILT_PHRASES: Record<IndexSourceUnbuiltReason, string> = {
-   unbuilt: "it has not been built yet, or is not bound to this version",
+   awaiting_build: "it has not been built yet, or is not bound to this version",
    building: "a build of it is in progress",
    failed: "its last build failed",
    refused:
