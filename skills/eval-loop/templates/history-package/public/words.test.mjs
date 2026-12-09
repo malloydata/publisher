@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, changeMark, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -123,7 +123,7 @@ test('a measurement says which questions it answered, and why focus fell back', 
     'The targets of a candidate, and a guard of questions that passed the baseline (17 questions)')
   assert.equal(selectionText({ selection: 'all', selection_label: 'every question in the set', selection_members: 40, selection_requested: 'focus', selection_reason_label: 'the candidate names fewer than 3 targets' }),
     'Every question in the set (40 questions); focus was asked for and fell back to every question, because the candidate names fewer than 3 targets')
-  assert.match(selectionText({ selection: 'all', confirms_kept: 'true', selection_members: 40 }), /^Every question in the set, with every kept edit: the confirm check/)
+  assert.match(selectionText({ selection: 'all', confirms_kept: 'true', selection_members: 40 }), /^Every question in the set, with every kept candidate: the confirm check/)
   // An old row stored no count: no number is invented.
   assert.equal(selectionText({ selection: 'all', selection_label: 'every question in the set' }), 'Every question in the set')
 })
@@ -136,7 +136,7 @@ test('the recently asked headline is null with no asks, so the app falls back to
 })
 test('a focus candidate and a confirm check say what their effect counts', () => {
   assert.equal(effectText({ effect_kind: 'measured', effect_from: 'candidate', effect_unit: 'questions', base_a: 14, cand_a: 17, base_b: 14, cand_b: 17, out_of: 17, screened_on_focus: 'true' }), '14 → 17 and 14 → 17 of 17 focus questions')
-  assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm_check', effect_unit: 'questions', effect_before: 36, effect_before_of: 40, effect_after: 39, effect_after_of: 40 }), '36 of 40 → 39 of 40 on every question, with every kept edit')
+  assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm_check', effect_unit: 'questions', effect_before: 36, effect_before_of: 40, effect_after: 39, effect_after_of: 40 }), '36 of 40 → 39 of 40 on every question, with every kept candidate')
 })
 
 test('no word or number format of the app is in dollars', async () => {
@@ -181,17 +181,17 @@ test('what a run was asked is one line: the workflow, the target and its limits'
 test('what a run found is one plain sentence', () => {
   const kinds = (...ks) => ks.map(([kind, status, reason_label]) => ({ kind, kind_label: kind.replace('_', ' '), status, status_label: status, reason_label }))
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
-    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'rejected' }] }), 'No change: baseline 18 to 19 of 20 right; one edit rejected.')
+    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'rejected' }] }), 'Nothing kept: baseline 18 to 19 of 20 right; one candidate not kept.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 0, candidates: [] }),
-    'No change: typical query 1.08 s, slowest 5% 4.17 s; none of the 6 options scored was predicted to make a query faster.')
+    'Nothing kept: typical query 1.08 s, slowest 5% 4.17 s; none of the 6 sets of tables scored was predicted to make a query faster.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 3,
-    candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'predicted' }] }), 'Typical query 1.08 s, slowest 5% 4.17 s; one option proposed.')
+    candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'predicted' }] }), 'Typical query 1.08 s, slowest 5% 4.17 s; one candidate proposed.')
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'done']), checks_total: 1, measurements_taken: 2, quality_low: 70, quality_high: 75, quality_out_of: 82, candidates: [] }), '70 to 75 of 82 right.')
   // A run that ended without doing anything says so, and is one the Runs list folds away.
   const lost = { kinds: kinds(['improve_quality', 'lost']), candidates: [] }
   assert.equal(runOutcome(lost), 'Stopped early: it was cut off before it recorded anything.')
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, baseline_low: 19, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1, candidates: [] }),
-    'No change: baseline 19 of 20 right; no edit was tried. Then it was cut off: improve quality never recorded an end.')
+    'Nothing kept: baseline 19 of 20 right; no candidate was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'stopped', 'the logs could not be read']), candidates: [] }), 'Stopped early: the logs could not be read.')
   assert.equal(stoppedEarly({ kinds: kinds(['report', 'done']), workflows_done: 1, candidates: [] }), false)   // it rebuilt the app
@@ -325,26 +325,95 @@ test('the Overview tells traffic, then quality, then latency, each in one senten
   assert.equal(latencyNow({ p50_ms: 840, p95_ms: 3200, share_instant: 0.78 }), 'Typical query 0.84 s, slowest 5% 3.20 s; 22% of runs take over 1 second.')
   assert.equal(latencyNow({ p50_ms: null }), null)
 })
-test('a change is marked on the last point measured at or before it', () => {
-  assert.equal(changeMark({ kind: 'quality', status_label: 'Rejected' }), 'Edit rejected')
-  assert.equal(changeMark({ kind: 'latency', status_label: 'Proposed' }), 'Tables proposed')
-  assert.equal(changeMark({ kind: 'quality', status_label: 'Void: an agent of its run read a held-out answer key' }), 'Edit void')
-  // A run's caveat goes beside its edits' marks: its first sentence, so a planted flaw is said on the chart.
-  assert.equal(changeMark({ kind: 'quality', status_label: 'Kept', run_caveat: 'The flaw this run fixes was planted on purpose, for a demo. The doc was made wrong first.' }),
-    'Edit kept. The flaw this run fixes was planted on purpose, for a demo.')
-  assert.equal(changeMark({ kind: 'quality', status_label: 'Kept', run_caveat: '  ' }), 'Edit kept')
+test('a candidate is marked by what was tried and whether it was kept, never by a stored state name', () => {
+  assert.equal(markWords({ kind: 'quality', status: 'kept' }), 'Candidate kept')
+  assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Candidate tried, not kept')
+  assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Candidate not measured: its run was voided')
+  assert.equal(markWords({ kind: 'latency', status: 'confirmed' }), 'Faster tables kept: same answers, faster')
+  assert.equal(markWords({ kind: 'latency', status: 'answers_changed' }), 'Faster tables tried, not kept: a query was refused with them')
+  assert.equal(PLANTED_MARK, 'Flaw planted (demo)')
+  for (const status of ['kept', 'rejected', 'key_read', 'inconclusive', 'open', 'confirmed', 'answers_changed', 'predicted']) {
+    for (const kind of ['quality', 'latency']) assert.doesNotMatch(markWords({ kind, status }), /refused,|confirmed|void\b|rejected/i)
+  }
+})
+test('every mark is placed, two on one point included; a planted flaw marks the first point after it', () => {
   const times = ['2026-12-09T07:00:00Z', '2026-12-09T08:00:00+00:00']
-  assert.deepEqual(marksOn(times, [{ at: '2026-12-09T09:00:00Z', text: 'Edit rejected' }, { at: '2026-12-09T06:00:00Z', text: 'Edit kept' }]),
-    [{ index: 0, text: 'Edit kept' }, { index: 1, text: 'Edit rejected' }])
-  assert.deepEqual(marksOn(times, [{ at: '2026-12-09T08:30:00Z', text: 'a' }, { at: '2026-12-09T08:40:00Z', text: 'b' }]), [{ index: 1, text: '2 changes tried' }])
+  assert.deepEqual(marksOn(times, [{ at: '2026-12-09T09:00:00Z', text: 'b' }, { at: '2026-12-09T06:00:00Z', text: 'a' }]),
+    [{ index: 0, text: 'a' }, { index: 1, text: 'b' }])
+  assert.deepEqual(marksOn(times, [{ at: '2026-12-09T08:40:00Z', text: 'b' }, { at: '2026-12-09T08:30:00Z', text: 'a' }]), [{ index: 1, text: 'a' }, { index: 1, text: 'b' }])
+  assert.deepEqual(marksOn(times, [{ at: '2026-12-09T07:30:00Z', text: 'Flaw planted (demo)', after: true }]), [{ index: 1, text: 'Flaw planted (demo)' }])
   assert.deepEqual(marksOn([], [{ at: '2026-12-09T08:30:00Z', text: 'a' }]), [])
   assert.deepEqual(marksOn(times, [{ at: null, text: 'a' }]), [])
+})
+test('the trend names each point by its time, with seconds only where two share a minute', () => {
+  assert.deepEqual(pointTimes(['2026-12-09T09:21:50Z', '2026-12-09T19:10:03Z', '2026-12-09T19:10:34Z']), ['Dec 9, 09:21', 'Dec 9, 19:10:03', 'Dec 9, 19:10:34'])
+  assert.equal(qualityPointWhat({ role: 'baseline', label: 'published 1.0.0 · try 1 of 2' }), 'the model before any candidate, try 1 of 2')
+  assert.equal(qualityPointWhat({ role: 'baseline', label: 'x' }, true), 'the planted model, before any candidate')
+  assert.equal(qualityPointWhat({ role: 'candidate', label: 'try 2 of 2' }), 'with the kept candidate, try 2 of 2')
+  assert.deepEqual(qualityPointCounts({ passed: 37, scored: 40, entities_needed: 60, entities_found: 52 }), ['37 of 40 answers right', 'Search found 52 of 60 things they needed'])
+})
+test('the Overview says what each loop is measured on, where it is now, and what was kept', () => {
+  assert.equal(measuredOnQuality({ live: 40, scorable: 40, splits: [{ split: 'dev', n: 26, scorable: 26 }, { split: 'holdout', n: 7, scorable: 7 }, { split: 'test', n: 7, scorable: 7 }] }),
+    '40 questions with answer keys (26 to improve on, 7 holdout, 7 test)')
+  assert.equal(measuredOnQuality({ live: 41, scorable: 40, splits: [{ split: 'dev', n: 27, scorable: 26 }] }), '40 questions with answer keys (26 to improve on); 1 more has no usable key yet')
+  assert.equal(measuredOnQuality({ live: 0 }), null)
+  assert.equal(measuredOnLatency({ queries: 18, runs: 104, sources: 3 }), 'the 18 queries people ran, 104 times in all, on 3 sources')
+  assert.equal(measuredOnLatency({ runs: 0 }), null)
+  assert.equal(overviewQualityLine({ base_a: 33, base_b: 35, cand_a: 37, cand_b: 37, out_of: 40 }), '37 of 40 answers right, up from 33 to 35.')
+  assert.equal(overviewQualityLine({ base_a: 37, base_b: 37, cand_a: 37, cand_b: 37, out_of: 40 }), '37 of 40 answers right, the same as before.')
+  assert.equal(overviewQualityLine({ cand_a: null }), null)
+  assert.equal(overviewLatencyLine({ baseline_p50_ms: 98, confirm_p50_ms: 11, baseline_p95_ms: 1850, confirm_p95_ms: 400 }),
+    'A typical query takes 0.01 s, down from 0.10 s. The slowest 5%: 0.40 s, down from 1.85 s.')
+  assert.equal(overviewLatencyLine({ baseline_p50_ms: null }), null)
+  const doc = '--- a/m.malloy\n+++ b/m.malloy\n@@ -1 +1 @@\n-    #(doc) Old words.\n+    #(doc) New words.\n'
+  const tables = '--- a/m.malloy\n+++ b/m.malloy\n@@ -1 +1,3 @@\n+    #(rollup) grain=["season"]\n+#(materialize) freshness.window="24h"\n+import "base.malloy"\n'
+  assert.equal(keptWhat(doc, true), 'a fix to one field’s description')
+  assert.equal(keptWhat(doc), 'a change to one field’s description')
+  assert.equal(keptWhat(tables), 'two summary tables')
+  assert.equal(keptWhat('--- a/m\n+++ b/m\n@@ -1 +1 @@\n-a\n+b\n'), 'a change of 2 lines to the model')
+  assert.equal(keptQualityWords({ diff: doc, undoes: 'p' }, { kind: 'planted' }), 'A fix to one field’s description. (The flaw was planted for the demo.)')
+  assert.equal(keptQualityWords({ diff: doc }, null), 'A change to one field’s description.')
+  assert.equal(keptQualityWords(null), null)
+  assert.equal(keptLatencyWords({ diff: tables }), 'Two summary tables. Every answer stayed the same.')
+})
+test('a missed question says what went wrong, who owns the fix, and whether the loop can act on it', () => {
+  assert.equal(whyNotTitle(40), 'Why not 40 of 40')
+  const slip = missWords({ split: 'holdout', judge_reason: 'The answer filtered on the wrong season. It dropped 32,000 checklists.', doubted: false })
+  assert.deepEqual(slip, { split: 'holdout', what: 'The answer filtered on the wrong season.', owner: 'The agent’s judgement', act: 'No: holdout questions are never targeted, by design.' })
+  // The sentence that says what differs, not the one that says what matched; "golden" is said as "key".
+  assert.equal(missWords({ split: 'dev', judge_reason: 'The five species match the golden. The counts do not: 154,160 against the golden’s 150,231.' }).what,
+    'The counts do not: 154,160 against the key’s 150,231.')
+  const key = missWords({ split: 'dev', judge_reason: 'Close. 2.6% off.', doubted: true }, [{ owner: 'model' }])
+  assert.equal(key.owner, 'The answer key (suspect)')
+  assert.equal(key.act, 'Not until a person checks its key.')
+  const docs = missWords({ split: 'dev', judge_reason: '' , outcome: 'wrong' }, [{ owner: 'model' }])
+  assert.deepEqual([docs.owner, docs.act, docs.what], ['The model’s docs', 'Yes: a candidate can target it.', 'The judge marked it wrong and gave no reason.'])
+  assert.equal(missWords({ split: 'test', judge_reason: 'x.' }).act, 'No: test questions are never targeted, by design.')
+})
+// One word per idea: every string the app shows says "candidate" and "run", never a retired synonym.
+test('no string the app shows uses a retired word', async () => {
+  const { readFileSync } = await import('node:fs')
+  const strings = (src) => {
+    const out = []
+    // String literals, comments skipped: '…', "…" and `…` (a template's ${} parts included, which is harmless here).
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+    for (const m of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) out.push(m[1] ?? m[2] ?? m[3])
+    return out
+  }
+  const own = new Set(RETIRED_WORDS.flat())
+  for (const file of ['app.js', 'words.js']) {
+    const shown = strings(readFileSync(new URL(file, import.meta.url), 'utf8')).filter((t) => !own.has(t))
+    for (const [word, use] of RETIRED_WORDS) {
+      const hit = shown.find((t) => t.toLowerCase().includes(word))
+      assert.equal(hit, undefined, `${file} shows "${word}"; say "${use}" instead: ${hit}`)
+    }
+  }
 })
 test('the rules are read from the recorded run, and a value not recorded is left out', () => {
   const rules = latencyRules({ slow_query_ms: 1000, max_build_ms_per_day: 3600000, refreshes_per_day: 1 }, [{ freshness_hours: 24, tail_ms: 1000 }, { freshness_hours: 24, tail_ms: 1000 }])
   assert.deepEqual(rules, [
     'Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over 1 second.',
-    'Answers must not change: a change that alters any query’s rows is rejected.',
+    'Answers must not change: a candidate that alters any query’s rows is not kept.',
     'Build budget: at most 1 hour of table builds a day.',
     'Freshness: tables refresh once a day, so data is at most 24 hours old.',
     'Each source’s target: its slowest 5% of runs under 1 second.',
@@ -359,7 +428,7 @@ test('the rules are read from the recorded run, and a value not recorded is left
   assert.equal(workloadLine({ queries: 0 }), null)
   const q = qualityRules({ live: 12, scorable: 10, splits: [{ split: 'dev', n: 6 }, { split: 'holdout', n: 3 }, { split: 'test', n: 3 }] })
   assert.equal(q[0], 'Questions: 12 questions, 10 with a key that can be scored. A key is the right answer, found by two queries that agree.')
-  assert.equal(q[1], '6 dev questions are read to choose an edit. 3 holdout questions catch an edit that breaks something else. 3 test questions are never used to decide, so theirs is the honest number.')
+  assert.equal(q[1], '6 dev questions are read to choose a candidate. 3 holdout questions catch a candidate that breaks something else. 3 test questions are never used to decide, so theirs is the honest number.')
   assert.equal(q.at(-1), 'A rate is never shown over fewer than 10 questions.')
 })
 test('bytes read are shown only where the database reported them', () => {
@@ -469,4 +538,88 @@ test('a kept or confirmed change leads the headline only when it came after the 
   assert.equal(keptAfter([l], 'latency', '2026-12-09T19:05:00Z'), l)
   assert.equal(keptLatencyLine(l), 'Confirmed Candidate 1: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s, each against a replay without it on the same server.')
   assert.equal(keptLatencyLine({ ...l, confirm_p50_ms: null }), null)
+})
+
+test('a diff is files of lines: added, removed, unchanged and part headers, as text', () => {
+  const diff = [
+    'diff --git a/feederwatch/observations.malloy b/feederwatch/observations.malloy',
+    'index 6c636a2..7fb4dfb 100644',
+    '--- a/feederwatch/observations.malloy',
+    '+++ b/feederwatch/observations.malloy',
+    '@@ -1,3 +1,3 @@ source: observations',
+    ' keep this',
+    '--- a SQL comment removed',
+    '+<script>alert(1)</script>',
+    ' and this',
+    'diff --git a/feederwatch/new.malloy b/feederwatch/new.malloy',
+    'new file mode 100644',
+    '--- /dev/null',
+    '+++ b/feederwatch/new.malloy',
+    '@@ -0,0 +1 @@',
+    '+source: n is t',
+    '\\ No newline at end of file',
+    '',
+  ].join('\n')
+  const [a, b] = diffFiles(diff)
+  assert.equal(a.path, 'feederwatch/observations.malloy')
+  assert.deepEqual([a.added, a.removed], [1, 1])
+  assert.deepEqual(a.lines.map((l) => l.kind), ['hunk', 'same', 'del', 'add', 'same'])
+  // A removed line that starts with "--" is a removed line, not a header; markup stays text.
+  assert.equal(a.lines[2].text, '--- a SQL comment removed')
+  assert.equal(a.lines[3].text, '+<script>alert(1)</script>')
+  assert.equal(b.path, 'feederwatch/new.malloy')
+  assert.deepEqual(b.lines.map((l) => l.kind), ['hunk', 'hunk', 'add', 'hunk'])
+  assert.equal(b.lines[0].text, 'A new file.')
+  assert.deepEqual(diffFiles(''), [])
+  assert.deepEqual(diffFiles(null), [])
+})
+test('a change is counted whole, and a cut one says so', () => {
+  assert.equal(editCount({ files: 'a.malloy', added: 1, removed: 1 }), '1 file: 1 line added, 1 removed.')
+  assert.equal(editCount({ files: 'a.malloy,b.malloy', added: '5', removed: '0' }), '2 files: 5 lines added, 0 removed.')
+  assert.equal(editCount({ files: '' }), 'It changed none of the model’s files.')
+  assert.equal(editCut({ truncated: 'false', diff: 'x' }), null)
+  assert.equal(editCut({ truncated: 'true', diff: 'x'.repeat(200000) }), 'The diff is too long to keep whole. Only its first 200 KB are shown; the counts above are for all of it.')
+  assert.equal(shortCommit('53841d8a1b2c'), '53841d8')
+  assert.equal(shortCommit(null), null)
+})
+test('only a web address becomes a link', () => {
+  assert.equal(webUrl('https://github.com/o/r/pull/7'), 'https://github.com/o/r/pull/7')
+  assert.equal(webUrl('javascript:alert(1)'), null)
+  assert.equal(webUrl(''), null)
+})
+test('the change a candidate undoes is named, and a planted one says so', () => {
+  assert.equal(undoneTitle({ kind: 'planted' }), 'The flaw this undoes (planted for the demo)')
+  assert.equal(undoneTitle({ kind: 'candidate' }), 'The candidate this undoes')
+  assert.equal(plantedTitle, 'The flaw planted for the demo')
+})
+test('a round says the aimed-at questions the same way before and after, and whether that is better', () => {
+  const r1 = { base_failed: 9, base_attempts: 10, candidate_failed: 0, candidate_attempts: 10 }
+  assert.equal(aimedAtLine(r1), 'Wrong in 9 of 10 tries without the candidate, wrong in 0 of 10 with it. Better.')
+  assert.equal(aimedAtLine({ base_failed: 1, base_attempts: 5, candidate_failed: 2, candidate_attempts: 5 }), 'Wrong in 1 of 5 tries without the candidate, wrong in 2 of 5 with it. Worse.')
+  assert.equal(aimedAtLine({ base_failed: 2, base_attempts: 4, candidate_failed: 5, candidate_attempts: 10 }), 'Wrong in 2 of 4 tries without the candidate, wrong in 5 of 10 with it. No better.')
+  assert.equal(aimedAtLine({ base_failed: 0, base_attempts: 0, candidate_failed: 0, candidate_attempts: 4 }), 'Not tried on both sides yet.')
+  // The recorded run's candidate 2: round 3 reran two other questions, so its counts are round 2's.
+  assert.equal(repeatedRound({ ...r1 }, r1), 'The same as the round before: this round tried other questions again, not these, and decided again.')
+  assert.equal(repeatedRound(r1, { ...r1, candidate_attempts: 4 }), null)
+  assert.equal(repeatedRound(r1, undefined), null)
+})
+
+test('a built table is said in words, matched to the annotation in the diff, and a value not recorded says so', () => {
+  const diff = ['diff --git a/fw/feederwatch.malloy b/fw/feederwatch.malloy', '--- a/fw/feederwatch.malloy', '+++ b/fw/feederwatch.malloy', '@@ -28,10 +28,12 @@ source: observations is observations_base extend {',
+    '   join_one: sites on LOC_ID = sites.loc_id', '   measure:',
+    '+    #(rollup) grain=["season", "species.species_level_code", "state_province"] freshness.window="24h"',
+    '     #(doc) Species richness: the number of distinct full species reported.', '     species_richness is count(species.species_level_code)', ' }',
+    '+#(materialize) freshness.window="24h"', ' #(doc) FeederWatch checklists: one row per checklist.', ' source: checklists is (', ''].join('\n')
+  const notes = tableAnnotations(diff)
+  assert.deepEqual(notes.map((n) => [n.kind, n.source, n.field, n.grain]), [['rollup', 'observations', 'species_richness', ['season', 'species.species_level_code', 'state_province']], ['persist', 'checklists', null, []]])
+  const copy = builtTableWords({ kind: 'persist', source: 'checklists', build_ms: 1330, ended_at: '2026-12-09T16:04:34.365Z', queries_answered: 3, query_ids: 'wl-1,wl-2,wl-3' }, notes)
+  assert.deepEqual(copy, { what: 'A stored copy of checklists', annotation: '#(materialize) freshness.window="24h"', from: 'checklists (fw/feederwatch.malloy)', rows: 'not recorded', size: 'not recorded',
+    took: '1.33 s', at: 'Dec 9, 16:04', answered: '3 queries in its replay', queries: ['wl-1', 'wl-2', 'wl-3'] })
+  const rollup = builtTableWords({ kind: 'rollup', source: 'observations__rollup__x', rows: 19756, build_ms: 245, ended_at: null }, notes)
+  assert.equal(rollup.what, 'Species richness, rolled up by season, species level code and state province')
+  assert.equal(rollup.from, 'observations.species_richness (fw/feederwatch.malloy)')
+  assert.equal(rollup.rows, '19,756')
+  assert.equal(rollup.at, 'not recorded')
+  assert.equal(rollup.answered, 'No query in its replay was answered from it.')
+  assert.equal(builtTableWords({ kind: 'persist', source: 'sites' }, []).annotation, 'not recorded')
 })

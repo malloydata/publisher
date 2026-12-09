@@ -67,6 +67,8 @@ views and lays out what they return:
   candidate_events -> life; candidate_runs -> of_candidate
                                     each candidate, the keep rule's evidence, its life and
                                     its measurements
+  model_edits -> every              what each change did to the model's files: its diff,
+                                    commits, branch and pull request
   quality_points -> trend           the quality number over time
   recently_asked -> by_check        each check on the questions people asked in the week before it
   log_samples -> by_window          each read of the logs, and the asks of stored questions in it
@@ -85,7 +87,7 @@ views and lays out what they return:
                                     each replayed query with its noise band and the bytes it
                                     read; each simulated option with what a refresh costs;
                                     each option's forecast for each replayed query
-  issues -> by_issue, by_question; flips -> by_question; attention -> needs_person
+  issues -> by_issue, by_question; answers -> misses; built_tables -> by_candidate; flips -> by_question; attention -> needs_person
   targets -> picker                 every target with history or on the list, for the app's picker
 
 Views other scripts and agents read: targets -> listed_targets, next_quality,
@@ -530,7 +532,7 @@ CANDIDATE_STATUS = """with ev as (
 # managed database refuses raw SQL that holds the word "query", so no SQL
 # comment or string below says it.)
 # Its `label` says which model it measured and which try it was, in words a
-# person reads: "published 1.0.1 (before any edit) · try 1 of 2", "with
+# person reads: "published 1.0.1 (before any candidate) · try 1 of 2", "with
 # candidate 1: season doc · try 2 of 2". The app writes the time before it.
 # The storage words (check, run a and b, the slice) are columns of their own,
 # for the measurement's page; they are not in the label. `part` and `parts`
@@ -544,7 +546,7 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
+              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
@@ -554,7 +556,7 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
               'candidate ' || coalesce(k.n::varchar, '?') || ', ' || {version_words}
             when m.rerun is not null then
               'the model candidate ' || coalesce(k.n::varchar, '?') || ' started from'
-            when m.role = 'baseline' then {version_words} || ' (before any edit)'
+            when m.role = 'baseline' then {version_words} || ' (before any candidate)'
             else {version_words} end)
       || (case when m.kind = 'latency' then ' · replay'
                when m.rerun is not null then ' · rerun of chosen questions, round ' || m.rerun
@@ -923,6 +925,25 @@ RECENTLY_ASKED = """with k as (select workflow_run_id, target, check_n, role, ca
 
 # Each read of the logs, with the asks it stored for questions the set holds:
 # new questions and, since optimize-agents 0.0.34, questions already in it.
+# Each change to the model's files (record.py's model_edit), with the
+# candidate whose change undoes it (`undone_by`), so a candidate's page shows
+# the change it undoes beside its own.
+# Each table a replay built for a candidate, with the queries that replay answered from it (a timing row whose
+# table_id is the table's): the latency candidate page's "What was built".
+# A local build stores its table id short and prefixed ("local-8e7375eae1dd"); a timing stores the path report's
+# whole id ("8e7375eae1dd24…"). The two match on the build's id without its prefix leading the timing's.
+BUILT_TABLES = """select b.*, q.queries_answered, q.query_ids
+    from ({build}) b
+    left join lateral (select count(*) as queries_answered, string_agg(t.query_id, ',' order by t.query_id) as query_ids
+               from ({timing}) t where t.run_id = b.run_id and t.table_id is not null
+                 and (t.table_id = b.table_id or starts_with(t.table_id, regexp_replace(b.table_id, '^[a-z]+-', '')))) q
+      on true"""
+
+MODEL_EDITS = """select e.*, u.candidate_id as undone_by
+    from ({model_edit}) e
+    left join (select undoes, target, min(candidate_id) as candidate_id from ({model_edit})
+               where undoes is not null group by all) u on u.undoes = e.edit_id and u.target = e.target"""
+
 LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked, coalesce(c.asks, 0) as stored_asks
     from ({log_sample}) ls
     left join (select sample_id, count(distinct qid) as questions, sum(asks)::bigint as asks
@@ -1099,7 +1120,7 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
     union all
     select k.workflow_run_id, k."at", null, 'check', k.check_n::varchar, null,
       'Compared the two tries on ' || (case when cf.run_id is not null then
-            'every kept edit, on every question (the confirm check)' else (case coalesce(k.role, '')
+            'every kept candidate, on every question (the confirm check)' else (case coalesce(k.role, '')
           when 'baseline' then 'the published model'
           when 'candidate' then 'candidate ' || coalesce(kc.n::varchar, '?')
           when 'confirm' then 'the published version' else 'the model' end) end),
@@ -1330,17 +1351,21 @@ ATTENTION = """with t as (select target from ({workflow}) union select target fr
       union all
       select target, 'invalid_checks', count(*) from ({check}) where verdict = 'INVALID' group by target
       union all
-      -- by its final outcome: a step stopped and then begun again and finished is not one
-      select target, 'stopped', count(*) from ({kind_status}) where status in ('stopped', 'lost') group by target
+      -- by its final outcome: a step stopped and then begun again and finished is not one. Nor is a
+      -- stop a later run of the same loop (quality, latency) finished past: that run redid the work.
+      select k.target, 'stopped', count(*) from ({kind_status}) k where k.status in ('stopped', 'lost')
+        and not exists (select 1 from ({kind_status}) l where l.target = k.target and l.status = 'done'
+          and l.workflow_run_id > k.workflow_run_id and split_part(l.kind, '_', 2) = split_part(k.kind, '_', 2))
+        group by k.target
       union all
       select target, 'open_candidates', count(*) from ({candidate_status}) where undecided group by target)
-    select t.target, a.what, a.label, a.opens, coalesce(n.n, 0) as n, t.target || '|' || a.what as attention_key
+    select t.target, a.what, a.label, a.todo, a.loop, a.opens, coalesce(n.n, 0) as n, t.target || '|' || a.what as attention_key
     from t cross join (values
-        ('keys', 'Answer keys that need review', 'questions'),
-        ('no_key', 'Selected questions with no usable key', 'questions'),
-        ('invalid_checks', 'Checks that came out invalid', 'runs'),
-        ('stopped', 'Workflows that stopped, or never recorded an end', 'runs'),
-        ('open_candidates', 'Candidates a run stopped before deciding', 'candidates')) a(what, label, opens)
+        ('keys', 'Answer keys that need review', 'Check each key, then accept or reject it.', 'quality', 'questions'),
+        ('no_key', 'Selected questions with no usable key', 'Derive a key for each, or retire the question.', 'quality', 'questions'),
+        ('invalid_checks', 'Checks that came out invalid', 'Open the run to see why, then measure again.', 'quality', 'runs'),
+        ('stopped', 'Runs that stopped early and were not run again', 'Open each to see why it stopped, then start it again.', 'both', 'runs'),
+        ('open_candidates', 'Candidates a run stopped before deciding', 'Decide each one, or start its run again.', 'both', 'candidates')) a(what, label, todo, loop, opens)
     left join n on n.target = t.target and n.what = a.what"""
 
 # The set over time: one row per day, workflow run and kind of change.
@@ -1609,6 +1634,14 @@ source: answers is {db}.sql(\"\"\"{answer_detail}\"\"\") extend {{
       measurement_role, base_version, draft, final_query, answer_text, judge_reason, `seconds`, turns,
       tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
       entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree
+  }}
+  // One measurement's answers that were not right, filtered by run_id: each with the judge's reason, for
+  // the Quality page's "why not all of them".
+  view: misses is {{
+    where: outcome_code != 'pass'
+    select: `key`, qid, question, split, outcome, outcome_code, doubted, no_golden, flip_cause, flip_owner, judge_reason
+    order_by: split, qid
+    limit: 1000
   }}
   view: question_total is {{
     aggregate: passed is passed_count, decided is decided_count
@@ -2153,6 +2186,22 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
 
 // Each time the keep rule read a candidate's runs, in order: a `more_runs`
 // round asked for reruns, and the last round is the decision.
+// What each change did to the model's files: a candidate's edit, or a change
+// the run did not make and a reader must know about (a flaw planted for a
+// demo, with the run's caveat). The diff is the model's files only, cut at
+// record.DIFF_CAP bytes (`truncated`); files, added and removed count it whole.
+source: model_edits is {db}.sql(\"\"\"{model_edits}\"\"\") extend {{
+  primary_key: edit_id
+  // Filtered by candidate_id (with undone_by, the change it undoes), or by workflow_run_id.
+  view: every is {{
+    select: edit_id, candidate_id, workflow_run_id, kind, `at`, base_commit, `commit`, branch, pr_url, undoes,
+      undone_by, caveat, files, added, removed, diff, diff_bytes, truncated
+    order_by: `at`
+    // One row a candidate: small enough to read whole.
+    limit: 2000
+  }}
+}}
+
 source: decisions is {db}.sql(\"\"\"{decision}\"\"\") extend {{
   primary_key: `key`
   // One candidate's rounds, filtered by candidate_id.
@@ -2311,6 +2360,19 @@ source: builds is {db}.sql(\"\"\"{build}\"\"\") extend {{
     select: build_id, recorded_from, `source`, kind, grain, physical_table, table_id, storage_destination,
       ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, refresh, serving_state, data_as_of
     order_by: `source`, physical_table
+    limit: 2000
+  }}
+}}
+
+// The tables built for a candidate, filtered by candidate_id: each with the
+// queries its replay answered from it.
+source: built_tables is {db}.sql(\"\"\"{built_tables}\"\"\") extend {{
+  primary_key: build_id
+  view: by_candidate is {{
+    select: build_id, run_id, workflow_run_id, recorded_from, `source`, kind, grain, physical_table, table_id,
+      started_at, ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, serving_state, data_as_of,
+      queries_answered, query_ids
+    order_by: ended_at, `source`
     limit: 2000
   }}
 }}
@@ -2516,7 +2578,7 @@ source: targets is {db}.sql(\"\"\"{targets}\"\"\") extend {{
 source: attention is {db}.sql(\"\"\"{attention}\"\"\") extend {{
   primary_key: attention_key
   view: needs_person is {{
-    select: what, label, opens, n
+    select: what, label, todo, loop, opens, n
   }}
 }}
 
@@ -2769,6 +2831,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          days=str(RECENT_DAYS), low=wilson_sql("passed", "n")[0], high=wilson_sql("passed", "n")[1],
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
+    part("model_edits", MODEL_EDITS, "model_edit")
+    part("built_tables", BUILT_TABLES, "build timing")
     part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
     part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
          stable_tries=REGRESSION_ATTEMPTS)

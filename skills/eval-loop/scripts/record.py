@@ -247,7 +247,7 @@ REASON_LABEL = {"twice": "fewer than two runs of the candidate",
                 "one_change": "something besides the model changed between the runs",
                 "rows_held": "the replay returned different rows",
                 # No comma in a label here: words_sql reads a comma as the gap between two codes.
-                "doubted_golden": "the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged",
+                "doubted_golden": "the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged",
                 "no_table_serves": "no table serves the queries",
                 "worse_than_predicted": "the replay was slower than predicted",
                 "serving_rule": "it stores a table where the [performance] serving setting does not allow",
@@ -334,6 +334,11 @@ ALL_ROWS = "all"  # source_size.grain of a count of every row
 BUILD_STATUSES = ("built", "failed", "building", "unknown")
 # A table's serve verdict (publisher_rest.serve_verdicts).
 SERVING_STATES = ("serves", "awaiting_build", "live")
+# A model_edit row: a candidate's own edit, or a change the run did not
+# make and a reader must know about (a flaw planted for a demo).
+EDIT_KINDS = ("candidate", "planted")
+# The most bytes of a change's diff stored: a longer one is cut at a line.
+DIFF_CAP = 200_000
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
 import costmodel  # noqa: E402
 import rules  # noqa: E402
@@ -685,6 +690,21 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("role", "varchar", DECISION_ROLES), ("base_failed", "integer", V), ("base_attempts", "integer", V),
         ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
         ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V)]),
+    # What a change did to the model's files: a candidate's edit (`edit_id`
+    # is its candidate id), or a change the run did not make, such as a flaw
+    # planted for a demo (`kind` planted, with the run's caveat). The commit
+    # it started from and its own commit (empty while the edit was not
+    # committed), the branch, the pull request when one is known, and the
+    # unified diff of the model's files: `files`, `added` and `removed`
+    # count the whole diff, and `diff` holds at most DIFF_CAP bytes of it,
+    # cut at a line, with `truncated` set. `undoes`: the change it undoes.
+    "model_edit": (("edit_id",), [
+        ("edit_id", "varchar", V), ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V),
+        ("target", "varchar", V), ("kind", "varchar", EDIT_KINDS), ("at", "timestamp", V),
+        ("base_commit", "varchar", V), ("commit", "varchar", V), ("branch", "varchar", V),
+        ("pr_url", "varchar", V), ("undoes", "varchar", V), ("caveat", "varchar", V),
+        ("files", "varchar", V), ("added", "integer", V), ("removed", "integer", V),
+        ("diff", "varchar", V), ("diff_bytes", "integer", V), ("truncated", "boolean", V)]),
     # One read of the logs over a window: questions for a quality set, or
     # queries for a latency workload.
     "log_sample": (("sample_id",), [
@@ -3607,6 +3627,11 @@ def cmd_candidate(a) -> int:
     st.cands()[str(n)] = {"id": cid, "kind": kind, "last": "open", "targets": targets,
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or ""}
+    # Where the edit starts: its change is the diff from here (record_change).
+    repo = model_repo(a)
+    if repo:
+        point = repo_point(repo)
+        st.cands()[str(n)].update(base_commit=point["commit"], branch=point["branch"])
     notes(a, cid, f"# {a.title}\n\n{a.what or ''}" + (
         f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else ""))
     st.save()
@@ -3762,6 +3787,8 @@ def cmd_decide(a) -> int:
     if rc in (0, 1, 4, 5):
         write_decision(a, st, c["id"], rounds, result, explain=explain, flips=flips,
                        explanation=(a.explain or "").strip() if rc == 0 else "")
+    if rc in (0, 1, 5):
+        record_change(a, st, c)
     if rc == 0:
         event(a, st, c["id"], "kept")
         c["last"] = "kept"
@@ -3981,6 +4008,7 @@ def cmd_predict(a) -> int:
     event(a, st, oc[1]["id"], "predicted", metric=a.metric, before=a.before, after=a.after, basis=a.basis,
           **extra)
     oc[1]["last"] = "predicted"
+    record_change(a, st, oc[1])
     st.save()
     return 0
 
@@ -3993,6 +4021,7 @@ def cmd_reject(a) -> int:
         raise Refused("no open candidate.", "nothing to reject")
     event(a, st, oc[1]["id"], "rejected", reason=a.reason)
     oc[1]["last"] = "rejected"
+    record_change(a, st, oc[1])
     notes(a, oc[1]["id"], f"Rejected ({a.reason}). {a.note or ''}")
     st.save()
     return 0
@@ -4021,7 +4050,198 @@ def cmd_pr(a) -> int:
     for _, c in ready:
         event(a, st, c["id"], "pr_opened", pr_url=a.url, pr_number=num)
         c["last"] = "pr_opened"
+        c["pr_url"] = a.url
+        with_pr_url(a, c["id"], a.url)
     st.save()
+    return 0
+
+
+# ---------------------------------------------------------------- what a change did to the model's files
+
+def git(repo: pathlib.Path, *args: str, env: dict | None = None) -> str | None:
+    """`git -C repo args`: its output, or None when git fails (no git, or not a repository)."""
+    try:
+        p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+    except OSError:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def model_repo(a) -> pathlib.Path | None:
+    """eval.toml's [model] repo when it is a folder in a git repository: the
+    model's files, which every candidate edits. None otherwise."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        repo = cfg.get("model", "repo") if cfg.path else None
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: no repo to read
+        return None
+    if not repo or not pathlib.Path(repo).is_dir():
+        return None
+    return pathlib.Path(repo) if git(pathlib.Path(repo), "rev-parse", "--git-dir") is not None else None
+
+
+def repo_point(repo: pathlib.Path) -> dict:
+    """The repository's HEAD commit and branch ("" when detached)."""
+    branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+    return {"commit": (git(repo, "rev-parse", "HEAD") or "").strip(), "branch": "" if branch == "HEAD" else branch}
+
+
+def model_paths(a, repo: pathlib.Path) -> list[str]:
+    """The pathspec of the model's files: the repo folder, without the set
+    when the set sits inside it (its cases and keys are not the model)."""
+    paths = ["."]
+    try:
+        rel = pathlib.Path(a.set_dir).resolve().relative_to(repo.resolve())
+        if str(rel) != ".":
+            paths.append(f":(exclude){rel.as_posix()}")
+    except (ValueError, OSError, TypeError):
+        pass
+    return paths
+
+
+def model_diff(a, repo: pathlib.Path, base: str, commit: str | None) -> str | None:
+    """The unified diff of the model's files from `base` to `commit`, or to
+    the working tree, new files included, when `commit` is None. The working
+    tree is read through a scratch index, so the repository's own index is
+    never touched."""
+    paths = model_paths(a, repo)
+    if commit:
+        return git(repo, "diff", "--no-color", "--no-ext-diff", base, commit, "--", *paths)
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(pathlib.Path(tmp) / "index")}
+        if git(repo, "read-tree", "HEAD", env=env) is None or git(repo, "add", "-A", "--", *paths, env=env) is None:
+            return None
+        return git(repo, "diff", "--cached", "--no-color", "--no-ext-diff", base, "--", *paths, env=env)
+
+
+def diff_stats(text: str) -> tuple[list[str], int, int]:
+    """The files a unified diff touches, and its added and removed lines. A
+    line counts only inside a hunk, so a removed line that starts with "--"
+    is not read as a file header."""
+    files: list[str] = []
+    added = removed = 0
+    in_hunk = False
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.*) b/(.*)$", line)
+            files.append(m[2] if m else line[len("diff --git "):])
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            added += 1
+        elif in_hunk and line.startswith("-"):
+            removed += 1
+    return files, added, removed
+
+
+def cap_diff(text: str, cap: int = DIFF_CAP) -> tuple[str, bool]:
+    """At most `cap` bytes of a diff, cut after a whole line, and whether it was cut."""
+    raw = text.encode()
+    if len(raw) <= cap:
+        return text, False
+    cut = raw[:cap].decode("utf-8", "ignore")
+    return (cut[:cut.rfind("\n") + 1] if "\n" in cut else cut), True
+
+
+def change_row(*, edit_id: str, workflow_run_id: str, target: str, diff: str, kind: str = "candidate",
+               candidate_id: str | None = None, base_commit: str | None = None, commit: str | None = None,
+               branch: str | None = None, pr_url: str | None = None, undoes: str | None = None,
+               caveat: str | None = None, at: str | None = None) -> dict:
+    """One model_edit row: the whole diff counted, at most DIFF_CAP bytes of it stored."""
+    files, added, removed = diff_stats(diff)
+    stored, truncated = cap_diff(diff)
+    return {"edit_id": edit_id, "candidate_id": candidate_id or None, "workflow_run_id": workflow_run_id,
+            "target": target, "kind": kind, "at": at or now(), "base_commit": base_commit or None,
+            "commit": commit or None, "branch": branch or None, "pr_url": pr_url or None,
+            "undoes": undoes or None, "caveat": (caveat or "").strip() or None, "files": ",".join(files) or None,
+            "added": added, "removed": removed, "diff": stored, "diff_bytes": len(diff.encode()),
+            "truncated": truncated}
+
+
+def record_change(a, st: State, c: dict) -> None:
+    """Store a candidate's edit as its run decided it: the diff of the
+    model's files from the commit `R candidate` opened it on. When the edit
+    is committed and the model's files are clean, the diff is to that commit
+    and the commit is stored; otherwise it is the working tree's, with no
+    commit. Nothing is stored when there is no git repository to read."""
+    repo = model_repo(a)
+    if not repo or not c.get("base_commit"):
+        return
+    clean = git(repo, "status", "--porcelain", "--", *model_paths(a, repo)) == ""
+    head = repo_point(repo)
+    diff = model_diff(a, repo, c["base_commit"], head["commit"] if clean else None)
+    if diff is None:
+        print(f"# {c['id']}: git could not diff {repo}; its change is not stored", file=sys.stderr)
+        return
+    write(a.out, "model_edit", c["id"], [change_row(
+        edit_id=c["id"], candidate_id=c["id"], workflow_run_id=st.wf, target=st.get("target"), diff=diff,
+        base_commit=c["base_commit"], commit=head["commit"] if clean else None,
+        branch=head["branch"] or c.get("branch"), pr_url=c.get("pr_url"))])
+
+
+def with_pr_url(a, cid: str, url: str) -> None:
+    """The candidate's stored change, written again with its pull request."""
+    path = a.out / f"{table_name('model_edit', cid)}.csv"
+    if not path.is_file():
+        return
+    with path.open(newline="") as f:
+        rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
+    if rows:
+        write(a.out, "model_edit", cid, [{**r, "pr_url": url} for r in rows])
+
+
+def cmd_model_edit(a) -> int:
+    """Store one change to the model's files by hand: a candidate recorded
+    before R stored changes, or a change the run did not make, such as a flaw
+    planted for a demo (`--planted`, with the run's caveat). The diff comes
+    from the model repo (`--base` to `--commit`), or from `--diff`."""
+    st = State.load(a.out)
+    m = re.fullmatch(r"(.+)_c\d+", a.candidate or "")
+    wf = a.workflow or (m[1] if m else None) or st.get("workflow")
+    target = a.target or st.get("target")
+    cid = a.id or a.candidate
+    if not (wf and target and cid):
+        raise Refused("a change names its id, its workflow run and its target.",
+                      "--candidate <id> (or --id <id> --planted), --workflow <W> and --target <T>")
+    if a.planted and a.candidate:
+        raise Refused("a planted change is not a candidate.", "drop --candidate, and name it with --id")
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", cid):
+        raise Refused(f"--id {cid!r} is not a plain name.", "lowercase letters, digits and _, at most 40")
+    if a.diff:
+        try:
+            diff = a.diff.read_text()
+        except OSError as exc:
+            raise Refused(f"cannot read --diff {a.diff}: {exc}.", "name a unified diff file") from exc
+    else:
+        repo = a.repo or model_repo(a)
+        if not repo or not a.base or not a.commit:
+            raise Refused("with no --diff, the diff is read from the model repo, from --base to --commit.",
+                          "--base <commit> --commit <commit> [--repo <the model's folder>], or --diff <file>")
+        diff = model_diff(a, pathlib.Path(repo), a.base, a.commit)
+        if diff is None:
+            raise Refused(f"git could not diff {a.base}..{a.commit} in {repo}.", "check both commits exist there")
+    caveat = a.caveat
+    if a.planted and not caveat and wf == st.get("workflow"):
+        caveat = (st.get("workflow_row") or {}).get("caveat") or ""
+    if a.planted and not (caveat or "").strip():
+        raise Refused("a planted change carries the run's caveat, so a reader is warned wherever it shows.",
+                      '--caveat "<the run\'s caveat>"')
+    at = None
+    if a.at:
+        try:
+            # Stored in UTC: a stored timestamp keeps no offset, so a local time would read hours off.
+            t = datetime.datetime.fromisoformat(a.at)
+            at = (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).astimezone(
+                datetime.timezone.utc).isoformat(timespec="seconds")
+        except ValueError as exc:
+            raise Refused(f"--at {a.at!r} is not an ISO time.", "--at 2026-12-09T19:34:02+00:00") from exc
+    write(a.out, "model_edit", cid, [change_row(
+        edit_id=cid, candidate_id=a.candidate, workflow_run_id=wf, target=target, diff=diff,
+        kind="planted" if a.planted else "candidate", base_commit=a.base, commit=a.commit, branch=a.branch,
+        pr_url=a.pr_url, undoes=a.undoes, caveat=caveat, at=at)])
     return 0
 
 
@@ -5693,6 +5913,24 @@ def parser() -> argparse.ArgumentParser:
     pq = P("parquet", "each CSV as Parquet, for an append to its keyed table")
     pq.add_argument("files", nargs="+", type=pathlib.Path)
 
+    ch = P("model-edit", "store one change to the model's files by hand: an older candidate's, or a planted flaw")
+    ch.add_argument("--candidate", default=None, help="the candidate it is; its id names the change")
+    ch.add_argument("--id", default=None, help="the change's id, when it is not a candidate (with --planted)")
+    ch.add_argument("--planted", action="store_true",
+                    help="a change the run did not make and a reader must know about, such as a flaw planted "
+                         "for a demo; stored with the run's caveat")
+    ch.add_argument("--workflow", default=None, help="its workflow run; default the candidate's, else the open one")
+    ch.add_argument("--target", default=None, help="default the open run's target")
+    ch.add_argument("--repo", type=pathlib.Path, default=None, help="the model's folder; default eval.toml's [model] repo")
+    ch.add_argument("--base", default=None, help="the commit it started from")
+    ch.add_argument("--commit", default=None, help="its own commit")
+    ch.add_argument("--diff", type=pathlib.Path, default=None, help="a unified diff file, instead of reading the repo")
+    ch.add_argument("--branch", default=None)
+    ch.add_argument("--pr-url", default=None)
+    ch.add_argument("--undoes", default=None, metavar="CHANGE", help="the id of a change this one undoes")
+    ch.add_argument("--caveat", default=None, help="--planted: the run's caveat; default the open run's")
+    ch.add_argument("--at", default=None, help="when it was made (ISO time); default now")
+
     cv = P("caveat", "set the open workflow run's caveat, shown wherever the run or its candidates appear")
     cv.add_argument("--text", required=True, help="the caveat, in plain words; empty clears it")
 
@@ -5708,7 +5946,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
          "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "backfill": cmd_backfill, "repair": cmd_repair,
-         "flush": cmd_flush, "judge-check": cmd_judge_check, "caveat": cmd_caveat}
+         "flush": cmd_flush, "judge-check": cmd_judge_check, "caveat": cmd_caveat, "model-edit": cmd_model_edit}
 
 
 def main(argv: list[str]) -> int:

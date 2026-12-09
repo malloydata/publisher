@@ -621,6 +621,121 @@ class ImproveQualityTest(Base):
         self.assertIn("nothing to measure", self.refused("measure"))
 
 
+class ModelChangeTest(Base):
+    """A candidate's change to the model's files, stored when its run decides it."""
+
+    def git(self, *args):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True,
+                              text=True, env=env).stdout.strip()
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        (self.repo / "model").mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "model" / "m.malloy").write_text("-- a comment\nsource: s is t\n")
+        (self.repo / "notes.md").write_text("not the model\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD")
+        # The set's eval.toml would name it as [model] repo (test_the_repo_is_eval_tomls_model_repo), and
+        # a model server these tests reach none of.
+        self.where = self.repo / "model"
+        guard = mock.patch.object(record, "model_repo", lambda a: self.where)
+        guard.start()
+        self.addCleanup(guard.stop)
+
+    def test_the_repo_is_eval_tomls_model_repo(self):
+        mock.patch.stopall()
+        a = mock.Mock(set_dir=self.set)
+        self.assertIsNone(record.model_repo(a))
+        (self.set / "eval.toml").write_text('[model]\nrepo = "../repo/model"\n')
+        self.assertEqual(record.model_repo(a), (self.repo / "model").resolve())
+        (self.set / "eval.toml").write_text('[model]\nrepo = "../work"\n')
+        self.work.mkdir(exist_ok=True)
+        self.assertIsNone(record.model_repo(a))  # a folder, but in no git repository
+
+    def candidate(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.assertEqual(self.state()["candidates"]["1"]["base_commit"], self.base)
+
+    def decide(self):
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("decide")
+
+    def test_a_kept_edit_stores_its_diff_commit_branch_and_pull_request(self):
+        self.candidate()
+        self.git("switch", "-qc", "edit")
+        (self.repo / "model" / "m.malloy").write_text("source: s is t\n")
+        (self.repo / "notes.md").write_text("changed, but not the model\n")
+        self.git("commit", "-qam", "edit")
+        head = self.git("rev-parse", "HEAD")
+        self.decide()
+        (row,) = self.rows("opt_model_edit__")
+        wf = self.state()["workflow"]
+        self.assertEqual((row["edit_id"], row["candidate_id"], row["kind"]), (f"{wf}_c1", f"{wf}_c1", "candidate"))
+        self.assertEqual((row["base_commit"], row["commit"], row["branch"]), (self.base, head, "edit"))
+        self.assertEqual((row["files"], row["added"], row["removed"], row["truncated"]),
+                         ("model/m.malloy", "0", "1", "false"))
+        self.assertIn("\n--- a comment\n", row["diff"])
+        self.assertNotIn("notes.md", row["diff"])
+        self.assertEqual(row["pr_url"], "")
+        self.R("pr", "--url", "https://example.com/o/r/pull/7")
+        (row,) = self.rows("opt_model_edit__")
+        self.assertEqual((row["pr_url"], row["commit"]), ("https://example.com/o/r/pull/7", head))
+
+    def test_an_uncommitted_edit_is_the_working_tree_with_no_commit_and_the_index_untouched(self):
+        self.candidate()
+        (self.repo / "model" / "new.malloy").write_text("source: n is t\n")
+        self.decide()
+        (row,) = self.rows("opt_model_edit__")
+        self.assertEqual((row["commit"], row["branch"], row["files"], row["added"]), ("", "main", "model/new.malloy", "1"))
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+        self.assertEqual(self.git("status", "--porcelain"), "?? model/new.malloy")
+
+    def test_a_rejected_edit_is_stored_too_and_no_repo_stores_nothing(self):
+        self.candidate()
+        (self.repo / "model" / "m.malloy").write_text("source: s is u\n")
+        self.R("reject", "--reason", "trade")
+        (row,) = self.rows("opt_model_edit__")
+        self.assertEqual((row["added"], row["removed"]), ("1", "2"))
+        self.where = None
+        self.R("candidate", "--targets", "q2", "--title", "u")
+        self.R("reject", "--reason", "trade")
+        self.assertEqual(len(self.rows("opt_model_edit__")), 1)
+
+    def test_a_long_diff_is_cut_at_a_line_and_counted_whole(self):
+        diff = "diff --git a/m b/m\n--- a/m\n+++ b/m\n@@ -1 +1,3000 @@\n" + "".join(f"+line {i}\n" for i in range(3000))
+        row = record.change_row(edit_id="c", workflow_run_id="w", target="t", diff=diff)
+        self.assertEqual((row["added"], row["diff_bytes"], row["truncated"]), (3000, len(diff), False))
+        with mock.patch.object(record, "DIFF_CAP", 1000):
+            stored, cut = record.cap_diff(diff, record.DIFF_CAP)
+        self.assertTrue(cut)
+        self.assertLessEqual(len(stored.encode()), 1000)
+        self.assertTrue(stored.endswith("\n"))
+        self.assertTrue(diff.startswith(stored))
+
+    def test_a_planted_change_by_hand_carries_the_caveat(self):
+        f = self.tmp / "plant.diff"
+        f.write_text("diff --git a/model/m.malloy b/model/m.malloy\n@@ -1 +1 @@\n-x\n+y\n")
+        why = self.refused("model-edit", "--id", "w1_planted", "--planted", "--workflow", "w1", "--target", TARGET,
+                           "--diff", str(f))
+        self.assertIn("caveat", why)
+        self.R("model-edit", "--id", "w1_planted", "--planted", "--workflow", "w1", "--target", TARGET,
+               "--diff", str(f), "--caveat", "Planted for a demo.", "--at", "2026-12-09T12:12:55-07:00")
+        self.R("model-edit", "--candidate", "w1_c2", "--target", TARGET, "--base", self.base,
+               "--commit", self.base, "--undoes", "w1_planted")
+        rows = {r["edit_id"]: r for r in self.rows("opt_model_edit__")}
+        self.assertEqual((rows["w1_planted"]["kind"], rows["w1_planted"]["caveat"], rows["w1_planted"]["candidate_id"]),
+                         ("planted", "Planted for a demo.", ""))
+        self.assertEqual(rows["w1_planted"]["at"], "2026-12-09T19:12:55+00:00")  # stored in UTC
+        self.assertEqual((rows["w1_c2"]["workflow_run_id"], rows["w1_c2"]["undoes"], rows["w1_c2"]["diff"]),
+                         ("w1", "w1_planted", ""))
+
+
 class KeyAuditTest(Base):
     """R end and R decide read the run's transcript for reads of a key."""
 
@@ -1306,12 +1421,12 @@ class SelectionHistoryTest(SelectionBase):
         self.assertEqual((c["candidate_id"], c["effect_from"], c["effect_before"], c["effect_before_of"],
                           c["effect_after"], c["effect_after_of"]), (cid, "confirm_check", 36, 40, 40, 40))  # the lower baseline try: 36
         label = {r["run_id"]: r["label"] for r in self.sql("measurement_totals", "run_id, label")}
-        self.assertIn("every kept edit (through candidate 1) on every question", label[f"q-{wf}-3a-k"])
+        self.assertIn("every kept candidate (through candidate 1) on every question", label[f"q-{wf}-3a-k"])
         self.assertIn("focus questions", label[f"q-{wf}-2a-f"])
         sel = {r["check_n"]: r["selection"] for r in self.sql("check_labelled", "check_n, selection")}
         self.assertEqual(sel, {1: "all", 2: "focus", 3: "all"})  # a run's quality range reads the `all` checks
         tl = [r["label"] for r in self.sql("timeline", "label") if r["label"].startswith("Compared")]
-        self.assertIn("Compared the two tries on every kept edit, on every question (the confirm check)", tl)
+        self.assertIn("Compared the two tries on every kept candidate, on every question (the confirm check)", tl)
 
     def test_the_set_page_counts_the_asks_of_each_window(self):
         wf = self.baseline_of_every_question(task="measure-quality")
@@ -3165,6 +3280,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name(t, f"{wf}_s99_r0a1b") for t in ("set_version", "set_member", "case", "golden")]
         names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "decision_question")]
         names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
+        names += [record.table_name("model_edit", cid), record.table_name("model_edit", "x" * 40)]
         names += [record.table_name("check_run", record.check_batch(wf, 12, "confirm", 3, "unverified"))]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         names.append(record.table_name("target", record.target_batch("e" * 128, "p" * 128, 9_999_999_999)))
@@ -3658,10 +3774,10 @@ class MeasurementLabelTest(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
-            "local 0.2.4, not published (before any edit) · replay",
+            "local 0.2.4, not published (before any candidate) · replay",
             "candidate 1, published as test package t_test 0.2.5 · replay",
             "candidate 1, published 0.2.5 · replay",
-            "version 0.2.4 (before any edit) · replay"])
+            "version 0.2.4 (before any candidate) · replay"])
 
 
 class ReasonWordsTest(unittest.TestCase):

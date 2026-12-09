@@ -16,7 +16,7 @@
 //   #/latency             the rules; the workload; latency over time with every change of tables; each change's
 //                         forecast and measured result; where the time goes; targets by source; the traffic
 //                                                             -> measurement, query, candidate
-//   Reached by links: #/runs (every run), #/candidates (every change tried), #/glossary (the words).
+//   Reached by links: #/runs (every run), #/candidates (every candidate), #/glossary (the words).
 //   Old addresses still open: #/set and #/questions open Quality; #/use and #/domains open Latency.
 //   #/run/<id>            one run: what search found, its story, timeline, checks, candidates, measurements, flips
 //   #/measurement/<id>    one eval run or replay: rates per split, every answer or query, issues
@@ -34,8 +34,9 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, changeMark, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
-  bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines } from './words.js'
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
+  bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle,
+  aimedAtLine, repeatedRound } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -96,6 +97,14 @@ const Q = {
   life: (id) => one('candidate_events', 'life', 'candidate_id', id),
   decisions: (id) => one('decisions', 'by_round', 'candidate_id', id),
   changes: (id) => one('candidate_evidence', 'by_change', 'candidate_id', id),
+  // A candidate's change to the model's files, the change it undoes, and a run's own (a flaw planted for a demo).
+  candidateEdits: (id) => one('model_edits', 'every', 'candidate_id', id),
+  undoneEdits: (id) => one('model_edits', 'every', 'undone_by', id),
+  runEdits: (id) => one('model_edits', 'every', 'workflow_run_id', id),
+  allEdits: all('model_edits', 'every'),
+  builtTables: (id) => one('built_tables', 'by_candidate', 'candidate_id', id),
+  misses: (id) => one('answers', 'misses', 'run_id', id),
+  runIssues: (id) => one('issues', 'by_issue', 'run_id', id),
   query: (id) => one('timings', 'query_history', 'query_id', id),
   calls: (id) => one('timing_calls', 'of_query', 'query_id', id),
   toolCalls: (key) => one('tool_calls', 'of_answer', 'answer_key', key),
@@ -177,7 +186,8 @@ const hide = (body) => { body.closest('.block').hidden = true }
 const NOT_STORED = 'Not stored: an older run did not record it.'
 const missing = (text = NOT_STORED) => h('p', { class: 'missing', text })
 const facts = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => h('div', {}, h('dt', { text: k }), h('dd', {}, v))))
-const part = (title, ...kids) => h('section', { class: 'part' }, h('h3', { text: title }), ...kids)
+// A part carries its title as `data-part` ("What changed" -> what-changed), so a headline can link to it.
+const part = (title, ...kids) => h('section', { class: 'part', 'data-part': String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') }, h('h3', { text: title }), ...kids)
 // More, behind a toggle a reader opens.
 const more = (summary, ...kids) => h('details', { class: 'more' }, h('summary', { text: summary }), ...kids)
 // What an eval run took, said without money: its tokens, or that an older run stored none.
@@ -208,6 +218,27 @@ function plainTable(rows, columns, { open = null, limit = null } = {}) {
 }
 // A run's caveat (`R caveat`), in full: for example, that the flaw a run fixes was planted on purpose for a demo.
 const runCaveat = (caveat) => (String(caveat ?? '').trim() ? h('p', { class: 'asked asked--caveat' }, h('strong', { text: 'Read this first: ' }), String(caveat).trim()) : null)
+// What a change did to the model's files: its counts, commits, branch and pull request, then each file's lines, added
+// in green and removed in red. Every line is text (h's `text`), never markup: a diff is whatever the edit wrote.
+// A file is a toggle; a change longer than DIFF_OPEN_LINES opens with every file closed.
+const DIFF_OPEN_LINES = 80
+const fileDiff = (f, open) => h('details', { class: 'diff', open }, h('summary', {}, h('code', { class: 'diff__path', text: f.path }), h('span', { class: 'diff__n', text: ` · ${plural(f.added, 'line')} added, ${f.removed} removed` })),
+  h('pre', { class: 'diff__body' }, f.lines.map((l) => h('span', { class: `diff__line diff__line--${l.kind}`, text: l.text || ' ' }))))
+function editView(e, c = {}) {
+  const files = diffFiles(e.diff)
+  const lines = files.reduce((n, f) => n + f.lines.length, 0)
+  const pr = webUrl(e.pr_url) || webUrl(c.pr_url)
+  const sha = (v) => (v ? h('code', { text: shortCommit(v), title: v }) : null)
+  return h('div', { class: 'edit' }, h('p', { class: 'edit__count', text: editCount(e) }),
+    facts([['Its commit', e.commit ? sha(e.commit) : e.base_commit ? 'Not committed when it was decided' : null], ['Started from', sha(e.base_commit)], ['Branch', e.branch], ['Pull request', pr ? ext(pr, pr) : null]]),
+    files.map((f) => fileDiff(f, lines <= DIFF_OPEN_LINES)), editCut(e) ? missing(editCut(e)) : null)
+}
+// A candidate's own change, then the change it undoes (a flaw planted for a demo is named so).
+function editParts(c, mine, undone) {
+  const own = arr(mine)[0]
+  return [part('What changed', own ? editView(own, c) : missing('Its change to the model’s files was not stored. R stores it from the model’s git repository when the run decides it.')),
+    arr(undone).filter((e) => e.edit_id !== own?.edit_id).map((e) => part(undoneTitle(e), String(e.caveat ?? '').trim() !== String(c.run_caveat ?? '').trim() ? runCaveat(e.caveat) : null, editView(e)))]
+}
 // A pull request, with its address written out: a frame may refuse to open a new tab, and text can be copied.
 const prLink = (c) => (c.pr_url ? [ext(c.pr_url, `Pull request ${c.pr_number ?? ''}`.trim()), ` (${c.pr_url})`] : c.pr_number ? [`Pull request ${c.pr_number}`] : [])
 // The top of a page that is one thing: where it sits (each part a link up), its name, and a line under it.
@@ -236,7 +267,7 @@ function rate(name, s) {
       h('i', { class: 'rate__mark', style: { left: `${r * 100}%` } })))
 }
 const SPLIT_NAME = { all: 'Every question', dev: 'Dev', holdout: 'Holdout', test: 'Test', none: 'No split' }
-const SPLIT_FOR = { dev: 'Read to choose an edit.', holdout: 'Never read. It catches an edit that breaks something else.',
+const SPLIT_FOR = { dev: 'Read to choose a candidate.', holdout: 'Never read. It catches a candidate that breaks something else.',
   test: 'Never used to decide. Its number is the honest one.', none: 'No split was chosen for these.' }
 const RANGE_NOTE = 'Each pass rate has a 95% range: where the true rate plausibly lies, given how few questions were scored. Two rates whose ranges overlap are not shown to differ.'
 
@@ -295,20 +326,26 @@ function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, f
     },
   })
 }
-// A trend over runs: the value at each point, a click opening that point's page. `also` adds a second line.
-// `marks` ([{ index, text }], words.js marksOn) put a labelled line at a point: where a change was tried.
-function trendChart(body, points, { label, value, name = 'Value', also = null, low, high, format, page, what = 'measurement', marks = [] }) {
+// A trend over runs: the value at each point, a click opening that point's page. `also` adds a second line. A key
+// above the chart names each line. `tip(point)` gives a point's hover lines: what it measured and its numbers.
+// `marks` ([{ index, text, page, tip }], words.js marksOn) put a labelled line at a point, a click opening `page`.
+function trendChart(body, points, { value, name = 'Value', meaning = '', also = null, low, high, format, page, what = 'measurement', marks = [], tip = null, extra = [], key = null }) {
   if (points.length < 2) {
     const one = points[0]
     return put(body, h('p', { class: 'missing', text: `No trend yet: there is one ${what} so far, and a line needs two.` }),
-      marks.length ? h('ul', { class: 'story' }, marks.map((m) => h('li', {}, `${m.text}, after the ${what} of ${when(points[m.index]?.started_at || one?.started_at)}.`))) : null)
+      marks.length ? h('ul', { class: 'story' }, marks.map((m) => h('li', {}, m.page ? link(...m.page, m.text) : m.text, `, after the ${what} of ${when(points[m.index]?.started_at || one?.started_at)}.`))) : null)
   }
-  const seen = new Map()
-  const labels = points.map((p) => { const t = label(p); const n = (seen.get(t) || 0) + 1; seen.set(t, n); return n > 1 ? `${t} (${n})` : t })
-  const series = [{ name, values: points.map(value), color: '--accent' }]
-  if (also) series.push({ name: also.name, values: points.map(also.value), color: '--text-soft' })
+  const labels = pointTimes(points.map((p) => p.started_at))
+  // With `extra` dots the two lines are measured at only some points: each joins across the rest, which are not missing.
+  const sparse = extra.length ? { join: true, gaps: false } : {}
+  const series = [{ name, values: points.map(value), color: '--accent', ...sparse }]
+  if (also) series.push({ name: also.name, values: points.map(also.value), color: '--text-soft', ...sparse })
   if (low) series.push({ name: 'Low end of the range', values: points.map(low), color: '--text-soft', dashed: true }, { name: 'High end of the range', values: points.map(high), color: '--text-soft', dashed: true })
-  C.lines(body.appendChild(h('div')), labels, series, { format, height: 190, endLabels: Boolean(also), beginAtZero: !low, label: 'Trend over runs', refs: marks.map((m) => ({ x: labels[m.index], label: m.text })),
+  for (const e of extra) series.push({ ...e, values: points.map(e.value) })
+  put(body, h('p', { class: 'trend-key' }, (key || [[name, meaning, 'accent'], ...(also ? [[also.name, also.meaning, 'soft']] : [])]).map(([n, m, c]) => h('span', { class: 'trend-key__item' }, h('i', { class: `trend-key__swatch trend-key__swatch--${c}` }), h('strong', { text: n }), m ? `: ${m}` : ''))))
+  C.lines(body.appendChild(h('div', { class: 'trend' })), labels, series, { format, height: 210, endLabels: false, beginAtZero: !low, label: 'Trend over runs',
+    tip: tip ? (i) => tip(points[i]) : undefined, pickHint: `Click to open this ${what}.`,
+    refs: marks.map((m) => ({ x: labels[m.index], label: m.text, tip: m.tip, onPick: m.page ? () => store.open(...m.page) : undefined })),
     onPick: (l) => { const p = points[labels.indexOf(l)]; if (p) store.open(page(p)[0], page(p)[1]) } })
 }
 
@@ -320,7 +357,7 @@ const latencyWords = (m) => (m && m.p50_ms != null ? `typical query ${secs(m.p50
 const NO_REPLAY = 'No replay yet. A measure-latency or improve-latency run times the workload and records one.'
 const NO_CHECK = 'No valid check yet, so there is no quality number. A run’s page says why each of its checks failed.'
 const NO_QUALITY = 'No quality measurement yet. A measure-quality run answers every question and records one.'
-const NO_TRAFFIC = 'No traffic recorded yet. A measure-latency run reads the server’s log and replays its queries.'
+const NO_TRAFFIC = 'No queries people ran are recorded yet. A measure-latency run reads the server’s log and replays its queries.'
 // The questions as they are now: the ones measured, by split, and how many can be scored.
 function setCounts(qs) {
   const live = qs.filter((q) => q.state === 'selected')
@@ -399,7 +436,10 @@ function targetPicker() {
 const total = (rows, k) => sum(rows, k) ?? 0
 const trafficOf = (src, win) => ({ queries: total(src, 'queries'), runs: total(src, 'runs'), sources: src.length, asks: total(win, 'asks') })
 // The changes on a trend: each candidate of the kind, at its last event.
-const changesOf = (cands, kind) => arr(cands).filter((c) => c.kind === kind && c.candidate_id).map((c) => ({ at: c.last_event_at, text: changeMark(c) }))
+const changesOf = (cands, kind, edits = []) => [
+  ...arr(cands).filter((c) => c.kind === kind && c.candidate_id).map((c) => ({ at: c.last_event_at, text: markWords(c), page: ['candidate', c.candidate_id], tip: [c.title || candidateName(c.candidate_id)] })),
+  // A flaw planted for a demo marks the first measurement of the model it changed.
+  ...(kind === 'quality' ? arr(edits).filter((e) => e.kind === 'planted').map((e) => ({ at: e.at, after: true, text: PLANTED_MARK, page: ['run', e.workflow_run_id], tip: [caveatHead(e.caveat)].filter(Boolean) })) : [])]
 // Kept, or further along. A `predicted` candidate is only proposed: a person has not published it yet.
 const isKept = (c) => KEPT_STATUSES.includes(c.status)
 const RECENT_DAYS = 7  // history_model.RECENT_DAYS: the window the recently_asked view reads
@@ -412,91 +452,156 @@ const trendPoints = (rows, cands) => {
   return arr(rows).filter((r) => r.scored > 0 && (r.in_use !== false || (r.full_candidate && kept.has(r.candidate_id))))
 }
 // A quality headline: the newest kept edit, when it came after the newest measurement; else that measurement.
-const qualityLead = (rows, cands) => { const p = scoredPoints(rows).at(-1); return keptQualityLine(keptAfter(cands, 'quality', p?.started_at)) || qualityNow(p) }
+// On the Overview it leads with the numbers in plain words; the Quality page names the candidate.
+const qualityLead = (rows, cands, edits = null) => {
+  const p = scoredPoints(rows).at(-1)
+  const c = keptAfter(cands, 'quality', p?.started_at)
+  return (edits ? overviewQualityLine(c, arr(edits).find((e) => e.candidate_id === c?.candidate_id)) : keptQualityLine(c)) || qualityNow(p)
+}
 // A latency headline: the newest confirmed change, unless a replay that is not one of its own (its confirm and the
 // same-server replay without it) came after it; else the newest replay.
-const latencyLead = (rows, cands) => {
+const latencyLead = (rows, cands, overview = false) => {
   const own = new Set(arr(cands).flatMap((c) => [c.confirm_run_id, c.side_baseline_run_id]).filter(Boolean))
   const usableRows = arr(rows).filter(usable)
   const other = usableRows.filter((m) => !own.has(m.run_id)).at(-1)
-  return keptLatencyLine(keptAfter(cands, 'latency', other?.started_at)) || latencyNow(usableRows.at(-1))
+  const c = keptAfter(cands, 'latency', other?.started_at)
+  return (overview ? overviewLatencyLine(c) : keptLatencyLine(c)) || latencyNow(usableRows.at(-1))
 }
-// Quality over time: answers right and search found, at each try of the model in use, with each edit marked.
-function qualityTrend(body, rows, cands) {
+// Quality over time: answers right and search found, at each try of the model in use, with each candidate marked.
+function qualityTrend(body, rows, cands, edits = []) {
   const pts = trendPoints(rows, cands)
   if (!pts.length) return put(body, state(NO_QUALITY))
-  trendChart(body, pts, { label: (x) => when(x.started_at), value: (x) => x.pass_rate, name: 'Answers right', also: { name: 'Search found', value: (x) => (x.entities_needed ? x.entities_found / x.entities_needed : null) },
-    format: pct, page: (x) => ['measurement', x.run_id], what: 'measurement', marks: marksOn(pts.map((x) => x.started_at), changesOf(cands, 'quality')) })
+  const planted = new Set(arr(edits).filter((e) => e.kind === 'planted').map((e) => e.workflow_run_id))
+  trendChart(body, pts, { value: (x) => x.pass_rate, name: 'Answers right', meaning: 'the share the judge marked right', also: { name: 'Search found', meaning: 'the share of what they needed that search returned', value: (x) => (x.entities_needed ? x.entities_found / x.entities_needed : null) },
+    format: pct, page: (x) => ['measurement', x.run_id], what: 'measurement', marks: marksOn(pts.map((x) => x.started_at), changesOf(cands, 'quality', edits)),
+    tip: (x) => [cap(qualityPointWhat(x, planted.has(x.workflow_run_id))), ...qualityPointCounts(x)] })
 }
-// Latency over time: the typical query and the slowest 5% at each replay, with each change of tables marked.
+// Latency over time. The two lines are the served model: each replay that is not part of a candidate's test, and the
+// confirm of a kept candidate, which is what is served after it. A candidate's test is drawn as dots beside them, not
+// as a step in the line: its replay with the tables (a lone dot, when it was not kept) and the published model
+// replayed on the same server beside it (a hollow dot).
 function latencyTrend(body, rows, cands) {
   const pts = arr(rows).filter(usable)
   if (!pts.length) return put(body, state(NO_REPLAY))
-  trendChart(body, pts, { label: (x) => when(x.started_at), value: (x) => x.p50_ms, name: 'Typical query', also: { name: 'Slowest 5%', value: (x) => x.p95_ms }, format: secs,
-    page: (x) => ['measurement', x.run_id], what: 'replay', marks: marksOn(pts.map((x) => x.started_at), changesOf(cands, 'latency')) })
+  const lat = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id)
+  const keptConfirm = new Set(lat.filter(isKept).map((c) => c.confirm_run_id).filter(Boolean))
+  const tried = new Set(lat.filter((c) => !isKept(c)).map((c) => c.confirm_run_id).filter(Boolean))
+  const beside = new Set(lat.map((c) => c.side_baseline_run_id).filter(Boolean))
+  const served = (x) => keptConfirm.has(x.run_id) || (!tried.has(x.run_id) && !beside.has(x.run_id))
+  const only = (test, f) => (x) => (test(x) ? f(x) : null)
+  const role = (x) => (beside.has(x.run_id) ? 'the published model, replayed beside a candidate on the same server' : tried.has(x.run_id) ? 'a candidate’s tables, not kept' : keptConfirm.has(x.run_id) ? 'the served model, with the kept tables' : 'the served model')
+  trendChart(body, pts, { value: only(served, (x) => x.p50_ms), name: 'Typical query', also: { name: 'Slowest 5%', value: only(served, (x) => x.p95_ms) }, format: secs,
+    page: (x) => ['measurement', x.run_id], what: 'replay', marks: marksOn(pts.map((x) => x.started_at), changesOf(cands, 'latency')),
+    extra: [
+      { name: 'Without the candidate, typical', value: only((x) => beside.has(x.run_id), (x) => x.p50_ms), color: '--accent', line: false, hollow: true, r: 4, tip: false, gaps: false },
+      { name: 'Without the candidate, slowest 5%', value: only((x) => beside.has(x.run_id), (x) => x.p95_ms), color: '--text-soft', line: false, hollow: true, r: 4, tip: false, gaps: false },
+      { name: 'Candidate not kept, typical', value: only((x) => tried.has(x.run_id), (x) => x.p50_ms), color: '--accent', line: false, r: 4, tip: false, gaps: false },
+      { name: 'Candidate not kept, slowest 5%', value: only((x) => tried.has(x.run_id), (x) => x.p95_ms), color: '--text-soft', line: false, r: 4, tip: false, gaps: false }],
+    key: [['Typical query', 'the blue line: half the queries finish within this time', 'accent'], ['Slowest 5%', 'the grey line: one query in twenty takes this long or longer', 'soft'],
+      ...(beside.size ? [['Hollow dot', 'the published model replayed beside a candidate, on the same server', 'hollow']] : []), ...(tried.size ? [['Lone dot', 'a candidate’s tables that were not kept', 'dot']] : [])],
+    tip: (x) => [cap(role(x)), `Typical query ${secs(x.p50_ms)}`, `Slowest 5% ${secs(x.p95_ms)}`, x.queries ? `${plural(x.queries, 'query', 'queries')} timed` : null].filter(Boolean) })
 }
 const more2 = (page, text) => h('p', { class: 'lead2__say' }, link(page, null, text))
 
-// ---- Overview: the story in three steps ----
+// ---- Overview: quality and latency, each said the same way, then what needs a person ----
+// The newest kept candidate of a kind, and its stored change.
+const newestKept = (cands, kind) => arr(cands).filter((c) => c.kind === kind && c.candidate_id && isKept(c)).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
+const editOf = (edits, c) => (c ? arr(edits).find((e) => e.candidate_id === c.candidate_id) || null : null)
+const undoneOf = (edits, e) => (e?.undoes ? arr(edits).find((x) => x.edit_id === e.undoes) || null : null)
+// The block's kicker becomes a link to its page: the whole section is about what that page shows in full.
+const kickerTo = (body, page) => {
+  const k = body.closest('.block')?.querySelector('.kicker')
+  const first = k?.firstChild
+  if (first && first.nodeType === 3) first.replaceWith(link(page, null, first.textContent))
+}
+// The three lines each section starts with: what it is measured on, where it is now, and what was kept.
+const loopFacts = (on, now, kept) => h('div', { class: 'loop-facts' }, facts([['Measured on', on || 'Nothing yet.'], ['Now', now || 'Not measured yet.'], ['Kept', kept || 'No candidate kept yet.']]))
+// What needs a person, for one loop or both: each line says what to do and opens the page to do it on.
+function needsPerson(kicker, loops) {
+  return block({
+    kicker, span: 12, period: false, allowEmpty: true, reserve: 60, queries: () => [Q.attention],
+    what: 'What the runs cannot settle on their own: keys waiting for review, questions with no usable key, checks that came out invalid, runs that stopped early and were not run again, and candidates a run stopped before deciding. Each line says what to do, and opens the page to do it on.',
+    headline: ([rows]) => { const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop)); return open.length ? [b(plural(open.length, 'thing')), ' to look at.'] : 'Nothing needs a person.' },
+    draw: ([rows], body) => {
+      const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop))
+      if (!open.length) return null
+      const pick = { no_key: [QUESTIONS, 'unusable'], keys: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
+      // The model still names the old pages: the questions are on the Quality page now.
+      const page = (p) => ({ questions: 'quality', set: 'quality' }[p] || p)
+      put(body, h('ul', { class: 'rows' }, open.map((r) => h('li', {}, h('span', {}, h('a', { href: store.linkTo(page(r.opens)), text: r.label, onclick: () => pick[r.what] && picked.set(...pick[r.what]) }), r.todo ? ` ${r.todo}` : ''), h('span', { text: String(r.n) })))))
+    },
+  })
+}
 function overview() {
   return [targetPicker(), builtAfter(), blocks(
     block({
-      kicker: '1. Traffic', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.trafficSources, Q.windows],
-      what: 'The queries people ran on this package, from the server’s log, and the questions they asked. Latency is measured on these queries, and quality on questions like these.',
-      headline: ([src, win]) => trafficLine(trafficOf(src, win)) || NO_TRAFFIC,
-      draw: ([src, win], body) => {
-        const t = trafficOf(src, win)
-        if (!t.runs && !t.asks) return put(body, state(NO_TRAFFIC))
-        put(body, t.runs ? h('ul', { class: 'rows' }, src.map((r) => h('li', {}, r.source_name, h('span', { text: `${plural(r.runs, 'run')} (${pct(r.runs / (t.runs || 1))})` })))) : null,
-          more2('latency', 'See the traffic on the Latency page'))
+      kicker: 'Quality', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.questions, Q.search, Q.candidates, Q.allEdits],
+      what: 'How often the agent answers the package’s questions right. Each point is one measurement of the model people use. Answers right is the share the judge marked right. Search found is the share of what the answers needed that the search tool returned. A candidate is one change the loop tried on the model; each is a marked line, labelled with whether it was kept. Hover a point or a line for what it is, and click it to open it.',
+      draw: ([qs, rows, cands, edits], body) => {
+        kickerTo(body, 'quality')
+        const kept = newestKept(cands, 'quality')
+        const edit = editOf(edits, kept)
+        const p = scoredPoints(rows).at(-1)
+        put(body, loopFacts(measuredOnQuality(setCounts(qs)), overviewQualityLine(keptAfter(cands, 'quality', p?.started_at)) || qualityNow(p), keptQualityWords(edit, undoneOf(edits, edit))))
+        qualityTrend(body, rows, cands, edits)
+        const last = trendPoints(rows, cands).at(-1)
+        put(body, last && last.passed < last.scored ? more2('quality', `${whyNotTitle(last.scored)}: each question it missed, and who owns the fix`) : null,
+          more2('quality', 'See every question, measurement and candidate on the Quality page'))
       },
     }),
     block({
-      kicker: '2. Quality over time', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.search, Q.candidates],
-      what: 'Each point is one measurement of the model people use. Answers right is the share the judge marked right. Search found is the share of what the answers needed that the search tool returned to the agent. A marked point is where an edit to the model was tried.',
-      headline: ([rows, cands]) => qualityLead(rows, cands) || NO_QUALITY,
-      draw: ([rows, cands], body) => { qualityTrend(body, rows, cands); put(body, more2('quality', 'See every question, measurement and edit on the Quality page')) },
-    }),
-    block({
-      kicker: '3. Latency over time', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.latency, Q.candidates],
-      what: 'Each point is one replay of the workload. The typical query is the time half the queries finish within. The slowest 5% is the time one query in twenty takes or exceeds. A marked point is where a set of tables was tried.',
-      headline: ([rows, cands]) => latencyLead(rows, cands) || NO_REPLAY,
-      draw: ([rows, cands], body) => { latencyTrend(body, rows, cands); put(body, more2('latency', 'See every replay and change on the Latency page')) },
-    }),
-    block({
-      kicker: 'Needs a person', span: 12, period: false, allowEmpty: true, reserve: 60, queries: () => [Q.attention],
-      what: 'What the workflows cannot settle on their own: keys waiting for review, questions with no usable key, checks that came out invalid, runs that stopped, and changes a run stopped before deciding.',
-      headline: ([rows]) => (rows.some((r) => r.n > 0) ? [b(plural(rows.filter((r) => r.n > 0).length, 'thing')), ' to look at.'] : null),
-      draw: ([rows], body) => {
-        const open = rows.filter((r) => r.n > 0)
-        if (!open.length) return hide(body)
-        const pick = { no_key: [QUESTIONS, 'unusable'], keys: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
-        // The model still names the old pages: the questions are on the Quality page now.
-        const page = (p) => ({ questions: 'quality', set: 'quality' }[p] || p)
-        put(body, h('ul', { class: 'rows' }, open.map((r) => h('li', {}, h('a', { href: store.linkTo(page(r.opens)), text: r.label, onclick: () => pick[r.what] && picked.set(...pick[r.what]) }), h('span', { text: String(r.n) })))))
+      kicker: 'Latency', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.trafficSources, Q.latency, Q.candidates, Q.allEdits],
+      what: 'How fast the package answers the queries people ran. Each point is one replay of those queries. The typical query is the time half the queries finish within. The slowest 5% is the time one query in twenty takes or exceeds. A latency candidate is a set of faster tables the loop tried; each is a marked line, labelled with whether it was kept. Hover a point or a line for what it is, and click it to open it.',
+      draw: ([src, rows, cands, edits], body) => {
+        kickerTo(body, 'latency')
+        put(body, loopFacts(measuredOnLatency(trafficOf(src, [])), latencyLead(rows, cands, true), keptLatencyWords(editOf(edits, newestKept(cands, 'latency')))))
+        latencyTrend(body, rows, cands)
+        put(body, more2('latency', 'See the queries, every replay and every candidate on the Latency page'))
       },
     }),
-  ), h('p', { class: 'built' }, 'Every ', link('runs', null, 'run'), ' and every ', link('candidates', null, 'change tried'), ' is also listed on its own page.')]
+    needsPerson('Needs a person', ['quality', 'latency', 'both']),
+  ), h('p', { class: 'built' }, 'Every ', link('runs', null, 'run'), ' and every ', link('candidates', null, 'candidate'), ' is also listed on its own page.')]
+}
+
+// Where a page's questions came from: each stored source, with how many questions it gave.
+function fromWhere(qs) {
+  const live = arr(qs).filter((q) => q.state === 'selected')
+  const by = new Map()
+  for (const q of live) { const k = String(q.source || 'not recorded').split(';')[0].trim(); by.set(k, (by.get(k) || 0) + 1) }
+  if (!by.size) return null
+  return h('p', { class: 'lead2__say' }, 'Where they came from: ', [...by].map(([k, n], i) => `${i ? '; ' : ''}${plural(n, 'question')} from ${k}`), '.')
+}
+// Step 3 of a loop's page: each candidate, newest first, with its numbers, whether it was kept and why, and its diff.
+function candidateCards(kind) {
+  return block({
+    kicker: '3. Candidates', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates, Q.allEdits],
+    what: kind === 'quality' ? 'A candidate is one change the loop tried on the model. Each is listed here, newest first: whether it was kept and why, its numbers, and its diff. Open one for everything it recorded.'
+      : 'A latency candidate is a set of faster tables the loop tried. Each is listed here, newest first: whether it was kept and why, its numbers, and its diff. Open one for everything it recorded.',
+    headline: ([cands]) => { const list = arr(cands).filter((c) => c.kind === kind && c.candidate_id); return list.length ? `${plural(list.length, 'candidate')}, ${list.filter(isKept).length} kept.` : 'No candidate has been tried yet.' },
+    draw: ([cands, edits], body) => {
+      const list = arr(cands).filter((c) => c.kind === kind && c.candidate_id).sort((x, y) => new Date(y.last_event_at) - new Date(x.last_event_at))
+      put(body, list.map((c) => h('section', { class: 'part' }, h('h3', {}, link('candidate', c.candidate_id, c.title || candidateName(c.candidate_id)), ' ', status(c.status, candidateStatus(c))),
+        h('p', { class: 'lead2__say', text: [markWords(c), candidateWhy(c, {})].filter(Boolean).join('. ').replace(/\.\./g, '.') }),
+        effectWithTokens(c) ? h('p', { class: 'lead2__say', text: cap(effectWithTokens(c)) }) : null,
+        kind === 'latency' ? h('p', { class: 'lead2__say' }, link('candidate', c.candidate_id, 'Open it for what changed and what was built'), '.') : null,
+        more('Its diff', editParts(c, arr(edits).filter((e) => e.candidate_id === c.candidate_id), arr(edits).filter((e) => e.undone_by === c.candidate_id))))))
+    },
+  })
 }
 
 // ---- Quality: measuring and improving ----
-const QUALITY_TIMELINE = 'Every measurement and edit'
+const QUALITY_TIMELINE = 'Every measurement and candidate'
 function qualityPage() {
   return [pageHead('Quality', 'How often the agent answers this package’s questions right, and what was changed to make that happen more often.'), glossaryLink(),
     blocks(
       block({
-        kicker: 'The rules', span: 12, period: false, allowEmpty: true, reserve: 120, headline: null, queries: () => [Q.questions],
-        what: 'How quality is measured and when an edit is kept, with the numbers this package uses.',
-        draw: ([qs], body) => put(body, h('ul', { class: 'story' }, qualityRules(setCounts(qs)).map((t) => h('li', { text: t })))),
-      }),
-      block({
-        kicker: 'The questions', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questions, Q.setEvents],
-        what: 'The questions every quality measurement answers, and their keys. Only selected questions are measured. A question can be scored once its key is verified.',
+        kicker: '1. What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questions, Q.setEvents],
+        what: 'The questions every quality measurement answers, where they came from, and their keys. Only selected questions are measured. A question can be scored once its key is verified.',
         headline: ([qs]) => (qs.length ? setLine(setCounts(qs)) : 'This package has no questions yet.'),
         draw: ([qs, events], body) => {
           if (!qs.length) return put(body, state('No question is stored for this package. A sample-logs run adds the questions people asked.'))
           const c = setCounts(qs)
-          put(body,
+          put(body, fromWhere(qs),
             plainTable(c.splits, [{ label: 'Split', cell: (x) => SPLIT_NAME[x.split] }, { label: 'Questions', cell: (x) => x.n, num: true }, { label: 'Can be scored', cell: (x) => x.scorable, num: true }, { label: 'What it is for', cell: (x) => SPLIT_FOR[x.split] }]),
             c.live - c.scorable ? h('p', { class: 'lead2__say' }, `${plural(c.live - c.scorable, 'question')} cannot be scored: ${Object.entries(c.why).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', ')}. `,
               showIn(QUESTIONS, 'unusable', 'Show them'), '.') : null,
@@ -507,20 +612,44 @@ function qualityPage() {
               h('span', { class: 'timeline__label' }, (SET_EVENT[e.what] || (() => e.what))(e), e.workflow_run_id && names.run.has(e.workflow_run_id) ? [' · ', link('run', e.workflow_run_id, runName(e.workflow_run_id))] : ''), h('span', { class: 'timeline__status' }))))) : null)
         },
       }),
+      block({
+        kicker: 'The rules', span: 12, period: false, allowEmpty: true, reserve: 120, headline: null, queries: () => [Q.questions],
+        what: 'How quality is measured and when a candidate is kept, with the numbers this package uses.',
+        draw: ([qs], body) => put(body, h('ul', { class: 'story' }, qualityRules(setCounts(qs)).map((t) => h('li', { text: t })))),
+      }),
       questionsTable(),
       block({
-        kicker: 'Quality over time', span: 12, period: false, allowEmpty: true, reserve: 380, queries: () => [Q.search, Q.candidates, Q.story],
-        what: 'Each point is one measurement of the model people use: answers right, and the share of what they needed that search returned. Each edit tried is marked on the chart and listed below in time order, with whether it was kept and why.',
+        kicker: '2. The score over time', span: 12, period: false, allowEmpty: true, reserve: 400, queries: () => [Q.search, Q.candidates, Q.story, Q.allEdits],
+        what: 'Each point is one measurement of the model people use: answers right, and the share of what they needed that search returned. Each candidate is marked on the chart and listed below in time order, with whether it was kept and why.',
         headline: ([rows, cands]) => qualityLead(rows, cands) || NO_QUALITY,
-        draw: ([rows, cands, story], body) => {
-          qualityTrend(body, rows, cands)
+        draw: ([rows, cands, story, edits], body) => {
+          qualityTrend(body, rows, cands, edits)
           const items = [...scoredPoints(rows).map((p) => ({ at: p.started_at, p })), ...arr(cands).filter((c) => c.kind === 'quality' && c.candidate_id).map((c) => ({ at: c.last_event_at, c }))]
             .sort((x, y) => new Date(x.at) - new Date(y.at))
           if (!items.length) return
           put(body, h('p', { class: 'kicker', text: QUALITY_TIMELINE }), h('ol', { class: 'timeline timeline--dated' }, items.map(({ at, p, c }) => h('li', {}, h('span', { class: 'timeline__at', text: when(at) }),
             p ? h('span', { class: 'timeline__label' }, 'Measured ', link('measurement', p.run_id, p.label || measurementName(p.run_id)), h('span', { class: 'timeline__detail', text: ` · ${qualityNow(p) || 'not scored'}` }))
-              : h('span', { class: 'timeline__label' }, 'Tried an edit: ', link('candidate', c.candidate_id, c.title), h('span', { class: 'timeline__detail', text: ` · ${candidateWhy(c, candidateStory(c.candidate_id, story))}${caveatHead(c.run_caveat) ? ` ${caveatHead(c.run_caveat)}` : ''}` })),
+              : h('span', { class: 'timeline__label' }, 'Tried a candidate: ', link('candidate', c.candidate_id, c.title), h('span', { class: 'timeline__detail', text: ` · ${candidateWhy(c, candidateStory(c.candidate_id, story))}${caveatHead(c.run_caveat) ? ` ${caveatHead(c.run_caveat)}` : ''}` })),
             h('span', { class: 'timeline__status' }, c ? status(c.status, candidateStatus(c)) : null)))))
+        },
+      }),
+      block({
+        kicker: 'Why not all of them', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.search, Q.candidates],
+        what: 'For the newest measurement, each question it did not get right: its split, what went wrong (the judge’s reason), who owns the fix, and whether the loop can act on it. Holdout and test questions are never targeted, by design.',
+        headline: ([rows, cands]) => { const p = trendPoints(rows, cands).at(-1); return !p ? NO_QUALITY : p.passed < p.scored ? `${whyNotTitle(p.scored)}: ${plural(p.scored - p.passed, 'question')} not right.` : `${p.passed} of ${p.scored}: every question right.` },
+        draw: ([rows, cands], body) => {
+          const p = trendPoints(rows, cands).at(-1)
+          if (!p || p.passed >= p.scored) return
+          const k = body.closest('.block')?.querySelector('.kicker')?.firstChild
+          if (k && k.nodeType === 3) k.textContent = whyNotTitle(p.scored)
+          const slot = h('div', {})
+          put(body, h('p', { class: 'lead2__say' }, 'From ', link('measurement', p.run_id, p.label || measurementName(p.run_id)), '.'), slot)
+          Promise.all([kitQuery(Q.misses(p.run_id)), kitQuery(Q.runIssues(p.run_id))]).then(([ms, is]) => {
+            const rowsOf = arr(ms).map((a) => ({ a, w: missWords(a, arr(is).filter((x) => x.qid === a.qid)) }))
+            if (!rowsOf.length) return put(slot, missing('The questions it missed were not stored with it.'))
+            put(slot, plainTable(rowsOf, [{ label: 'Question', cell: (r) => link('answer', r.a.key, r.a.question || r.a.qid) }, { label: 'Split', cell: (r) => SPLIT_NAME[r.w.split] || r.w.split },
+              { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Who owns the fix', cell: (r) => r.w.owner }, { label: 'Can the loop act on it?', cell: (r) => r.w.act }]))
+          }, () => put(slot, missing('The questions it missed could not be read.')))
         },
       }),
       block({
@@ -552,6 +681,8 @@ function qualityPage() {
         columns: [{ key: 'kind_label', label: 'Kind' }, { key: 'source_name', label: 'Source' }, { key: 'name', label: 'Name' }, { key: 'questions', label: 'Questions', align: 'right' }, { key: 'delivered', label: 'Search returned it', align: 'right' },
           { key: 'times_missed', label: 'Answers that lacked it', align: 'right' }],
       }),
+      candidateCards('quality'),
+      needsPerson('4. Needs a person', ['quality', 'both']),
     )]
 }
 
@@ -562,86 +693,14 @@ function latencyPage() {
   return [pageHead('Latency', 'How fast this package answers the queries people run, and what was changed to make it faster.'), glossaryLink(),
     blocks(
       block({
-        kicker: 'The newest change', span: 12, period: false, allowEmpty: true, reserve: 90, queries: () => [Q.candidates],
-        what: 'The newest set of tables measured over its built tables with every answer unchanged, when there is one; else the newest set tried. A refused change’s error is on its own page.',
-        headline: ([cands]) => { const c = leadChange(cands); return c ? [b(c.title || candidateName(c.candidate_id)), `. ${cap(candidateStatus(c))}.`] : 'No set of tables tried yet.' },
-        draw: ([cands], body) => {
-          const c = leadChange(cands)
-          if (!c) return put(body, state('No change has been tried yet. An improve-latency run simulates sets of tables, then proposes one.'))
-          put(body, h('p', { class: 'lead2__say' }, c.effect_kind === 'measured' ? `${cap(effectText(c))}. ${baselineLine(c.baseline_basis)} ` : '', link('candidate', c.candidate_id, 'Open this change'), '.'))
-        },
-      }),
-      block({
-        kicker: 'The rules', span: 6, period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.options, Q.domains],
-        what: 'What a change must do to be kept, with the values the newest simulation used.',
-        draw: ([opts, doms], body) => put(body, h('ul', { class: 'story' }, latencyRules(arr(opts)[0], doms).map((t) => h('li', { text: t })))),
-      }),
-      block({
-        kicker: 'The workload', span: 6, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.latestTimings, Q.trafficSources, Q.windows],
-        what: 'The queries each replay times: the ones the server’s log held, each with how often it ran. A replay runs each one cold, so no cached result makes it look fast.',
+        kicker: '1. What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.latestTimings, Q.trafficSources, Q.windows],
+        what: 'The queries people ran, which each replay times: the ones the server’s log held, each with how often it ran. A replay runs each one cold, so no cached result makes it look fast.',
         headline: ([rows]) => workloadLine({ queries: arr(rows).length, runs: total(rows, 'times_run') }) || NO_TRAFFIC,
         draw: ([rows, src, win], body) => {
           if (!arr(rows).length) return put(body, state(NO_TRAFFIC))
           const asks = total(win, 'asks')
           put(body, h('ul', { class: 'rows' }, src.map((r) => h('li', {}, r.source_name, h('span', { text: `${plural(r.queries, 'query', 'queries')}, ${plural(r.runs, 'run')}` })))),
             asks ? h('p', { class: 'lead2__say', text: `The logs also held ${plural(asks, 'question')} people asked. Quality is measured on questions like these.` }) : null)
-        },
-      }),
-      block({
-        kicker: 'Latency over time', span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.latency, Q.candidates],
-        what: 'Each point is one replay of the workload. A query the workload runs ten times counts ten times. Each set of tables tried is marked on the chart and listed below in time order.',
-        headline: ([rows, cands]) => latencyLead(rows, cands) || NO_REPLAY,
-        draw: ([rows, cands], body) => {
-          latencyTrend(body, rows, cands)
-          const reps = arr(rows)
-          const t = reps.filter(usable).at(-1)
-          if (t) {
-            const known = bytesKnown(reps.filter(usable).map((m) => (m.bytes_recorded ? m.bytes_weighted : null)))
-            put(body, part('What it costs the database', facts([['Database time, one run of each query', span(t.total_ms)], ['Bytes read a day', known === 'none' ? null : bytes(t.bytes_weighted) ?? '–']]),
-              known === 'none' ? h('p', { class: 'missing', text: noBytesNote() }) : known === 'some' ? h('p', { class: 'missing', text: SOME_BYTES_NOTE }) : null))
-          }
-          const items = [...reps.map((m) => ({ at: m.started_at, m })), ...arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id).map((c) => ({ at: c.last_event_at, c }))].sort((x, y) => new Date(x.at) - new Date(y.at))
-          if (!items.length) return
-          put(body, h('p', { class: 'kicker', text: 'Every replay and change' }), h('ol', { class: 'timeline timeline--dated' }, items.map(({ at, m, c }) => h('li', {}, h('span', { class: 'timeline__at', text: when(at) }),
-            m ? h('span', { class: 'timeline__label' }, 'Replayed ', link('measurement', m.run_id, m.label || measurementName(m.run_id)), h('span', { class: 'timeline__detail', text: ` · ${usable(m) ? latencyNow(m) : notMeasured(m)}` }))
-              : h('span', { class: 'timeline__label' }, 'Tried tables: ', link('candidate', c.candidate_id, c.title), h('span', { class: 'timeline__detail', text: ` · ${candidateWhy(c, {}) || cap(c.status_label)}` })),
-            h('span', { class: 'timeline__status' }, c ? status(c.status, candidateStatus(c)) : null)))))
-        },
-      }),
-      block({
-        kicker: 'Each change: forecast and measured', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates, Q.options, Q.allPairs],
-        what: 'Each set of tables an improve-latency run wrote. Forecast is what the simulator predicted for the whole workload. Measured is a replay once a person published the tables. Open a change for how the forecast was made and the other sets of tables it was chosen over.',
-        headline: ([cands]) => { const n = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id).length; return n ? `${plural(n, 'set', 'sets')} of tables tried.` : 'No set of tables tried yet.' },
-        draw: ([cands, opts, pairs], body) => {
-          const mine = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id)
-          // A refused change names the queries it was refused for, from its latest confirm replay.
-          const refused = (c) => (c.status === 'answers_changed' ? refusalLines(arr(pairs).filter((p) => p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))) : [])
-          if (!mine.length) return put(body, state('No change has been tried yet. An improve-latency run simulates sets of tables, then proposes one.'))
-          const forecast = (c) => { const o = tablesOf(opts, c); return o ? forecastWords(o) : c.effect_kind === 'predicted' ? effectText(c) : '' }
-          const measured = (c) => (c.effect_kind === 'measured' ? `${cap(effectText(c))}. ${baselineLine(c.baseline_basis)}` : c.status === 'predicted' ? 'Not yet: a person publishes it first' : '')
-          put(body, plainTable(mine, [{ label: 'Change', cell: (c) => c.title || c.candidate_id }, { label: 'Status', cell: (c) => [status(c.status, candidateStatus(c)), refusedShort(refused(c).length) ? h('p', { class: 'text text--prose', text: refusedShort(refused(c).length) }) : null] }, { label: 'Forecast', cell: forecast }, { label: 'Measured', cell: measured }], { open: (c) => ['candidate', c.candidate_id] }))
-        },
-      }),
-      queryTimes(LATEST),
-      block({
-        kicker: 'Targets by source', span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.domains, Q.domainOptions],
-        what: 'Each source the package publishes has two targets: how old its data may be, and a time its slowest 5% of runs must stay under. This is each source against those targets with the tables the newest simulation chose. A report’s load time is an estimate: its tiles load a few at a time.',
-        headline: ([rows]) => {
-          if (!rows.length) return 'No simulation has checked the sources against their targets yet.'
-          const met = rows.filter((r) => isTrue(r.meets)).length
-          return [b(`${met} of ${plural(rows.length, 'source')} meet their targets`), isTrue(rows[0].closest) ? '. No set of tables meets every target, so the one that misses by least was chosen.' : '.']
-        },
-        draw: ([rows, all], body) => {
-          if (!rows.length) return put(body, state('No simulation has checked the sources against their targets yet. An improve-latency run does, before it proposes tables.'))
-          const known = bytesKnown(rows.map((r) => r.warehouse_bytes_per_day))
-          put(body,
-            plainTable(rows, [{ label: 'Source', cell: (r) => r.domain }, { label: 'Meets its targets?', cell: meetsWords }, { label: 'Data age: allowed, then with these tables', cell: freshWords },
-              { label: 'Slowest 5% of runs, against its target', cell: tailWords }, { label: 'Slowest report', cell: reportWords }, { label: 'Table builds a day', cell: (r) => (r.build_ms_per_day ? span(r.build_ms_per_day) : 'None') },
-              known === 'none' ? null : { label: 'Bytes read a day', cell: (r) => bytesCell(r.warehouse_bytes_per_day) }, { label: 'Answered from', cell: (r) => (r.serving === 'warehouse' ? 'The database, live' : r.serving ?? '') }, { label: 'Measured after the build', optional: true, cell: measuredWords }]),
-            known === 'some' ? h('p', { class: 'missing', text: SOME_BYTES_NOTE }) : null,
-            arr(all).length ? more('Every set of tables the simulator scored, by source', plainTable(all, [{ label: 'Source', cell: (r) => r.domain }, { label: 'Tables', cell: (r) => (isTrue(r.chosen) ? [r.option, ' ', tone('chosen', 'good')] : r.option) },
-              { label: 'Slowest 5%', cell: (r) => secs(r.p95_ms) ?? '', num: true }, { label: 'Report load (estimate)', cell: (r) => secs(r.report_load_ms) ?? '', num: true }, { label: 'Refreshed', cell: (r) => (r.staleness_hours == null ? 'Never: answered live' : `Every ${r.staleness_hours} hours`) },
-              { label: 'Meets its targets?', cell: meetsWords }], { limit: 40 })) : null)
         },
       }),
       tableBlock({
@@ -663,6 +722,70 @@ function latencyPage() {
         columns: [{ key: 'window', label: 'Dates read' }, { key: 'asks', label: 'Asks', align: 'right' }, { key: 'question_groups', label: 'Different questions', align: 'right' },
           { key: 'covered', label: 'Asks already in the list' }, { key: 'sampled', label: 'New questions added', align: 'right' }, { key: 'workflow_run_id', label: 'Run', format: runName }],
       }),
+      block({
+        kicker: 'The rules', span: 12, period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.options, Q.domains],
+        what: 'What a candidate must do to be kept, with the values the newest simulation used.',
+        draw: ([opts, doms], body) => put(body, h('ul', { class: 'story' }, latencyRules(arr(opts)[0], doms).map((t) => h('li', { text: t })))),
+      }),
+      block({
+        kicker: 'Targets by source', span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.domains, Q.domainOptions],
+        what: 'Each source the package publishes has two targets: how old its data may be, and a time its slowest 5% of runs must stay under. This is each source against those targets with the tables the newest simulation chose. A report’s load time is an estimate: its tiles load a few at a time.',
+        headline: ([rows]) => {
+          if (!rows.length) return 'No simulation has checked the sources against their targets yet.'
+          const met = rows.filter((r) => isTrue(r.meets)).length
+          return [b(`${met} of ${plural(rows.length, 'source')} meet their targets`), isTrue(rows[0].closest) ? '. No set of tables meets every target, so the one that misses by least was chosen.' : '.']
+        },
+        draw: ([rows, all], body) => {
+          if (!rows.length) return put(body, state('No simulation has checked the sources against their targets yet. An improve-latency run does, before it proposes tables.'))
+          const known = bytesKnown(rows.map((r) => r.warehouse_bytes_per_day))
+          put(body,
+            plainTable(rows, [{ label: 'Source', cell: (r) => r.domain }, { label: 'Meets its targets?', cell: meetsWords }, { label: 'Data age: allowed, then with these tables', cell: freshWords },
+              { label: 'Slowest 5% of runs, against its target', cell: tailWords }, { label: 'Slowest report', cell: reportWords }, { label: 'Table builds a day', cell: (r) => (r.build_ms_per_day ? span(r.build_ms_per_day) : 'None') },
+              known === 'none' ? null : { label: 'Bytes read a day', cell: (r) => bytesCell(r.warehouse_bytes_per_day) }, { label: 'Answered from', cell: (r) => (r.serving === 'warehouse' ? 'The database, live' : r.serving ?? '') }, { label: 'Measured after the build', optional: true, cell: measuredWords }]),
+            known === 'some' ? h('p', { class: 'missing', text: SOME_BYTES_NOTE }) : null,
+            arr(all).length ? more('Every set of tables the simulator scored, by source', plainTable(all, [{ label: 'Source', cell: (r) => r.domain }, { label: 'Tables', cell: (r) => (isTrue(r.chosen) ? [r.option, ' ', tone('chosen', 'good')] : r.option) },
+              { label: 'Slowest 5%', cell: (r) => secs(r.p95_ms) ?? '', num: true }, { label: 'Report load (estimate)', cell: (r) => secs(r.report_load_ms) ?? '', num: true }, { label: 'Refreshed', cell: (r) => (r.staleness_hours == null ? 'Never: answered live' : `Every ${r.staleness_hours} hours`) },
+              { label: 'Meets its targets?', cell: meetsWords }], { limit: 40 })) : null)
+        },
+      }),
+      block({
+        kicker: '2. The score over time', span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.latency, Q.candidates],
+        what: 'Each point is one replay of the workload. A query the workload runs ten times counts ten times. Each candidate (a set of faster tables) is marked on the chart and listed below in time order.',
+        headline: ([rows, cands]) => latencyLead(rows, cands) || NO_REPLAY,
+        draw: ([rows, cands], body) => {
+          latencyTrend(body, rows, cands)
+          const reps = arr(rows)
+          const t = reps.filter(usable).at(-1)
+          if (t) {
+            const known = bytesKnown(reps.filter(usable).map((m) => (m.bytes_recorded ? m.bytes_weighted : null)))
+            put(body, part('What it costs the database', facts([['Database time, one run of each query', span(t.total_ms)], ['Bytes read a day', known === 'none' ? null : bytes(t.bytes_weighted) ?? '–']]),
+              known === 'none' ? h('p', { class: 'missing', text: noBytesNote() }) : known === 'some' ? h('p', { class: 'missing', text: SOME_BYTES_NOTE }) : null))
+          }
+          const items = [...reps.map((m) => ({ at: m.started_at, m })), ...arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id).map((c) => ({ at: c.last_event_at, c }))].sort((x, y) => new Date(x.at) - new Date(y.at))
+          if (!items.length) return
+          put(body, h('p', { class: 'kicker', text: 'Every replay and candidate' }), h('ol', { class: 'timeline timeline--dated' }, items.map(({ at, m, c }) => h('li', {}, h('span', { class: 'timeline__at', text: when(at) }),
+            m ? h('span', { class: 'timeline__label' }, 'Replayed ', link('measurement', m.run_id, m.label || measurementName(m.run_id)), h('span', { class: 'timeline__detail', text: ` · ${usable(m) ? latencyNow(m) : notMeasured(m)}` }))
+              : h('span', { class: 'timeline__label' }, 'Tried tables: ', link('candidate', c.candidate_id, c.title), h('span', { class: 'timeline__detail', text: ` · ${candidateWhy(c, {}) || cap(c.status_label)}` })),
+            h('span', { class: 'timeline__status' }, c ? status(c.status, candidateStatus(c)) : null)))))
+        },
+      }),
+      candidateCards('latency'),
+      block({
+        kicker: 'Each candidate: forecast and measured', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates, Q.options, Q.allPairs],
+        what: 'Each set of tables an improve-latency run wrote. Forecast is what the simulator predicted for the whole workload. Measured is a replay once a person published the tables. Open a candidate for how the forecast was made and the other sets of tables it was chosen over.',
+        headline: ([cands]) => { const n = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id).length; return n ? `${plural(n, 'set', 'sets')} of tables tried.` : 'No set of tables tried yet.' },
+        draw: ([cands, opts, pairs], body) => {
+          const mine = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id)
+          // A refused change names the queries it was refused for, from its latest confirm replay.
+          const refused = (c) => (c.status === 'answers_changed' ? refusalLines(arr(pairs).filter((p) => p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))) : [])
+          if (!mine.length) return put(body, state('No candidate has been tried yet. An improve-latency run simulates sets of tables, then proposes one.'))
+          const forecast = (c) => { const o = tablesOf(opts, c); return o ? forecastWords(o) : c.effect_kind === 'predicted' ? effectText(c) : '' }
+          const measured = (c) => (c.effect_kind === 'measured' ? `${cap(effectText(c))}. ${baselineLine(c.baseline_basis)}` : c.status === 'predicted' ? 'Not yet: a person publishes it first' : '')
+          put(body, plainTable(mine, [{ label: 'Change', cell: (c) => c.title || c.candidate_id }, { label: 'Status', cell: (c) => [status(c.status, candidateStatus(c)), refusedShort(refused(c).length) ? h('p', { class: 'text text--prose', text: refusedShort(refused(c).length) }) : null] }, { label: 'Forecast', cell: forecast }, { label: 'Measured', cell: measured }], { open: (c) => ['candidate', c.candidate_id] }))
+        },
+      }),
+      queryTimes(LATEST),
+      needsPerson('4. Needs a person', ['latency', 'both']),
     )]
 }
 const glossaryLink = () => h('p', { class: 'built' }, link('glossary', null, 'What the words mean'))
@@ -670,16 +793,16 @@ const glossaryLink = () => h('p', { class: 'built' }, link('glossary', null, 'Wh
 // ---- Runs ----
 const RUNS = 'Every run'
 const QUESTIONS = 'Every question and its key'
-const CANDIDATES = 'Every change tried'
+const CANDIDATES = 'Every candidate'
 // Why a kind of work stopped, in words: "stopped: the logs could not be read".
 const stopWords = (k) => `${k.status === 'lost' ? 'no end was recorded' : k.status_label}${k.reason_label ? `: ${k.reason_label}` : ''}`
 function runsTable({ kicker, limit = null }) {
   return tableBlock({
     kicker, queries: () => [Q.runs, Q.runTotal], open: { entity: 'run', key: 'workflow_run_id' }, sort: { key: 'started_at', desc: true },
     cut: limit ? null : ([rows, total]) => listedOf(rows.length, arr(total)[0]?.runs, 'run'),
-    what: 'One row for each workflow run: what it ran, when, on which version of the package, and what it found, in one sentence. A quality number is counted only from a valid check, as the lower to the higher of its two tries; an improve run says its baseline. A latency number is its replay’s typical query and slowest 5%. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
+    what: 'One row for each run: what it ran, when, on which version of the package, and what it found, in one sentence. A quality number is counted only from a valid check, as the lower to the higher of its two tries; an improve run says its baseline. A latency number is its replay’s typical query and slowest 5%. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
     rows: ([rows]) => rows.slice(0, limit ?? rows.length).map((w) => ({ ...w, result: runOutcome(w), where: runPlaces(w), kinds_run: arr(w.kinds).map((k) => k.kind) })),
-    empty: 'No workflow run has been recorded for this package yet. Each optimize workflow records its run here as it starts.',
+    empty: 'No run has been recorded for this package yet. Each optimize workflow records its run here as it starts.',
     fold: { test: stoppedEarly, summary: (n) => `Show ${plural(n, 'run')} that stopped early` },
     filter: limit ? null : { label: 'Show runs that', initial: 'all', none: (o) => `No run ${o.label.toLowerCase()} yet.`, options: [{ key: 'all', label: 'Did anything', test: () => true },
       ...['measure_quality', 'improve_quality', 'measure_latency', 'improve_latency'].map((k) => ({ key: k, label: KIND_WORDS[k], test: (w) => w.kinds_run.includes(k) }))] },
@@ -690,7 +813,7 @@ function runsTable({ kicker, limit = null }) {
   })
 }
 const KIND_WORDS = { measure_quality: 'Measured quality', improve_quality: 'Improved quality', measure_latency: 'Measured latency', improve_latency: 'Improved latency' }
-const runsPage = () => [pageHead('Runs', 'Every workflow run on this package, newest first. A run is one request, start to finish. Open one for its story: what it was asked, what it measured, what it tried, and why it ended as it did.'), blocks(runsTable({ kicker: RUNS }))]
+const runsPage = () => [pageHead('Runs', 'Every run on this package, newest first. A run is one request, start to finish. Open one for its story: what it was asked, what it measured, what it tried, and why it ended as it did.'), blocks(runsTable({ kicker: RUNS }))]
 
 // ---- One run ----
 // Which model a pair of tries measured, in words.
@@ -699,7 +822,7 @@ const measuredWhat = (m) => (isTrue(m.confirms_kept) ? 'The whole set: the confi
   : m.selection_reason_label ? `The whole set (focus fell back: ${m.selection_reason_label})` : 'The whole set')
 // The confirm check is a candidate check of every question; its first measurement says so.
 const isConfirmCheck = (k, ms) => arr(ms).some((m) => isTrue(m.confirms_kept) && m.run_id === String(k.run_a || '').split(',')[0])
-const triedModel = (k, ms = []) => (isConfirmCheck(k, ms) ? 'Every kept edit, on every question: the confirm check' : k.role === 'candidate' ? candidateName(k.candidate_id) : k.role === 'confirm' ? 'The published version, after the candidate was merged' : k.role === 'baseline' ? 'The published model, before any edit' : 'The published model')
+const triedModel = (k, ms = []) => (isConfirmCheck(k, ms) ? 'Every kept candidate, on every question: the confirm check' : k.role === 'candidate' ? candidateName(k.candidate_id) : k.role === 'confirm' ? 'The published version, after the candidate was merged' : k.role === 'baseline' ? 'The published model, before any candidate' : 'The published model')
 const TRY = { a: 'try 1', b: 'try 2' }
 // One measurement's result in a few words.
 const measurementResult = (m) => (m.kind === 'quality' ? (m.passed == null ? 'Not scored' : `${of(m.passed, m.questions)} right`) : !usable(m) ? cap(notMeasured(m)) : `${cap(latencyWords(m) ?? 'no time recorded')}${m.failed ? `; ${m.failed} of ${m.queries} failed` : ''}`)
@@ -742,7 +865,7 @@ function runPage(s) {
         },
       }),
       block({
-        kicker: 'What this run did', period: false, allowEmpty: true, reserve: 220, queries: () => [...Q.run(id), Q.story],
+        kicker: 'What this run did', period: false, allowEmpty: true, reserve: 220, queries: () => [...Q.run(id), Q.story, Q.runEdits(id)],
         what: 'The run’s story, written from its rows: what it was asked (in one line, with the full text behind a toggle), what it measured, what it tried, and what became of each candidate, with the reason written from the keep rule’s evidence. What it took is in time, turns and tokens.',
         headline: (rs) => { const w = arr(detail(rs).run)[0]; return w ? [b(w.title), `. ${runOutcome(w)}`] : 'This run is not in the history.' },
         draw: (rs, body) => {
@@ -751,7 +874,7 @@ function runPage(s) {
           if (!w) return put(body, state('This run is not in the history this version of the app reads. It may have been recorded after this version was built: open the newest version of the app.'))
           const ms = arr(d.measurements).filter((m) => m.run_id)
           const evals = ms.filter((m) => m.kind === 'quality')
-          put(body, runCaveat(w.caveat), w.request ? [h('p', { class: 'asked', text: `Asked: ${requestSummary(w)}` }), more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null)] : missing('What it was asked was not stored with this run.'),
+          put(body, runCaveat(w.caveat), arr(rs[7]).filter((e) => e.kind === 'planted').map((e) => part(plantedTitle, editView(e))), w.request ? [h('p', { class: 'asked', text: `Asked: ${requestSummary(w)}` }), more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null)] : missing('What it was asked was not stored with this run.'),
             facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
               ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Answerer turns', sum(evals, 'turns_total')], ['Answerer tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null]]),
             h('ul', { class: 'story' }, runStory(d, w, rs[6])))
@@ -853,7 +976,7 @@ function runStory(d, w, story) {
     out.push(h('li', {}, 'It read the logs from ', b2(day(s.window_start)), ' to ', b2(day(s.window_end)), `: ${s.asks ?? '?'} asks in ${s.question_groups ?? '?'} distinct questions`, s.share_covered_by_set != null ? `, ${pct(s.share_covered_by_set)} of the asks already covered by the set` : '', `. It picked ${s.sampled ?? 0} new ${s.log_kind}.`))
   }
   for (const k of arr(d.checks).filter((x) => x.check_n != null && isConfirmCheck(x, d.measurements))) {
-    out.push(h('li', {}, 'Before the pull request it measured every kept edit on every question, the confirm check: ', b2(`${of(k.passed_a, k.cases) ?? '?'} and ${of(k.passed_b, k.cases) ?? '?'} right`), '. The check is ', status(k.verdict, k.verdict), '.'))
+    out.push(h('li', {}, 'Before the pull request it measured every kept candidate on every question, the confirm check: ', b2(`${of(k.passed_a, k.cases) ?? '?'} and ${of(k.passed_b, k.cases) ?? '?'} right`), '. The check is ', status(k.verdict, k.verdict), '.'))
   }
   for (const k of arr(d.checks).filter((x) => x.check_n != null && x.role !== 'candidate')) {
     const test = arr(d.check_splits).filter((x) => x.check_n === k.check_n && x.split === 'test')
@@ -927,16 +1050,31 @@ const candidateRow = (c, evidence) => ({ ...c, state: candidateStatus(c), why: c
 const CANDIDATE_COLUMNS = [{ key: 'candidate_id', label: 'Candidate', format: candidateName }, { key: 'state', label: 'Status' }, { key: 'effect', label: 'Effect (quality: right before → with it, try 1 and try 2, on the questions its tries answered)' }, { key: 'why', label: 'Why' }, { key: 'pr', label: 'Pull request' }]
 function candidatesPage() {
   const is = (...ss) => (c) => ss.includes(c.status)
-  return [pageHead('Candidates', 'Every attempt to improve this package, each listed once. A quality candidate is kept only by the keep rule. A latency candidate is proposed with its prediction, then confirmed by a replay once a person publishes it, refused if that replay changed an answer, or left undecided if the replay settled nothing (the latest replay decides). Open one for what it changed and the evidence.'),
+  return [pageHead('Candidates', 'Every candidate tried on this package, each listed once. A quality candidate is kept only by the keep rule. A latency candidate is proposed with its prediction, then confirmed by a replay once a person publishes it, refused if that replay changed an answer, or left undecided if the replay settled nothing (the latest replay decides). Open one for what it changed and the evidence.'),
     blocks(tableBlock({
       kicker: CANDIDATES, queries: () => [Q.candidates, Q.story, Q.candidateCounts], open: { entity: 'candidate', key: 'candidate_id' },
       cut: ([rows, , counts]) => listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate'),
       what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence.',
-      rows: ([rows, story]) => rows.map((c) => candidateRow(c, story)), empty: 'No edit to the package has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
+      rows: ([rows, story]) => rows.map((c) => candidateRow(c, story)), empty: 'No candidate has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
       filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept or further', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'rejected', label: 'Rejected', test: is('rejected') },
         { key: 'inconclusive', label: 'Inconclusive', test: is('inconclusive') }, { key: 'undecided', label: 'Left undecided', test: (c) => c.undecided || c.status === 'undecided' }] },
       columns: [...CANDIDATE_COLUMNS, { key: 'run', label: 'Run' }],
     }))]
+}
+// The page's parts a headline links to: each part carries an id of its own.
+const jumpTo = (body, key) => body.closest('.block')?.querySelector(`[data-part="${key}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+const PREDICTED = 'What the planner predicted, before building'
+// What a latency candidate built: one row a table, read from the build rows its replays recorded, each matched to
+// the annotation in its diff that asked for it. A value a build did not record says so.
+function builtPart(builds, edit) {
+  const notes = tableAnnotations(edit?.diff)
+  const rows = arr(builds).map((b) => ({ b, w: builtTableWords(b, notes) }))
+  return h('section', { class: 'part', 'data-part': 'what-was-built' }, h('h3', { text: 'What was built' }),
+    rows.length ? plainTable(rows, [{ label: 'Table', cell: (r) => r.w.what }, { label: 'Annotation', cell: (r) => h('code', { text: r.w.annotation }) }, { label: 'From', cell: (r) => r.w.from },
+      { label: 'Rows', cell: (r) => r.w.rows, num: true }, { label: 'Size', cell: (r) => r.w.size, num: true }, { label: 'Build time', cell: (r) => r.w.took, num: true }, { label: 'Built', cell: (r) => r.w.at },
+      { label: 'Run', cell: (r) => link('measurement', r.b.run_id, measurementName(r.b.run_id)) },
+      { label: 'Queries answered from it', cell: (r) => [r.w.answered, r.w.queries.length ? ': ' : '', r.w.queries.map((q, i) => [i ? ', ' : '', link('query', q, q)])] }])
+      : missing('No build of its tables was recorded. A replay records each table it built once a person publishes the tables.'))
 }
 function candidatePage(s) {
   const id = s.id
@@ -945,8 +1083,8 @@ function candidatePage(s) {
     head({ crumbs: () => { const wf = names.candidate.get(id)?.workflow_run_id; return [['candidates', null, 'Candidates'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => candidateName(id) }),
     blocks(
       block({
-        kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id), Q.candidatePairs(id)],
-        what: 'The candidate’s story in one line, then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with 3 tries a side (5 for a single target). The keep rule decides on every dev question: a question is gained when it passes more of its tries with the candidate, lost when fewer, and net is gained minus lost. A candidate is kept when net is above 0 and no holdout question that always passed fails with it. Every lost question is listed. A lot of movement (lost at least as many as net), a lost question that passed every try before, a lost question tagged critical, or undoing an earlier kept edit asks the conductor to explain the trade, and that explanation is shown here. Why it ended as it did is written from that evidence, not from the name of the rule.',
+        kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id), Q.candidatePairs(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.builtTables(id)],
+        what: 'The candidate’s story in one line, then what it changed in the model’s files (added lines in green, removed in red; a long diff opens closed), then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with 3 tries a side (5 for a single target). The keep rule decides on every dev question: a question is gained when it passes more of its tries with the candidate, lost when fewer, and net is gained minus lost. A candidate is kept when net is above 0 and no holdout question that always passed fails with it. Every lost question is listed. A lot of movement (lost at least as many as net), a lost question that passed every try before, a lost question tagged critical, or undoing an earlier kept candidate asks the conductor to explain the trade, and that explanation is shown here. Why it ended as it did is written from that evidence, not from the name of the rule.',
         headline: (rs) => {
           const c = row(rs)
           if (!c) return 'This candidate is not in the history.'
@@ -963,6 +1101,9 @@ function candidatePage(s) {
           // Only the latest confirm's queries explain a refusal; an older confirm may have been fixed since.
           const refused = c.status === 'answers_changed' ? refusalLines(arr(rs[4]).filter((p) => !c.confirm_run_id || p.candidate_run_id === c.confirm_run_id)) : []
           put(body, runCaveat(c.run_caveat),
+            c.kind === 'latency' ? h('p', { class: 'lead2__say' }, 'Jump to ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(body, 'what-changed') }, text: 'what changed' }), ' or ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(body, 'what-was-built') }, text: 'what was built' }), '.') : null,
+            editParts(c, rs[5], rs[6]),
+            c.kind === 'latency' ? builtPart(rs[7], arr(rs[5])[0]) : null,
             refused.length ? part(refused.length === 1 ? 'The query it was refused for' : `The ${refused.length} queries it was refused for`, h('ul', { class: 'story' }, refused.map((x) => h('li', { text: x })))) : null,
             c.kind === 'latency' && c.effect_kind === 'measured' ? part('Compared with', h('p', { class: 'text text--prose', text: baselineLine(c.baseline_basis) })) : null,
             st.score && st.score.explanation ? part('The conductor’s explanation of the trade', h('p', { class: 'text text--prose', text: st.score.explanation })) : null,
@@ -970,12 +1111,12 @@ function candidatePage(s) {
             st.regressions.length ? part(st.regressions.length === 1 ? 'The question that regressed' : `The ${st.regressions.length} questions that regressed`, h('ul', { class: 'story' }, st.regressions.map((r) => h('li', {}, link('question', r.qid, r.question || r.qid), `: passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} tries before, failed ${r.candidate_failed} of ${r.candidate_attempts} with this candidate. `,
               r.failed_answer_key ? link('answer', r.failed_answer_key, 'Open a failing answer') : null, r.failed_judge_reason ? [' The judge said: “', r.failed_judge_reason, '”', wasCut(r.failed_judge_reason) ? ` ${CUT_NOTE}` : ''] : '')))) : null,
             c.why ? part('Why it went past a gate', h('p', { class: 'text text--prose', text: `${gateWords(c.gates)}. The conductor’s reason: “${c.why}”` })) : null,
-            part('What it changed, and why', c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the edit.' : 'Its title and summary were not stored: an older run did not record them. The run’s reply or pull request describes the edit.')),
+            part('What it changed, and why', c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the candidate.' : 'Its title and summary were not stored: an older run did not record them. The run’s reply or pull request describes the candidate.')),
             facts([['Kind', c.kind_label], ['Status', status(c.status, candidateStatus(c))], ['Run', link('run', c.workflow_run_id, runName(c.workflow_run_id))],
               ['Built on', c.base_candidate_id ? link('candidate', c.base_candidate_id, `Kept candidate: ${candidateName(c.base_candidate_id)}`) : `The published model${c.base_version ? `, version ${c.base_version}` : ''}`],
               [isTrue(c.screened_on_focus) ? 'Right on its focus questions, try 1 and try 2' : 'Right over the whole set, try 1 and try 2', c.kind === 'quality' ? effectText(c) : null], ['Tokens per answer, before and with it', tokenChangeText(c)], ['Pull request', c.pr_url || c.pr_number ? h('span', {}, prLink(c)) : null], ['Published as', c.version]]),
             targets.length ? part(targets.length === 1 ? 'The question it aimed to fix' : `The ${targets.length} questions it aimed to fix`, h('ul', { class: 'rows' }, targets.map((q) => h('li', {}, link('question', q, questionText(q)))))) : null,
-            opt ? part('The tables it proposed', h('p', { text: `${LATENCY_GOAL} ${FORECAST_METHOD}` }), optionFacts(opt), h('p', { class: 'lead2__say' }, link('option', opt.key, 'Open them'), ' for each query’s forecast time with them.')) : null,
+            opt ? more(PREDICTED, h('p', { text: `${LATENCY_GOAL} ${FORECAST_METHOD}` }), optionFacts(opt), h('p', { class: 'lead2__say' }, link('option', opt.key, 'Open them'), ' for each query’s forecast time with them.')) : null,
             part('Its life', h('ol', { class: 'timeline timeline--dated' }, rs[1].map((e) => h('li', {}, h('span', { class: 'timeline__at', text: when(e.at) }),
               h('span', { class: 'timeline__label' }, EVENT_WORDS[e.event] || e.event, e.event === 'predicted' && METRIC_WORDS[e.metric] && secsChange(e.before, e.after) ? h('span', { class: 'timeline__detail', text: ` · ${METRIC_WORDS[e.metric] || ''}${secsChange(e.before, e.after)} (${BASIS_WORDS[e.basis] || e.basis})` }) : null,
                 e.event === 'undecided' && e.undecided_words ? h('span', { class: 'timeline__detail', text: `: ${e.undecided_words}` }) : null,
@@ -991,27 +1132,12 @@ function candidatePage(s) {
       }),
       tableBlock({
         kicker: 'Each query, before and with it', queries: () => [Q.candidatePairs(id), Q.names], hideEmpty: true, open: { entity: 'query', key: 'query_id' },
-        what: 'A latency candidate, query by query: each confirm replay against the base replayed on the same server (beside it, or in the same run), else the candidate’s earlier baseline. The time is the typical (median) of the timed repeats, and its noise band runs from the fastest to the slowest. A change whose two bands overlap is within the noise. Rows changed means the two sides returned different rows: the data moved between them, or the edit changed an answer. What answered it is the tier of the table that answered the candidate’s last timed call; none means the database, live. Most time lost first, counted as often as the workload runs each query.',
+        what: 'A latency candidate, query by query: each confirm replay against the base replayed on the same server (beside it, or in the same run), else the candidate’s earlier baseline. The time is the typical (median) of the timed repeats, and its noise band runs from the fastest to the slowest. A difference whose two bands overlap is within the noise. Rows changed means the two sides returned different rows: the data moved between them, or the candidate changed an answer. What answered it is the tier of the table that answered the candidate’s last timed call; none means the database, live. Most time lost first, counted as often as the workload runs each query.',
         rows: ([rows]) => rows.map((p) => ({ ...p, replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? (p.candidate_error ? `Failed: ${errorText(p.candidate_error)}` : p.base_error ? `The base failed: ${errorText(p.base_error)}` : ''),
           bands: [secsRange(p.base_min_ms, p.base_max_ms), secsRange(p.candidate_min_ms, p.candidate_max_ms)].map((x) => x ?? '–').join(' → '), rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed',
           answered: p.candidate_tier ? `${p.candidate_tier}${p.candidate_measured_on === 'live' ? ', timed live' : ''}` : 'The database, live', passedOver: passedOver(p.candidate_skipped) })),
         columns: [{ key: 'query_id', label: 'Query' }, { key: 'replay', label: 'Confirm replay' }, { key: 'moved', label: 'Before → with it' }, { key: 'bands', label: 'Noise bands' }, { key: 'times_run', label: 'Runs in the workload', align: 'right' },
           { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
-      }),
-      tableBlock({
-        kicker: 'Every set of tables the simulator scored', hideEmpty: true, queries: () => [Q.options, Q.candidate(id)], open: { entity: 'option', key: 'key' },
-        what: OPTION_WHAT,
-        // The sets of the simulation this change's tables came from, the model as it is (no tables) first.
-        rows: ([rows, [c]]) => { const sim = tablesOf(rows, c)?.simulation_id; return sim ? rows.filter((o) => o.simulation_id === sim).map(optionRow).sort((x, y) => (y.option === 'baseline') - (x.option === 'baseline')) : [] },
-        columns: OPTION_COLUMNS,
-      }),
-      tableBlock({
-        kicker: 'The forecast against what was measured', queries: () => [Q.forecastMeasured(id)], hideEmpty: true, open: { entity: 'query', key: 'query_id' },
-        what: 'For the tables this change proposed: the simulator’s forecast for each query beside what its confirm replay measured. Missed by is the measured time less the forecast; a large miss on a query a table answered means the forecast’s price of reading that table is wrong for this host. Covered is the forecast’s word that a stored table answers it; answered is whether one did. Largest miss first.',
-        rows: ([rows]) => rows.map((f) => ({ ...f, replay: measurementName(f.candidate_run_id), forecast: secsChange(f.forecast_before_ms, f.forecast_ms) ?? '', measured: secsChange(f.base_ms, f.candidate_ms) ?? '',
-          missed: f.miss_ms == null ? '' : `${Number(f.miss_ms) >= 0 ? '+' : '−'}${secs(Math.abs(f.miss_ms))}`, coverage: `${isTrue(f.forecast_covered) ? 'Covered' : 'Not covered'} · ${isTrue(f.answered_by_table) ? 'a table answered' : 'the database answered'}` })),
-        columns: [{ key: 'query_id', label: 'Query' }, { key: 'option', label: 'Tables' }, { key: 'replay', label: 'Confirm replay' }, { key: 'forecast', label: 'Forecast, before → with it' }, { key: 'measured', label: 'Measured, before → with it' },
-          { key: 'missed', label: 'Missed by' }, { key: 'coverage', label: 'Forecast · what happened' }],
       }),
       block({
         kicker: 'Question by question', period: false, allowEmpty: true, reserve: 80, queries: () => [Q.changes(id)],
@@ -1021,20 +1147,35 @@ function candidatePage(s) {
       }),
       tableBlock({
         kicker: 'Each time the keep rule read it', queries: () => [Q.decisions(id)], hideEmpty: true,
-        what: 'Each round, as the keep rule stored it. A round that asked for more runs named questions to rerun; the last round is the decision. The targets line pools every try of every target. Gained, lost and net count dev questions; the keep rule needs net above 0. Judgement names what asked the conductor to explain the trade.',
-        rows: ([rows]) => rows.map((d) => ({ ...d, outcome: RESULT_WORDS[d.result] || d.result, targets: `${d.base_failed} of ${d.base_attempts} failed before, ${d.candidate_failed} of ${d.candidate_attempts} with it`,
+        what: 'Each round, as the keep rule stored it. A round that asked for more runs named questions to rerun; the last round is the decision. The questions it aimed at are counted over every try of them so far. A round that reran only other questions shows the same counts as the round before, and says so. Gained, lost and net count dev questions; the keep rule needs net above 0. Judgement names what asked the conductor to explain the trade.',
+        rows: ([rows]) => rows.map((d, i) => ({ ...d, shown_round: Number(d.round) + 1, outcome: RESULT_WORDS[d.result] || d.result, targets: [aimedAtLine(d), repeatedRound(d, rows[i - 1])].filter(Boolean).join(' '),
           churn: d.net == null ? '' : `+${d.gained} / −${d.lost}, net ${d.net > 0 ? '+' : ''}${d.net}`, judged: String(d.explain_triggers || '').split(',').filter(Boolean).map((k) => TRIGGER_WORDS[k] || k).join('; ') })),
-        columns: [{ key: 'round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'churn', label: 'Gained / lost, net' }, { key: 'targets', label: 'Its targets' }, { key: 'regressions', label: 'Regressions' }, { key: 'judged', label: 'Judgement asked for' }, { key: 'explanation', label: 'Explanation' }],
+        columns: [{ key: 'shown_round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'churn', label: 'Gained / lost, net' }, { key: 'targets', label: 'The questions it aimed at' }, { key: 'regressions', label: 'Regressions' }, { key: 'judged', label: 'Judgement asked for' }, { key: 'explanation', label: 'Explanation' }],
       }),
       block({
         kicker: 'Its measurements', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.candidateRuns(id)],
-        what: 'Every measurement the keep rule read for this candidate: the tries on the model it started from, its own tries, its reruns of chosen questions, a confirm check of every kept edit on every question, each confirm replay of it once published, and the baseline replayed beside each confirm on the same host, which that confirm is compared with.',
+        what: 'Every measurement the keep rule read for this candidate: the tries on the model it started from, its own tries, its reruns of chosen questions, a confirm check of every kept candidate on every question, each confirm replay of it once published, and the baseline replayed beside each confirm on the same host, which that confirm is compared with.',
         draw: (rs, body) => {
           const runs = arr(rs[0]).filter((r) => r.run_id)
           if (!runs.length) return hide(body)
           const at = new Map(runs.map((r) => [r.run_id, r.started_at]))
           const what = (r) => (r.role === 'beside_confirm' ? `The baseline replayed beside the confirm of ${clock(at.get(r.paired_with)) || r.paired_with}` : r.role === 'confirm' ? 'A confirm replay' : r.role === 'baseline' ? 'The baseline it opened with' : r.role === 'candidate' ? 'Its own try' : '')
           put(body, plainTable(runs, [{ label: 'Measurement', cell: (r) => stamp(r.started_at, r.label) }, { label: 'What it is', cell: what }, { label: 'Result', cell: (r) => (r.kind === 'latency' ? (usable(r) ? latencyWords(r) : notMeasured(r)) : `${of(r.passed, r.questions) ?? 'Not scored'}${r.passed == null ? '' : ' right'}`) }], { open: (r) => ['measurement', r.run_id] }))
+        },
+      }),
+      block({
+        kicker: PREDICTED, period: false, allowEmpty: true, reserve: 60, headline: null, queries: () => [Q.options, Q.candidate(id), Q.forecastMeasured(id)],
+        what: `Before any table was built, the planner simulated sets of tables and forecast each query’s time with them. ${OPTION_WHAT} The forecast against what was measured sets each query’s forecast beside its confirm replay. Both open closed: what was built, above, is what ran.`,
+        draw: ([opts, cands, fm], body) => {
+          const optionRows = (([rows, [c]]) => { const sim = tablesOf(rows, c)?.simulation_id; return sim ? rows.filter((o) => o.simulation_id === sim).map(optionRow).sort((x, y) => (y.option === 'baseline') - (x.option === 'baseline')) : [] })([opts, cands])
+          const forecastRows = (([rows]) => rows.map((f) => ({ ...f, replay: measurementName(f.candidate_run_id), forecast: secsChange(f.forecast_before_ms, f.forecast_ms) ?? '', measured: secsChange(f.base_ms, f.candidate_ms) ?? '',
+          missed: f.miss_ms == null ? '' : `${Number(f.miss_ms) >= 0 ? '+' : '−'}${secs(Math.abs(f.miss_ms))}`, coverage: `${isTrue(f.forecast_covered) ? 'Covered' : 'Not covered'} · ${isTrue(f.answered_by_table) ? 'a table answered' : 'the database answered'}` })))([fm])
+          if (!optionRows.length && !forecastRows.length) return hide(body)
+          const cols = (list) => list.map((c) => ({ label: c.label, cell: (r) => (c.format ? c.format(r[c.key]) : r[c.key]), num: c.align === 'right' }))
+          put(body, optionRows.length ? more(`Every set of tables the simulator scored (${optionRows.length})`, plainTable(optionRows, cols(OPTION_COLUMNS), { open: (r) => ['option', r.key] })) : null,
+            forecastRows.length ? more(`The forecast against what was measured (${forecastRows.length} queries)`, h('p', { class: 'lead2__say', text: 'For the tables this candidate proposed: the simulator’s forecast for each query beside what its confirm replay measured. Missed by is the measured time less the forecast; a large miss on a query a table answered means the forecast’s price of reading that table is wrong for this host. Covered is the forecast’s word that a stored table answers it; answered is whether one did. Largest miss first.' }),
+              plainTable(forecastRows, cols([{ key: 'query_id', label: 'Query' }, { key: 'option', label: 'Tables' }, { key: 'replay', label: 'Confirm replay' }, { key: 'forecast', label: 'Forecast, before → with it' }, { key: 'measured', label: 'Measured, before → with it' },
+          { key: 'missed', label: 'Missed by' }, { key: 'coverage', label: 'Forecast · what happened' }]), { open: (r) => ['query', r.query_id] })) : null)
         },
       }),
     ),
@@ -1081,7 +1222,7 @@ function measurementPage(s) {
         draw: ([[m], sp], body) => {
           if (!m) return put(body, state('This measurement is not in the history this version of the app reads. It may have been recorded after this version was built.'))
           put(body, facts([['Kind', m.kind === 'latency' ? 'Replay (latency)' : m.rerun != null ? `Rerun of chosen questions, round ${m.rerun}` : 'Eval run (quality)'],
-            ['Model', m.draft ? `An editable copy of ${m.base_version || 'the published model'}, with the candidate’s edits` : m.test_package_words ? cap(m.test_package_words)
+            ['Model', m.draft ? `An editable copy of ${m.base_version || 'the published model'}, with the candidate’s change` : m.test_package_words ? cap(m.test_package_words)
               : m.published != null && !isTrue(m.published) ? `Local ${m.base_version || 'model'}, not published` : m.base_version ? `${m.published == null ? 'Version' : 'Published version'} ${m.base_version}` : 'The published model'], ['Candidate', m.candidate_id ? link('candidate', m.candidate_id, candidateName(m.candidate_id)) : null],
             ['Which try', m.side ? `${cap(TRY[m.side] || m.side)} of the two on this model` : null], ['Questions it answered', m.kind === 'quality' ? selectionText(m) : null],
             ['Part of the set', m.parts > 1 ? `Part ${m.part} of ${m.parts}: this try measured the set in ${m.parts} parts, ${of(m.try_passed, m.try_questions) ?? 'not scored'}${m.try_passed == null ? '' : ' right'} over the whole try` : null],
@@ -1092,7 +1233,7 @@ function measurementPage(s) {
           if (m.kind === 'latency' && usable(m)) put(body, part('Query times', facts([['Typical query', secs(m.p50_ms)], ['Slowest 5% take', `${secs(m.p95_ms)} or more`], ['Under 1 second', pct(m.share_instant ?? 0)], ['Over 5 seconds', pct(m.share_slow ?? 0)], ['Failed', m.failed ? `${m.failed} of ${m.queries}` : 'None']])),
             part('What it cost the database', replayBytes(m)))
           if (sp.length) put(body, part('Pass rate by split', h('div', { class: 'rates' }, sp.map((x) => rate(SPLIT_NAME[x.split] || x.split, x))),
-            h('p', { class: 'missing', text: 'Dev questions are read, keys included, to choose an edit. Holdout questions are scored and their keys never read. Test questions are never used to decide: theirs is the honest number.' })))
+            h('p', { class: 'missing', text: 'Dev questions are read, keys included, to choose a candidate. Holdout questions are scored and their keys never read. Test questions are never used to decide: theirs is the honest number.' })))
         },
       }),
       tableBlock({
@@ -1426,7 +1567,7 @@ const optionRow = (o) => ({ ...o, builds: spaced(o.kind), over: spaced(o.source)
 const OPTION_COLUMNS = [{ key: 'key', label: 'Tables', format: optionName }, { key: 'builds', label: 'What it stores or builds' }, { key: 'over', label: 'Over these sources' }, { key: 'covered', label: 'Queries a table answers', align: 'right' },
   { key: 'p50', label: 'Typical query (p50), before → after' }, { key: 'p95', label: 'Slowest 5% (p95), before → after' }, { key: 'slow', label: 'Runs over 1 second, before → after' },
   { key: 'build', label: 'Build time, against the budget' }, { key: 'cost', label: 'Build cost, one refresh (time, bytes read)' }, { key: 'refreshed', label: 'Refreshed' }, { key: 'size', label: 'Stored size' }, { key: 'outcome', label: 'Chosen or not, and why' }]
-const OPTION_WHAT = `Every set of tables the simulator scored in the same simulation. A stored copy keeps a source as it is and reads it from a table; a rollup stores a measure already added up by a few fields. The times are forecasts for the whole workload, before and after. Build time is one refresh, and a day of refreshes against the budget. Chosen means this change wrote it. ${FORECAST_METHOD}`
+const OPTION_WHAT = `Every set of tables the simulator scored in the same simulation. A stored copy keeps a source as it is and reads it from a table; a rollup stores a measure already added up by a few fields. The times are forecasts for the whole workload, before and after. Build time is one refresh, and a day of refreshes against the budget. Chosen means this candidate wrote it. ${FORECAST_METHOD}`
 /** Every fact of one option: what it builds, what it is predicted to do, and what a refresh costs. */
 const optionFacts = (o) => facts([['Tables', o.option], ['What it stores or builds', spaced(o.kind)], ['Over these sources', spaced(o.source)], ['Rolled up by', spaced(o.grain)], ['Measures kept', spaced(o.measures)],
   ['Queries a table answers', o.covered], ['Queries predicted faster', o.faster_queries],
@@ -1439,7 +1580,7 @@ function queryTimes(id, { hideEmpty = false } = {}) {
   const KICKER = 'Where the time goes, query by query'
   return block({
     kicker: KICKER, period: false, allowEmpty: true, reserve: 420, queries: () => (id === LATEST ? [Q.latestTimings] : id ? [Q.timings(id)] : []),
-    what: `Each workload query, replayed cold (no result cache), one at a time, three times. Its time is the median of the three; the noise band is the fastest to the slowest of them, and a change smaller than the band is noise. Share of time is the query’s time, multiplied by how often the workload runs it, out of the replay’s total. Bytes read, when the database reports it, is what it read to answer the query once and over a day of the workload. Answered by names the stored table that answered it, or says the database did, live. Open a query for its text, its time in every replay and whether it can get faster.`,
+    what: `Each workload query, replayed cold (no result cache), one at a time, three times. Its time is the median of the three; the noise band is the fastest to the slowest of them, and a difference smaller than the band is noise. Share of time is the query’s time, multiplied by how often the workload runs it, out of the replay’s total. Bytes read, when the database reports it, is what it read to answer the query once and over a day of the workload. Answered by names the stored table that answered it, or says the database did, live. Open a query for its text, its time in every replay and whether it can get faster.`,
     headline: (rs) => {
       const rows = rs[0] || []
       if (!rows.length) return null
@@ -1509,7 +1650,7 @@ function queryPage(s) {
       }),
       block({
         kicker: 'Can this query get faster?', period: false, allowEmpty: true, reserve: 220, queries: () => [Q.query(id), Q.optionRows(id), Q.options],
-        what: `For this one query: its forecast time with each set of tables the newest simulation scored. A set covers the query when one of its tables can answer it; otherwise the database answers it, and the row says why. The set a change wrote is marked as chosen. An older simulation stored how many queries a set of tables covers and not which ones: for it, the sets of tables over this query’s source are listed instead, and one of them may not cover it.`,
+        what: `For this one query: its forecast time with each set of tables the newest simulation scored. A set covers the query when one of its tables can answer it; otherwise the database answers it, and the row says why. The set a candidate wrote is marked as chosen. An older simulation stored how many queries a set of tables covers and not which ones: for it, the sets of tables over this query’s source are listed instead, and one of them may not cover it.`,
         headline: ([rows, pred]) => {
           if (!rows.length) return null
           const mine = forecast(pred)
@@ -1549,13 +1690,13 @@ function queryPage(s) {
       }),
       block({
         kicker: 'Its time in every replay', period: false, allowEmpty: true, reserve: 140, headline: null, queries: () => [Q.query(id)],
-        what: 'The query’s median time, noise band and bytes read in each replay that ran it, oldest first, and where each ran: a replay on this machine and one on a host read different data and hardware, so compare like with like. A later time inside an earlier band is noise, not a change.',
+        what: 'The query’s median time, noise band and bytes read in each replay that ran it, oldest first, and where each ran: a replay on this machine and one on a host read different data and hardware, so compare like with like. A later time inside an earlier band is noise, not a difference.',
         draw: ([rows], body) => (rows.length ? put(body, plainTable(rows, [{ label: 'Replay', cell: (t) => stamp(t.measured_at, t.measurement_label) || t.run_id }, { label: 'Where it ran', cell: hostWords }, { label: 'Median time', cell: (t) => secs(t.median_ms) ?? '', num: true }, { label: 'Noise band', cell: (t) => secsRange(t.min_ms, t.max_ms) ?? '' },
           { label: 'Share of that replay’s time', cell: (t) => (t.share == null ? '' : pct(t.share)), num: true }, bytesKnown(rows.map((t) => t.bytes)) === 'none' ? null : { label: 'Bytes read, one run', cell: (t) => bytesCell(t.bytes) }, { label: 'Answered by', cell: answeredBy }, { label: 'Error', optional: true, cell: (t) => errorText(t.error) }], { open: (t) => ['measurement', t.run_id] })) : hide(body)),
       }),
       tableBlock({
         kicker: 'With each candidate, against its base', queries: () => [Q.queryPairs(id), Q.names], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
-        what: 'Each latency candidate’s confirm replay of this query against the base replayed beside it. A change whose two noise bands overlap is within the noise.',
+        what: 'Each latency candidate’s confirm replay of this query against the base replayed beside it. A difference whose two noise bands overlap is within the noise.',
         rows: ([rows]) => rows.map((p) => ({ ...p, cand: candidateName(p.candidate_id), replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? errorText(p.candidate_error || p.base_error) ?? '',
           rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed', answered: p.candidate_tier || 'The database, live', passedOver: passedOver(p.candidate_skipped) })),
         columns: [{ key: 'cand', label: 'Candidate' }, { key: 'replay', label: 'Confirm replay' }, { key: 'moved', label: 'Before → with it' }, { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
@@ -1640,11 +1781,11 @@ function draw() {
     entities: Object.fromEntries(Object.entries(ENTITIES).map(([key, [field, label, name]]) => [key, { field, label, name }])),
     defaults: { period: 'all', compare: 'none' },
     glossary: GLOSSARY.map((g) => ({ term: g.term, match: [g.term.toLowerCase(), ...(g.match || [])], plain: g.plain })),
-    sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each workflow run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
+    sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
     pages: [
       page('overview', 'Overview', overview), page('quality', 'Quality', qualityPage, { lists: 'question' }), page('latency', 'Latency', latencyPage, { lists: 'query' }),
       // Reached by links, not tabs.
-      page('runs', 'Runs', runsPage, { lists: 'run', hidden: true }), page('candidates', 'Changes tried', candidatesPage, { lists: 'candidate', hidden: true }), page('glossary', 'What the words mean', glossaryPage, { hidden: true }),
+      page('runs', 'Runs', runsPage, { lists: 'run', hidden: true }), page('candidates', 'Candidates', candidatesPage, { lists: 'candidate', hidden: true }), page('glossary', 'What the words mean', glossaryPage, { hidden: true }),
       // The old pages' addresses, still linked from older replies: each opens the page that holds it now.
       page('set', 'Quality', qualityPage, { hidden: true }), page('questions', 'Quality', qualityPage, { hidden: true }), page('use', 'Latency', latencyPage, { hidden: true }), page('domains', 'Latency', latencyPage, { hidden: true }),
       page('run', 'Run', runPage, { entity: 'run' }), page('measurement', 'Measurement', measurementPage, { entity: 'measurement' }), page('answer', 'Answer', answerPage, { entity: 'answer' }),
