@@ -196,7 +196,9 @@ export const SECRET_FIELD_NAMES = [
    "sessionToken",
    "peakaKey",
    "sasUrl",
+   "sas",
    "connectionString",
+   "credential",
    "token",
    "secret",
    // Credential-bearing HTTP headers.
@@ -240,6 +242,7 @@ const READABLE_CONFIG_NAMES: ReadonlySet<string> = new Set(
  */
 export function namesSecretConfigValue(key: string): boolean {
    const k = normalizedName(key);
+   if (READABLE_CONFIG_NAMES.has(k)) return false;
    for (const name of NORMALIZED_SECRET_NAMES) {
       if (!READABLE_CONFIG_NAMES.has(name) && k.includes(name)) return true;
    }
@@ -260,6 +263,8 @@ const DIGEST_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
          "pass",
          "serviceAccount",
          "accessKey",
+         "sas",
+         "credential",
          "authorization",
          "proxyAuthorization",
          "cookie",
@@ -270,12 +275,42 @@ const DIGEST_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
 );
 
 /**
- * A Postgres parameter or setting name whose value a digest masks. Frozen
- * with {@link DIGEST_FIELD_NAMES}, for the same reason; it matches by pattern
- * (any `pass`, any `key` segment), which no list of names reproduces.
+ * The names a Postgres parameter or setting name is a digest secret by
+ * containing (`db_pass`, `aws_secret`), frozen for the same reason as
+ * {@link DIGEST_FIELD_NAMES}. A camelCase name matches with or without one
+ * `_` at its word break (`connection_string`).
  */
-export const DIGEST_SECRET_SETTING =
-   /pass(word)?|pwd|secret|token|credential|connection_?string|sas|(^|[_.])(api_?)?key(_?id)?([_.]|$)/i;
+const DIGEST_SETTING_NAMES = [
+   "pass",
+   "pwd",
+   "secret",
+   "token",
+   "credential",
+   "connectionString",
+   "sas",
+] as const satisfies readonly (typeof SECRET_FIELD_NAMES)[number][];
+
+/**
+ * A Postgres parameter or setting name whose value a digest masks: one that
+ * contains a name in {@link DIGEST_SETTING_NAMES}, or has a `key`, `api_key`
+ * or `key_id` segment (`aws.key`, `api_key_id`), which no field name spells.
+ */
+export const DIGEST_SECRET_SETTING = new RegExp(
+   DIGEST_SETTING_NAMES.map((n) =>
+      n.replace(/([A-Z])/g, "_?$1").toLowerCase(),
+   ).join("|") + "|(^|[_.])(api_?)?key(_?id)?([_.]|$)",
+   "i",
+);
+
+/**
+ * The names the shape passes match. `credential` and `sas` name a setting by
+ * containing them (`credential_chain`, `sas_token`), but as a bare
+ * `name=value` they are a signed URL's own parameters (`X-Amz-Credential=`),
+ * which the signed-parameter pass masks one by one.
+ */
+const SHAPE_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
+   (name) => name !== "credential" && name !== "sas",
+);
 
 // A field assignment carrying one of the names, in the forms a driver or a
 // serializer produces: `"name": "value"` (JSON), `name=value` (libpq keyword
@@ -296,7 +331,7 @@ function nameAlternation(names: readonly string[]): string {
       .join("|");
 }
 
-const SECRET_COLON_NAMES = SECRET_FIELD_NAMES.filter(
+const SECRET_COLON_NAMES = SHAPE_FIELD_NAMES.filter(
    (name) =>
       ![
          "privateKey",
@@ -344,7 +379,7 @@ function secretBarePattern(names: readonly string[]): RegExp {
 // a bare key's `:` for the names that do not read as prose
 // (`secretAccessKey: AKIA…`, `X-Peaka-Key: …`).
 const SECRET_JSON_UNQUOTED_PATTERN = new RegExp(
-   String.raw`(["'](?:${nameAlternation(SECRET_FIELD_NAMES)})["']\s*:\s*)(?!["'])[^,;\s}\]"']+`,
+   String.raw`(["'](?:${nameAlternation(SHAPE_FIELD_NAMES)})["']\s*:\s*)(?!["'])[^,;\s}\]"']+`,
    "gi",
 );
 const SECRET_COLON_PATTERN = new RegExp(
@@ -448,8 +483,8 @@ function redactConnectionSecretShapes(s: string): string {
    );
 }
 
-const SECRET_QUOTED = secretQuotedPattern(SECRET_FIELD_NAMES);
-const SECRET_BARE = secretBarePattern(SECRET_FIELD_NAMES);
+const SECRET_QUOTED = secretQuotedPattern(SHAPE_FIELD_NAMES);
+const SECRET_BARE = secretBarePattern(SHAPE_FIELD_NAMES);
 const DIGEST_QUOTED = secretQuotedPattern(DIGEST_FIELD_NAMES);
 const DIGEST_BARE = secretBarePattern(DIGEST_FIELD_NAMES);
 
@@ -484,22 +519,57 @@ const STORAGE_URL_PATTERN =
 /** The placeholder a redacted storage URL becomes. */
 const REDACTED_STORAGE_URL = "<storage path>";
 
-/** An object store's HTTP host: GCS, S3, Azure Blob and Data Lake, R2, Spaces, Hugging Face. */
-const STORAGE_HOST =
-   /(^|\.)storage\.(googleapis|cloud\.google)\.com$|(^|\.)s3([.-][a-z0-9-]+)*\.amazonaws\.com(\.cn)?$|\.(blob|dfs)\.core\.windows\.net$|\.r2\.cloudflarestorage\.com$|\.digitaloceanspaces\.com$|(^|\.)huggingface\.co$/i;
+/** The host suffixes of an object store's HTTP endpoint: GCS, Azure Blob and Data Lake, R2, Spaces, Hugging Face. */
+const STORAGE_HOST_SUFFIXES = [
+   "storage.googleapis.com",
+   "storage.cloud.google.com",
+   "blob.core.windows.net",
+   "dfs.core.windows.net",
+   "r2.cloudflarestorage.com",
+   "digitaloceanspaces.com",
+   "huggingface.co",
+];
 
-/** A query parameter that only a presigned or SAS URL carries. */
-const PRESIGNED_PARAM =
-   /[?&](x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential|sig|se|sv)=/i;
+/** The query parameters only a presigned or SAS URL carries. */
+const PRESIGNED_PARAMS = new Set([
+   "x-amz-signature",
+   "x-amz-credential",
+   "x-goog-signature",
+   "x-goog-credential",
+   "sig",
+   "se",
+   "sv",
+]);
+
+/** Whether `host` is an object store's: one of the suffixes, or an `amazonaws.com` host with an `s3` label. */
+function isStorageHost(host: string): boolean {
+   const labels = host.split(".");
+   if (host.endsWith(".amazonaws.com") || host.endsWith(".amazonaws.com.cn")) {
+      return labels.some((l) => l === "s3" || l.startsWith("s3-"));
+   }
+   return STORAGE_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`),
+   );
+}
 
 /**
  * Whether an `http(s)` URL names a storage location: an object store's host,
- * or a presigned or SAS query. Any other HTTP URL (a docs link, a service
- * endpoint) is not one.
+ * or a presigned or SAS query, as `new URL` parses it. Any other HTTP URL (a
+ * docs link, a service endpoint) is not one; a URL that does not parse is
+ * treated as one.
  */
 function isStorageHttpUrl(url: string): boolean {
-   const host = /^https?:\/\/(?:[^@/?#]*@)?([^/:?#]+)/i.exec(url)?.[1] ?? "";
-   return STORAGE_HOST.test(host) || PRESIGNED_PARAM.test(url);
+   let parsed: URL;
+   try {
+      parsed = new URL(url);
+   } catch {
+      return true;
+   }
+   if (isStorageHost(parsed.hostname.toLowerCase())) return true;
+   for (const name of parsed.searchParams.keys()) {
+      if (PRESIGNED_PARAMS.has(name.toLowerCase())) return true;
+   }
+   return false;
 }
 
 /**
@@ -540,12 +610,44 @@ const SIGNED_URL_PARAM_RAW = new RegExp(
  * `%253F`, `%25253F`: a signed URL quoted inside another URL, an access log's
  * request line). Its value ends at the next encoded separator too.
  */
-const SIGNED_URL_PARAM_ENCODED = new RegExp(
-   String.raw`((?:%(?:25)*(?:3F|26|3B))(?:${SIGNED_URL_PARAM_NAMES})(?:%(?:25)*3D))(?:(?!%(?:25)*(?:26|23|3B))[^&;\s'"` +
-      "`" +
-      String.raw`)\]}>#<\\])*`,
+const SIGNED_URL_PARAM_ENCODED_HEAD = new RegExp(
+   String.raw`%(?:25)*(?:3F|26|3B)(?:${SIGNED_URL_PARAM_NAMES})%(?:25)*3D`,
    "gi",
 );
+
+/** A character that ends an encoded parameter's value as written. */
+const SIGNED_URL_VALUE_STOP = new Set([..."&;'\"`)]}>#<\\"]);
+
+/** An encoded separator that ends the value too, at the index it is read from. */
+const ENCODED_SEPARATOR = /%(?:25)*(?:26|23|3B)/iy;
+
+/**
+ * The encoded form's values masked, in one left-to-right scan: a value runs
+ * to the first written stop character, whitespace or encoded separator.
+ */
+function redactEncodedSignedParams(s: string): string {
+   let out = "";
+   let copied = 0;
+   SIGNED_URL_PARAM_ENCODED_HEAD.lastIndex = 0;
+   let head: RegExpExecArray | null;
+   while ((head = SIGNED_URL_PARAM_ENCODED_HEAD.exec(s)) !== null) {
+      const valueStart = head.index + head[0].length;
+      let end = valueStart;
+      while (end < s.length) {
+         const c = s[end];
+         if (SIGNED_URL_VALUE_STOP.has(c) || /\s/.test(c)) break;
+         if (c === "%") {
+            ENCODED_SEPARATOR.lastIndex = end;
+            if (ENCODED_SEPARATOR.test(s)) break;
+         }
+         end++;
+      }
+      out += s.slice(copied, valueStart) + "***";
+      copied = end;
+      SIGNED_URL_PARAM_ENCODED_HEAD.lastIndex = Math.max(end, valueStart);
+   }
+   return out + s.slice(copied);
+}
 
 /** S3's echo of the signature a request carried, in its error body. */
 const S3_SIGNATURE_PROVIDED =
@@ -559,8 +661,7 @@ const S3_SIGNATURE_PROVIDED =
  * never a signature or token that grants access to it. Linear in `s`.
  */
 function redactSignedUrlParams(s: string): string {
-   return s
-      .replace(SIGNED_URL_PARAM_ENCODED, "$1***")
+   return redactEncodedSignedParams(s)
       .replace(SIGNED_URL_PARAM_RAW, "$1***")
       .replace(S3_SIGNATURE_PROVIDED, "$1***$2");
 }

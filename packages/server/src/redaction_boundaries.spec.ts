@@ -27,7 +27,7 @@ import { guardedEntries, logger, publisherLogFormat } from "./logger";
 import { classifyToolError } from "./mcp/handler_utils";
 import { getMalloyErrorDetails } from "./mcp/error_messages";
 import { jsonResource, jsonToolError } from "./mcp/tool_response";
-import { redactSecrets } from "./redaction";
+import { DIGEST_SECRET_SETTING, redactSecrets } from "./redaction";
 import { withoutSecrets } from "./service/secret_free_digest";
 
 /** Each form a credential takes in driver text, and the secret in it. */
@@ -367,6 +367,53 @@ describe("a digest's input masking is frozen", () => {
    for (const [input, masked] of FROZEN) {
       it(input, () => {
          expect(withoutSecrets(input)).toBe(masked);
+      });
+   }
+});
+
+describe("the digest's setting-name pattern is frozen", () => {
+   /** The pattern as digests were first computed with it. */
+   const FIRST =
+      /pass(word)?|pwd|secret|token|credential|connection_?string|sas|(^|[_.])(api_?)?key(_?id)?([_.]|$)/i;
+   const NAMES = [
+      "password",
+      "PASSWORD",
+      "db_pass",
+      "passwd",
+      "pwd",
+      "aws_secret",
+      "secret_access_key",
+      "sessiontoken",
+      "credential_chain",
+      "connection_string",
+      "connectionstring",
+      "connection__string",
+      "sas",
+      "sasurl",
+      "key",
+      "key_id",
+      "keyid",
+      "api_key",
+      "apikey_id",
+      "aws.key",
+      "s3_key_id",
+      "monkey",
+      "keyboard",
+      "application_name",
+      "sslmode",
+      "statement_timeout",
+      "search_path",
+      "user",
+      "host",
+      "options",
+      "cookie",
+      "passphrase",
+      "authorization",
+      "x_api_key",
+   ];
+   for (const name of NAMES) {
+      it(name, () => {
+         expect(DIGEST_SECRET_SETTING.test(name)).toBe(FIRST.test(name));
       });
    }
 });
