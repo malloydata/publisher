@@ -12,8 +12,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { overlayKeyOfPath } from "../../overlay_key";
-import { rerootedOverlay } from "./served_copy_serve";
+import { pathToFileURL } from "url";
+import { registerExtractRerooter } from "../../extracts/extract_rerooter";
+import { overlayKey, overlayKeyOfPath } from "../../overlay_key";
+import { rerootedOverlay, ServedCopyServe } from "./served_copy_serve";
 
 describe("the served copy's overlay of re-rooted extract files", () => {
    let real: string;
@@ -48,5 +50,44 @@ describe("the served copy's overlay of re-rooted extract files", () => {
       expect(
          rerootedOverlay([real, real], new Map([["a.malloy", "t"]])).size,
       ).toBe(1);
+   });
+
+   it("F-56: the served copy reads a package mounted as a symlink's re-rooted file by either path, as its compile asks", async () => {
+      // The package's binder, as its load registers it on the package config.
+      const config = {};
+      registerExtractRerooter(config, {
+         rerootedText: async (_path, text) => text,
+         rerootedTexts: async () => new Map([["sub/a.malloy", "rerooted"]]),
+      });
+      const serve = new ServedCopyServe({} as never);
+      // The served copy's own read of the package's re-rooted files, from
+      // the package path as configured: the symlink.
+      const files = await (
+         serve as unknown as {
+            extractRerootedFiles(
+               packagePath: string,
+               packageConfig: object,
+            ): Promise<Map<string, string>>;
+         }
+      ).extractRerootedFiles(link, config);
+      // A compile asks by URL, through the link or through the realpath an
+      // import resolves to: each finds the re-rooted text.
+      for (const dir of [link, real]) {
+         const url = pathToFileURL(path.join(dir, "sub/a.malloy")).toString();
+         expect([dir, files.get(overlayKey(url))]).toEqual([dir, "rerooted"]);
+      }
+      // A package with no binder reads nothing re-rooted.
+      expect(
+         (
+            await (
+               serve as unknown as {
+                  extractRerootedFiles(
+                     packagePath: string,
+                     packageConfig: object,
+                  ): Promise<Map<string, string>>;
+               }
+            ).extractRerootedFiles(link, {})
+         ).size,
+      ).toBe(0);
    });
 });
