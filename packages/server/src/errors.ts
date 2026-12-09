@@ -3547,7 +3547,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    load_refused: {
       status: 404,
-      findings: (error) => error.findings,
+      // A query route answers this: only the package's own finding, as a
+      // caller reads it. Every finding, with its detail, is on /status.
+      findings: (error) =>
+         error.findings.slice(0, 1).map((f) => callerFinding(f)),
       mcp: {
          advice: "fixed",
          suggestions: [

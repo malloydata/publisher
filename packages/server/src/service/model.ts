@@ -556,6 +556,7 @@ export class Model {
            environment: string;
            model?: LoadFinding;
            parts: ReadonlyMap<string, LoadFinding>;
+           exported: ReadonlySet<string>;
         }
       | undefined;
    /** Why the reader refused this linear report's cells; the model itself still compiled and serves. */
@@ -2842,6 +2843,8 @@ export class Model {
    public setRefusals(
       environment: string,
       findings: readonly LoadFinding[],
+      /** The refused names this file's exports reached, which a caller may be told of. */
+      exported: ReadonlySet<string> = new Set(),
    ): void {
       const parts = new Map<string, LoadFinding>();
       let model: LoadFinding | undefined;
@@ -2851,7 +2854,12 @@ export class Model {
             finding.location?.sourceName ?? finding.location?.queryName;
          if (name !== undefined && !parts.has(name)) parts.set(name, finding);
       }
-      this.refusals = { environment, ...(model ? { model } : {}), parts };
+      this.refusals = {
+         environment,
+         ...(model ? { model } : {}),
+         parts,
+         exported,
+      };
    }
 
    /** Every finding the package's load reported for this file. */
@@ -2874,9 +2882,16 @@ export class Model {
          : undefined;
    }
 
-   /** The 409 for a source or named query of this file the load refused, by name. */
+   /**
+    * The 409 for a source or named query of this file the load refused, by
+    * name. Under a query boundary only a name its exports reached is told
+    * of: any other answers as the boundary answers it (404), refused or not.
+    */
    public refusedPartError(name: string): RefusedPartError | undefined {
       const refusals = this.refusals;
+      if (!this.boundaryInert() && !refusals?.exported.has(name)) {
+         return undefined;
+      }
       const finding = refusals?.parts.get(name);
       return finding
          ? new RefusedPartError(finding, {
@@ -2888,7 +2903,9 @@ export class Model {
 
    /** The names of this file's refused sources and named queries. */
    public refusedPartNames(): string[] {
-      return [...(this.refusals?.parts.keys() ?? [])];
+      return [...(this.refusals?.parts.keys() ?? [])].filter(
+         (name) => this.boundaryInert() || this.refusals!.exported.has(name),
+      );
    }
 
    /** The file-level boundary only: a refused file answers 404 off the surface, 409 on it. */

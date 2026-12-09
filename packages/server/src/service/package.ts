@@ -129,6 +129,7 @@ import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import { loadFindingId, type LoadFinding } from "./load_findings";
 import {
    confirmUnreadableTables,
+   exportedRefusals,
    packageRefusal,
    refusalFindings,
    strictFindings,
@@ -2148,7 +2149,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       );
       pkg.dryRun = dryRun;
       pkg.columnRecord = columnRecord;
-      pkg.installRefusals(refusals);
+      pkg.installRefusals(refusals, outcome);
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.persistNameProblems = nameProblems;
@@ -2388,13 +2389,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       );
    }
 
-   /** Record `refusals` (by model path) on the package and on each model. */
-   private installRefusals(refusals: ReadonlyMap<string, LoadFinding[]>): void {
+   /**
+    * Record `refusals` (by model path) on the package and on each model, with
+    * the refused names each file's exports reached (`outcome`).
+    */
+   private installRefusals(
+      refusals: ReadonlyMap<string, LoadFinding[]>,
+      outcome: Pick<LoadPackageOutcome, "models">,
+   ): void {
       this.loadFindings = [...refusals.values()].flat();
       for (const [modelPath, findings] of refusals) {
+         const wire = outcome.models.find((m) => m.modelPath === modelPath);
          this.models
             .get(modelPath)
-            ?.setRefusals(this.environmentName, findings);
+            ?.setRefusals(
+               this.environmentName,
+               findings,
+               wire ? exportedRefusals(wire) : new Set(),
+            );
       }
    }
 
@@ -4687,7 +4699,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
       this.models = nextModels;
-      this.installRefusals(refusals);
+      this.installRefusals(refusals, outcome);
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
       this.modelPolicy = nextModelPolicy;

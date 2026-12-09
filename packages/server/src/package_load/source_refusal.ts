@@ -319,6 +319,13 @@ export async function compileWithRefusal<T>(args: {
       try {
          const compiled = await args.compile();
          for (const name of removedNames) files.refusedNames.add(name);
+         // A file with no export list exports every name it declares, so
+         // each refused name was one a caller could reach.
+         if (!statements.some((st) => st.keyword === "export")) {
+            for (const part of parts) {
+               if (part.scope === "source") part.exported = true;
+            }
+         }
          return { compiled, parts };
       } catch (error) {
          const next = errorProblems(error) ?? gateProblems(error);

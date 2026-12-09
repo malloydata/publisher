@@ -246,11 +246,17 @@ describe("model-file refusal", () => {
       expect(error).toBeInstanceOf(LoadRefusedError);
       const answer = internalErrorToHttpError(error as Error, { log: false });
       expect(answer.status).toBe(404);
+      // A query route's body: the package's own finding, as a caller reads
+      // it; every finding, with its detail, stays on the error for /status.
       expect(summary(answer.json.findings ?? [])).toEqual([
+         "package load-nothing-servable ",
+      ]);
+      expect(answer.json.findings?.[0].location).toBeUndefined();
+      expect(answer.json.findings?.[0]).not.toHaveProperty("detail");
+      expect(summary((error as LoadRefusedError).findings)).toEqual([
          "package load-nothing-servable ",
          "model load-compile-failed a.malloy",
       ]);
-      expect(answer.json.findings?.[0].location).toBeUndefined();
    });
 });
 
@@ -305,6 +311,39 @@ describe("imports and curation", () => {
       expect(
          internalErrorToHttpError(offSurface as Error, { log: false }).status,
       ).toBe(404);
+   });
+
+   it("never tells a caller of a refused source curation hides: it answers 404 as if it were not there", async () => {
+      const pkg = await load({
+         "index.malloy": [
+            `source: hidden_secret is ${T} extend { dimension: d is nope }`,
+            `source: shown is ${T}`,
+            "export { shown }",
+            "",
+         ].join("\n"),
+      });
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-compile-failed hidden_secret",
+      ]);
+      expect(await count(pkg, "index.malloy", "shown")).toBe(2);
+      const model = pkg.getModel("index.malloy")!;
+      for (const request of [
+         { query: "run: hidden_secret -> { aggregate: c is count() }" },
+         { sourceName: "hidden_secret", queryName: "x" },
+         {
+            query: "run: shown extend { join_one: h is hidden_secret on id = h.id } -> { aggregate: c is count() }",
+         },
+      ]) {
+         const error = await model
+            .runQuery(unrecordedAudit(), request)
+            .catch((e: unknown) => e);
+         expect(error).not.toBeInstanceOf(RefusedPartError);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect(answer.json.message).not.toContain("SOURCE_UNAVAILABLE");
+         expect(answer.json).not.toHaveProperty("finding");
+      }
    });
 
    it("leaves the package absent when index.malloy is refused (load-curation-refused)", async () => {
