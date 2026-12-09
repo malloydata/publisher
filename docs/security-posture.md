@@ -123,6 +123,11 @@ authenticate end users.**
 
 Concretely:
 
+- **Operator diagnostics carry what end users should not see.** An extract finding's `detail`
+  (on `/status`, on a publish or reload refusal, in `loadErrors`) may hold the SQL sent to the
+  warehouse, its literals, physical table and schema names, and the warehouse's error; only
+  credentials (and, on `/status`, storage URLs) are redacted. Restrict `/status` and refusals to
+  operators at the gateway ([extracts](extracts.md#findings)).
 - **The API is unauthenticated.** REST on `:4000` and MCP on `:4040` have no authn or authz.
   Anyone who can reach the port can list packages, compile Malloy, and run queries against every
   connected database. This is deliberate and documented — network isolation or an authenticating
