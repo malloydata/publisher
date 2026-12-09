@@ -1224,7 +1224,7 @@ source: joined_many is credible.table('customers') extend {
          }),
       });
       const message = (name: string, reader: string) =>
-         `${name} stores a table over ${reader}, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read ${reader} live, or store over the extract query's own source`;
+         `${name} stores a table over ${reader}, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Query ${reader} itself, which is answered from the extract, or store over the extract query's own source`;
       // Each refused alone, never a load-failing finding.
       expect(scan.findings).toEqual([]);
       expect(

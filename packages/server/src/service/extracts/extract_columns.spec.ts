@@ -102,4 +102,14 @@ describe("an extract's predicted columns", () => {
          },
       ]);
    });
+
+   it("names a native column by the origin's own type, as the describe's refusal does, never as sql native", async () => {
+      const prediction = await predict(
+         `duckdb.sql("SELECT 1 AS id, '101'::BIT AS flags") -> { select: id, flags }`,
+      );
+      expect("refused" in prediction && prediction.refused).toEqual({
+         code: "extract-type-unmapped",
+         message: "t.flags is BIT on duckdb; no DuckDB type holds it exactly",
+      });
+   });
 });

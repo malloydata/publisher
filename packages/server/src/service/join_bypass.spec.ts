@@ -140,6 +140,28 @@ source: visits is ${VISITS} extend {
       );
    });
 
+   it("warns once on a source every importing file exports again, naming its own file", async () => {
+      write(
+         "base.malloy",
+         `${GIVENS}
+#(authorize) false
+source: people is ${PEOPLE}
+
+source: visits is ${VISITS} extend {
+   join_one: person is people on person.id = person_id
+}
+`,
+      );
+      for (const file of ["a.malloy", "b.malloy"]) {
+         write(file, `import "base.malloy"\n`);
+      }
+      const found = await bypasses();
+      expect(found).toHaveLength(1);
+      expect(found[0]).toContain(
+         "source visits (base.malloy) is open to every caller and joins person (source people), which is locked",
+      );
+   });
+
    it("warns on a source re-opened with true over a join to a source that inherits its lock through extend", async () => {
       write(
          "m.malloy",

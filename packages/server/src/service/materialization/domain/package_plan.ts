@@ -230,7 +230,7 @@ export interface AsOfBuildSource {
    modelPath?: string;
    /** Where its build reads the current time, in the author's words. */
    reads: string[];
-   /** Set on a `#(materialize)` source's table, whose warning names it. */
+   /** Set on a table declared with `#(materialize)` (a source, view or query), whose warning names it. */
    materialize?: true;
 }
 

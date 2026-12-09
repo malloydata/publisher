@@ -68,12 +68,14 @@ async function planOver(connection: DuckDBConnection) {
          getMalloyConnection: async () => connection,
       },
    );
-   const outcome = derivePackagePlan(await compilePackageBuildPlan(pkg), null);
+   const compiled = await compilePackageBuildPlan(pkg);
+   const outcome = derivePackagePlan(compiled, null);
    const warnings = persistRefusalWarnings(
       outcome.plan,
       outcome.refusedRollups,
       outcome.materializePlans,
       outcome.refusalNotices,
+      compiled.persistedViews,
    );
    return { outcome, warnings };
 }
@@ -111,14 +113,14 @@ describe("#@ persist with no dataset-qualified name= on BigQuery", () => {
                .map((w) => w.subject)
                .sort();
          expect(coded("persist-not-built")).toEqual(["no_name", "undotted"]);
-         expect(coded("persist-view-not-built")).toEqual([
-            "viewed__by_cat__view",
-         ]);
-         expect(coded("persist-query-not-built")).toEqual(["totals__query"]);
+         expect(coded("persist-view-not-built")).toEqual(["viewed -> by_cat"]);
+         expect(coded("persist-query-not-built")).toEqual(["totals"]);
          for (const w of warnings) {
             expect(w.message).toContain("needs a dataset");
             // The fix it names is the current form, never a retired #@ persist key.
-            expect(w.message).toContain('`#(materialize) name="dataset.table"`');
+            expect(w.message).toContain(
+               '`#(materialize) name="dataset.table"`',
+            );
          }
       },
       { timeout: 60000 },

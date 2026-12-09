@@ -230,6 +230,26 @@ describe("persistRefusalWarnings", () => {
          ["lake", "persist-not-built"],
       ]);
    });
+
+   it("names a persisted view or query the way its author does, never by its build source", () => {
+      const view = `orders__by_x__view@${URL}.persist-view.malloy`;
+      const query = `totals__query@${URL}.persist-view.malloy`;
+      const subjects = persistRefusalWarnings(
+         {
+            graphs: [],
+            sources: {},
+            refusedSources: { ...record(view), ...record(query) },
+         },
+         {},
+         {},
+         {},
+         { [view]: { sourceName: "orders", viewName: "by_x" } },
+      ).map((w) => [w.subject, w.code]);
+      expect(subjects).toEqual([
+         ["orders -> by_x", "persist-view-not-built"],
+         ["totals", "persist-query-not-built"],
+      ]);
+   });
 });
 
 describe("persistNameProblems", () => {

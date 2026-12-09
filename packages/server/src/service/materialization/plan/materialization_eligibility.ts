@@ -157,8 +157,8 @@ function assertNoInheritedGivenWhere(
    throw new MaterializationEligibilityError({
       reason: "inherited_where_with_given",
       message:
-         `Source '${sourceName}' cannot be materialized (database ` +
-         `'#@ persist'): ${inherited}.`,
+         `Source '${sourceName}' cannot be materialized (database): ` +
+         `${inherited}.`,
    });
 }
 
@@ -214,7 +214,7 @@ export function assertDatabasePersistNotAuthorizeGated(
       throw new MaterializationEligibilityError({
          reason: "connection_cannot_hold_table",
          message:
-            `${what} cannot be materialized (database '#@ persist'): its ` +
+            `${what} cannot be materialized (database): its ` +
             `connection '${persistSource.connectionName}' is on the ` +
             `'${persistSource.dialectName}' dialect, whose connection is ` +
             `read-only and creates no tables, so there is nowhere in the ` +
@@ -256,7 +256,7 @@ export function assertDatabasePersistNotAuthorizeGated(
                `substitutes the given's default — so the rollup would hold one ` +
                `caller's aggregate and serve it to everyone. Unlike a persisted ` +
                `source, a rollup has no read-time re-application to put the term ` +
-               `back. Drop the '#@ preaggregate' from this measure, or roll up a ` +
+               `back. Drop the \`#(rollup)\` from this measure, or roll up a ` +
                `source that is not caller-scoped.`,
          });
       }
@@ -264,7 +264,7 @@ export function assertDatabasePersistNotAuthorizeGated(
       throw new MaterializationEligibilityError({
          reason: "reads_given",
          message:
-            `${what} cannot be materialized (database '#@ persist'): its ` +
+            `${what} cannot be materialized (database): its ` +
             `persisted query references a given. A given the persisted query ` +
             `is built with is substituted at BUILD time, so the table would ` +
             `hold the default's rows and serve them to every caller, ignoring ` +
@@ -330,7 +330,7 @@ export function assertDatabasePersistNotAuthorizeGated(
    const kind = gateKindsOf(persistSource);
    const gated =
       origin === "rollup"
-         ? `the source '${sourceName}' rolls up is protected by an ` +
+         ? `the source it rolls up is protected by an ` +
            `${kind} gate (its own, a joined source's, or inherited ` +
            `from a source it derives from)`
          : `it is protected by an ${kind} gate (its own, a joined ` +
@@ -341,12 +341,12 @@ export function assertDatabasePersistNotAuthorizeGated(
    const remedy =
       origin === "rollup"
          ? `If the gate is on the rolled-up source itself, remove the ` +
-           `'#@ preaggregate' annotation or move the gate to a source that ` +
+           `\`#(rollup)\` annotation or move the gate to a source that ` +
            `is not pre-aggregated. If it is reached through a join or a ` +
            `derivation instead, that source is already unaggregated -- the ` +
            `fix is to stop pre-aggregating this entry point, not to move ` +
            `the gate again.`
-         : `If the gate is on this source itself, drop '#@ persist' or ` +
+         : `If the gate is on this source itself, stop materializing it or ` +
            `move the gate to a source that is not materialized. If it is ` +
            `reached through a join or a derivation instead, that source is ` +
            `already not materialized -- express the condition as this ` +
@@ -354,8 +354,7 @@ export function assertDatabasePersistNotAuthorizeGated(
    const what =
       origin === "rollup"
          ? `Pre-aggregation rollup '${sourceName}' cannot be built`
-         : `Source '${sourceName}' cannot be materialized (database ` +
-           `'#@ persist')`;
+         : `Source '${sourceName}' cannot be materialized (database)`;
    // Only true of a rollup: it GROUPS, so the gated column is not even
    // present to filter on afterwards.
    const alsoRollup =
