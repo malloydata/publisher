@@ -213,14 +213,124 @@ def code_only(text: str) -> str:
     return _NOT_CODE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
 
 
+# ------------------------------------------------------- annotation routes
+
+_CLOSE = {"(": ")", "<": ">", "[": "]", "{": "}"}
+_BRACKETS = set("()<>[]{}")
+
+
+def route_of(text: str) -> tuple[str | None, str]:
+    """The route a note is on and its payload, read as Malloy reads its
+    prefix (`parsePrefix`): the prefix runs from the `#` to the first
+    whitespace; after `#` or `##` and an optional block `|`, nothing is the
+    MOTLY route `""`, a bracketed name (`(x)`, `[x]`, `{x}`, `<x>`) is route
+    `x`, and punctuation alone (`@`, `!`, `"`) is that sigil route. Anything
+    else (`#(x)y`, `#@persist`, `#word`) is malformed: route None.
+    `scripts/annotation-routes.spec.ts` holds this to Malloy's own `routeOf`."""
+    text = text.lstrip()
+    m = re.search(r"[ \t\r\n]", text)
+    prefix = text if m is None else text[:m.start()]
+    payload = "" if m is None else text[m.start() + 1:]
+    sigil = re.match(r"#{1,2}\|?", prefix)
+    if not sigil:
+        return None, payload
+    routing = prefix[sigil.end():]
+    if routing == "":
+        return "", payload
+    if routing[0] in _CLOSE:
+        close = routing.find(_CLOSE[routing[0]], 1)
+        if close in (-1, 1) or close != len(routing) - 1:
+            return None, payload
+        return routing[1:close], payload
+    if all(not (c.isalnum() or c == "_") and c not in _BRACKETS for c in routing):
+        return routing, payload
+    return None, payload
+
+
+def _blank_strings(payload: str) -> str:
+    """`payload` with each quoted string emptied, so a word inside one is no key."""
+    return re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', '""', payload)
+
+
+def _directives(payload: str, word: str) -> list[str]:
+    """Each `word` or `-word` a `#@` payload writes as a key, in order."""
+    return [sign for sign, _ in re.findall(rf"(?:^|[\s{{,])(-?)({word})\b(?!\s*[=.])",
+                                           _blank_strings(payload))]
+
+
+def _directive(payload: str, word: str) -> bool:
+    """Whether a `#@` payload sets `word` as a key, after any `-word` that deletes it."""
+    found = _directives(payload, word)
+    return bool(found) and found[-1] == ""
+
+
+def _deletes(payload: str, word: str) -> bool:
+    """Whether a `#@` payload ends by deleting `word` (`-persist`)."""
+    found = _directives(payload, word)
+    return bool(found) and found[-1] == "-"
+
+
+def model_notes(text: str) -> list[dict[str, Any]]:
+    """Each annotation in Malloy text with its route and payload, and each line
+    of code between them: `{"line", "note": True, "route", "payload", "text"}`
+    or `{"line", "note": False, "text"}`. A block note (`#| … |#`) is one note;
+    a `/* … */` comment is skipped."""
+    out: list[dict[str, Any]] = []
+    lines = text.splitlines()
+    i = 0
+    in_comment = False
+    while i < len(lines):
+        raw = lines[i].strip()
+        if in_comment:
+            if "*/" in raw:
+                in_comment = False
+                rest = raw[raw.index("*/") + 2:].strip()
+                if rest:
+                    out.append({"line": i + 1, "note": False, "text": rest})
+            i += 1
+            continue
+        if raw.startswith("/*") and "*/" not in raw:
+            in_comment = True
+            i += 1
+            continue
+        if raw.startswith("#"):
+            start = i
+            body = raw
+            if re.match(r"#{1,2}\|", raw):
+                while i + 1 < len(lines) and not re.fullmatch(r"\|#{1,2}", lines[i].strip()):
+                    i += 1
+                    if not re.fullmatch(r"\|#{1,2}", lines[i].strip()):
+                        body += "\n" + lines[i].strip()
+            route, payload = route_of(body)
+            out.append({"line": start + 1, "note": True, "route": route,
+                        "payload": payload, "text": raw})
+            i += 1
+            continue
+        out.append({"line": i + 1, "note": False, "text": raw})
+        i += 1
+    return out
+
+
 # ------------------------------------------------------- table annotations
 
+# The routes whose notes are prose for a person, never a setting.
+PROSE_ROUTES = ("doc", '"', "markdown")
+
+
+def table_tag(route: str | None, payload: str) -> str | None:
+    """The TABLE_TAGS name a note on `route` declares, or None."""
+    if route == "@":
+        if _directive(payload, "persist"):
+            return "#@ persist"
+        if _directive(payload, "preaggregate"):
+            return "#@ preaggregate"
+        return None
+    return f"#({route})" if route in ("materialize", "rollup", "preaggregate", "extract") else None
+
+
 # The annotations that declare a stored table, by the name each is read as.
-TABLE_TAGS = (("#@ persist", re.compile(r"#@\s*persist\b")),
-              ("#@ preaggregate", re.compile(r"#@\s*preaggregate\b")),
-              ("#(materialize)", re.compile(r"#\(\s*materialize\s*\)")),
-              ("#(rollup)", re.compile(r"#\(\s*rollup\s*\)")),
-              ("#(extract)", re.compile(r"#\(\s*extract\s*\)")))
+TABLE_TAGS = ("#@ persist", "#@ preaggregate", "#(materialize)", "#(rollup)",
+              "#(preaggregate)", "#(extract)")
 _KEYWORDS = "source|view|query|measure|dimension"
 _BLOCK = re.compile(rf"^({_KEYWORDS})\s*:\s*$")
 _DEF = re.compile(rf"^(?:({_KEYWORDS})\s*:\s*)?(\w+)\s+is\b")
@@ -230,12 +340,15 @@ _COMMENT = re.compile(r"(//|--).*")
 def table_annotations(text: str) -> list[dict[str, Any]]:
     """Each table annotation in a model's text, and the definition it sits on.
 
-    One entry per annotation: `tag` (the TABLE_TAGS name), `text` (its line),
-    `tags` (every `#` line on the same definition, so a setting written on
-    another tag line is still seen), `on` (`source`, `view`, `query`,
+    One entry per annotation: `tag` (the TABLE_TAGS name), `text` (its first
+    line), `payload` (all of it after the prefix), `tags` (the payloads of
+    every note on the same definition that is not prose, so a setting written
+    on another tag line is still seen), `on` (`source`, `view`, `query`,
     `measure`, `dimension`, or None when no definition follows), `name` and
-    `line`. Read line by line, not compiled: the dry run is the judge, and
-    this is the check that runs without a server.
+    `line`. Each note is routed as Malloy routes it (route_of): a block or
+    bracket spelling counts, a malformed prefix or a `#(doc)` that names a
+    table route does not. Read line by line, not compiled: the dry run is the
+    judge, and this is the check that runs without a server.
     """
     out: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
@@ -248,15 +361,21 @@ def table_annotations(text: str) -> list[dict[str, Any]]:
         pending.clear()
         lines.clear()
 
-    for i, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if line.startswith("#"):
-            lines.append(line)
-            tag = next((n for n, rx in TABLE_TAGS if rx.match(line)), None)
+    for item in model_notes(text):
+        if item["note"]:
+            if item["route"] is not None and item["route"] not in PROSE_ROUTES:
+                lines.append(item["payload"])
+            # A later `#@ -persist` deletes the directive across the route.
+            if item["route"] == "@":
+                for word in ("persist", "preaggregate"):
+                    if _deletes(item["payload"], word):
+                        pending[:] = [a for a in pending if a["tag"] != f"#@ {word}"]
+            tag = table_tag(item["route"], item["payload"])
             if tag:
-                pending.append({"tag": tag, "text": line, "line": i})
+                pending.append({"tag": tag, "text": item["text"], "payload": item["payload"],
+                                "line": item["line"]})
             continue
-        line = _COMMENT.sub("", line).strip()
+        line = _COMMENT.sub("", item["text"]).strip()
         if not line:
             continue
         m = _BLOCK.match(line)
@@ -280,7 +399,7 @@ def annotation_refusal(a: dict[str, Any]) -> str | None:
     Publisher rewrites it into an extract, and a host refuses a version that
     adds it)."""
     on = f"{a['on']} `{a['name']}`" if a.get("name") else "a definition"
-    if re.search(r"\bstorage\s*=", a.get("tags") or a["text"]):
+    if re.search(r"(?:^|[\s{,])storage\s*=", _blank_strings(a.get("tags") or a["payload"])):
         return (f"`storage=` on {on}: it is retired, so a host refuses a version that adds it. "
                 f"Fix: drop `storage=` to build the table in the source's own warehouse, or write "
                 f"`#(extract) into=\"<managed connection>.<name>\"` on a source written as a query "
@@ -288,8 +407,8 @@ def annotation_refusal(a: dict[str, Any]) -> str | None:
     if a["tag"] == "#@ persist" and a.get("on") == "source":
         return (f"`#@ persist` on {on}: it belongs on a view or a named query. "
                 f"Fix: `#(materialize)` on the source.")
-    if a["tag"] == "#@ preaggregate":
-        return (f"`#@ preaggregate` on {on}: it is the old name, read as `#(rollup)` with a "
+    if a["tag"] in ("#@ preaggregate", "#(preaggregate)"):
+        return (f"`{a['tag']}` on {on}: it is the old name, read as `#(rollup)` with a "
                 f"warning. Fix: `#(rollup) grain=[...]`.")
     return None
 
