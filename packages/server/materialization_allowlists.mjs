@@ -378,7 +378,6 @@ export const RATCHET_TABLE_IDENTITY = {
       step: "2q",
    },
    "service/materialization/run/reclaimer.ts": { count: 1, step: "2q" },
-   "service/materialization/run/warehouse_sql.ts": { count: 1, step: "2q" },
    "service/materialization/serve/query_path.ts": { count: 1, step: "2q" },
 };
 /** Stored-type regexes outside stored_column_types.ts, per file. */

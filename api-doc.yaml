@@ -4921,6 +4921,11 @@ components:
       description: |
         The request conflicts with the package's current state. `reason` says
         which conflict:
+          * STORED_DATA_MISSING: a data file of a stored table or an extract
+            the query read is gone from its database's storage (deleted under
+            it). The query and the model are fine; a retry on any replica
+            fails the same way, and it answers once the table is rebuilt. The
+            body names the source read and no storage path.
           * VERSION_CONFLICT: the version is already published with different
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
@@ -5497,6 +5502,15 @@ components:
                   `rollup-invalid`), in order, each once, so a client never
                   parses the message for them. Absent when the message carries
                   none.
+              extractFindings:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ExtractDeclarationFinding"
+                description: >-
+                  When the package's load failed because its `#(extract)`
+                  declarations cannot be bound: each finding the message lists,
+                  in its order, so a client never parses the message for them.
+                  Absent otherwise.
               stale:
                 type: boolean
                 description: >-
@@ -6052,15 +6066,19 @@ components:
             table at its address clears it.
         serves:
           type: string
-          enum: [serves, after_build, live, not_judged]
+          enum: [serves, after_build, live, extract, not_judged]
           description: >-
             How queries on it are answered right now. `serves`: from its
             bound table. `after_build`: nothing is bound yet; they are
             answered live now and from its table once a build binds one.
             `live`: answered live, for `reason`, and a build alone does not
             change that (a failed item with nothing bound is `live`).
-            `not_judged`: no serve verdict was computed: a refused item, or a
-            draft a compile planned without binding.
+            `extract`: a `refused` item with no table of its own whose queries
+            are answered from the copy of the extract it reads, never live
+            (`reason` `extract_reader_stored`). `not_judged`: no serve verdict
+            was computed: any other refused item, or a draft a compile planned
+            without binding. Releases before 0.23.0 said `not_judged` for an
+            `extract` item.
         queries:
           type: array
           items:
@@ -6166,7 +6184,7 @@ components:
                 enum: [built, awaiting_build, not_buildable, refused, failed]
               serves:
                 type: string
-                enum: [serves, after_build, live, not_judged]
+                enum: [serves, after_build, live, extract, not_judged]
               reason:
                 type: string
                 description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.
@@ -6216,8 +6234,14 @@ components:
             its table once a build binds it (unlike a `*-not-built` package
             warning, which names a declaration that is refused and is never
             built here). `live`: no query is answered from it, for `reason`,
-            until something changes. `not_built` is retained, no longer
-            produced: releases before this one said it for `awaiting_build`.
+            until something changes. `extract`: a stored source refused
+            because it reads an extract's reader (`RefusedSource.reason`
+            `extract_reader_stored`), which has no table of its own and whose
+            queries are answered from the extract's copy, never live; it
+            carries no `reason` and no `fixes` (releases before 0.23.0 said
+            `live` with `reason` `refused`). `not_built` is retained, no
+            longer produced: releases before this one said it for
+            `awaiting_build`.
         reason:
           type: string
           description: >-
@@ -6338,6 +6362,7 @@ components:
             declared from the plan's output columns (no table is built):
             `served_copy` (the served copy re-roots it on its table, or reads
             it through a base it re-roots), `rollup` (a rollup the rollup leg
+            reads), `extract` (an `extract` verdict: the extract's copy it
             reads), or `live`, with `servePathReason`. An open string, so a
             later release can add a path; treat an unknown value as `live`.
         servePathReason:
@@ -11915,6 +11940,14 @@ components:
             (the package's build plan refuses to build it; `refusedSources`
             says why). An open set: read an absent or unrecognized value as
             `unbuilt`. Absent otherwise.
+        extractFindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractDeclarationFinding"
+          description: >-
+            On a 400 refusing a package whose `#(extract)` declarations cannot
+            be bound (a publish, its dry run, a reload): each finding the
+            message lists, in its order. Absent otherwise.
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
@@ -11948,6 +11981,14 @@ components:
             retry shortly. The fault is this pod's own, so a router reruns the
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
+
+            EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
+            the query reads an extract whose storage destination's catalog
+            could not be read on this server just now, and no generation of
+            it was served here before (its `/status` state is
+            `catalog_unreadable`). The query is fine and the extract is not
+            known to be unbuilt; retry shortly. The refusal is the
+            destination's, not this pod's.
 
             CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
             the connection's DuckDB instance was invalidated by a fatal error
@@ -12245,9 +12286,11 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+            CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
+            CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
-            RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
+            RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
+            STORED_DATA_MISSING, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED,
@@ -14392,6 +14435,27 @@ components:
           description: >-
             The Malloy type of `coveredThrough` (`date`, `timestamp`, `number`,
             `string`).
+        markRule:
+          type: string
+          enum:
+            [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
+          description: >-
+            Which rule placed `coveredThrough`, so an operator can tell why it
+            sits where it does: `zoneless_clock_minus_12h`, a date or
+            timestamp watermark's newest value at or below twelve hours behind
+            the run's UTC clock (the widest any zone runs behind UTC), which
+            may be the cap itself; `zoned_clock`, a zoned timestamp's newest
+            value at or below the run's UTC clock; `newest_value`, a number or
+            string watermark's newest value, which no clock caps. An
+            extension's boundary is also never past its parent's. `unknown`:
+            a boundary an earlier release recorded, which named no rule (a
+            mark recorded before 0.22.0 has no twelve-hour margin, so the
+            first delta from it can miss rows stamped late; rebuild once if
+            that refresh reports `lateRows`). Set on every entry this release
+            reports. Optional on an entry a caller returns, where absent or a
+            value this release does not know reads as `unknown`; a delta or a
+            rebuild records its own rule, and a refresh that applies nothing
+            reports the rule of the boundary it keeps.
         watermark:
           type: string
           description: The source's `watermark=` dimension the boundary measures.
@@ -14783,6 +14847,15 @@ components:
             it (`upstream_table_unusable`); the source is `retryable`.
             `upstream_contract_insufficient` and `upstream_contract_unread`
             are retained, no longer produced.
+            `definition_changed` (an instruction matched to its source by
+            `sourceID` whose definition no longer compiles to the
+            `sourceEntityId` it was dispatched for: what it reads changed at
+            its origin, an upstream table gaining or losing a column, since
+            the plan the host read). Nothing is written, and the failure is
+            keyed by the dispatched `sourceEntityId`, never the address the
+            source compiles to now, which no entry ever names; not
+            `retryable` until the host reads the plan again and dispatches the
+            address it names.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
             `retryable` until the caller reads the plan again). Every
@@ -15289,6 +15362,31 @@ components:
                 Where it ends (inclusive): the delta's lower bound, spelled as
                 `from` is. The delta reads that value itself, so no row at it
                 is counted.
+        mergeKeyNotUnique:
+          type: object
+          required: [mergeKeys]
+          description: >-
+            For a source refreshed incrementally with `merge_key=`: present
+            when this run's newest check found one key on more than one row of
+            the source, so no merge could leave the table equal to live. A
+            delta that read a repeated key was rolled back and the table
+            rebuilt in full (`refresh: full`, step reason
+            `merge_key_not_unique`), or a rebuilt table held a key twice, so
+            no boundary was recorded (`ledger` is absent) and the next refresh
+            rebuilds in full again. On Snowflake, whose merge carries no key
+            guard, a delta that committed and left a key repeated reports it
+            beside `refresh: delta`. It is the finding the package warning
+            `persist-incremental-merge-key-not-unique` names, carried here so
+            a host reads it from the run, on any replica, rather than from a
+            log. Absent when the key held, when the check could not run
+            (`persist-incremental-check-failed`), and for a source with no
+            `merge_key=`.
+          properties:
+            mergeKeys:
+              type: array
+              items:
+                type: string
+              description: The source's `merge_key=` dimensions, in declared order.
 
     ExtractPlan:
       type: object
@@ -15692,6 +15790,20 @@ components:
             timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
             dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. A string watermark is compared bytewise at the origin: Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB's code-point order, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`). Publisher's own
             rendering: a host echoes it unchanged and never parses it.
+        markRule:
+          type: string
+          enum: [zoned_clock, zoneless_clock_minus_12h, newest_value]
+          description: >-
+            For an extract declared `refresh="incremental"`: the rule that
+            placed the boundary this generation recorded in its snapshot's
+            tag, where the next delta starts (less `lookback=`), which is not
+            `watermark`: `zoned_clock`, a timestamptz watermark's newest value
+            at or below the build's UTC clock; `zoneless_clock_minus_12h`, a
+            date or zone-less timestamp watermark's newest value at or below
+            twelve hours behind it; `newest_value`, a number or string
+            watermark's newest value, which no clock caps. Absent on a
+            generation that is not incremental, and on one an earlier release
+            built, whose rule is unknown. A host echoes it unchanged.
         upstreams:
           type: array
           description: >-
@@ -15892,6 +16004,15 @@ components:
             Why the extract was refused: present when `state` is `refused`,
             and on a `bound` extract kept serving past a finding from the
             origin's state.
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractFinding"
+          description: >-
+            Every finding of the kind `finding` is, `finding` first: present
+            with `finding`. An origin's describe may find several (one per
+            column it cannot copy exactly, each with its own `fix`), so an
+            author can fix them all in one publish.
         problem:
           type: string
           description: >-
@@ -16016,6 +16137,18 @@ components:
         why:
           type: string
           description: Why it matters.
+        detail:
+          type: string
+          description: >-
+            Operator-facing, not for end users: what `message` leaves out, in
+            full. On `extract-origin-unreachable` and
+            `extract-origin-incompatible` from an origin that could not
+            describe the extract's query: the connection, the query as sent
+            (or that it did not compile) and the warehouse's error, never cut
+            short. It may hold the SQL sent to the warehouse, its literals and
+            physical table and schema names; credentials and storage URLs are
+            redacted. Publisher does not decide who reads `/status`: the
+            gateway in front of it does. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
@@ -16290,6 +16423,47 @@ components:
         path:
           type: string
           description: The column, or a path into it.
+
+    ExtractDeclarationFinding:
+      type: object
+      description: >-
+        One `#(extract)` declaration finding a package's load failed on, as
+        its message lists it (`<modelPath>:<line>: [<code>] <message>`).
+      required: [code, modelPath, message]
+      properties:
+        code:
+          type: string
+          description: >-
+            The finding's code, such as `extract-into-invalid` or
+            `extract-destination-unconfigured` (docs/extracts.md lists them).
+            An open set.
+        modelPath:
+          type: string
+          description: The package file the declaration is in.
+        line:
+          type: integer
+          description: The declaration's 1-based line, when it has one.
+        message:
+          type: string
+          description: The finding's message, after its code.
+        connection:
+          type: string
+          description: >-
+            The connection the finding is about, when it names one. On
+            `extract-destination-unconfigured`, the connection the
+            declaration's `into=` names: one the environment does not
+            configure (or is still creating), or one no storage destination
+            builds extracts for.
+        detail:
+          type: string
+          description: >-
+            Operator-facing, not for end users: what `message` leaves out, in
+            full. On an origin that could not describe the extract's query:
+            the connection, the query as sent (or that it did not compile) and
+            the warehouse's error. It may hold the SQL sent to the warehouse,
+            its literals and physical table and schema names; credentials are
+            redacted. Publisher does not decide who reads a refusal or
+            `/status`: the gateway in front of it does. Absent otherwise.
 
     ExtractUnavailableDetails:
       type: object

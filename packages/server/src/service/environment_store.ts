@@ -208,6 +208,7 @@ export function packageLoadProblems(
    environment: Pick<
       Environment,
       | "getFailedPackages"
+      | "getFailedExtractFindings"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
       | "getKeptUnreadUpstreams"
@@ -220,15 +221,18 @@ export function packageLoadProblems(
       attempts: failure.attempts,
       lastError: failure.lastError,
    });
+   const extractFindings = environment.getFailedExtractFindings();
    for (const [packageName, message] of environment.getFailedPackages()) {
       const load = transient.find(
          (t) => t.work === "load" && t.packageName === packageName,
       );
+      const findings = extractFindings.get(packageName);
       loadErrors.push({
          environment: environmentName,
          package: packageName,
          message,
          ...codesField(message),
+         ...(findings ? { extractFindings: [...findings] } : {}),
          ...(load ? transientFields(load.failure) : {}),
       });
    }
@@ -270,6 +274,9 @@ export function packageLoadProblems(
          message: stale.message,
          ...codesField(stale.message),
          failedAt: stale.failedAt,
+         ...(stale.extractFindings
+            ? { extractFindings: [...stale.extractFindings] }
+            : {}),
       });
    }
    for (const t of transient) {
@@ -1042,7 +1049,11 @@ export class EnvironmentStore
                      error,
                   )
                ) {
-                  environment.setPackageMountError(configured.name, message);
+                  environment.setPackageMountError(
+                     configured.name,
+                     message,
+                     error,
+                  );
                }
             }
          }

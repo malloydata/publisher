@@ -261,6 +261,36 @@ describe("computeServeVerdicts", () => {
       expect(verdicts[1].message).toContain("gated by #(authorize)");
    });
 
+   it("says a stored source refused over an extract's reader is answered from the extract, never live", () => {
+      const [verdict] = computeServeVerdicts({
+         ...facts([]),
+         plan: {
+            graphs: [],
+            sources: {},
+            refusedSources: {
+               "recent@file:///pkg/m.malloy": {
+                  name: "recent",
+                  sourceID: "recent@file:///pkg/m.malloy",
+                  modelPath: "m.malloy",
+                  origin: "materialize",
+                  tier: "database",
+                  reason: "extract_reader_stored",
+                  message: "it reads the extract's reader `orders`.",
+               },
+            },
+         } as unknown as components["schemas"]["BuildPlan"],
+      });
+      expect(verdict).toMatchObject({
+         sourceName: "recent",
+         verdict: "extract",
+      });
+      expect(verdict.reason).toBeUndefined();
+      expect(verdict.fixes).toBeUndefined();
+      expect(verdict.message).toContain("reads the extract's reader `orders`.");
+      expect(verdict.message).toContain("from the extract's copy, never live");
+      expect(verdict.message).not.toContain("answered live");
+   });
+
    it("gives a refused rollup the database tier, and reads a record before this release as a rollup", () => {
       const refused = (name: string, tier: string, origin?: string) => ({
          name,
