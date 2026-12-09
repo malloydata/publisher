@@ -51,7 +51,7 @@ All three fall back to a live query when the table cannot answer, so a wrong
 pick is slow, not broken. Never stop at "no rollup can answer these queries":
 score `#(materialize)` too.
 
-**`credible`: no table may be built in the owner's warehouse.**
+**`lake`: no table may be built in the owner's warehouse.**
 
 The only form is `#(extract) into="<managed connection>.<name>"`.
 `#(materialize)`, `#(rollup)` and `#@ persist` all build in the warehouse, so

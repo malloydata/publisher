@@ -80,7 +80,7 @@ class Reconcile(unittest.TestCase):
 
 # The shape of the live test (2026-12-07): a laptop Publisher replays four
 # queries through a proxy to a hosted Publisher, which runs them on BigQuery.
-# The host labels each job itself (environment, org, credible_app, project,
+# The host labels each job itself (environment, org, host_app, project,
 # class=ops, and a query_id it mints) and drops the laptop's labels, so no
 # job carries a correlation id the replay kept. Every call reported null
 # bytes. After the queries, the replay counts each source's rows.
@@ -107,8 +107,8 @@ def at(ms):
 def host_job(n, ms, tables, processed):
     """One INFORMATION_SCHEMA.JOBS row as the host leaves it."""
     return {"job_id": f"job_{n}", "creation_time": at(ms), "user_email": HOST_SA,
-            "labels": [{"key": "environment", "value": "credible___prod-platform"},
-                       {"key": "org", "value": "acme"}, {"key": "credible_app", "value": "publisher"},
+            "labels": [{"key": "environment", "value": "host___prod-platform"},
+                       {"key": "org", "value": "acme"}, {"key": "host_app", "value": "publisher"},
                        {"key": "project", "value": "analytics"}, {"key": "class", "value": "ops"},
                        {"key": "query_id", "value": f"host-minted-{n}"}],
             "referenced_tables": [{"project_id": "host-proj", "dataset_id": t.split(".")[0],

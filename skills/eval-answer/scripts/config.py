@@ -23,7 +23,7 @@ the servers and paths every step of a run needs:
     budget_ms    = 2000        # a query slower than this is marked slow
     repeats      = 5           # timed calls per query, after one warm-up
     latency_band = 0.2         # a change under 20% is noise, not faster or slower
-    table_storage = "warehouse"  # where a materialized table may live: warehouse, credible, either
+    table_storage = "warehouse"  # where a materialized table may live: warehouse, lake, either
 
 A value is taken from a flag first, then this file, then `set.json`, then a
 built-in. Relative paths in the file resolve against the file's own directory,
@@ -117,11 +117,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # usd_per_tb_scanned is per 10^12 bytes; set one of the two.
                     "usd_per_tib_scanned": "positive",
                     "usd_per_gb_month": "positive", "table_read_ms": "positive",
-                    # What Credible charges to read a table it stores, and to
+                    # What the managed lake charges to read a table it stores, and to
                     # store it: a table read is priced here, a live query and
                     # a build at the warehouse's price.
-                    "credible_usd_per_compute_hour": "positive",
-                    "credible_usd_per_gb_month": "positive",
+                    "lake_usd_per_compute_hour": "positive",
+                    "lake_usd_per_gb_month": "positive",
                     "max_query_ms": "positive",
                     # A query slower than this is one a person waits for: the
                     # default objective lowers the share of them first.
@@ -129,7 +129,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # How fast a stored copy of a source is read, in rows a
                     # second, for a table too large to assume small and not
                     # yet measured: a plain aggregate, and a distinct count.
-                    # The defaults are what Credible dev measured (costmodel.py).
+                    # The defaults are what a hosted deployment measured (costmodel.py).
                     "stored_scan_rows_per_second": "positive",
                     "stored_distinct_rows_per_second": "positive",
                     # Each source's table size in bytes, from the warehouse
@@ -149,8 +149,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "cache_hit_rate": "fractions", "cache_ms": "positive",
                     # A budget as a share of today's cost: 1.1 is 110%.
                     "max_cost_vs_baseline": "positive",
-                    "credible_free_compute_hours_per_month": "positive",
-                    "credible_free_storage_gb": "positive",
+                    "lake_free_compute_hours_per_month": "positive",
+                    "lake_free_storage_gb": "positive",
                     # A table this many rows or fewer is read in about
                     # table_read_ms; a larger one must be measured.
                     "small_table_rows": "positive",
@@ -167,9 +167,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # conductor asks once and records it here. Read by no script.
                     "replay_approved": bool,
                     # Where a materialized table may live: "warehouse" (the
-                    # source's own), "credible" (an `#(extract)` in the
+                    # source's own), "lake" (an `#(extract)` in the
                     # managed lake), or "either". `serving` is the newer key,
-                    # "credible" by default. Improve mode refuses an edit that
+                    # "lake" by default. Improve mode refuses an edit that
                     # puts one anywhere else, and `storage=` everywhere.
                     "table_storage": str,
                     # The targets a person sets (eval-loop's domains.py):
@@ -177,12 +177,12 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # slowest 5% of runs, each tile and each report's load
                     # may be. `domain` overrides them for one domain, as
                     # [performance.domain.<source>]. `serving` is where
-                    # stored tables live: "credible" (the default) or
+                    # stored tables live: "lake" (the default) or
                     # "warehouse". The slots are how many of a report's
                     # tiles run at once in each place.
                     "freshness_hours": "positive", "tail_ms": "positive",
                     "domain": "domains", "serving": str,
-                    "credible_slots": "count", "warehouse_slots": "count"},
+                    "lake_slots": "count", "warehouse_slots": "count"},
     # The optimization package (eval-loop's optimization_package.py): where its
     # tables, both models and both apps live; the environments whose traffic is
     # the loop's own and never production (ingest_logs.py); and how many
@@ -220,30 +220,45 @@ BUILTIN: dict[tuple[str, str], Any] = {
     # A warm read of a stored table: 33 to 78 ms measured on a hosted stored
     # copy (FeederWatch, 302,560 rows, 2026-12-03; eval-loop's costmodel.py).
     ("performance", "table_read_ms"): 40.0,
-    ("performance", "serving"): "credible",
+    ("performance", "serving"): "lake",
     ("performance", "tail_ms"): 1000.0,
     ("optimization", "judge_sample"): 25,
 }
 
 
-TABLE_STORAGE = ("warehouse", "credible", "either")
+TABLE_STORAGE = ("warehouse", "lake", "either")
+
+# Names a release of these skills spelled with one host's name, read as
+# today's with a warning on stderr. A key: (section, old) -> new. A value:
+# (section, key) -> {old: new}.
+DEPRECATED_KEYS: dict[tuple[str, str], str] = {
+    ("performance", "credible_usd_per_compute_hour"): "lake_usd_per_compute_hour",
+    ("performance", "credible_usd_per_gb_month"): "lake_usd_per_gb_month",
+    ("performance", "credible_free_compute_hours_per_month"): "lake_free_compute_hours_per_month",
+    ("performance", "credible_free_storage_gb"): "lake_free_storage_gb",
+    ("performance", "credible_slots"): "lake_slots",
+}
+DEPRECATED_VALUES: dict[tuple[str, str], dict[str, str]] = {
+    ("performance", "serving"): {"credible": "lake"},
+    ("performance", "table_storage"): {"credible": "lake"},
+}
 # The two targets a domain may set for itself (eval-loop's domains.py).
 DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 
 
 def table_storage(cfg: Any) -> str:
-    """Where a stored table may live: `[performance] serving` ("credible",
+    """Where a stored table may live: `[performance] serving` ("lake",
     the default, or "warehouse"). `table_storage` is the older key, read
     when the file sets it; it also allows "either". The two set to
     different places is refused."""
     data = getattr(cfg, "data", None)
     given = data.get("performance", {}) if isinstance(data, dict) else {}
-    serving = cfg.get("performance", "serving") or "credible"
+    serving = cfg.get("performance", "serving") or "lake"
     v = cfg.get("performance", "table_storage")
     if v is None:
-        if serving not in ("credible", "warehouse"):
-            raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected credible or "
-                             f"warehouse, got {serving!r}. Fix: serving = \"credible\"")
+        if serving not in ("lake", "warehouse"):
+            raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected lake or "
+                             f"warehouse, got {serving!r}. Fix: serving = \"lake\"")
         return serving
     if v not in TABLE_STORAGE:
         raise SystemExit(f"Invalid eval.toml on 'performance.table_storage': expected one of "
@@ -469,6 +484,28 @@ def _json_object(path: pathlib.Path) -> dict[str, Any]:
     return value
 
 
+def _undeprecate(path: pathlib.Path, section: str, keys: dict[str, Any]) -> dict[str, Any]:
+    """`keys` with each deprecated name and value in today's spelling, and a
+    warning on stderr for each. Both the old and the new name set is refused."""
+    out: dict[str, Any] = {}
+    for key, value in keys.items():
+        new = DEPRECATED_KEYS.get((section, key))
+        if new:
+            if new in keys:
+                raise ConfigError(f"Invalid {path} under [{section}]: both '{key}' and '{new}' are set. "
+                                  f"Fix: keep '{new}' and delete '{key}', its deprecated name.")
+            print(f"warning: {path}: [{section}] '{key}' is deprecated; read as '{new}'. "
+                  f"Fix: rename it to '{new}'.", file=sys.stderr)
+            key = new
+        old_values = DEPRECATED_VALUES.get((section, key), {})
+        if isinstance(value, str) and value in old_values:
+            print(f"warning: {path}: [{section}] {key} = \"{value}\" is deprecated; read as "
+                  f"\"{old_values[value]}\". Fix: {key} = \"{old_values[value]}\".", file=sys.stderr)
+            value = old_values[value]
+        out[key] = value
+    return out
+
+
 def _check(path: pathlib.Path, raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Validate against SCHEMA and resolve paths against the file's directory."""
     out: dict[str, dict[str, Any]] = {}
@@ -481,6 +518,7 @@ def _check(path: pathlib.Path, raw: dict[str, Any]) -> dict[str, dict[str, Any]]
             raise ConfigError(f"Invalid {path} on [{section}]: expected a table "
                               f"of keys, got {keys!r}.")
         out[section] = {}
+        keys = _undeprecate(path, section, keys)
         for key, value in keys.items():
             kind = SCHEMA[section].get(key)
             if kind is None:

@@ -52,7 +52,7 @@ source: four spawns for a set, not four per case.
 HOST SPECIFICS ARE ARGUMENTS, NOT CODE
 
 `--logs-scope` names the package and `--source-*` name the sources within it.
-The defaults are the published Credible request-log package; the column maps
+The defaults are one host's published request-log package; the column maps
 below also accept the older names the access design used. A second host needs
 different flags, not a different file. `log_transcript.py` holds the
 row-to-transcript rules and no host knowledge at all.
@@ -162,7 +162,7 @@ def run_query(a: argparse.Namespace, source: str,
 
 
 # Each builder key maps to the host columns that can carry it, first present
-# wins. The first name is the published Credible request-log package; later
+# wins. The first name is one host's published request-log package; later
 # ones are the names the access design used before it shipped.
 GET_CONTEXT_COLUMNS = {"request_id": ("request_id",),
                        "session_id": ("session_id",),
@@ -216,7 +216,7 @@ def normalise(rows: list[dict[str, Any]],
 def retrieval_body(value: Any) -> Any:
     """The retrieval response body out of a logged get_context response.
 
-    Credible logs the whole HTTP response (`status_code`, timing, and the body
+    One host logs the whole HTTP response (`status_code`, timing, and the body
     under `response_body`); an older shape logged the body alone. `mcp_payload`
     reads the body, so the envelope is removed here and nowhere else.
     """
@@ -285,7 +285,7 @@ def split_tool_calls(rows: list[dict[str, Any]]
     """An agent tool log split into get_context calls and execute_query calls.
 
     Matched on the tool name's suffix, because the server segment varies with
-    the client (`mcp__credible__`, `mcp__credible_analysis__`). Other tools the
+    the client (`mcp__<server>__`, `mcp__<server>_analysis__`). Other tools the
     agent called are not Malloy calls and are left out. A row that names no
     tool at all comes from a source that logs only executions, as the older
     shape did, and is taken as one.

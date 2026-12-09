@@ -15,7 +15,7 @@ REC = {"environment": "e", "package": "p", "modelPath": "m.malloy", "source": "o
        "path": {"servedBy": {"kind": "rollup", "tableId": "t9", "tier": "storage"}}}
 BUILD = {"runId": "r1", "packageName": "p", "sourceName": "orders", "sourceEntityId": "t9",
          "kind": "rollup", "tier": "storage", "method": "full", "durationMs": 2000, "rows": 2291}
-HEAD = "--- cred dev started 2026-11-29T10:00:00Z (Publisher 0.18.7) ---"
+HEAD = "--- dev server started 2026-11-29T10:00:00Z (Publisher 0.18.7) ---"
 ACCESS = "\x1b[32minfo\x1b[39m: Access record " + json.dumps(REC)
 BUILT = "info: materialization.build.finished " + json.dumps(BUILD)
 
@@ -25,14 +25,14 @@ class Rows(unittest.TestCase):
         r = lh.query_row(REC, "2026-11-28T10:00:00Z")
         self.assertEqual((r["served_by"], r["table_id"], r["engine"], r["shape_key"], r["given_names"],
                           r["bytes_scanned"], r["execution_ms"]),
-                         ("rollup", "t9", "credible", "k1", "STATE", 2048, 35))
+                         ("rollup", "t9", "lake", "k1", "STATE", 2048, 35))
 
     def test_a_database_table_ran_in_the_warehouse_and_an_extract_in_the_lake(self):
         db = lh.query_row({**REC, "path": {"servedBy": {"kind": "rollup", "tableId": "t9",
                                                          "tier": "database"}}}, "t")
         self.assertEqual((db["served_by"], db["engine"]), ("rollup", "warehouse"))
         ex = lh.query_row({**REC, "path": {"servedBy": {"kind": "extract"}}}, "t")
-        self.assertEqual((ex["served_by"], ex["engine"]), ("extract", "credible"))
+        self.assertEqual((ex["served_by"], ex["engine"]), ("extract", "lake"))
 
     def test_a_live_record_with_no_path_is_live(self):
         r = lh.query_row({**REC, "path": None, "servedFrom": None}, "t")

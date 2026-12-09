@@ -168,19 +168,19 @@ class Mode(unittest.TestCase):
         self.assertEqual(im.candidate_cases(self.cfg.set_dir, ["fix"]), ["fix", "far"])
 
     def test_a_table_is_refused_where_serving_forbids_it(self):
-        ex = rules.check_annotations("", '#(extract) into="credible.s"\nsource: s is t -> { select: a }\n')["added"]
+        ex = rules.check_annotations("", '#(extract) into="lake.s"\nsource: s is t -> { select: a }\n')["added"]
         wh = rules.check_annotations("", 'source: s is t extend {\n  #(rollup) grain=["a"]\n'
                                          '  measure: n is count()\n}\n')["added"]
         mat = rules.check_annotations("", "#(materialize)\nsource: s is t\n")["added"]
         self.assertIn("builds an extract in the lake", im.storage_breach(ex, "warehouse"))
         self.assertIsNone(im.storage_breach(wh + mat, "warehouse"))
-        self.assertIn("the only form is #(extract)", im.storage_breach(wh, "credible"))
-        self.assertIn("the only form is #(extract)", im.storage_breach(mat, "credible"))
-        self.assertIsNone(im.storage_breach(ex, "credible"))
+        self.assertIn("the only form is #(extract)", im.storage_breach(wh, "lake"))
+        self.assertIn("the only form is #(extract)", im.storage_breach(mat, "lake"))
+        self.assertIsNone(im.storage_breach(ex, "lake"))
         self.assertIsNone(im.storage_breach(ex + wh + mat, "either"))
         # A table the model already declared is not the edit's.
         kept = rules.check_annotations("#(materialize)\nsource: s is t\n", "#(materialize)\nsource: s is t\n")
-        self.assertIsNone(im.storage_breach(kept["added"], "credible"))
+        self.assertIsNone(im.storage_breach(kept["added"], "lake"))
 
     def test_storage_is_refused_in_every_mode(self):
         lake_text = '#(materialize) storage="lake"\nsource: s is t\n'

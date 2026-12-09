@@ -19,9 +19,10 @@ Warehouses bill four ways (`[performance] warehouse_billing`):
   SQL Server, self-hosted Trino). A query costs nothing extra; its time is
   load on that database, reported in ms, not dollars.
 
-Credible bills compute while it answers from or writes a table it stores
-(`credible_usd_per_compute_hour`, per second), and storage by the GB-month.
-A query the warehouse answers costs nothing on Credible.
+A managed lake (a host's DuckLake, where an extract lives) bills compute
+while it answers from or writes a table it stores (`lake_usd_per_compute_hour`,
+per second), and storage by the GB-month. A query the warehouse answers costs
+nothing in the lake.
 
 The read forecast (`read_forecast`) is measured, not modeled, wherever it
 can be: see reference/optimization-loop.md, "Forecasting a table's speed".
@@ -29,6 +30,8 @@ can be: see reference/optimization-loop.md, "Forecasting a table's speed".
 from __future__ import annotations
 
 from typing import Any
+
+import rules
 
 BILLINGS = ("bytes", "time", "uptime", "fixed")
 DAY_S = 86_400
@@ -44,8 +47,8 @@ PRICE_CARD: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("min_bytes_per_query", "double", None), ("usd_per_compute_hour", "double", None),
     ("auto_suspend_seconds", "double", None), ("min_resume_seconds", "double", None),
     ("active_hours_per_day", "double", None), ("usd_per_gb_month", "double", None),
-    ("credible_usd_per_compute_hour", "double", None), ("credible_usd_per_gb_month", "double", None),
-    ("credible_free_compute_hours_per_month", "double", None), ("credible_free_storage_gb", "double", None),
+    ("lake_usd_per_compute_hour", "double", None), ("lake_usd_per_gb_month", "double", None),
+    ("lake_free_compute_hours_per_month", "double", None), ("lake_free_storage_gb", "double", None),
     ("table_read_ms", "double", None), ("stored_scan_rows_per_second", "double", None),
     ("stored_distinct_rows_per_second", "double", None), ("build_factor", "double", None),
     ("max_query_ms", "double", None), ("max_staleness_hours", "double", None),
@@ -84,7 +87,7 @@ def with_list_prices(obj: dict[str, Any]) -> dict[str, Any]:
     then, on a warehouse billed by bytes, the per-byte price, the per-query
     minimum and the storage price. The list is BigQuery's, so a warehouse
     billed by time or a fixed fee gets none of it. A price the
-    set gives wins. Credible's prices have no public list: an unset one stays
+    set gives wins. The lake's prices have no public list: an unset one stays
     unknown. `price_basis` is `list_price` when any price came from the list,
     and `list_priced` names those prices."""
     out, used = dict(obj), []
@@ -171,8 +174,8 @@ def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
     billing = f"{p}.warehouse_billing"
     scan = (f"(case when {scanned} is null then null when {scanned} = 0 then 0.0 "
             f"else greatest({scanned}, coalesce({p}.min_bytes_per_query, {MIN_BYTES})) * {per} end)")
-    return (f"(case when {ran_on} = 'credible' "
-            f"then {ms} / 3600000.0 * {p}.credible_usd_per_compute_hour "
+    return (f"(case when {ran_on} in ('{rules.LAKE}', '{rules.LEGACY_LAKE}') "
+            f"then {ms} / 3600000.0 * {p}.lake_usd_per_compute_hour "
             f"when {billing} = 'bytes' then {scan} "
             f"when {billing} = 'time' then {ms} / 3600000.0 * {p}.usd_per_compute_hour "
             f"when {billing} = 'fixed' then 0.0 end)")
@@ -180,13 +183,13 @@ def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
 
 def query_usd(ran_on: str, ms: float | None, scanned: float | None,
               obj: dict[str, Any]) -> float | None:
-    """What one query cost where it ran: on Credible, compute time at
-    Credible's rate; on the warehouse, its scan, its time, or nothing on a
+    """What one query cost where it ran: in the lake, compute time at the
+    lake's rate; on the warehouse, its scan, its time, or nothing on a
     fixed-cost database. None on a warehouse billed by uptime, where one
     query has no cost of its own (see warehouse_usd), and None when its time
     or the rate it needs is unknown: never $0."""
-    if ran_on == "credible":
-        rate = obj.get("credible_usd_per_compute_hour")
+    if rules.engine(ran_on) == rules.LAKE:
+        rate = obj.get("lake_usd_per_compute_hour")
         return None if rate is None or ms is None else ms / 3.6e6 * rate
     b = billing(obj)
     if b == "bytes":
@@ -269,26 +272,26 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
                               f"{minimum:g} s a resume")
 
 
-def credible_usd(obj: dict[str, Any], read_ms: float, write_ms: float | None,
+def lake_usd(obj: dict[str, Any], read_ms: float, write_ms: float | None,
                  stored_bytes: float | None) -> tuple[float | None, float | None]:
-    """(compute, storage) dollars a day on Credible: reads and build writes at
-    `credible_usd_per_compute_hour`, stored bytes at `credible_usd_per_gb_month`.
+    """(compute, storage) dollars a day in the lake: reads and build writes at
+    `lake_usd_per_compute_hour`, stored bytes at `lake_usd_per_gb_month`.
     Each is None (unknown) when there is something to pay for and its rate
     is unset, or the build time or stored bytes are unknown; a rate of 0 set on purpose
     prices them at $0.
-    A monthly free allowance (`credible_free_compute_hours_per_month`,
-    `credible_free_storage_gb`) comes off first, spread over 30 days; it is
+    A monthly free allowance (`lake_free_compute_hours_per_month`,
+    `lake_free_storage_gb`) comes off first, spread over 30 days; it is
     the organization's, so leave it unset unless this package is all it runs."""
-    rate = obj.get("credible_usd_per_compute_hour")
+    rate = obj.get("lake_usd_per_compute_hour")
     if write_ms is None:
         # A build whose time is unknown: its compute is unknown too.
-        return None, storage_usd(obj, stored_bytes, "credible_usd_per_gb_month",
-                                 obj.get("credible_free_storage_gb") or 0)
+        return None, storage_usd(obj, stored_bytes, "lake_usd_per_gb_month",
+                                 obj.get("lake_free_storage_gb") or 0)
     hours = (read_ms + write_ms) / 3.6e6
-    hours = max(0.0, hours - (obj.get("credible_free_compute_hours_per_month") or 0) / 30)
+    hours = max(0.0, hours - (obj.get("lake_free_compute_hours_per_month") or 0) / 30)
     compute = 0.0 if not hours else None if rate is None else hours * rate
-    return compute, storage_usd(obj, stored_bytes, "credible_usd_per_gb_month",
-                                obj.get("credible_free_storage_gb") or 0)
+    return compute, storage_usd(obj, stored_bytes, "lake_usd_per_gb_month",
+                                obj.get("lake_free_storage_gb") or 0)
 
 
 def storage_usd(obj: dict[str, Any], stored_bytes: float | None, price_key: str,
@@ -340,7 +343,7 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     1. `measured`: a replay of this table, built, timed this query
        (`obj["measured"][qid]`: its warm and median times).
     2. `small table`: the table holds at most `small_table_rows` rows (known
-       or counted). Measured on Credible dev, such tables answer in tens of ms
+       or counted). Measured on a hosted deployment, such tables answer in tens of ms
        to about 150 ms whatever the query: `table_read_ms`, inside
        `table_read_band`.
     3. `stored copy, from its size`: a stored copy of a source (not a
@@ -392,7 +395,7 @@ def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
     The copy holds the source's rows, so the query reads at most all of them:
     rows over `stored_scan_rows_per_second`, or over
     `stored_distinct_rows_per_second` when the query counts distinct values
-    (`row["distinct_count"]`), which Credible dev measured far slower. Added
+    (`row["distinct_count"]`), which a hosted deployment measured far slower. Added
     to `table_read_ms`, the time any table read takes."""
     # An extract is read like a stored copy: the source's rows in the lake
     # (provisional: no extract has been read and timed).
@@ -404,7 +407,7 @@ def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
     ms = round(obj["table_read_ms"] + table["rows"] / speed * 1000, 1)
     return ms, (f"stored copy, from its size: {table['rows']:,.0f} rows at {speed:,.0f} rows a second"
                 + (" (a distinct count)" if distinct else "")
-                + (f", {key} in eval.toml" if obj.get(key) else ", measured on Credible dev"))
+                + (f", {key} in eval.toml" if obj.get(key) else ", measured on a hosted deployment"))
 
 
 def measurements(obj: dict[str, Any], row: dict[str, Any]) -> list[dict[str, Any]]:

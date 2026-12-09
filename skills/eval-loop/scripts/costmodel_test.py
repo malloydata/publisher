@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for costmodel.py: each warehouse's bill, Credible's, and the read forecast."""
+"""Tests for costmodel.py: each warehouse's bill, the lake's, and the read forecast."""
 import pathlib
 import sys
 import unittest
@@ -34,9 +34,9 @@ class Warehouses(unittest.TestCase):
         self.assertIn("expected one", str(e.exception))
 
     def test_one_query_costs_where_it_ran(self):
-        obj = {"usd_per_tib_scanned": 6.25, "credible_usd_per_compute_hour": 3.6}
+        obj = {"usd_per_tib_scanned": 6.25, "lake_usd_per_compute_hour": 3.6}
         self.assertAlmostEqual(cm.query_usd("warehouse", 900, 2 ** 40, obj), 6.25)
-        self.assertAlmostEqual(cm.query_usd("credible", 1000, None, obj), 0.001)
+        self.assertAlmostEqual(cm.query_usd("lake", 1000, None, obj), 0.001)
         self.assertEqual(cm.query_usd("warehouse", 5, 1, {"warehouse_billing": "fixed"}), 0.0)
         self.assertIsNone(cm.query_usd("warehouse", 5, 1, {"warehouse_billing": "uptime",
                                                            "usd_per_compute_hour": 2.0}))
@@ -52,7 +52,7 @@ class Warehouses(unittest.TestCase):
         # cost far less than 30 times as much.
         busy, _ = cm.warehouse_usd(obj, [q(300, 2000)], [], 1)
         self.assertAlmostEqual(busy, (10 * 3600 + 600) / 3600 * 6.0)
-        # Serving two of the three from Credible saves two wake-ups.
+        # Serving two of the three from the lake saves two wake-ups.
         fewer, _ = cm.warehouse_usd(obj, [q(1, 2000)], [], 1)
         self.assertAlmostEqual(sparse - fewer, 2 * 602 / 3600 * 6.0)
 
@@ -67,25 +67,25 @@ class Warehouses(unittest.TestCase):
         self.assertIn("bytes, time, uptime, fixed", str(e.exception))
 
 
-class Credible(unittest.TestCase):
+class Lake(unittest.TestCase):
     def test_compute_and_storage_at_the_price_card_less_any_free_allowance(self):
-        obj = {"credible_usd_per_compute_hour": 2.40, "credible_usd_per_gb_month": 0.10}
-        compute, storage = cm.credible_usd(obj, read_ms=3.6e6, write_ms=0, stored_bytes=3e9)
+        obj = {"lake_usd_per_compute_hour": 2.40, "lake_usd_per_gb_month": 0.10}
+        compute, storage = cm.lake_usd(obj, read_ms=3.6e6, write_ms=0, stored_bytes=3e9)
         self.assertAlmostEqual((compute, storage), (2.40, 3 * 0.10 / 30))
-        free = {**obj, "credible_free_compute_hours_per_month": 30, "credible_free_storage_gb": 1}
-        compute, storage = cm.credible_usd(free, read_ms=3.6e6, write_ms=0, stored_bytes=3e9)
+        free = {**obj, "lake_free_compute_hours_per_month": 30, "lake_free_storage_gb": 1}
+        compute, storage = cm.lake_usd(free, read_ms=3.6e6, write_ms=0, stored_bytes=3e9)
         self.assertAlmostEqual((compute, storage), (0.0, 2 * 0.10 / 30))
 
     def test_an_unset_compute_price_is_unknown_and_a_zero_one_is_zero(self):
-        compute, _ = cm.credible_usd({}, read_ms=3.6e6, write_ms=0, stored_bytes=0)
+        compute, _ = cm.lake_usd({}, read_ms=3.6e6, write_ms=0, stored_bytes=0)
         self.assertIsNone(compute)
-        compute, _ = cm.credible_usd({"credible_usd_per_compute_hour": 0.0}, read_ms=3.6e6,
+        compute, _ = cm.lake_usd({"lake_usd_per_compute_hour": 0.0}, read_ms=3.6e6,
                                      write_ms=0, stored_bytes=0)
         self.assertEqual(compute, 0.0)
         # No lake work costs nothing whatever the rate.
-        self.assertEqual(cm.credible_usd({}, read_ms=0, write_ms=0, stored_bytes=0)[0], 0.0)
-        self.assertIsNone(cm.query_usd("credible", 1000, None, {}))
-        self.assertEqual(cm.query_usd("credible", 1000, None, {"credible_usd_per_compute_hour": 0}), 0.0)
+        self.assertEqual(cm.lake_usd({}, read_ms=0, write_ms=0, stored_bytes=0)[0], 0.0)
+        self.assertIsNone(cm.query_usd("lake", 1000, None, {}))
+        self.assertEqual(cm.query_usd("lake", 1000, None, {"lake_usd_per_compute_hour": 0}), 0.0)
 
 
 class NullIsUnknown(unittest.TestCase):
@@ -93,7 +93,7 @@ class NullIsUnknown(unittest.TestCase):
     (reference/latency-data.md)."""
 
     def test_an_unknown_time_or_an_unset_rate_prices_a_query_unknown(self):
-        self.assertIsNone(cm.query_usd("credible", None, None, {"credible_usd_per_compute_hour": 2.0}))
+        self.assertIsNone(cm.query_usd("lake", None, None, {"lake_usd_per_compute_hour": 2.0}))
         timed = {"warehouse_billing": "time", "usd_per_compute_hour": 3.6}
         self.assertIsNone(cm.query_usd("warehouse", None, None, timed))
         self.assertAlmostEqual(cm.query_usd("warehouse", 1000, None, timed), 0.001)
@@ -117,7 +117,7 @@ class NullIsUnknown(unittest.TestCase):
         self.assertIsNone(cm.storage_usd({}, 3e9, "usd_per_gb_month"))
         self.assertEqual(cm.storage_usd({}, 0, "usd_per_gb_month"), 0.0)
         self.assertAlmostEqual(cm.storage_usd({"usd_per_gb_month": 0.03}, 3e9, "usd_per_gb_month"), 0.003)
-        self.assertIsNone(cm.credible_usd({}, 0, 0, 3e9)[1])
+        self.assertIsNone(cm.lake_usd({}, 0, 0, 3e9)[1])
 
     def test_the_history_models_rule_keeps_an_unknown_time_unknown(self):
         sql = cm.query_usd_sql("ran_on", "ms", "b")
@@ -155,7 +155,7 @@ class Forecast(unittest.TestCase):
 
     def test_a_large_stored_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
         # 45 million rows at 64 million rows a second, plus one table read:
-        # the 0.7 s Credible dev measured on such a copy.
+        # the 0.7 s a hosted deployment measured on such a copy.
         f = cm.read_forecast({"kind": "materialized", "rows": 45e6}, self.ROW, self.OBJ)
         self.assertEqual(f["ms"], round(self.OBJ["table_read_ms"] + 45e6 / 64e6 * 1000, 1))
         self.assertEqual((f["low"], f["high"]), (f["ms"] / 4, f["ms"] * 4))
@@ -175,7 +175,7 @@ class Unmeasured(unittest.TestCase):
            "shape": {"sourceName": "s", "groupedBy": ["x"], "filteredBy": [], "measures": ["m"]}}
     OBJ = {"objective": "weighted_ms", "max_staleness_hours": 168.0, "max_build_ms_per_day": None,
            "max_usd_per_day": None, "usd_per_tb_scanned": 6.25, "table_read_ms": 50.0,
-           "table_storage": "credible", "cache_hit_rate": {"dashboard": 0.2}}
+           "table_storage": "lake", "cache_hit_rate": {"dashboard": 0.2}}
     COPY = {"kind": "materialized", "source": "s", "name": "copy of s", "grain": [], "measures": []}
 
     def test_an_unmeasured_copy_is_forecast_at_todays_time_cache_included(self):
@@ -207,7 +207,7 @@ class Budget(unittest.TestCase):
              "rows": 500}
         obj = {"objective": "weighted_ms", "max_staleness_hours": 168.0, "max_build_ms_per_day": None,
                "max_usd_per_day": None, "usd_per_tb_scanned": 6.25, "table_read_ms": 50.0,
-               "table_storage": "credible", "credible_usd_per_compute_hour": 2.4,
+               "table_storage": "lake", "lake_usd_per_compute_hour": 2.4,
                "cache_hit_rate": {"dashboard": 0.2}}
         opts, _ = sim.options(rows, [t], obj, candidate=False)
         # An option that picks the same tables as another is one row, with

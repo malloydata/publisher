@@ -169,7 +169,7 @@ STORAGE_RULE = {
     "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Write `#(rollup)`, "
                  "`#(materialize)`, or `#@ persist` on a view or named query, picked by the rule in "
                  "eval-loop's `reference/latency-concepts.md`. Never `#(extract)`. " + NEVER,
-    "credible": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The only form is "
+    "lake": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The only form is "
                 "`#(extract)`, picked by the rule in eval-loop's `reference/latency-concepts.md` and "
                 "written as `malloy-materialization`'s `reference/extract.md` says. Never `#(materialize)`, "
                 "`#(rollup)` or `#@ persist`: each builds in the warehouse. " + NEVER,

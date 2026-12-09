@@ -73,7 +73,7 @@ class RetrievalBody(unittest.TestCase):
 
 def gc_call(ts, targets, session="s1", error=None):
     row = {"session_id": session, "timestamp": ts,
-           "tool": "mcp__credible__get_context",
+           "tool": "mcp__host__get_context",
            "request_payload": json.dumps({"search_targets": targets})}
     if error:
         row["error"] = error
@@ -128,8 +128,8 @@ class PairRetrieval(unittest.TestCase):
 
 class SplitToolCalls(unittest.TestCase):
     def test_tools_are_told_apart_by_suffix_whatever_the_server_name(self):
-        rows = [{"tool": "mcp__credible__get_context", "outcome": "ok"},
-                {"tool": "mcp__credible_analysis__execute_query", "outcome": "ok"},
+        rows = [{"tool": "mcp__host__get_context", "outcome": "ok"},
+                {"tool": "mcp__host_analysis__execute_query", "outcome": "ok"},
                 {"tool": "mcp__analysis_tools__suggest_prompts", "outcome": "ok"}]
         gc, ex = ft.split_tool_calls(rows)
         self.assertEqual(len(gc), 1)
@@ -164,7 +164,7 @@ class BuildCase(unittest.TestCase):
         self.assertFalse(events[0]["answer_captured"])
 
     def test_replies_with_no_role_column_are_the_agents(self):
-        # Credible's reply table holds only the agent's replies and has no
+        # One host's reply table holds only the agent's replies and has no
         # role column; dropping them would downgrade every turn to T1.
         events, counts = self.build(messages=[
             {"request_id": "r1", "seq": 1, "chunk": 0, "text": "$1,234"}])

@@ -159,8 +159,8 @@ class InTheSimulation(Model):
             self.assertFalse([t for t in got if t["kind"] != "extract"
                               and sim.table_location(t, {"table_storage": mode}) == sim.LAKE])
             return {t["kind"] for t in got}, got
-        # credible: no table in the warehouse, so extracts only.
-        got, tables = kinds("credible")
+        # lake: no table in the warehouse, so extracts only.
+        got, tables = kinds("lake")
         self.assertEqual(got, {"extract"})
         self.assertEqual([(t["source"], t["freshness_window_hours"]) for t in tables], [("orders", 24.0)])
         self.assertIn('#(extract) into="<managed connection>.orders" freshness.window="24h"',
@@ -172,14 +172,14 @@ class InTheSimulation(Model):
         self.assertNotIn("extract", {t["kind"] for t in sim.proposed_tables(
             rows, {**self.obj(), "table_storage": "warehouse", "propose_extracts": True})})
         # An extract the model already declares is not proposed again.
-        self.assertEqual(sim.proposed_tables(rows, {**self.obj(), "table_storage": "credible",
+        self.assertEqual(sim.proposed_tables(rows, {**self.obj(), "table_storage": "lake",
                                                     "declared": {"extracts": ["orders"]}}), [])
 
     def test_each_query_or_source_left_out_says_why(self):
         live = row("a", grouped=["status"], measures=["revenue"])
         unknown = {**row("b", grouped=["status"], measures=["revenue"]), "served_by": {"kind": None}}
         served = {**row("c", grouped=["status"], measures=["revenue"]), "served_by": {"kind": "rollup"}}
-        obj = {**self.obj(), "table_storage": "credible"}
+        obj = {**self.obj(), "table_storage": "lake"}
         sim.proposed_tables([unknown, served], obj)
         self.assertEqual(obj["extract_skips"], [
             "1 query left out (b): no path report says what answered it (a server too old to send "

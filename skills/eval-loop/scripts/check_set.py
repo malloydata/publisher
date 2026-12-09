@@ -170,7 +170,7 @@ def check_ports(cfg: config.Config) -> tuple[list[str], list[str]]:
     for role in roles:
         named = cfg.get(role, "publisher")
         if named:
-            # Somebody else's server (a `cred dev`, a shared host): eval.py
+            # Somebody else's server (a host's dev server, a shared host): eval.py
             # serve does not bind this role's ports, so who holds them is not
             # this set's business.
             notes.append(f"{role}: {named}, named in {cfg.file_hint} and not "

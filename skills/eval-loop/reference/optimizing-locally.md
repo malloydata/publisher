@@ -248,7 +248,7 @@ DuckLake catalog. The catalog must be a Postgres database: Publisher matches
 a destination to its connection by the catalog's host, port, database and
 `metadataSchema` (docs/ducklake.md).
 
-- A `connections` entry named as `into=` names it (`credible`), with
+- A `connections` entry named as `into=` names it (`lake`, say), with
   `"type": "ducklake"`, `"managed": true`, and `ducklakeConnection.catalog`
   and `storage.bucketUrl` (a local directory works).
 - A `storageDestinations` entry with the same catalog and data path, and a

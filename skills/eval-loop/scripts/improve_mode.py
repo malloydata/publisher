@@ -141,15 +141,15 @@ LAKE_TAG = "#(extract)"
 def storage_breach(added: list[dict[str, Any]], allowed: str) -> str | None:
     """Why an edit puts a table where `[performance] serving`
     (`table_storage`) forbids, or None. `added` is rules.check_annotations'
-    `added`. `credible` allows only `#(extract)`; `warehouse` allows every
+    `added`. `lake` allows only `#(extract)`; `warehouse` allows every
     form but `#(extract)`; `either` allows both."""
     for a in added:
         if allowed == "warehouse" and a["tag"] == LAKE_TAG:
             return (f"the edit builds an extract in the lake ({a['text']}), and serving is "
                     f"\"warehouse\": tables stay in the source's own warehouse")
-        if allowed == "credible" and a["tag"] in WAREHOUSE_TAGS:
+        if allowed == "lake" and a["tag"] in WAREHOUSE_TAGS:
             return (f"the edit builds a table in the warehouse ({a['text']}), and serving is "
-                    f"\"credible\": no table is built there, so the only form is #(extract)")
+                    f"\"lake\": no table is built there, so the only form is #(extract)")
     return None
 
 

@@ -41,8 +41,14 @@ def answered_by_record(record: dict[str, Any]) -> str | None:
     return LIVE
 
 
+def kind(row: dict[str, Any]) -> str | None:
+    """What answered a replay row: its `served_by.kind`, None for unknown."""
+    sb = row.get("served_by")
+    return sb.get("kind") if isinstance(sb, dict) else (sb or None)
+
+
 def answered_by_hosted(row: dict[str, Any]) -> str | None:
-    """From a hosted log row (credible-logs `queries`). Those rows carry the
+    """From a hosted log row (the host's request-log `queries`). Those rows carry the
     served-by kind but no pathUnavailable flag, so an empty kind on a query
     that succeeded is read as live; that can count a query whose path was
     unavailable as live, and is the best the hosted row allows."""
@@ -51,20 +57,21 @@ def answered_by_hosted(row: dict[str, Any]) -> str | None:
     return row.get("served_by_kind") or LIVE
 
 
-def kind(row: dict[str, Any]) -> str | None:
-    """What answered a replay row: its `served_by.kind`, None for unknown."""
-    sb = row.get("served_by")
-    return sb.get("kind") if isinstance(sb, dict) else (sb or None)
-
-
 # Where a query ran, in the spelling of the history tables' `engine` column.
 # `warehouse` is the source's own database: a live query, or a table built
 # there (a rollup, a persisted view, a database copy). LAKE is the managed
 # DuckLake: an extract, or a `storage=` table on a server older than
-# extracts. Its value is the column's existing spelling, kept so stored rows
-# and the price card read the same.
+# extracts. Rows stored before the rename spell it LEGACY_LAKE: read one
+# with engine(), never compare the stored value to LAKE directly.
 WAREHOUSE = "warehouse"
-LAKE = "credible"
+LAKE = "lake"
+LEGACY_LAKE = "credible"
+
+
+def engine(value: str | None) -> str | None:
+    """A stored `engine` (or `serving`) value in today's spelling: LEGACY_LAKE
+    reads as LAKE, anything else as it is."""
+    return LAKE if value == LEGACY_LAKE else value
 # The tiers a path report or `servedFrom` names for the lake: `extract`
 # today, `storage` on an older server.
 EXTRACT, RETIRED_EXTRACT = "extract", "storage"

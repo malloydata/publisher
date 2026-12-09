@@ -145,7 +145,7 @@ source: prices is duckdb.sql("""
   select * from {{read:price_card}}
 """)
 
-#(doc) One query run in production by an agent, a data app or the API: its time, what served it, where it ran, and what it cost there. `engine` is where it ran, read from the tier that answered: `warehouse` (live, a rollup, or any other table kept in the warehouse) or `credible` (the lake: an extract, or a `storage=` table on an older server). When the log does not say, an extract ran in the lake and anything else on the warehouse. `live_usd` estimates what the same query would have cost run live on the warehouse: its own cost when it ran live, otherwise the median live time of the same query text (or of its source) at the warehouse price.
+#(doc) One query run in production by an agent, a data app or the API: its time, what served it, where it ran, and what it cost there. `engine` is where it ran, read from the tier that answered: `warehouse` (live, a rollup, or any other table kept in the warehouse) or `lake` (the managed lake: an extract, or a `storage=` table on an older server). When the log does not say, an extract ran in the lake and anything else on the warehouse. `live_usd` estimates what the same query would have cost run live on the warehouse: its own cost when it ran live, otherwise the median live time of the same query text (or of its source) at the warehouse price.
 source: queries is duckdb.sql("""
   with q as (
     select * replace (coalesce(nullif(scenario, ''), 'actual') as scenario),
@@ -196,7 +196,7 @@ source: queries is duckdb.sql("""
     #(doc) Time spent serving, in seconds, wherever it ran.
     serve_seconds is duration_ms.sum() / 1000
     #(doc) Seconds the lake spent answering queries.
-    lake_seconds is duration_ms.sum() { where: ran_on = 'credible' } / 1000
+    lake_seconds is duration_ms.sum() { where: ran_on = 'lake' } / 1000
     #(doc) Queries served live from the warehouse.
     live_count is count() { where: ran_on = 'warehouse' and (served_by = 'live' or served_by is null or served_by = '') }
     #(doc) Queries that ran in the warehouse and reported no bytes scanned. When it is above 0, `scanned_gb` is too low.
@@ -205,28 +205,28 @@ source: queries is duckdb.sql("""
     serve_usd_total is serve_usd.sum()
     #(doc) What serving cost on the warehouse.
     warehouse_usd is serve_usd.sum() { where: ran_on = 'warehouse' }
-    #(doc) What serving cost on Credible.
-    credible_usd is serve_usd.sum() { where: ran_on = 'credible' }
+    #(doc) What serving cost in the managed lake.
+    lake_usd is serve_usd.sum() { where: ran_on = 'lake' }
     #(doc) What the same queries would have cost run live on the warehouse (an estimate for the ones a table answered).
     live_usd_total is live_usd.sum()
   #(doc) Serving cost and the latency limit per day and version.
   view: by_day is {
     group_by: on_day, model_version
     aggregate: query_count, over_limit_count, table_share, serve_seconds, serve_usd_total,
-      warehouse_usd, credible_usd, live_usd_total
+      warehouse_usd, lake_usd, live_usd_total
     order_by: on_day desc
   }
-  #(doc) Per day, every version together: what the queries would have cost live on the warehouse against what they did cost. The history app subtracts builds and storage to show what Credible saved.
+  #(doc) Per day, every version together: what the queries would have cost live on the warehouse against what they did cost. The history app subtracts builds and storage to show what the tables saved.
   view: cost_by_day is {
     group_by: on_day
-    aggregate: query_count, table_share, live_usd_total, serve_usd_total, warehouse_usd, credible_usd
+    aggregate: query_count, table_share, live_usd_total, serve_usd_total, warehouse_usd, lake_usd
     order_by: on_day desc
   }
   #(doc) Each version side by side: how many queries, how many a table answered, the time and the cost.
   view: by_version is {
     group_by: model_version
     aggregate: query_count, shape_count, table_share, serve_seconds, scanned_gb, serve_usd_total,
-      warehouse_usd, credible_usd, over_limit_count, lake_seconds, live_count, bytes_unknown
+      warehouse_usd, lake_usd, over_limit_count, lake_seconds, live_count, bytes_unknown
     order_by: model_version desc
   }
   #(doc) How many queries took how long, per version: the latency histogram.
@@ -328,7 +328,7 @@ source: builds is duckdb.sql("""
   select b.*,
          {{usd:'warehouse'|b.build_ms|b.bytes_scanned}}
          + (case when b.storage_destination is not null and b.storage_destination != ''
-                 then {{usd:'credible'|b.build_ms|0}} else 0 end)
+                 then {{usd:'lake'|b.build_ms|0}} else 0 end)
            as build_usd
   from (
     select * from {{actual:prod_table_builds}}) b
@@ -386,7 +386,7 @@ source: scenarios is duckdb.sql("""
            sum(b.build_ms) / 1000 as build_seconds,
            sum({{usd:'warehouse'|b.build_ms|b.bytes_scanned}}
                + (case when b.storage_destination is not null and b.storage_destination != ''
-                       then {{usd:'credible'|b.build_ms|0}} else 0 end)) as build_usd
+                       then {{usd:'lake'|b.build_ms|0}} else 0 end)) as build_usd
     from {{read:prod_table_builds}} b left join {{read:price_card}} p on true
     where b.status is null or b.status = 'ok'
     group by all)
@@ -433,7 +433,7 @@ source: tables is duckdb.sql("""
   select b.table_id, any_value(b.source) as source, any_value(b.kind) as kind,
          max(b.started_at) as last_built,
          date_diff('minute', max(b.started_at), now()::timestamp) / 60.0 as data_age_hours,
-         arg_max(b.bytes, b.started_at) / 1e9 * coalesce(any_value(p.credible_usd_per_gb_month), any_value(p.usd_per_gb_month)) / 30 as storage_usd_per_day,
+         arg_max(b.bytes, b.started_at) / 1e9 * coalesce(any_value(p.lake_usd_per_gb_month), any_value(p.usd_per_gb_month)) / 30 as storage_usd_per_day,
          any_value(p.max_staleness_hours) as max_staleness_hours
   from b left join {{read:price_card}} p on true
   group by b.table_id

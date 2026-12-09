@@ -70,7 +70,7 @@ def payload_rows(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], bool] |
     """Rows out of one `execute_query` result body, and whether a limit cut it.
 
     Two shapes arrive. Publisher returns `{"result": [...]}` (sometimes with
-    the list JSON-encoded). Credible returns `columnar-v1`: column names once,
+    the list JSON-encoded). A hosted server may return `columnar-v1`: column names once,
     then positional rows, plus `_limit_hit`.
     """
     if payload.get("_format") == "columnar-v1":

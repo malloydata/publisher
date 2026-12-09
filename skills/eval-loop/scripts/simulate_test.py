@@ -85,27 +85,27 @@ class Options(unittest.TestCase):
         base, _ = sim.score(ROWS, [], priced, "baseline")
         self.assertLess(opt["usd_per_day"], base["usd_per_day"])
         self.assertEqual(opt["usd_per_day"],
-                         round(opt["warehouse_usd_per_day"] + opt["credible_usd_per_day"], 4))
+                         round(opt["warehouse_usd_per_day"] + opt["lake_usd_per_day"], 4))
         # A rollup lives in the warehouse whatever table_storage says, so the
         # lake bills nothing for it.
-        self.assertEqual(opt["credible_usd_per_day"], 0.0)
+        self.assertEqual(opt["lake_usd_per_day"], 0.0)
         self.assertEqual(opt["locations"], {sim.table_name(t): "warehouse"})
-        on = {**priced, "table_storage": "credible", "credible_usd_per_compute_hour": 3.0}
+        on = {**priced, "table_storage": "lake", "lake_usd_per_compute_hour": 3.0}
         same, _ = sim.score(ROWS, [{**t, "rows": 40}], on, "x")
-        self.assertEqual((same["credible_usd_per_day"], same["usd_per_day"]),
+        self.assertEqual((same["lake_usd_per_day"], same["usd_per_day"]),
                          (0.0, opt["usd_per_day"]))
         # A stored copy lives in the warehouse in every mode: storage= is
         # retired. An extract lives in the lake, read and written at the
         # lake's rate.
         copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
                 "tier": "estimate", "rows": 1000}
-        for mode in ("warehouse", "credible", "either"):
+        for mode in ("warehouse", "lake", "either"):
             self.assertEqual(sim.table_location(copy, {"table_storage": mode}), "warehouse")
         ex = {"kind": "extract", "source": "order_items", "name": "extract of order_items",
               "columns": None, "grain": [], "measures": [], "tier": "estimate", "rows": 1000}
         dear, _ = sim.score(ROWS, [ex], on, "x")
-        cheap, _ = sim.score(ROWS, [ex], {**on, "credible_usd_per_compute_hour": 0.01}, "x")
-        self.assertLess(cheap["credible_usd_per_day"], dear["credible_usd_per_day"])
+        cheap, _ = sim.score(ROWS, [ex], {**on, "lake_usd_per_compute_hour": 0.01}, "x")
+        self.assertLess(cheap["lake_usd_per_day"], dear["lake_usd_per_day"])
         self.assertLess(cheap["warehouse_usd_per_day"], opt["warehouse_usd_per_day"])
         self.assertEqual(cheap["locations"], {"extract of order_items": "lake"})
         # One option, two tables, two places: each priced where it lives.
@@ -286,7 +286,7 @@ class StoredSources(unittest.TestCase):
         # 64 million rows at 64 million rows a second, plus a table read.
         self.assertEqual((f["ms"], f["low"], f["high"]), (1010.0, 252.5, 4040.0))
         self.assertEqual(f["method"], "stored copy, from its size: 64,000,000 rows at 64,000,000 rows a "
-                                      "second, measured on Credible dev")
+                                      "second, measured on a hosted deployment")
         self.assertEqual(sim.choose([plain], [copy], LATENCY)[0], [copy])
         # A distinct count reads far slower: forecast slower than live, so not chosen.
         d = self.distinct("d", 3000)
@@ -1058,7 +1058,7 @@ class ExtractDryRun(unittest.TestCase):
         # What Publisher answers for a package whose only tables are
         # extracts (package.controller.ts dryRunPackage): metadata with
         # buildPlan null, and no serveVerdicts.
-        model = ('#(extract) into="credible.orders" freshness.window="24h"\n'
+        model = ('#(extract) into="lake.orders" freshness.window="24h"\n'
                  "source: orders is duckdb.table('o.csv') -> { select: id } extend { }\n")
         (t,) = self.dry_run({"name": "p-sim", "buildPlan": None}, model=model)
         self.assertEqual((t["kind"], t["source"], t["verdict"]), ("extract", "orders", "not_checkable"))
@@ -1071,7 +1071,7 @@ class ExtractDryRun(unittest.TestCase):
         self.assertEqual(self.dry_run({"name": "p-sim", "buildPlan": None}), [])
 
     def test_no_managed_destination_fails_the_load_and_says_configure_one(self):
-        # A local server with no managed DuckLake connection named `credible`
+        # A local server with no managed DuckLake connection named `lake`
         # (extract_binding.ts, placement): a declaration finding, a 400.
         message = ("The package's #(extract) declarations cannot be bound:\n"
                    "orders.malloy:3: [extract-into-invalid] #(extract) on orders: into= must name a "
@@ -1092,8 +1092,8 @@ class ExtractDryRun(unittest.TestCase):
         message = ("The package's #(extract) declarations cannot be bound:\n"
                    "orders.malloy:3: [extract-not-query] #(extract) on source orders: an extract annotates "
                    "a query-shaped target\n"
-                   "orders.malloy:3: [extract-destination-unconfigured] credible.orders: no storage "
-                   "destination builds extracts for credible")
+                   "orders.malloy:3: [extract-destination-unconfigured] lake.orders: no storage "
+                   "destination builds extracts for lake")
         tables = self.dry_run(error=(400, {"code": 400, "message": message}))
         self.assertEqual(tables[0]["load_codes"], ["extract-destination-unconfigured", "extract-not-query"])
         text = self.report(tables)
@@ -1103,7 +1103,7 @@ class ExtractDryRun(unittest.TestCase):
     def test_a_planned_extract_serves_and_an_unreachable_origin_is_not_checkable(self):
         planned = {"buildPlan": {"sources": {"orders@1": {
             "name": "orders", "neverLive": True,
-            "extract": {"target": "credible.orders", "sourceName": "orders"}}}, "refusedSources": {}},
+            "extract": {"target": "lake.orders", "sourceName": "orders"}}}, "refusedSources": {}},
             "serveVerdicts": [], "warnings": [],
             # A summary row never makes an extract live: it is never built here.
             "materializationSummary": {"items": [{"name": "orders", "state": "awaiting_build",
@@ -1224,17 +1224,17 @@ class Bytes(unittest.TestCase):
         copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
                 "tier": "estimate", "rows": 1000, "location": "lake"}
         obj = {**OBJ, "usd_per_compute_hour": None, "usd_per_tb_scanned": 6.25,
-               "max_staleness_hours": 168.0, "table_storage": "credible",
-               "credible_usd_per_compute_hour": 3600.0, "credible_usd_per_gb_month": 0.03,
+               "max_staleness_hours": 168.0, "table_storage": "lake",
+               "lake_usd_per_compute_hour": 3600.0, "lake_usd_per_gb_month": 0.03,
                "source_bytes": {"order_items": 9e9}}
         opt, _ = sim.score(rows, [copy], obj, "x")
         # The build reads all 9 GB once a week, not the 2 GB the largest query read.
         self.assertEqual(opt["build_bytes"], 9e9)
         self.assertEqual(opt["warehouse_bytes_per_day"], round(9e9 / 7))
         self.assertEqual(opt["warehouse_usd_per_day"], 0.008)
-        # Credible: 150 ms of reads a day plus the 14.3 ms build it writes, at $0.001 a ms.
+        # The lake: 150 ms of reads a day plus the 14.3 ms build it writes, at $0.001 a ms.
         self.assertEqual(opt["build_ms_per_day"], 14.3)
-        self.assertEqual(opt["credible_usd_per_day"], 0.1643)
+        self.assertEqual(opt["lake_usd_per_day"], 0.1643)
         self.assertEqual(opt["build_usd_per_day"], round(9e9 / 7 / 1e12 * 6.25 + 0.0143, 4))
         # 9 GB stored for a day at $0.03 a GB-month.
         self.assertEqual(opt["storage_usd_per_day"], 0.009)
@@ -1245,7 +1245,7 @@ class Bytes(unittest.TestCase):
         copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
                 "tier": "estimate"}
         obj = {**OBJ, "usd_per_compute_hour": None, "usd_per_tb_scanned": 6.25,
-               "credible_usd_per_gb_month": 0.03}
+               "lake_usd_per_gb_month": 0.03}
         opt, _ = sim.score(rows, [copy], obj, "x")
         self.assertEqual(opt["build_bytes"], 2e9)
         self.assertIsNone(opt["storage_usd_per_day"])
@@ -1261,7 +1261,7 @@ class Bytes(unittest.TestCase):
         opt, _ = sim.score(rows, [copy], obj, "x")
         self.assertEqual(opt["build_bytes"], 7.5e9)
 
-    def test_a_rollup_build_on_the_warehouse_is_not_charged_to_credible(self):
+    def test_a_rollup_build_on_the_warehouse_is_not_charged_to_the_lake(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]
         t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
              "measures": ["total_sales"], "tier": "estimate"}
@@ -1270,7 +1270,7 @@ class Bytes(unittest.TestCase):
         opt, _ = sim.score(rows, [t], obj, "x")
         # A rollup reads the columns its queries need, not the whole source.
         self.assertEqual(opt["build_bytes"], 2e9)
-        self.assertEqual(opt["credible_usd_per_day"], 0.0)
+        self.assertEqual(opt["lake_usd_per_day"], 0.0)
         self.assertEqual(opt["build_usd_per_day"], round(100 / 3_600_000 * 3.0, 4))
 
 
@@ -1452,7 +1452,7 @@ class LocalRunBugs(unittest.TestCase):
         self.assertEqual((preds[0]["bytes"], preds[0]["bytes_basis"]), (None, "unknown"))
 
     def test_warehouse_time_leaves_out_reads_the_lake_answers(self):
-        lake = {**OBJ, "table_storage": "credible", "max_staleness_hours": 24.0}
+        lake = {**OBJ, "table_storage": "lake", "max_staleness_hours": 24.0}
         q = row("q", ["category"], ["total_sales"], 3000, count=10)
         p = row("p", ["x"], ["y"], 500, count=2, source="other")
         copy = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [],
@@ -1512,28 +1512,28 @@ class LocalRunBugs(unittest.TestCase):
         self.assertEqual(sim.model_extends(d), {"recent": "turns"})
         self.assertEqual(set(sim.extracts.read_model(d)["joins"]["turns"]), {"users"})
 
-    def test_an_unset_credible_price_is_unknown_not_zero_dollars(self):
-        lake = {**OBJ, "table_storage": "credible", "max_staleness_hours": 24.0,
+    def test_an_unset_lake_price_is_unknown_not_zero_dollars(self):
+        lake = {**OBJ, "table_storage": "lake", "max_staleness_hours": 24.0,
                 "usd_per_tb_scanned": 5.0, "warehouse_billing": "bytes"}
         q = row("q", ["category"], ["total_sales"], 3000, count=10)
         copy = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [],
                 "measures": [], "tier": "hand", "rows": 1000, "build_ms": 4000.0, "bytes": 1e9, "location": "lake"}
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy], lake, "o")
-        self.assertIsNone(opt["credible_usd_per_day"])
+        self.assertIsNone(opt["lake_usd_per_day"])
         self.assertIsNone(opt["usd_per_day"])
         self.assertIsNone(opt["build_usd_per_day"])
         text = sim.report({"options": [opt], "predictions": [], "objective": lake, "assumptions": [],
                            "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
                            "packageErrors": []})
-        self.assertIn("Credible unknown: credible_usd_per_compute_hour is unset", text)
+        self.assertIn("lake unknown: lake_usd_per_compute_hour is unset", text)
         # Set to 0 on purpose, it stays $0.
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
-                           {**lake, "credible_usd_per_compute_hour": 0.0}, "o")
-        self.assertEqual(opt["credible_usd_per_day"], 0.0)
+                           {**lake, "lake_usd_per_compute_hour": 0.0}, "o")
+        self.assertEqual(opt["lake_usd_per_day"], 0.0)
         # Its storage price is still unset: the stored copy's storage, and the day, stay unknown.
         self.assertEqual((opt["storage_usd_per_day"], opt["usd_per_day"]), (None, None))
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
-                           {**lake, "credible_usd_per_compute_hour": 0.0, "credible_usd_per_gb_month": 0.0}, "o")
+                           {**lake, "lake_usd_per_compute_hour": 0.0, "lake_usd_per_gb_month": 0.0}, "o")
         self.assertEqual(opt["storage_usd_per_day"], 0.0)
         self.assertIsNotNone(opt["usd_per_day"])
 
@@ -1716,9 +1716,9 @@ class PriceBasis(unittest.TestCase):
         self.assertEqual(o["price_basis"], "list_price")
         self.assertEqual(o["list_priced"],
                          "warehouse_billing,usd_per_tib_scanned,min_bytes_per_query,usd_per_gb_month")
-        # Credible prices have no public list: unset stays unknown.
-        self.assertIsNone(o.get("credible_usd_per_compute_hour"))
-        self.assertIsNone(o.get("credible_usd_per_gb_month"))
+        # Lake prices have no public list: unset stays unknown.
+        self.assertIsNone(o.get("lake_usd_per_compute_hour"))
+        self.assertIsNone(o.get("lake_usd_per_gb_month"))
         self.assertIn("price basis: list_price: warehouse_billing, usd_per_tib_scanned, "
                       "min_bytes_per_query, usd_per_gb_month from public list prices", self.report(o))
         opt, _ = sim.score([row("q", ["category"], ["total_sales"], 900)], [], {**LATENCY, **o}, "baseline")
@@ -1762,5 +1762,5 @@ class UnknownBuildTime(unittest.TestCase):
         self.assertIn("its builds take at least 3 s of warehouse time a day", opt["why_not"])
 
     def test_an_unknown_build_time_prices_lake_compute_unknown(self):
-        self.assertEqual(sim.costmodel.credible_usd({"credible_usd_per_compute_hour": 1.0}, 0, None, 0),
+        self.assertEqual(sim.costmodel.lake_usd({"lake_usd_per_compute_hour": 1.0}, 0, None, 0),
                          (None, 0.0))

@@ -357,7 +357,7 @@ class Roles(unittest.TestCase):
                 {"name": "storefront", "location": str((d / "pkg").resolve())}]}]})
 
     def test_the_model_role_takes_its_connections_and_destinations_from_the_environment_file(self):
-        env = {"connections": [{"name": "credible", "type": "ducklake", "managed": True}],
+        env = {"connections": [{"name": "lake", "type": "ducklake", "managed": True}],
                "storageDestinations": [{"name": "lake", "type": "ducklake"}]}
         d = a_set(TOML.replace('mcp_port = 4040', 'mcp_port = 4040\nenvironment_file = "env.json"'))
         (d / "env.json").write_text(json.dumps(env))

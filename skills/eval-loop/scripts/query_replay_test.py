@@ -566,7 +566,7 @@ class Rest(unittest.TestCase):
         StubPublisher.fail = 409
         StubPublisher.fail_body = json.dumps({
             "code": 409, "reason": "EXTRACT_AWAITING_BUILD",
-            "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (source orders in "
+            "message": "EXTRACT_AWAITING_BUILD: the extract into lake.orders (source orders in "
                        "o.malloy) cannot answer: it has no built table here yet." + " x" * 300}).encode()
         try:
             r = publisher_rest.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
@@ -585,9 +585,9 @@ class Rest(unittest.TestCase):
 EXTRACT_PATH = {"query": {"sourceName": "orders", "groupedBy": ["status"], "filteredBy": [],
                           "measures": ["revenue"]},
                 "servedBy": {"kind": "extract", "extracts": [
-                    {"target": "credible.orders", "physicalTableName": "orders__x0123456789abcdef__g3",
+                    {"target": "lake.orders", "physicalTableName": "orders__x0123456789abcdef__g3",
                      "generation": 3, "snapshot": 41, "dataAsOf": "2026-12-07T06:00:00Z"},
-                    {"target": "credible.accounts", "physicalTableName": "accounts__x0123456789abcdef__g1",
+                    {"target": "lake.accounts", "physicalTableName": "accounts__x0123456789abcdef__g1",
                      "generation": 1, "snapshot": 40, "dataAsOf": "2026-12-06T06:00:00Z"}]},
                 "considered": [], "notConsidered": [], "warnings": []}
 

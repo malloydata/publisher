@@ -51,8 +51,8 @@ class RowsFromTranscript(unittest.TestCase):
             f"[Resource from publisher at x] {body}"))
         self.assertEqual(got, rows)
 
-    def test_credible_columnar_rows_are_zipped_with_their_columns(self):
-        # Credible's execute_query names each column once and sends rows by
+    def test_host_columnar_rows_are_zipped_with_their_columns(self):
+        # A host's execute_query names each column once and sends rows by
         # position. Read as `result`, it yields nothing, and every case would
         # come back as an empty turn.
         body = {"_format": "columnar-v1",

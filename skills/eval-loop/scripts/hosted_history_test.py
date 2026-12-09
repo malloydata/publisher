@@ -14,7 +14,7 @@ ACCESS = {"timestamp": "2026-11-29T10:00:00Z", "trace_id": "t1", "environment_na
           "outcome": "ok", "shape_key": "k1", "given_names_json": '["STATE", "REGION"]'}
 BUILD = {"timestamp": "2026-11-29T10:00:05Z", "run_id": "r1", "source_entity_id": "abc",
          "package": "p", "version": "1.0.1", "source_name": "orders", "kind": "rollup",
-         "duration_ms": 5000, "rows": 2291, "bytes_read": 0, "destination_name": "credible",
+         "duration_ms": 5000, "rows": 2291, "bytes_read": 0, "destination_name": "lake",
          "result": "built"}
 
 
@@ -23,7 +23,7 @@ class Rows(unittest.TestCase):
         r = hh.query_row(ACCESS)
         self.assertEqual((r["served_by"], r["table_id"], r["engine"], r["model_version"],
                           r["execution_ms"], r["given_names"], r["bytes_scanned"]),
-                         ("rollup", "abc", "credible", "1.0.1", 31, "REGION,STATE", None))
+                         ("rollup", "abc", "lake", "1.0.1", 31, "REGION,STATE", None))
 
     def test_two_queries_in_one_trace_are_two_rows(self):
         a = hh.query_row(ACCESS)
@@ -35,7 +35,7 @@ class Rows(unittest.TestCase):
         db = hh.query_row({**ACCESS, "served_by_tier": "database"})
         self.assertEqual((db["served_by"], db["engine"]), ("rollup", "warehouse"))
         ex = hh.query_row({**ACCESS, "served_by_kind": "extract", "served_by_tier": None})
-        self.assertEqual((ex["served_by"], ex["engine"]), ("extract", "credible"))
+        self.assertEqual((ex["served_by"], ex["engine"]), ("extract", "lake"))
 
     def test_a_live_query_reads_live(self):
         r = hh.query_row({**ACCESS, "served_by_kind": None, "served_by_tier": None})
@@ -45,7 +45,7 @@ class Rows(unittest.TestCase):
         r = hh.build_row(BUILD)
         self.assertEqual((r["build_id"], r["started_at"], r["bytes_scanned"], r["status"],
                           r["storage_destination"]),
-                         ("r1|abc", "2026-11-29T10:00:00+00:00", 0, "ok", "credible"))
+                         ("r1|abc", "2026-11-29T10:00:00+00:00", 0, "ok", "lake"))
         self.assertEqual(hh.build_row({**BUILD, "result": "failed"})["status"], "failed")
 
 

@@ -150,7 +150,7 @@ class AuditTest(unittest.TestCase):
     def test_stored_rows_and_mcp_queries_name_keys(self):
         self.write([
             tool_use(1, "Bash", {"command": "cat demo-opt/rows/answer/x.csv"}),
-            tool_use(2, "mcp__credible__execute_query", {"query": "run: opt.golden -> { select: * }"}),
+            tool_use(2, "mcp__host__execute_query", {"query": "run: opt.golden -> { select: * }"}),
         ])
         self.assertEqual(len([h for h in self.hits() if h["strength"] == "strong"]), 2)
 

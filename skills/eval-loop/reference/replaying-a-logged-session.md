@@ -76,7 +76,7 @@ refusal borrow the searches a later turn made. Fetch the turn (`--unit turn`,
 the default). `--unit session` is for a host that logs no turn id.
 
 A host may log the ranked results somewhere other than the agent's tool log.
-Credible does: the agent's tool log names each call, its order and its outcome,
+One host does: the agent's tool log names each call, its order and its outcome,
 and the retrieval service logs the results under its own request id. The fetch
 takes the agent's log as the authority on which calls a turn made and attaches
 each search's results from the service's log when the session matches, the
@@ -165,10 +165,10 @@ and `--truth-environment` for its pre-run check. Queries go through
 same name as the package under test is refused, and a result the host cut at
 its row limit is an error rather than rows to compare.
 
-## The defaults are Credible's request-log package
+## The defaults are one host's request-log package
 
-`--logs-model-path` and the four `--source-*` flags default to the published
-Credible request-log package (`request_logs.malloy`: `get_context_calls`,
+`--logs-model-path` and the four `--source-*` flags default to one host's published
+request-log package (`request_logs.malloy`: `get_context_calls`,
 `agent_tool_calls`, `agent_replies`, `conversations`). Its `execute_query`
 returns `columnar-v1` rows, which the fetch reads alongside Publisher's
 `result` list. The column maps also accept the older names the access design

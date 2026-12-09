@@ -144,12 +144,12 @@ class Performance(unittest.TestCase):
                                                  "[performance.domain.orders]\nfreshness_hours = 1\n"}))
         self.assertEqual(cfg.get("performance", "domain"), {"orders": {"freshness_hours": 1.0}})
         self.assertEqual(cfg.get("performance", "tail_ms"), 900.0)
-        self.assertEqual(config.table_storage(config.load(make_set({}))), "credible")
+        self.assertEqual(config.table_storage(config.load(make_set({}))), "lake")
         warehouse = config.load(make_set({"eval.toml": "[performance]\nserving = \"warehouse\"\n"}))
         self.assertEqual(config.table_storage(warehouse), "warehouse")
         old = config.load(make_set({"eval.toml": "[performance]\ntable_storage = \"either\"\n"}))
         self.assertEqual(config.table_storage(old), "either")
-        both = config.load(make_set({"eval.toml": "[performance]\nserving = \"credible\"\n"
+        both = config.load(make_set({"eval.toml": "[performance]\nserving = \"lake\"\n"
                                                   "table_storage = \"warehouse\"\n"}))
         with self.assertRaises(SystemExit) as e:
             config.table_storage(both)
@@ -157,6 +157,23 @@ class Performance(unittest.TestCase):
         with self.assertRaises(config.ConfigError) as e:
             config.load(make_set({"eval.toml": "[performance.domain.orders]\ntail = 800\n"}))
         self.assertIn("freshness_hours and tail_ms", str(e.exception))
+
+    def test_a_deprecated_host_named_key_or_value_reads_as_the_lake_with_a_warning(self):
+        import contextlib, io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            cfg = config.load(make_set({"eval.toml": "[performance]\nserving = \"credible\"\n"
+                                                     "credible_usd_per_compute_hour = 2.4\n"
+                                                     "credible_slots = 2\n"}))
+        self.assertEqual(config.table_storage(cfg), "lake")
+        self.assertEqual(cfg.get("performance", "lake_usd_per_compute_hour"), 2.4)
+        self.assertEqual(cfg.get("performance", "lake_slots"), 2)
+        self.assertIn("'credible_usd_per_compute_hour' is deprecated; read as "
+                      "'lake_usd_per_compute_hour'", err.getvalue())
+        self.assertIn('serving = "credible" is deprecated; read as "lake"', err.getvalue())
+        with self.assertRaises(config.ConfigError) as e:
+            config.load(make_set({"eval.toml": "[performance]\ncredible_slots = 2\nlake_slots = 3\n"}))
+        self.assertIn("both 'credible_slots' and 'lake_slots' are set", str(e.exception))
 
     def test_bad_values_say_what_was_expected(self):
         for text, expect in (("budget_ms = 0", "at least 1"),

@@ -5,8 +5,8 @@
   python3 eval.py ingest --set <set-dir> --queries pulled/queries.jsonl --builds pulled/builds.jsonl
 
 Step H1 of the optimization loop for a Publisher on this machine, such as the
-one a host's dev command runs. A hosted deployment's history comes from its
-logs package instead (hosted_history.py); both write the same rows.
+one a host's dev command runs. A hosted deployment's history comes from the
+host's own skill, which writes the same rows from its logs.
 
 Both come from the server's log at `info`:
 
@@ -19,7 +19,8 @@ Both come from the server's log at `info`:
 `--log` names the current file; a rotated `<log>.1` beside it is read first, so
 the two are one history. The readable log format carries no time on a line,
 so each line takes the time of the session it is in (a
-`--- cred dev started <time> ...` line), else the file's last write. A row is
+`--- <command> started <time> ...` line, which a host's dev command
+writes), else the file's last write. A row is
 named by its session, its text and how many identical lines came before it in
 that session, so pulling again, or after the file rotates, adds nothing twice,
 and two identical queries are two rows.
@@ -48,7 +49,7 @@ import publisher_rest  # noqa: E402
 import rules  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-SESSION = re.compile(r"^---\s*cred dev started\s+(\S+)")
+SESSION = re.compile(r"^---\s.*?\bstarted\s+(\S+)")
 EVENTS = ("Access record", "materialization.build.finished", "materialization.build.failed")
 
 

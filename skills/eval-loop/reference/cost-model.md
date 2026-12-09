@@ -19,10 +19,10 @@ warehouse bills, and `simulate` prices each option to match:
 On a warehouse billed by `uptime`, a table saves money only when it lets the
 warehouse stay suspended: moving one query out of a busy hour saves nothing,
 and moving the only query in an idle hour saves the whole wake-up. An
-always-on warehouse saves nothing until someone shrinks it. Credible bills
-`credible_usd_per_compute_hour` while it answers from or writes a table it
-stores, and `credible_usd_per_gb_month` for storage; a query the warehouse
-answers costs nothing on Credible. Each table is priced where it lives: a
+always-on warehouse saves nothing until someone shrinks it. The managed lake
+bills `lake_usd_per_compute_hour` while it answers from or writes a table it
+stores, and `lake_usd_per_gb_month` for storage; a query the warehouse
+answers costs nothing in the lake. Each table is priced where it lives: a
 rollup or a stored copy in the warehouse, an extract in the lake. `cache_hit_rate = { dashboard = 0.2 }`
 says what share of a tag's runs the warehouse's result cache answers: free,
 in `cache_ms`.
@@ -30,21 +30,21 @@ in `cache_ms`.
 ## What the tables saved
 
 `prod_queries.engine` says where a query ran
-(`warehouse` or `credible`), read from the tier that answered: an extract, or
-a `storage=` table on an older server, ran in the lake (`credible`); a rollup
+(`warehouse` or `lake`), read from the tier that answered: an extract, or
+a `storage=` table on an older server, ran in the lake (`lake`); a rollup
 or any other table in the warehouse ran on the warehouse. Empty means an
 extract ran in the lake and anything else on the warehouse. The history model prices each where it ran
 (`usd_per_compute_hour` or `usd_per_tib_scanned` with `bytes_scanned` on the
-warehouse, `credible_usd_per_compute_hour` on Credible) and estimates what each
+warehouse, `lake_usd_per_compute_hour` in the lake) and estimates what each
 table-served query would have cost live, from the same query's live runs or
 its source's. Saved is that live cost, less what serving cost, less the
 warehouse cost of the builds and the cost of storing the tables
-(`credible_usd_per_gb_month`). `simulate` prices an option the same way.
+(`lake_usd_per_gb_month`). `simulate` prices an option the same way.
 
 ## Extracts
 
 `simulate` proposes an extract of each source the live queries read when
-`serving` is `credible` or `either`, and never under `warehouse`. An extract
+`serving` is `lake` or `either`, and never under `warehouse`. An extract
 is a copy of a source's columns in the lake, read in place of the warehouse.
 How to write one is the `malloy-materialization` skill's `reference/extract.md`;
 the rules `simulate` applies:

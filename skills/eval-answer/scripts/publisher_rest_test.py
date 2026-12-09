@@ -232,20 +232,20 @@ class ExtractBuildTests(unittest.TestCase):
              "connectionName": "duckdb", "destination": "lake", "rowCount": 2000000,
              "queryCostBytes": None, "buildDurationMs": 9434, "builtAt": "2026-12-08T21:15:01.952Z",
              "dataAsOf": "2026-12-08T21:14:52.748Z",
-             "extract": {"target": "credible.orders", "address": "orders__x8", "generation": 1, "snapshot": 3}}
+             "extract": {"target": "lake.orders", "address": "orders__x8", "generation": 1, "snapshot": 3}}
 
     def test_an_extract_entry_is_an_extract_into_its_destination(self):
         (b,) = publisher_rest.build_costs({"entries": {"orders__x8": self.ENTRY}})
         self.assertEqual((b["origin"], b["storage"], b["generation"], b["target"], b["rows"], b["buildMs"]),
-                         ("extract", "lake", 1, "credible.orders", 2000000, 9434))
+                         ("extract", "lake", 1, "lake.orders", 2000000, 9434))
         self.assertEqual(b["dataAsOf"], "2026-12-08T21:14:52.748Z")
 
     def state(self, extract_state):
         status = {"environments": [{"name": "e", "packages": [{"name": "p", "extracts": [
-            {"target": "credible.orders", "sourceName": "orders", "state": extract_state, "generation": 1}]}]}]}
+            {"target": "lake.orders", "sourceName": "orders", "state": extract_state, "generation": 1}]}]}]}
         responses = {
             "api/v0/environments/e/packages/p/build-plan": {"sources": {"orders@m.malloy": {
-                "name": "orders", "extract": {"target": "credible.orders"}}}, "refusedSources": {}},
+                "name": "orders", "extract": {"target": "lake.orders"}}}, "refusedSources": {}},
             # The package's binding fields stay unbound after an extract binds.
             "api/v0/environments/e/packages/p/status": {"manifestBindingStatus": "unbound"},
             "api/v0/environments/e/packages/p/materializations?limit=1": [],

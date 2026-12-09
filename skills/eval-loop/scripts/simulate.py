@@ -123,7 +123,7 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "saved_ms_per_day", "build_ms",
                   "refreshes_per_day", "build_ms_per_day", "max_build_ms_per_day",
                   "staleness_hours",
-                  "usd_per_day", "price_basis", "warehouse_usd_per_day", "credible_usd_per_day",
+                  "usd_per_day", "price_basis", "warehouse_usd_per_day", "lake_usd_per_day",
                   "warehouse_ms_per_day", "warehouse_bytes_per_day", "build_bytes",
                   "build_usd_per_day", "storage_usd_per_day", "feasible", "why_not",
                   "how_found",
@@ -208,8 +208,8 @@ def objective(cfg: Any) -> dict[str, Any]:
             "usd_per_compute_hour": get("usd_per_compute_hour"),
             "usd_per_tb_scanned": get("usd_per_tb_scanned"),
             "usd_per_tib_scanned": get("usd_per_tib_scanned"),
-            "credible_usd_per_compute_hour": get("credible_usd_per_compute_hour"),
-            "credible_usd_per_gb_month": get("credible_usd_per_gb_month"),
+            "lake_usd_per_compute_hour": get("lake_usd_per_compute_hour"),
+            "lake_usd_per_gb_month": get("lake_usd_per_gb_month"),
             "usd_per_gb_month": get("usd_per_gb_month"),
             "source_bytes": get("source_bytes") or {},
             "warehouse_billing": get("warehouse_billing"),
@@ -220,8 +220,8 @@ def objective(cfg: Any) -> dict[str, Any]:
             "cache_hit_rate": get("cache_hit_rate") or {},
             "cache_ms": get("cache_ms"),
             "max_cost_vs_baseline": get("max_cost_vs_baseline"),
-            "credible_free_compute_hours_per_month": get("credible_free_compute_hours_per_month"),
-            "credible_free_storage_gb": get("credible_free_storage_gb"),
+            "lake_free_compute_hours_per_month": get("lake_free_compute_hours_per_month"),
+            "lake_free_storage_gb": get("lake_free_storage_gb"),
             "small_table_rows": get("small_table_rows"),
             "allow_model_changes": get("allow_model_changes") is True,
             # On unless set false: Publisher stores a distinct count whose
@@ -694,12 +694,12 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
 def proposes(obj: dict[str, Any] | None) -> tuple[bool, bool]:
     """Which forms `[performance] serving` (`table_storage`) lets simulate
     propose: (warehouse tables, extracts). `warehouse` keeps every table in
-    the source's own warehouse, so no extract. `credible` builds none there,
+    the source's own warehouse, so no extract. `lake` builds none there,
     so only extracts. `either` allows both. Unset (a hand-built objective)
     is the warehouse, as table_location reads it; `--extracts` adds extracts
     then. `storage=` is never proposed in any mode: it is retired."""
     mode = (obj or {}).get("table_storage")
-    if mode == "credible":
+    if mode == "lake":
         return False, True
     if mode == "either":
         return True, True
@@ -948,7 +948,7 @@ SIM_VERSION = "0.0.0-simulate"
 
 def with_version(location: pathlib.Path) -> pathlib.Path:
     """The directory to dry-run publish. Publisher refuses a package whose
-    publisher.json has no `version`, and a Credible draft has none (the platform
+    publisher.json has no `version`, and a hosted draft has none (the platform
     sets it on publish). So a package without one is copied to a temporary
     directory and given SIM_VERSION there; the draft itself is never changed."""
     manifest = location / "publisher.json"
@@ -1248,7 +1248,7 @@ def table_location(t: dict[str, Any], obj: dict[str, Any]) -> str:
     own database, billed by the warehouse's price) or `lake` (the managed
     DuckLake, billed as compute time and GB stored). A table that says its
     own `location` keeps it. Otherwise an extract lives in the lake, and so
-    does a stored answer under `credible` (an `#(extract)` on its named
+    does a stored answer under `lake` (an `#(extract)` on its named
     query). Every other table (a rollup, a stored copy, a stored answer
     elsewhere) lives in the warehouse: `storage=` is retired, so nothing is
     proposed into a storage destination by it."""
@@ -1256,7 +1256,7 @@ def table_location(t: dict[str, Any], obj: dict[str, Any]) -> str:
         return t["location"]
     if t.get("kind") == extracts.KIND:
         return LAKE
-    if t.get("kind") == "answer" and obj.get("table_storage") == "credible":
+    if t.get("kind") == "answer" and obj.get("table_storage") == "lake":
         return LAKE
     return WAREHOUSE
 
@@ -1477,7 +1477,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                for b in builds if b["location"] == LAKE]
     lake_build_day = None if None in lake_ms else round(sum(lake_ms), 1)
     wh_usd, wh_how = costmodel.warehouse_usd(obj, live, builds, per_day)
-    cr_compute, cr_storage = costmodel.credible_usd(obj, lake_read_ms, lake_build_day,
+    cr_compute, cr_storage = costmodel.lake_usd(obj, lake_read_ms, lake_build_day,
                                                     None if size_unknown else lake_stored)
     wh_storage = costmodel.storage_usd(obj, None if size_unknown else stored_bytes - lake_stored,
                                        "usd_per_gb_month")
@@ -1493,7 +1493,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                         + sum(1 for b in builds if b["bytes"] is None))
     bytes_day = round(sum(known)) if not bytes_unreported else None
     build_only, _ = costmodel.warehouse_usd(obj, [], builds, per_day)
-    lake_build_usd = costmodel.credible_usd(obj, 0, lake_build_day, 0)[0]
+    lake_build_usd = costmodel.lake_usd(obj, 0, lake_build_day, 0)[0]
     # In bytes BigQuery scans (not bills): queries still run in the
     # warehouse, and builds. None when any count is unknown.
     live_scan = (None if any(q["bytes"] is None for q in live)
@@ -1618,9 +1618,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # (costmodel.with_list_prices), `price_card` when the set gave them all.
         "price_basis": obj.get("price_basis"),
         "warehouse_usd_per_day": None if wh_usd is None else round(wh_usd, 4),
-        # None when the lake does work and credible_usd_per_compute_hour is
+        # None when the lake does work and lake_usd_per_compute_hour is
         # unset: unknown, never $0.
-        "credible_usd_per_day": None if cr_compute is None else round(cr_compute, 4),
+        "lake_usd_per_day": None if cr_compute is None else round(cr_compute, 4),
         "cost_method": wh_how,
         "feasible": not why_not,
         "why_not": "; ".join(why_not) or None,
@@ -1685,7 +1685,7 @@ def tradeoff(option: dict[str, Any], serving: list[dict[str, Any]],
         "stored_bytes": {"basis": "predicted" if option.get("stored_bytes") else "not_knowable_locally",
                          "method": "a stored copy's source_bytes, else rows x 8 bytes a column"},
         **{k: {"basis": "predicted", "method": option.get("cost_method") or "[performance] prices"}
-           for k in ("usd_per_day", "warehouse_usd_per_day", "credible_usd_per_day",
+           for k in ("usd_per_day", "warehouse_usd_per_day", "lake_usd_per_day",
                      "build_usd_per_day", "storage_usd_per_day", "warehouse_ms_per_day",
                      "warehouse_bytes_per_day")},
     }
@@ -2351,7 +2351,7 @@ def report(sim: dict[str, Any]) -> str:
     elif o["objective"] == "targets":
         t = o.get("targets") or {}
         lines = [f"goal: the cheapest option that meets every domain's targets, serving from "
-                 f"{t.get('serving', 'credible')}: data at most {t.get('freshness_hours', 24):g} h old and "
+                 f"{t.get('serving', 'lake')}: data at most {t.get('freshness_hours', 24):g} h old and "
                  f"the slowest 5% of runs, every report tile and every report's load under "
                  f"{span(t.get('tail_ms'))}, unless a domain says otherwise"
                  + "".join(f"; {d}: {v.get('freshness_hours', t.get('freshness_hours')):g} h, "
@@ -2405,14 +2405,14 @@ def report(sim: dict[str, Any]) -> str:
                 if x.get("objective_low") is not None and x["objective_low"] != x["objective_high"] else "")
         usd = ("" if x["usd_per_day"] is None else
                f", ${x['usd_per_day']:.4g}/day (warehouse ${x['warehouse_usd_per_day']:.4g}, "
-               f"Credible ${x['credible_usd_per_day']:.4g}"
+               f"lake ${x['lake_usd_per_day']:.4g}"
                + (f", storage ${x['storage_usd_per_day']:.4g}" if x.get("storage_usd_per_day") else "")
                + ")")
-        if x["usd_per_day"] is None and x.get("credible_usd_per_day", 0) is None:
+        if x["usd_per_day"] is None and x.get("lake_usd_per_day", 0) is None:
             usd = (", cost unknown/day (warehouse "
                    + ("unknown" if x.get("warehouse_usd_per_day") is None
                       else f"${x['warehouse_usd_per_day']:.4g}")
-                   + ", Credible unknown: credible_usd_per_compute_hour is unset)")
+                   + ", lake unknown: lake_usd_per_compute_hour is unset)")
         gb = (f", bytes scanned not reported ({x.get('bytes_unreported')} queries or builds)"
               if x.get("warehouse_bytes_per_day") is None
               else f", {x['warehouse_bytes_per_day'] / 1e9:,.0f} GB/day scanned")
@@ -2542,7 +2542,7 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          f"{obj.get('stored_scan_rows_per_second') or costmodel.STORED_SCAN_ROWS_PER_SECOND:,.0f} rows a "
          "second, or "
          f"{obj.get('stored_distinct_rows_per_second') or costmodel.STORED_DISTINCT_ROWS_PER_SECOND:,.0f} "
-         "for a distinct count, within 4 times either way (speeds measured on Credible dev; set "
+         "for a distinct count, within 4 times either way (speeds measured on a hosted deployment; set "
          "stored_scan_rows_per_second and stored_distinct_rows_per_second once this target's copy is "
          "measured); any other large table, unmeasured, at its live time (no gain)"),
         ("Publisher cannot simulate a read of a stored source: its dry run says whether the table "
@@ -2567,8 +2567,8 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
                                     else "hour (no max_staleness_hours set)")),
         ("storage is priced from each table's size: a stored copy's source size, a counted "
          "table's rows times 8 bytes a column"
-         if (obj.get("credible_usd_per_gb_month") or obj.get("usd_per_gb_month"))
-         else "storage is not priced: set credible_usd_per_gb_month (or usd_per_gb_month)"),
+         if (obj.get("lake_usd_per_gb_month") or obj.get("usd_per_gb_month"))
+         else "storage is not priced: set lake_usd_per_gb_month (or usd_per_gb_month)"),
         *([("an extract follows docs/extracts.md. It lives in the lake and holds the columns the "
             "workload's queries read, read off the model's text (an estimate). A query it cannot "
             "answer fails and never runs live. A rollup or a stored copy that would read an extracted "
@@ -2584,14 +2584,14 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          + ("No extract is proposed" if not proposes(obj)[1] else
             "An extract lives in the lake: live queries and every build's query run on the warehouse, "
             "and the lake answers from the copy and writes it for the whole build, at "
-            + (f"credible_usd_per_compute_hour = {obj['credible_usd_per_compute_hour']:g}"
-               if obj.get("credible_usd_per_compute_hour") is not None
-               else "no price (credible_usd_per_compute_hour is unset, so the lake's cost is "
+            + (f"lake_usd_per_compute_hour = {obj['lake_usd_per_compute_hour']:g}"
+               if obj.get("lake_usd_per_compute_hour") is not None
+               else "no price (lake_usd_per_compute_hour is unset, so the lake's cost is "
                     "unknown)"))
-         + ("" if proposes(obj)[0] else ". No warehouse table is proposed: serving is credible")),
-        *(["Credible's free allowance comes off first (credible_free_*): it is the organization's, "
+         + ("" if proposes(obj)[0] else ". No warehouse table is proposed: serving is lake")),
+        *(["The lake's free allowance comes off first (lake_free_*): it is the organization's, "
            "so this is right only when this package is all it runs"]
-          if obj.get("credible_free_compute_hours_per_month") or obj.get("credible_free_storage_gb")
+          if obj.get("lake_free_compute_hours_per_month") or obj.get("lake_free_storage_gb")
           else []),
     ]
     if costmodel.billing(obj) == "uptime":
@@ -2805,7 +2805,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="the region of the job log --reconcile-jobs reads (default us)")
     ap.add_argument("--extracts", action="store_true",
                     help="kept for older commands: extracts are proposed whenever [performance] "
-                         "serving is credible or either (an extract of each source the live queries "
+                         "serving is lake or either (an extract of each source the live queries "
                          "read: a copy of the columns they use in the lake). Refused when serving "
                          "is warehouse, which allows no extract")
     ap.add_argument("--dry-run-bytes", action="store_true",
@@ -2913,7 +2913,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.extracts and obj.get("table_storage") == "warehouse":
         raise SystemExit("Invalid --extracts: [performance] serving is \"warehouse\", which keeps "
                          "every table in the source's own warehouse, and an extract lives in the lake. "
-                         "Fix: drop --extracts, or set serving = \"credible\" (or table_storage = "
+                         "Fix: drop --extracts, or set serving = \"lake\" (or table_storage = "
                          "\"either\") if the owner allows tables outside the warehouse")
     obj["propose_extracts"] = a.extracts
     if not repo:

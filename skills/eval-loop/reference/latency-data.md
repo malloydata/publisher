@@ -43,7 +43,7 @@ One row per replayed query, per replay (`R measure` on a latency task, from
 | `times_run` | runs of this query in the workload's window | the workload gave no count. Readers count it once |
 | `served_from` | the tiers that answered the timed repeats, sorted and comma-joined (below) | never null on a query that ran |
 | `table_id` | the table the path report names for the last timed call | no table answered, or the server sent no path report |
-| `engine` | where it ran: `warehouse` (live, or a table in the warehouse) or `credible` (the lake) | what answered is unknown |
+| `engine` | where it ran: `warehouse` (live, or a table in the warehouse) or `lake` (the managed lake) | what answered is unknown |
 | `tags` | the case's tags, comma-joined | the case has none |
 | `stable` | the repeats returned the same rows | |
 | `error` | the first call's error, cut to 1,000 characters | the query ran |
@@ -59,7 +59,7 @@ One row per replayed query, per replay (`R measure` on a latency task, from
 |---|---|
 | `none` | Live: no table answered |
 | `database` | A table in the warehouse |
-| `extract` | A table in Credible's lake |
+| `extract` | A table in the managed lake |
 | `live_fallback` | A table was chosen and the query fell back to the warehouse |
 | two or more, as `database,none` | Mixed: the repeats were answered differently, so the time is not one tier's |
 
@@ -163,7 +163,7 @@ The simulator estimates the same way, price by price
 warehouse bills, it bills by bytes. On a warehouse billed by bytes, an unset
 scan price, per-query minimum or storage price is the list price. A price
 the set gives wins. A warehouse billed by time or a fixed fee gets none of
-the list, which is BigQuery's. Credible's prices have no public list, so an
+the list, which is BigQuery's. The managed lake's prices have no public list, so an
 unset one stays unknown. The card `R options` stores is the one the simulator
 used: `price_basis` is `list_price` when any price came from the list, and
 `list_priced` names those prices. The `prices` source carries that basis
@@ -177,8 +177,8 @@ through.
 | `usd_per_compute_hour` | USD per hour the warehouse runs (`time`, `uptime`) | not set: time is not priced |
 | `auto_suspend_seconds`, `min_resume_seconds`, `active_hours_per_day` | s, s, h: the `uptime` inputs | not set: the simulator's defaults (600 s, 60 s, 10 h) |
 | `usd_per_gb_month` | USD per 10^9 bytes stored in the warehouse a month | not set: storage is not priced |
-| `credible_usd_per_compute_hour`, `credible_usd_per_gb_month` | USD per hour Credible reads or writes a table it stores, per 10^9 bytes it stores a month | not set: unknown, never $0 |
-| `credible_free_compute_hours_per_month`, `credible_free_storage_gb` | the organization's monthly free allowance | none |
+| `lake_usd_per_compute_hour`, `lake_usd_per_gb_month` | USD per hour the managed lake reads or writes a table it stores, per 10^9 bytes it stores a month | not set: unknown, never $0 |
+| `lake_free_compute_hours_per_month`, `lake_free_storage_gb` | the organization's monthly free allowance | none |
 | `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: `costmodel.py`'s defaults |
 | `max_query_ms`, `max_staleness_hours` | ms; hours: the limits options are judged against | no limit |
 | `price_basis`, `list_priced` | `price_card` or `list_price`; the comma-separated prices taken from the list | an older card: read it as `price_card` |
@@ -231,7 +231,7 @@ replayed query belongs to the domain of the source it reads. Key:
 | `queries`, `runs_per_day` | the domain's replayed queries, and their runs a day in the workload | |
 | `slowest_tile`, `slowest_tile_ms` | the query id of the domain's slowest report tile, and its time on its slowest repeat (`max_ms`); a forecast tile has one number, its predicted time | the domain has no report tile |
 | `slowest_report`, `report_load_ms`, `report_tiles` | the domain's slowest report to load, its load time in ms and its tiles | the domain has no report tile |
-| `report_load_basis` | `estimate`: N tiles on P parallel slots load in ceil(N/P) waves, each as long as its slowest tile; P is `credible_slots` (4) or `warehouse_slots` (8, not measured) | no report |
+| `report_load_basis` | `estimate`: N tiles on P parallel slots load in ceil(N/P) waves, each as long as its slowest tile; P is `lake_slots` (4) or `warehouse_slots` (8, not measured) | no report |
 | `option_usd_per_day`, `price_basis` | USD a day for the whole option, as `option.usd_per_day`: tables are shared across domains, so it is not split; where its prices came from | a price it needs is unknown |
 | `meets` | the option meets the domain's freshness and tail targets | |
 | `why_not` | each target it misses, naming the domain and the tile, report or query | it meets them |

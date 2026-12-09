@@ -172,7 +172,7 @@ const STEPS = [
 
 function overview(root) {
   const intro = el("div", "panel");
-  intro.append(el("h2", null, "How Credible optimizes this package"),
+  intro.append(el("h2", null, "How the optimizer improves this package"),
     note("Two loops run the same seven steps. The quality loop makes the agent's answers right more often. The speed and cost loop makes the package's queries faster without spending more than you allow. Each step's output is the next step's input, and every result lands in this package's model."));
   const flow = el("div", "flow");
   for (const [name, what, ql, sl] of STEPS) {
@@ -218,7 +218,7 @@ function overview(root) {
       : kpi("Forecast", "no simulation yet", "Simulate options to forecast a saving.", "#cost"));
   });
 
-  panel(root, "What Credible did for you", "Each line links to the work behind it.", async (body) => {
+  panel(root, "What the optimizer did", "Each line links to the work behind it.", async (body) => {
     const r = await q("run: work_done -> totals");
     rowsOr(body, r, "Nothing recorded yet.", (rows) => {
       const t = rows[0];

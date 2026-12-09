@@ -239,7 +239,7 @@ materialization summary. On a local server started with
 `--watch-env <env> --materialize-simulate` over direct warehouse connections,
 also replay the workload against the edited package and pass that replay as
 `simulate --served`: the router's own choice for each query is then exact.
-Without simulation (a hosted server, or a connection through Credible's proxy,
+Without simulation (a hosted server, or a connection through a host's proxy,
 which simulation does not predict yet), coverage is the grain rule's,
 predicted, and the dry run's verdicts are the server's word on what builds.
 

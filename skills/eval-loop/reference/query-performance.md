@@ -141,7 +141,7 @@ Set it in `eval.toml`. It is not part of the set, so it does not move
 budget_ms    = 2000   # a query slower than this is marked slow; unset, nothing is
 repeats      = 5      # timed calls per query, after one warm-up
 latency_band = 0.2    # a change under 20% is noise
-serving      = "credible"   # where stored tables live: "credible" or "warehouse"
+serving      = "lake"       # where stored tables live: "lake" or "warehouse"
 freshness_hours = 24  # how old any domain's data may be
 tail_ms      = 1000   # how slow any domain's slowest runs, tiles and reports may be
 
@@ -161,8 +161,8 @@ targets, and nothing is set per query:
   as it runs) is under it; every report tile is under it on its slowest repeat
   (`max_ms`); and every report loads under it. A report's tiles load together:
   N tiles on P parallel slots take ceil(N/P) waves, each as long as its
-  slowest tile. P is `credible_slots` (4: a Credible worker runs 4 DuckDB
-  threads) for tiles a stored table in Credible answers, and
+  slowest tile. P is `lake_slots` (4: a managed-lake worker runs 4 DuckDB
+  threads) for tiles a stored table in the lake answers, and
   `warehouse_slots` (8, not measured) for tiles the warehouse runs. The load
   time is an estimate, and is labelled one.
 
@@ -183,13 +183,15 @@ package twice (`--baseline` the first). With the same package version on both
 sides, the comparison prints the largest move between them, which is that
 environment's noise. A hosted environment measured 27%.
 
-`serving` is the owner's rule, not a tuning knob. `credible` (the default)
+`serving` is the owner's rule, not a tuning knob. `lake` (the default)
 builds no table in the owner's warehouse: the only form is `#(extract)`, a
-copy in Credible's managed lake. `warehouse` keeps every table in the
+copy in the host's managed lake. `warehouse` keeps every table in the
 source's own warehouse, for owners who require every answer to come from
 there. `table_storage` is its older name, read when set; it also allows
 `either`, which allows both. No mode writes `storage=`: it is retired. Setting both to different places is
-refused. `simulate` prices a table read
+refused. An older config's `"credible"` reads as `"lake"`, and its
+`credible_*` price keys and `credible_slots` as `lake_*` and `lake_slots`,
+each with a warning. `simulate` prices a table read
 where the table will live, and improve mode refuses an edit that puts one
 anywhere else, before anything is built.
 
@@ -278,9 +280,9 @@ What an option costs a day:
   whole source, so set `source_bytes = { <source> = <bytes> }` from the
   warehouse (`bq show --format=json` numBytes); without it the guess is the
   largest query on the source, which is too low. A rollup reads about as much
-  as the largest query on its source. A table Credible stores is also written
-  by Credible for the whole build, priced at `credible_usd_per_compute_hour`.
-- **Reads of a stored table:** `table_read_ms` at the Credible price.
+  as the largest query on its source. A table the lake stores is also written
+  by the lake for the whole build, priced at `lake_usd_per_compute_hour`.
+- **Reads of a stored table:** `table_read_ms` at the lake's price.
 
 The read-time defaults, and where each comes from (`costmodel.py` says the
 same beside each number):
@@ -294,7 +296,7 @@ same beside each number):
 
 Replace any of them with what this target's own confirm replay measures.
 - **Storage:** a stored copy at about its source's size, at
-  `credible_usd_per_gb_month` (or `usd_per_gb_month` in the warehouse). A
+  `lake_usd_per_gb_month` (or `usd_per_gb_month` in the warehouse). A
   rollup's size is not known before it is built, so it is not priced.
 
 A built table's own numbers replace the guesses. Publisher records each
@@ -337,7 +339,7 @@ the table is built.
 
 What it needs: `--watch-env` and `--materialize-simulate` at launch (neither is
 read from `publisher.config.json`), and direct connections. A connection
-through Credible's proxy is not simulated yet, and a hosted server does not
+through a host's proxy is not simulated yet, and a hosted server does not
 simulate. Without it, use the grain rule and the dry run (`--candidate`), and
 say the coverage is predicted.
 

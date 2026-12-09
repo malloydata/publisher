@@ -346,7 +346,7 @@ def annotation(t: dict[str, Any], window_hours: float | None) -> str:
     query with an explicit column list, its fields in `extend` over the
     copy. The window comes from max_staleness_hours (rule 2); no
     freshness.max. `<managed connection>` is the managed DuckLake connection
-    the host names (`credible` on Credible); a source written on a table is
+    the host names; a source written on a table is
     rewritten into this shape first (rule 6). On a source already written as
     a query, the annotation alone, on the source as it is."""
     window = f' freshness.window="{window_hours:g}h"' if window_hours else ""

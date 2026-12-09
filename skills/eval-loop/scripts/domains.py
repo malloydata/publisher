@@ -20,7 +20,7 @@ Each domain has two targets, and nothing is set per query:
 They live in the set's eval.toml:
 
     [performance]
-    serving = "credible"        # or "warehouse": where stored tables live
+    serving = "lake"            # or "warehouse": where stored tables live
     freshness_hours = 24        # every domain, unless it says otherwise
     tail_ms = 1000
 
@@ -31,9 +31,9 @@ They live in the set's eval.toml:
 How often a query runs is never set here: it is read from the workload.
 
 A report's tiles load together, so a report waits on its slowest tile
-under contention. Tiles share parallel slots where they run: `credible_slots`
-(4: a Credible worker runs 4 DuckDB threads) for a tile a stored table in
-Credible answers, `warehouse_slots` for one the warehouse runs. N tiles on P
+under contention. Tiles share parallel slots where they run: `lake_slots`
+(4: a managed-lake worker runs 4 DuckDB threads) for a tile a stored table in
+the lake answers, `warehouse_slots` for one the warehouse runs. N tiles on P
 slots load in ceil(N/P) waves, each as long as its slowest tile. That is an
 estimate, and every report says so.
 """
@@ -44,11 +44,13 @@ import pathlib
 import re
 from typing import Any
 
+import rules
+
 DEFAULT_FRESHNESS_HOURS = 24.0
 DEFAULT_TAIL_MS = 1000.0
-SERVINGS = ("credible", "warehouse")
-# A Credible worker runs 4 DuckDB threads, so 4 tiles read its tables at once.
-CREDIBLE_SLOTS = 4
+SERVINGS = ("lake", "warehouse")
+# A managed-lake worker runs 4 DuckDB threads, so 4 tiles read its tables at once.
+LAKE_SLOTS = 4
 # How many tiles the warehouse runs at once for one report. Not measured: a
 # placeholder until a replay of a report's tiles in parallel times it. Set
 # `warehouse_slots` to your warehouse's concurrency.
@@ -62,14 +64,14 @@ def settings(get: Any) -> dict[str, Any]:
     """The targets from a `[performance]` reader (`get(key)`), every default
     filled in. `max_staleness_hours` is the older name of `freshness_hours`
     and is read when the new one is unset."""
-    serving = get("serving") or "credible"
+    serving = get("serving") or "lake"
     if serving not in SERVINGS:
         raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected one of "
-                         f"{', '.join(SERVINGS)}, got {serving!r}. Fix: serving = \"credible\"")
+                         f"{', '.join(SERVINGS)}, got {serving!r}. Fix: serving = \"lake\"")
     fresh = get("freshness_hours") or get("max_staleness_hours") or DEFAULT_FRESHNESS_HOURS
     return {"serving": serving, "freshness_hours": float(fresh),
             "tail_ms": float(get("tail_ms") or DEFAULT_TAIL_MS),
-            "credible_slots": int(get("credible_slots") or CREDIBLE_SLOTS),
+            "lake_slots": int(get("lake_slots") or LAKE_SLOTS),
             "warehouse_slots": int(get("warehouse_slots") or WAREHOUSE_SLOTS),
             "domain": {name: dict(v) for name, v in (get("domain") or {}).items()}}
 
@@ -131,11 +133,11 @@ def waves_ms(tiles: list[float], slots: int) -> float:
 
 
 def load_ms(tiles: list[tuple[float, str]], s: dict[str, Any]) -> float:
-    """A report's load time, an estimate: its tiles in Credible and in the
+    """A report's load time, an estimate: its tiles in the lake and in the
     warehouse each load in waves on their own slots, side by side."""
-    lake = [ms for ms, where in tiles if where == "credible"]
-    wh = [ms for ms, where in tiles if where != "credible"]
-    return max(waves_ms(lake, s["credible_slots"]), waves_ms(wh, s["warehouse_slots"]))
+    lake = [ms for ms, where in tiles if where == "lake"]
+    wh = [ms for ms, where in tiles if where != "lake"]
+    return max(waves_ms(lake, s["lake_slots"]), waves_ms(wh, s["warehouse_slots"]))
 
 
 def span(ms: float | None) -> str:
@@ -170,7 +172,7 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
         rep = report_of(r, reports)
         if rep:
             slow = max(p["predicted_ms"], r.get("max_ms") or 0) if measured else p["predicted_ms"]
-            where = "credible" if p.get("ran_on") in ("lake", "credible") else "warehouse"
+            where = "lake" if rules.engine(p.get("ran_on")) == rules.LAKE else "warehouse"
             x["tiles"].append((str(p["qid"]), slow, rep))
             tiles.setdefault(rep, []).append((str(p["qid"]), slow, where))
     loads = {rep: load_ms([(ms, w) for _, ms, w in ts], s) for rep, ts in tiles.items()}

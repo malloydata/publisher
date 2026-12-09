@@ -32,11 +32,11 @@ class Settings(unittest.TestCase):
 
     def test_defaults_and_the_older_staleness_name(self):
         s = domains.settings(lambda k: {"max_staleness_hours": 6.0}.get(k))
-        self.assertEqual((s["serving"], s["freshness_hours"], s["tail_ms"], s["credible_slots"]),
-                         ("credible", 6.0, 1000.0, 4))
+        self.assertEqual((s["serving"], s["freshness_hours"], s["tail_ms"], s["lake_slots"]),
+                         ("lake", 6.0, 1000.0, 4))
         with self.assertRaises(SystemExit) as e:
-            domains.settings(lambda k: {"serving": "lake"}.get(k))
-        self.assertIn("Fix: serving = \"credible\"", str(e.exception))
+            domains.settings(lambda k: {"serving": "pond"}.get(k))
+        self.assertIn("Fix: serving = \"lake\"", str(e.exception))
 
     def test_a_report_is_a_malloy_file_with_an_artifact_tag(self):
         with tempfile.TemporaryDirectory() as d:
@@ -56,9 +56,9 @@ class LoadEstimate(unittest.TestCase):
         self.assertEqual(domains.waves_ms(tiles, 20), 900)
         self.assertEqual(domains.waves_ms([], 4), 0)
 
-    def test_credible_and_warehouse_tiles_load_side_by_side_on_their_own_slots(self):
-        s = {**SETTINGS, "credible_slots": 2, "warehouse_slots": 8}
-        tiles = [(50.0, "credible")] * 6 + [(700.0, "warehouse")]
+    def test_lake_and_warehouse_tiles_load_side_by_side_on_their_own_slots(self):
+        s = {**SETTINGS, "lake_slots": 2, "warehouse_slots": 8}
+        tiles = [(50.0, "lake")] * 6 + [(700.0, "warehouse")]
         self.assertEqual(domains.load_ms(tiles, s), 700.0)   # 3 waves of 50 ms beside one of 700
 
 
@@ -80,7 +80,7 @@ class Check(unittest.TestCase):
                                        "slowest, over tail_ms 800 ms")
 
     def test_twenty_fast_tiles_miss_on_concurrency_alone(self):
-        s = {**SETTINGS, "credible_slots": 4}
+        s = {**SETTINGS, "lake_slots": 4}
         rows = [tile(f"t{i:02}", 300) for i in range(20)]
         preds = [pred(f"t{i:02}", 300, ran_on="lake", method="small table") for i in range(20)]
         [r] = domains.check(rows, preds, [], s, {"sales.malloy"})
