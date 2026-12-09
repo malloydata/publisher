@@ -6,7 +6,6 @@ import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
-import type { QueryCapType } from "./query_cap_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
@@ -542,6 +541,13 @@ function bodyParserClientStatus(error: Error): number | undefined {
       ? status
       : undefined;
 }
+
+/**
+ * `unserializable` is distinct from `bytes`: the response could not become
+ * JSON at all, which may happen under a raised cap (the engine's own string
+ * limit can be lower), so alerts must not conflate the two.
+ */
+export type QueryCapType = "rows" | "bytes" | "unserializable";
 
 /**
  * The fields an error's HTTP body carries beside `reason`, under their v0
