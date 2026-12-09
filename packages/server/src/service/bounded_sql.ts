@@ -26,6 +26,12 @@ export class InternalReadTooLargeError extends Error {
    }
 }
 
+/** A driver's `runSQL` options, its `rowLimit` set. */
+type RunOptions = { rowLimit: number } & Record<string, unknown>;
+
+/** The most rows to take, and any other driver option (`abortSignal`, `queryMetadata`). */
+type BoundedOptions = { maxRows?: number } & Record<string, unknown>;
+
 /** The rows of a `runSQL` result: drivers return `{rows}` or a bare array. */
 export function rowsOf(result: unknown): Record<string, unknown>[] {
    if (Array.isArray(result)) return result as Record<string, unknown>[];
@@ -43,16 +49,10 @@ export function rowsOf(result: unknown): Record<string, unknown>[] {
  */
 export async function runSQLBounded<R>(
    connection: {
-      runSQL(
-         sql: string,
-         options: { rowLimit: number; abortSignal?: AbortSignal },
-      ): Promise<R>;
+      runSQL(sql: string, options: RunOptions): Promise<R>;
    },
    sql: string,
-   {
-      maxRows = INTERNAL_READ_ROW_LIMIT,
-      ...options
-   }: { maxRows?: number; abortSignal?: AbortSignal } = {},
+   { maxRows = INTERNAL_READ_ROW_LIMIT, ...options }: BoundedOptions = {},
 ): Promise<R> {
    const result = await connection.runSQL(sql, {
       ...options,
@@ -67,13 +67,10 @@ export async function runSQLBounded<R>(
 /** {@link runSQLBounded}'s rows. */
 export async function boundedRows(
    connection: {
-      runSQL(
-         sql: string,
-         options: { rowLimit: number; abortSignal?: AbortSignal },
-      ): Promise<unknown>;
+      runSQL(sql: string, options: RunOptions): Promise<unknown>;
    },
    sql: string,
-   options?: { maxRows?: number; abortSignal?: AbortSignal },
+   options?: BoundedOptions,
 ): Promise<Record<string, unknown>[]> {
    return rowsOf(await runSQLBounded(connection, sql, options));
 }

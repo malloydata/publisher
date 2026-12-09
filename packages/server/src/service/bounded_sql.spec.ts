@@ -12,12 +12,18 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { boundedRows, InternalReadTooLargeError } from "./bounded_sql";
+import {
+   boundedRows,
+   INTERNAL_READ_ROW_LIMIT,
+   InternalReadTooLargeError,
+} from "./bounded_sql";
 import { isDatabaseAttached } from "./connection";
 import {
    recordedCatalogSettings,
    recordedSchemaPaths,
    recordManagedScope,
+   ScopeContainmentError,
+   storageSecretScope,
    tablePartitionKeys,
 } from "./dialects/ducklake_catalog";
 import { runInternalSQL } from "./duckdb_lockdown";
@@ -27,6 +33,8 @@ import {
    warehouseDeltaTarget,
 } from "./materialization/run/incremental_apply";
 import { mixedKeyTypes } from "./materialization/run/key_type_probe";
+import { catalogIO } from "./materialization/serve/collation/catalog_io";
+import { DUCKDB_COLLATION } from "./materialization/serve/collation/duckdb";
 import { managedTablesReadableOn } from "./same_catalog_tables";
 
 const ELEVEN = Array.from({ length: 11 }, (_, i) => i);
@@ -240,5 +248,121 @@ describe("DuckLake catalog reads", () => {
          "wide",
       );
       expect(keys.map((k) => k.column)).toEqual(ELEVEN.map((i) => `c${i}`));
+   });
+
+   it("refuses a scope whose listed schema reaches an eleventh, unlisted schema's files", async () => {
+      // s10, the catalog's twelfth schema, keeps its files under s0's.
+      await lake.runSQL(
+         `UPDATE "__ducklake_metadata_credible".ducklake_schema SET path = 's0/inner/' WHERE schema_name = 's10'`,
+      );
+      const schemaPaths = await recordedSchemaPaths(
+         lake,
+         "credible",
+         undefined,
+      );
+      expect(() =>
+         storageSecretScope({
+            catalog: "credible",
+            configuredDataPath: `${data}/`,
+            schemaPaths,
+            readableSchemas: ["s0"],
+            readOnly: true,
+            managed: true,
+         }),
+      ).toThrow(ScopeContainmentError);
+   });
+});
+
+/**
+ * A DuckDB connection whose every read fills whatever row limit it is
+ * asked for, so each read below overflows its bound.
+ */
+function overflowing(row: (i: number) => Record<string, unknown>) {
+   return {
+      runSQL: async (_sql: string, options?: { rowLimit?: number }) => ({
+         rows: Array.from({ length: options?.rowLimit ?? 10 }, (_, i) =>
+            row(i),
+         ),
+      }),
+   } as unknown as DuckDBConnection;
+}
+
+describe("a read past the bound refuses", () => {
+   it("the managed scope check, when a table lists more files than the bound", async () => {
+      const managed = {};
+      recordManagedScope(managed, "credible", ["s3://lake/main/"]);
+      const destination = {
+         runSQL: async (sql: string, options?: { rowLimit?: number }) => {
+            if (sql.includes("ducklake_list_files")) {
+               return {
+                  rows: Array.from(
+                     { length: options?.rowLimit ?? 10 },
+                     (_, i) => ({
+                        data_file: `s3://lake/main/t/${i}.parquet`,
+                        delete_file: null,
+                     }),
+                  ),
+               };
+            }
+            return {
+               rows: [
+                  {
+                     snapshot_id: 1,
+                     table_schema: "main",
+                     table_name: "t",
+                     table_type: "BASE TABLE",
+                  },
+               ],
+            };
+         },
+      } as unknown as DuckDBConnection;
+      await expect(
+         managedTablesReadableOn(destination, managed, {
+            connection: "credible",
+            tables: [["credible", "main", "t"]],
+         }),
+      ).rejects.toBeInstanceOf(InternalReadTooLargeError);
+   });
+
+   it("the containment check, when the catalog records more schemas than the bound", async () => {
+      await expect(
+         recordedSchemaPaths(
+            overflowing((i) => ({
+               schema_name: `s${i}`,
+               path: `s${i}/`,
+               path_is_relative: true,
+            })),
+            "credible",
+            undefined,
+         ),
+      ).rejects.toBeInstanceOf(InternalReadTooLargeError);
+   });
+
+   it("is at the bound, not before it", async () => {
+      const connection = {
+         runSQL: async () => ({
+            rows: Array.from({ length: INTERNAL_READ_ROW_LIMIT }, () => ({})),
+         }),
+      };
+      expect((await boundedRows(connection, "SELECT 1")).length).toBe(
+         INTERNAL_READ_ROW_LIMIT,
+      );
+   });
+});
+
+describe("a stored DuckDB table's collation", () => {
+   const connection = duckdb();
+   afterAll(() => connection.close());
+
+   it("reads the definition of an eleventh table of the same name", async () => {
+      for (const i of ELEVEN.slice(0, 10)) {
+         await connection.runSQL(`CREATE SCHEMA a${i}`);
+         await connection.runSQL(`CREATE TABLE a${i}.t (v VARCHAR)`);
+      }
+      await connection.runSQL("CREATE SCHEMA z");
+      await connection.runSQL("CREATE TABLE z.t (v VARCHAR COLLATE nocase)");
+      expect(
+         await DUCKDB_COLLATION.storedTable(catalogIO(connection), "z.t"),
+      ).toBe("unknown");
    });
 });

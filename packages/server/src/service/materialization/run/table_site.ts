@@ -43,7 +43,8 @@ export function databaseTableSite(
    return {
       dialect: connection.dialectName,
       segments: pathSegments,
-      run: async (sql) => rowsOf(await connection.runSQL(sql, runOptions)),
+      run: async (sql) =>
+         rowsOf(await runSQLBounded(connection, sql, runOptions)),
    };
 }
 

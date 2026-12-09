@@ -386,15 +386,18 @@ export async function cleanupStorageFiles(params: {
          const call = expireSnapshotsSql(destinationName, expire);
          // Counted only, and read whole: a limit would fail a cleanup
          // that already ran.
-         const all = { rowLimit: Number.MAX_SAFE_INTEGER };
          const expired = call
-            ? resultRows(await session.runSQL(call, all))
+            ? resultRows(
+                 await session.runSQL(call, {
+                    rowLimit: Number.MAX_SAFE_INTEGER,
+                 }),
+              )
             : [];
          const deleted = resultRows(
             await session.runSQL(
                `CALL ducklake_cleanup_old_files('${escapeSQL(destinationName)}', older_than => ` +
                   `TIMESTAMPTZ '${filesOlderThan.toISOString()}')`,
-               all,
+               { rowLimit: Number.MAX_SAFE_INTEGER },
             ),
          );
          return {

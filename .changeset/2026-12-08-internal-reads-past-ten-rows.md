@@ -12,5 +12,6 @@ Publisher's own catalog and metadata reads see every row, not the driver's first
 - **An incremental database build on DuckDB or BigQuery** reads every column of its target table and of its delta, so a table of more than ten columns no longer reads as reshaped and rebuilt in full on each refresh, and a widened column past the tenth is caught.
 - **An inlined join's key type check** reads every key of a composite key of more than five columns.
 - **A DuckDB connection's attach** finds a database already attached after ten others.
+- **A stored DuckDB or DuckLake table's collation** reads every table of its name, so a `COLLATE` on the eleventh is no longer missed and the table no longer reads as comparing bytes.
 
 **[change] An internal read past 100,000 rows fails.** It fails with an error naming the limit, and where the read decides whether a table may be read, the table is refused. No read Publisher makes is expected to reach it; a DuckLake table of more than 100,000 data files read through a managed connection would.

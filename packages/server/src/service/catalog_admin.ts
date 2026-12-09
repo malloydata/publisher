@@ -685,9 +685,11 @@ export class CatalogAdmin {
       identifier(schema, "schema");
       refuseReserved(schema);
       this.refuseDestinationSchema(name, schema);
-      await this.withAttached(name, "write", (s) =>
-         s.runSQL(`DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`),
-      );
+      await this.withAttached(name, "write", async (s) => {
+         await s.runSQL(
+            `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
+         );
+      });
       logger.info("Dropped a schema from a DuckLake catalog", {
          catalog: name,
          schema,

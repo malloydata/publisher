@@ -643,19 +643,35 @@ const publisherPlugin = {
    },
 };
 
-// A `runSQL` call whose result is used (not a bare statement, not a
-// statement that only `.catch`es), and whose SQL is not one that returns no
-// rows, must name a `rowLimit`: with no arguments past the SQL, or an options
-// object with neither `rowLimit` nor a spread, it reads the driver's default.
-// Options passed by name are a caller's own, forwarded.
+// A `runSQL` call whose result is used must name its `rowLimit`: with none,
+// DuckDB and BigQuery return their first 10 rows, without error.
+//
+// Exempt: a bare statement, or one that only `.catch`es, whose rows nobody
+// reads; and SQL written as one literal, of one statement, that starts with a
+// keyword returning no rows (`SET`, `DROP`, …; a `;` and a second statement
+// lose the exemption). Options passed as a parameter named `options`, or
+// spread from one, are a caller's own, forwarded; any other options variable
+// or spread must sit beside a `rowLimit` written out.
+//
+// Caught as well: `x["runSQL"](…)`, `x.runSQL.call/apply/bind`, a
+// destructured `runSQL`, and `rowLimit: undefined`. Not caught statically: a
+// `runSQL` assigned to another name (`const run = x.runSQL`) or reached
+// through `any`; a wrapper that forwards a parameter named `options` whose
+// caller set no `rowLimit`; a `rowLimit` held in a variable that is undefined
+// at run time; and SQL in a variable, which is not read for a second
+// statement.
+const RUN_SQL_CALLEE =
+   ":matches(CallExpression[callee.property.name='runSQL'], CallExpression[callee.property.value='runSQL'])";
+const NO_ROWS_KEYWORD =
+   "(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK)";
 const RUN_SQL_RESULT_USED =
-   "CallExpression[callee.property.name='runSQL']" +
+   RUN_SQL_CALLEE +
    ":not(ExpressionStatement > CallExpression)" +
    ":not(ExpressionStatement > AwaitExpression > CallExpression)" +
    ":not(ExpressionStatement > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
    ":not(ExpressionStatement > AwaitExpression > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
-   ":not([arguments.0.value=/^(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK) /])" +
-   ":not([arguments.0.quasis.0.value.raw=/^(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK) /])";
+   `:not([arguments.0.value=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])` +
+   `:not([arguments.0.quasis.length=1][arguments.0.quasis.0.value.raw=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])`;
 const UNBOUNDED_RUN_SQL_MESSAGE =
    "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
@@ -664,10 +680,31 @@ const UNBOUNDED_RUN_SQL = [
       message: UNBOUNDED_RUN_SQL_MESSAGE,
    },
    {
+      // An options object with no `rowLimit`, unless it spreads `options`.
       selector:
          `${RUN_SQL_RESULT_USED}[arguments.1.type='ObjectExpression']` +
-         ":not(:has(Property[key.name='rowLimit'])):not(:has(SpreadElement))",
+         ":not(:has(Property[key.name='rowLimit']))" +
+         ":not(:has(SpreadElement[argument.name='options']))",
       message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      // Options in a variable, unless the caller's own `options`.
+      selector: `${RUN_SQL_RESULT_USED}[arguments.1.type='Identifier']:not([arguments.1.name='options'])`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector:
+         "Property[key.name='rowLimit'][value.type='Identifier'][value.name='undefined']",
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector:
+         "MemberExpression[object.property.name='runSQL'][property.name=/^(call|apply|bind)$/]",
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it directly, so its options can be checked)`,
+   },
+   {
+      selector: "ObjectPattern > Property[key.name='runSQL']",
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it on its connection, so its options can be checked)`,
    },
 ];
 
