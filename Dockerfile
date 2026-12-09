@@ -401,11 +401,12 @@ ENV NODE_ENV=production
 # when the host does not have the variable, which re-enables the write. The
 # image uses the current names, so a plain boot logs no deprecation warning.
 ENV PUBLISHER_MCP_CONFIG_FILE_ENABLED=false
-# The logs store is off in the image. A container's filesystem is usually
-# thrown away, so a local DuckDB file of events would grow and vanish with it.
-# A collector set with OTEL_EXPORTER_OTLP_ENDPOINT still receives the events.
-# Pass -e PUBLISHER_LOGS_ENABLED=true, with publisher_data on a volume, to keep
-# them in the container.
+# The logs store is off in the image, as it is everywhere by default: a
+# container's filesystem is usually thrown away, and the store is readable by
+# anyone who can reach the server. Set here as well so the image says so. A
+# collector set with OTEL_EXPORTER_OTLP_ENDPOINT receives every event either
+# way. Pass -e PUBLISHER_LOGS_ENABLED=true, with publisher_data on a volume,
+# to keep them in the container.
 ENV PUBLISHER_LOGS_ENABLED=false
 # Every blocking DuckDB call runs on the runtime's native worker pool, which Bun
 # sizes to the container's CPUs (4 on a 4-CPU pod), so it caps how many

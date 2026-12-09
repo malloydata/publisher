@@ -5,7 +5,8 @@
  * The OpenTelemetry log exporter that writes Publisher's events to the logs
  * store. It is registered when the SDK starts (instrumentation.ts), before the
  * store exists, so it holds rows until {@link LogStoreExporter.attach} gives it
- * the store. The SDK's batch processor is the queue in front of it.
+ * the store, or {@link LogStoreExporter.discard} says no store will open in
+ * this process. The SDK's batch processor is the queue in front of it.
  *
  * Loaded by the instrumentation entry point, before the service layer: it
  * imports only the table map, the logger and the telemetry helpers.
@@ -32,7 +33,7 @@ export const MAX_HELD_ROWS = 10_000;
 
 const droppedRows = lazyCounter(
    "publisher_logs_dropped_total",
-   "Event rows the logs store did not keep. Labels: reason ('store_not_open' held past the limit before the store opened, 'write_failed' a write to the store failed).",
+   "Event rows the logs store did not keep. Labels: reason ('store_not_open' held past the limit before the store opened, 'write_failed' a write to the store failed). Rows dropped because no store opens in this process are not counted.",
 );
 const unmappedEvents = lazyCounter(
    "publisher_logs_unmapped_total",
@@ -46,6 +47,8 @@ interface PendingRow {
 
 export class LogStoreExporter implements LogRecordExporter {
    private sink: LogSink | undefined;
+   /** Set when no store will open in this process: rows are dropped, not held. */
+   private discarding = false;
    private held: PendingRow[] = [];
    /** The write in flight, so writes run one at a time and in order. */
    private writing: Promise<void> = Promise.resolve();
@@ -62,7 +65,7 @@ export class LogStoreExporter implements LogRecordExporter {
       }
       const sink = this.sink;
       if (!sink) {
-         this.hold(rows);
+         if (!this.discarding) this.hold(rows);
          done({ code: ExportResultCode.SUCCESS });
          return;
       }
@@ -88,6 +91,7 @@ export class LogStoreExporter implements LogRecordExporter {
     */
    attach(sink: LogSink): Promise<void> {
       this.sink = sink;
+      this.discarding = false;
       const held = this.held;
       this.held = [];
       return held.length > 0
@@ -95,9 +99,15 @@ export class LogStoreExporter implements LogRecordExporter {
          : this.writing;
    }
 
-   /** Stop writing: later rows are held again. For a store that is closing. */
-   detach(): void {
+   /**
+    * No store will open in this process (logs off, a check run, a configured
+    * or stored `logs` environment, or a setup that failed): stop writing, drop
+    * the rows held so far, and drop every later row instead of holding it.
+    */
+   discard(): void {
       this.sink = undefined;
+      this.held = [];
+      this.discarding = true;
    }
 
    private hold(rows: PendingRow[]): void {

@@ -622,15 +622,20 @@ until it is archived, and moving `latest` back rolls the rules back too. The MCP
 `latest` only. Archive a version whose rules must no longer apply
 ([package-versions.md](package-versions.md#limits-worth-knowing)).
 
-**8. The logs store is readable by anyone who can reach the port.** By default Publisher keeps
-its own events in `publisher_data/logs/logs.duckdb` and serves them through the built-in `logs`
-environment ([local-state.md](local-state.md#the-logs-store)). That includes every caller's
-identity, the queries they ran, and each MCP tool call's arguments, which hold what users
-searched for. `#(secure)` given values and given and filter values in arguments are not stored,
-and error literals are replaced by `?`, but the rest is there. The environment has no gate of its
-own: behind a gateway, route `/api/v0/environments/logs` only to operators. A deployment that
-does not want the history set `PUBLISHER_LOGS_ENABLED=false` (the Docker image does), or
-`PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false` to drop arguments only.
+**8. The logs store, when on, is readable by anyone who can reach the server.** It is off by
+default. With `PUBLISHER_LOGS_ENABLED=true`, Publisher keeps its own events in
+`publisher_data/logs/logs.duckdb` and serves them through the built-in `logs` environment
+([local-state.md](local-state.md#the-logs-store)). That includes every environment's callers, the
+queries they ran (with the gates a refused query failed), and each MCP tool call's arguments,
+which hold what users searched for and the Malloy an agent wrote. `#(secure)` given values, given
+and filter values in arguments, and error messages are not stored, but the rest is there. The
+environment has no gate of its own, and a path rule at a gateway does not cover it: the legacy
+`/api/v0/projects/logs` routes reach it too, and the one `/mcp` endpoint takes the environment as a
+tool argument, so `execute_query` on `logs` answers there. Turn it on only where every caller may
+read every environment's activity, such as a server you run for yourself. To keep the history
+without serving it, leave the store off and send the events to a collector with
+`OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off.
+`PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false` drops tool arguments only.
 
 ## If isolation gets built
 

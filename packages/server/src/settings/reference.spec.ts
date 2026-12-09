@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 import fs from "fs";
 import path from "path";
 import { getRetrievalConfig } from "../config";
-import { withRegistrySettings as withSettings } from "../test_helpers/settings_env";
+import { withSettings } from "../test_helpers/settings_env";
 import { REGISTRY, Settings, type SettingKey } from ".";
 import {
    exampleConfigText,

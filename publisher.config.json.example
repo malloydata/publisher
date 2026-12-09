@@ -132,7 +132,7 @@
     }
   },
   "logs": {
-    "enabled": true,
+    "enabled": false,
     "retentionDays": 30,
     "package": {
       "enabled": true

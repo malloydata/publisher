@@ -6,7 +6,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { PROBES } from "../test_helpers/settings_probes";
-import { withRegistrySettings as withSettings } from "../test_helpers/settings_env";
+import { withSettings } from "../test_helpers/settings_env";
 import {
    derivedEnvName,
    derivedFlagName,

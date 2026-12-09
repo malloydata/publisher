@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { externalEnv, settings } from "./settings";
+import { externalEnv } from "./settings";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
@@ -60,15 +60,6 @@ export async function shutdownSDK(): Promise<void> {
    }
 }
 
-/** Whether the logs store's exporter is on. Startup reports a bad value; here it reads as on. */
-function logsEnabled(): boolean {
-   try {
-      return settings.get("logs.enabled");
-   } catch {
-      return true;
-   }
-}
-
 /** A span processor that keeps nothing: spans get ids for the event records to carry, and go nowhere. */
 const DISCARD_SPANS: SpanProcessor = {
    onStart: () => {},
@@ -118,16 +109,16 @@ function instrument() {
               }),
            ]
          : []),
-      ...(logsEnabled()
-         ? [
-              new BatchLogRecordProcessor({
-                 exporter: logStoreExporter(),
-                 scheduledDelayMillis: 2000,
-                 maxQueueSize: 10_000,
-                 maxExportBatchSize: 1000,
-              }),
-           ]
-         : []),
+      // Always registered: this preload runs before the server installs its
+      // settings (a `--logs-enabled` flag is not read yet), so the server
+      // decides later, by giving the exporter a store or telling it none
+      // will open (builtin_environment.ts).
+      new BatchLogRecordProcessor({
+         exporter: logStoreExporter(),
+         scheduledDelayMillis: 2000,
+         maxQueueSize: 10_000,
+         maxExportBatchSize: 1000,
+      }),
    ];
 
    const sdk = new NodeSDK({

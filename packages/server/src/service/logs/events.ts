@@ -4,7 +4,7 @@
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
 import { randomUUID } from "crypto";
 import { logger } from "../../logger";
-import { settings } from "../../settings";
+import { externalEnv, settings } from "../../settings";
 import {
    type ColumnType,
    EVENT_ID_ATTRIBUTE,
@@ -46,14 +46,20 @@ export type EventAttributes<N extends EventName> = {
  * Emit one OpenTelemetry log record named `name` on the `publisher.events`
  * logger, with `attributes` and an `event.id` (a UUID). The SDK stamps it with
  * the active span's trace and span ids. Returns at once and never throws.
- * Emits nothing when `logs.enabled` is off.
+ * Emitted when something takes it: the logs store (`logs.enabled`) or an
+ * OTLP collector. `logs.enabled` gates only the store, never the collector.
  */
 export function emitEvent<N extends EventName>(
    name: N,
    attributes: EventAttributes<N>,
 ): void {
    try {
-      if (!settings.get("logs.enabled")) return;
+      if (
+         !settings.get("logs.enabled") &&
+         !externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT")
+      ) {
+         return;
+      }
       const kept: Record<string, string | number | boolean | string[]> = {};
       for (const [key, value] of Object.entries(attributes)) {
          if (value !== undefined && value !== null) {

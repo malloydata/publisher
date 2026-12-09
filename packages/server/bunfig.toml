@@ -4,9 +4,7 @@
 [test]
 # Each DuckDB instance a test opens gets a capped thread pool
 # (duckdb_test_threads.ts says why).
-# logs_off_by_default.ts goes first: it sets a variable the settings read.
 preload = [
-   "./src/test_helpers/logs_off_by_default.ts",
    "./src/test_helpers/duckdb_test_threads.ts",
 ]
 # The coverage settings are read only when a run asks for coverage (`bun run

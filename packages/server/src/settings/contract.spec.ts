@@ -10,10 +10,7 @@ import { defaultSessionsPerDestination } from "../service/destination_sessions";
 import { nativePoolSize } from "../service/statement_timing";
 import { assertServerApis } from "../server_apis";
 import { getServerApiSettings } from "../config";
-import {
-   withRegistrySettings as withSettings,
-   type SettingsInput,
-} from "../test_helpers/settings_env";
+import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
 import { PROBES } from "../test_helpers/settings_probes";
 
 /**
@@ -796,16 +793,16 @@ export const CONTRACT: Record<string, Case[]> = {
       { name: "blank", env: { MCP_CORS_ORIGINS: "" }, expect: value(false) },
    ],
    "logs.enabled": [
-      { name: "unset", expect: value(true) },
+      { name: "unset", expect: value(false) },
       {
-         name: "false",
-         env: { PUBLISHER_LOGS_ENABLED: "false" },
-         expect: value(false),
+         name: "true",
+         env: { PUBLISHER_LOGS_ENABLED: "true" },
+         expect: value(true),
       },
       {
          name: "the flag",
-         argv: ["--no-logs-enabled"],
-         expect: value(false),
+         argv: ["--logs-enabled"],
+         expect: value(true),
       },
       {
          name: "a misspelling fails",

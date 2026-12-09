@@ -9,10 +9,10 @@ export const logs = [
    setting({
       key: "logs.enabled",
       type: boolean(),
-      default: true,
+      default: false,
       description:
          "Keep Publisher's own events (queries, MCP tool calls, builds) in the local logs store, served by the built-in logs environment.",
-      notes: "Whether Publisher writes its own events to the logs store: one row per query (the access record without `#(secure)` given values, error literals replaced), per MCP tool call (with its arguments, which hold what a user searched for; see `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED`), and per materialization build and run. The store is a DuckDB file, `publisher_data/logs/logs.duckdb` under the server root, served by the built-in `logs` environment. Each event is also an OpenTelemetry log record, so a collector set with `OTEL_EXPORTER_OTLP_ENDPOINT` receives the same records. Off: no store, no `logs` environment, and no event records. The Docker image sets it `false`. See [The logs store](local-state.md#the-logs-store).",
+      notes: "Whether Publisher keeps its own events in the logs store: one row per query (the access record without `#(secure)` given values, the error as a code only), per MCP tool call (with its arguments, which hold what a user searched for; see `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED`), and per materialization build and run. The store is a DuckDB file, `publisher_data/logs/logs.duckdb` under the server root, served by the built-in `logs` environment. Off by default. On, anyone who can reach the server can read every environment's activity through that environment, over REST and over MCP, so turn it on only where every caller may see it, such as a server you run for yourself. Each event is also an OpenTelemetry log record, sent to a collector set with `OTEL_EXPORTER_OTLP_ENDPOINT` whether this is on or off. See [The logs store](local-state.md#the-logs-store).",
    }),
    setting({
       key: "logs.retentionDays",
