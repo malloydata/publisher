@@ -18,12 +18,13 @@ import {
    Runtime,
    type Connection,
 } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { logger } from "../../logger";
 import { classifyToolError } from "../../mcp/handler_utils";
 import { classificationFindingsBySource } from "../classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
@@ -37,6 +38,7 @@ import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
    DuckLakeCatalogUnavailableError,
+   ExtractCatalogUnreadableError,
    ExtractUnavailableError,
    errorReason,
    internalErrorToHttpError,
@@ -69,7 +71,7 @@ import {
    type ExtractManifestEntry,
    DATA_AS_OF_SKEW_MS,
 } from "./extract_binding";
-import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
@@ -140,7 +142,7 @@ let destinations: MalloyConfig;
 
 const env: ExtractEnvironment = {
    environmentName: "e",
-   snapshotsChanging,
+   snapshotsChangingTables,
    destinations: () => [destinationConfig as never],
    destinationConfig: () => destinations,
 };
@@ -1926,21 +1928,129 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
-   it("binds nothing when the catalog's changing snapshots cannot be read, or there is no reader", async () => {
-      const { manifest, address, reason } = await setUp("noreader");
-      manifest.push(entryOf("credible.noreader", address, 1));
-      const reader = env.snapshotsChanging;
+   it("F-62: a catalog read that throws is catalog_unreadable (a 503 to retry), never awaiting_build, a generation served before holds, and it recovers once the read succeeds", async () => {
+      const reader = env.snapshotsChangingTables;
+      const unreadable = async () => {
+         throw new Error("metadata read timed out");
+      };
+      // Served before the catalog became unreadable: it holds.
+      const held = await setUp("heldgen");
+      held.manifest.push(entryOf("credible.heldgen", held.address, 1));
+      expect(await held.reason()).toBeUndefined();
+      // Never served here: nothing is known of what the catalog holds.
+      const fresh = await setUp("freshgen");
+      fresh.manifest.push(entryOf("credible.freshgen", fresh.address, 1));
       try {
-         env.snapshotsChanging = async () => {
-            throw new Error("metadata unreadable");
-         };
-         expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
-         (env as { snapshotsChanging?: unknown }).snapshotsChanging = undefined;
-         expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
+         env.snapshotsChangingTables = unreadable;
+         // A newer generation named while the catalog cannot be read: the
+         // one served before keeps serving.
+         await generation(held.address, 2, `SELECT 2 AS id`);
+         held.manifest.splice(
+            0,
+            held.manifest.length,
+            entryOf("credible.heldgen", held.address, 2),
+         );
+         const warn = spyOn(logger, "warn");
+         try {
+            expect(await held.reason()).toBeUndefined();
+            expect(await held.reason()).toBeUndefined();
+            // Warned once for the failure, not once per statement.
+            expect(
+               warn.mock.calls.filter(
+                  ([m]) =>
+                     String(m) ===
+                     "Extract binding could not read its destination's catalog",
+               ).length,
+            ).toBe(1);
+         } finally {
+            warn.mockRestore();
+         }
+         const [heldStatus] = await held.bound.statuses();
+         expect(heldStatus).toMatchObject({ state: "bound", generation: 1 });
+         expect(heldStatus.problem).toContain(
+            "the destination's catalog could not be read: metadata read timed out; generation 1 serves until it can",
+         );
+         const error = await failureOf(
+            fresh.bound.runSQL(
+               `SELECT id FROM credible.extracts.${fresh.address}`,
+            ),
+         );
+         expect(error).toBeInstanceOf(ExtractCatalogUnreadableError);
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(503);
+         const [freshStatus] = await fresh.bound.statuses();
+         expect(freshStatus).toMatchObject({
+            state: "catalog_unreadable",
+            problem:
+               "the destination's catalog could not be read: metadata read timed out",
+         });
       } finally {
-         env.snapshotsChanging = reader;
+         env.snapshotsChangingTables = reader;
       }
-      expect(await reason()).toBeUndefined();
+      expect(await fresh.reason()).toBeUndefined();
+      // Readable again, the held target moves to the generation its
+      // manifest names, and says nothing more of the catalog.
+      expect(await held.reason()).toBeUndefined();
+      const [recovered] = await held.bound.statuses();
+      expect(recovered).toMatchObject({ state: "bound", generation: 2 });
+      expect(recovered.problem).toBeUndefined();
+      expect(
+         (
+            await held.bound.runSQL(
+               `SELECT id FROM credible.extracts.${held.address}`,
+            )
+         ).rows,
+      ).toEqual([{ id: 2 }]);
+   });
+
+   it("F-62: a package of 61 extracts binds every generation, reading the catalog's changing snapshots in one scan", async () => {
+      const count = 61;
+      const name = "manyx";
+      const dir = writePackage(name, {
+         "a.malloy": Array.from(
+            { length: count },
+            (_, i) =>
+               `#(extract) into="credible.${name}${i}" freshness.window="1h"\nquery: ${name}${i}_extract is pg.table('main.src_orders') -> { select: id }\n`,
+         ).join("\n"),
+      });
+      const binder = binderFor(name, dir);
+      const manifest = manifestOf(binder);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const addresses = new Map(
+         [...bound.addresses].map((a) => [
+            `credible.${a.slice(0, a.indexOf("__x"))}`,
+            a,
+         ]),
+      );
+      expect(addresses.size).toBe(count);
+      for (const [target, address] of addresses) {
+         await generation(address, 1, `SELECT 1 AS id`);
+         manifest.push(entryOf(target, address, 1));
+      }
+      const reader = env.snapshotsChangingTables;
+      let scans = 0;
+      let calls = 0;
+      env.snapshotsChangingTables = (run, ...rest) => {
+         calls++;
+         return reader(
+            async (sql) => {
+               if (sql.includes("ducklake_snapshots(")) scans++;
+               const r = await run(sql);
+               return r;
+            },
+            ...rest,
+         );
+      };
+      try {
+         const statuses = await bound.statuses();
+         expect(statuses.filter((st) => st.state === "bound").length).toBe(
+            count,
+         );
+         expect([calls, scans]).toEqual([1, 1]);
+      } finally {
+         env.snapshotsChangingTables = reader;
+      }
    });
 
    it("answers EXTRACT_AWAITING_BUILD, naming no snapshot, when the snapshot it names was expired", async () => {
