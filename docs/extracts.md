@@ -658,9 +658,16 @@ its place. On a view or a named query `storage=` already fails the load, as
   `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse.
 - **Stored readers.** A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading. A chained `storage=` source is rewritten into an extract built from its
   upstream's copy, so it is not a stored reader.
-- **Every key is carried, or dropped with a warning.** No key on a rewritten declaration is
-  dropped silently: each is carried onto the extract, dropped with a `storage-rewritten-key`
-  warning (below), or fails the load.
+- **Every key is carried, or dropped with a warning.** The rewrite walks every path the
+  declaration's notes write, at any depth, `persist { … }` included, and carries only an
+  allow-list: the value of `refresh=`, `watermark=`, `merge_key=`, `lookback=`,
+  `freshness.window=` and `freshness.max=`, and each `name="value"` of `query_metadata`
+  (`storage=` and `name=` are read for `into=`, and `inline=` fails the load, below). Every other
+  path, a key the extract does not read, a sub-key under a carried key (`refresh.extra=`), or a
+  carried key with no value (a bare `lookback`), is dropped with a `storage-rewritten-key`
+  warning at the line of the note that writes it. A carried path written more than once (inside
+  `persist { … }` and beside it, or in two notes) fails the load (`extract-invalid`), naming each
+  line.
 - **Freshness.** `freshness.window` and `freshness.max` carry over. `freshness.fallback`, and any
   other `freshness.*` key, is dropped with a `storage-rewritten-key` warning, and `#@ -persist` on
   a reader is ignored, with a warning: the reader reads the copy. A `freshness.fallback` other than `live` or `stale_ok` (the
@@ -742,8 +749,11 @@ its place. On a view or a named query `storage=` already fails the load, as
     covers <names>, defined in one statement: give each its own statement and note, or drop
     storage=`; and for both `query_metadata` and `queryMetadata` on one declaration, at the line
     of the note that writes `queryMetadata`: `<the declaration as written> on <q> (<file>:<line>):
-    it declares both query_metadata and queryMetadata, so which labels its extract's reads carry
-    cannot be decided: keep query_metadata`.
+    it declares both query_metadata (line <n>) and queryMetadata (line <n>), so which labels its
+    extract's reads carry cannot be decided: keep query_metadata`; and for a carried path written
+    more than once, at its second line: `<the declaration as written> on <q> (<file>:<line>): it
+    declares <path> more than once (lines <n> and <n> (inside persist { })), so which one its
+    extract carries cannot be decided: keep one`.
   - `extract-collation-unacknowledged`, for an inferred-exact column an access gate or a
     given-reading `where:` reads, on the target or on a definition that reads it, which refuses
     the extract alone and is its `finding`'s message rather than a load line: `<q>'s access
@@ -769,14 +779,15 @@ its place. On a view or a named query `storage=` already fails the load, as
   order(s) by code point in the copy, not by the origin's collation.`; per cast `<column> is cast to
   <type>: the origin gives it no fixed scale.`; per BigQuery table `<table> is read in project
   <project>, the connection's default.`; then `its query_metadata (<names>) rides its extract's
-  origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata
-  when you write that note.` and, per reader, `#@ -persist on <reader> is not applied: <reader>
+  origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata,
+  or in a ## query_metadata line of its file where a server's extracts read one, when you write
+  that note.` (see [query-metadata.md](query-metadata.md) for which layers an extract reads) and, per reader, `#@ -persist on <reader> is not applied: <reader>
   reads the copy.` A
   `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten is not an
   extract: its `storage=` is dropped, and it raises `` <file>:<line>: [storage-rewritten] a rollup on
   <source>: `storage="<dest>"` on a rollup is retired and is dropped: the rollup is built in its
   base's own warehouse. Remove it. This fails the load in the next release. `` Any other key on a `storage=` declaration is
-  carried onto `#(extract)` as written, so a key it does not read fails as `extract-unknown-key`.
+  dropped with a `storage-rewritten-key` warning (above).
 
   Each key the rewrite translated or dropped is a `storage-rewritten-key` warning (severity
   `warn`), at the line of the note that writes the key: `` <file>:<line>: [storage-rewritten-key]
@@ -785,9 +796,12 @@ its place. On a view or a named query `storage=` already fails the load, as
   write it so`; `freshness.fallback="<value>" is dropped: an extract is never answered live, so
   remove it`; `freshness.<key>=<value> is dropped: an extract takes only freshness.window= and
   freshness.max=, so remove it`; `queryMetadata is read as query_metadata, its spelling now, and
-  its labels ride its extract's origin reads: write query_metadata`; and `<query_metadata as
+  its labels ride its extract's origin reads: write query_metadata`; `<query_metadata as
   written> is dropped: an extract's query metadata holds only name="value" properties, so write
-  it as one`.
+  it as one`; `<key> is dropped: it has no value, so give it one or remove it`; and, for every
+  other path, `<path as written> is dropped: an extract does not read it, so remove it`. A path
+  written inside `persist { … }` is shown as `persist.<path>`, and one with sub-keys but no value
+  as `<path> { … }`.
   A generated extract on an origin with no describer (every dialect but Postgres, BigQuery,
   Snowflake, DuckDB, SQL Server and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
 - **Upgrade.** An extract cannot adopt a `storage=` table, so on the release that brings the rewrite

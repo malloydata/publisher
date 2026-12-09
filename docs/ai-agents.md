@@ -144,6 +144,30 @@ Add or drop the `"type": "http"` field to match your client. Clients that speak 
 
 If a client cannot reach `localhost:4040`, another local process may be holding that loopback port (some editor and MCP extensions bind it). Move Publisher's MCP server to another port with `--mcp-port`, or point the client at the machine's network address. Note that a client which _can_ reach the port is not proof it reached Publisher: if the wrong process holds it, the client connects to that instead. `get_context` names the environment and packages it is actually talking to, which is the quickest way to tell.
 
+### One package: the package URL
+
+`http://localhost:4040/mcp/environments/{environmentName}/packages/{packageName}` serves one package. A client connected there sees only that package: tools/list, the instructions it is sent on connect, and every tool's answer are narrowed to it.
+
+On a package URL, one rule holds for every argument that names a package: left out, it means the URL's package; present, it must name it.
+
+- `get_context` with no `scopes` answers for the URL's package. `scopes` naming another package, or an `environment` other than the URL's, is refused.
+- `get_skill` with no `scopes` lists the guides in force for the URL's package, its own `default` set included, rather than the built-in set alone.
+- `execute_query`, `compile_model`, `reload_package`, `list_reports`, `show_report` and `report_api` refuse a call whose `environmentName` and `packageName` name another package.
+- `get_skill`, `get_workflow` and `get_skill_set` refuse `scopes` naming another package.
+- `list_packages` and `get_status` report only the URL's package.
+- `search_malloy_docs` is unchanged, since it reads no package.
+- `search_database_schema` is not offered. It lists a connection's tables, which belong to no one package.
+
+A refusal is an error answer whose `reason` is `PACKAGE_OUT_OF_SCOPE`. Branch on the `reason`: the message, which names both packages, may change. A refused call is counted and logged like any other error answer, and a refused `execute_query` writes its [access record](access-record.md), as `bad_request`, naming the package the call asked for.
+
+The names in the URL are not checked when a client connects. On a URL naming a package the server does not serve, `list_packages` and `get_status` answer `Resource not found: package '…' in environment '…'`, and a call naming that package answers the tool's own not-found error. A package on its first load is not answered as not found: `list_packages` lists it with `loading: true`, and `get_status` names it in its environment's `loading`. There is no version in the path, so the URL serves the package's latest version; `/versions/{versionId}` is the slot a pinned version would take.
+
+**It narrows the package, not the tools.** `compile_model` and `reload_package` are still served, so an agent on a package URL can recompile its package mid-run. An eval harness that keeps those tools from its answering agent (the `eval-loop` skill's `run_baseline.py` denies `reload_package` to the answerer) still needs its allowlist here.
+
+**It is not access control, and it isolates only when it is the agent's only route.** The same server answers `/mcp`, which sees every package, and the REST API on port 4000 serves everything. A package URL keeps an agent in one package only when that connection is the only way the agent can reach the server. So an eval's truth package still goes on a second server the answering agent cannot reach, as [`examples/storefront-tour-truth`](../examples/storefront-tour-truth/README.md) says; a package URL does not replace that.
+
+The `.mcp.json` the server writes names `/mcp`; to use a package URL, point the client at it yourself.
+
 ### With a stdio-only client through mcp-remote
 
 Some clients (for example older Claude Desktop builds) speak only stdio MCP, not HTTP. Bridge them to the HTTP endpoint with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote), which needs no extra script. In the client's MCP config (for Claude Desktop, Settings > Developer > Edit Config) add:
