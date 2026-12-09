@@ -417,7 +417,7 @@ source: a is one extend {
   view: x is vx
 }`);
       expect(doc.drills ?? []).toEqual([]);
-      expect(doc.givens?.[0]?.label).toBeUndefined();
+      expect(doc.localGivens?.[0]?.label).toBeUndefined();
    });
 
    it("reads the givens an extension's own where: reads, compound or not", async () => {
