@@ -198,6 +198,14 @@ reviews:
         `migrations.spec.ts`.
     - path: "{api-doc.yaml,api-doc.v1.yaml,admin-api-doc.yaml,packages/app/public/api-doc.yaml}"
       instructions: >-
+        `api-doc.yaml` is the source of truth for the REST API Publisher serves: the server's
+        types (`packages/server/src/api.ts`) and the SDK's client
+        (`packages/sdk/src/client/`) are generated from it, so a route, field or parameter
+        changes here first and is regenerated, never hand-edited in the generated files.
+        Resources live under `/environments/...`; `/projects/...` is the deprecated old name,
+        and no new path, parameter or schema uses it. `api-doc.v1.yaml` is the planned v1 API
+        and is not served yet.
+
         These are Publisher's public HTTP API. Per RELEASING.md, removing or renaming an
         endpoint, response field or query parameter, changing what one means, changing a
         default, or changing the status code of a request that was succeeding is breaking:
@@ -231,6 +239,16 @@ reviews:
         a local run act on a host-driven package, or that changes one mode's behavior while
         aiming at the other. Deleting a materialization removes records only; the caller
         drops physical tables.
+    - path: "packages/server/src/{controller/**,routes/**,server*.ts}"
+      instructions: >-
+        The REST API is the one `api-doc.yaml` describes: a route or field that is not in the
+        spec is not part of the API, so a new one is added to the spec first. The
+        `/projects/...` routes (`server-old.ts`) are deprecated aliases of
+        `/environments/...`, kept only for clients that predate the rename, such as
+        `@malloydata/db-publisher`, and are in no spec. Use `/environments` in new routes,
+        callers, docs, examples and tests. Flag a new `/projects` route or caller, and an
+        `/environments` change the matching alias no longer mirrors. Removing the aliases is
+        a breaking change for those clients.
     - path: "packages/server/src/mcp/**"
       instructions: >-
         The MCP tools are a public surface that agents outside this repository call. A
