@@ -110,7 +110,14 @@ reviews:
         when an additive path exists. Add the new key, route, field, flag or behavior beside
         the old one, keep the old one working with a deprecation warning that names its
         replacement, and remove or enforce it in a later PR with a `!` title and a migration
-        note. Flag a change that is breaking under RELEASING.md "What counts as breaking"
+        note. The repository has one way to warn for each surface: a package format (a
+        `publisher.json` key, an annotation, a file type) gets a package warning in
+        `service/deprecated/lints.ts`; a REST route or parameter answers with a
+        `Deprecation: true` header (`markDeprecated` in `routes/json_route.ts`) and is marked
+        `deprecated: true` in the spec; a setting keeps its old name as an alias that warns at
+        startup; an SDK prop or export gets a `@deprecated` TSDoc naming its replacement. Each
+        deprecated feature is counted under a `DeprecatedFeature` label in
+        `deprecated_usage_metrics.ts`, which is the evidence for removing it later. Flag a change that is breaking under RELEASING.md "What counts as breaking"
         (a package that loaded no longer loads; a removed or renamed endpoint, field, MCP
         tool, flag, variable or config key; a changed default; a changed status code for a
         request that succeeded) when it has no `!` title and changeset, or when it could
@@ -224,8 +231,34 @@ reviews:
         a local run act on a host-driven package, or that changes one mode's behavior while
         aiming at the other. Deleting a materialization removes records only; the caller
         drops physical tables.
-    # Tests, benchmarks and load harnesses do not ship (RELEASING.md "What counts as
-    # shipped"), so they get a lower bar than product code.
+    - path: "packages/server/src/mcp/**"
+      instructions: >-
+        The MCP tools are a public surface that agents outside this repository call. A
+        tool's name, its arguments and its result shape follow RELEASING.md as REST does: a
+        removed or renamed tool or argument, or a changed default, is breaking. The
+        `get_context` response shape is shared on purpose with a hosted Malloy retrieval API
+        (docs/ai-agents.md), so a harness or agent works against both: flag a change to it
+        that is not an added optional field.
+    - path: "packages/sdk/**"
+      instructions: >-
+        Published to npm as `@malloy-publisher/sdk` and embedded by other applications (the
+        Console here, and hosts that pin a version). Its exports, component props, prop
+        defaults and hooks are public: removing or renaming one, or changing a default, is
+        breaking. Add the new prop or export beside the old one and mark the old one
+        `@deprecated` with its replacement, as the SDK already does.
+    - path: "{packages/cli/**,packages/create-malloy-package/**}"
+      instructions: >-
+        CLI commands and flags are public: removing or renaming one, or changing a default,
+        is breaking. Keep an old flag working, with a warning that names the new one. The
+        scaffolder's templates are copied into users' projects, so they must use no
+        deprecated key, annotation or setting name.
+    - path: "examples/**"
+      instructions: >-
+        These ship: a release's server fetches the bundled sample packages at the release's
+        own tag (RELEASING.md "What counts as shipped"), and users copy them. They must load
+        on this release without a warning, and use no deprecated key, annotation or API.
+    # Tests do not ship (RELEASING.md "What counts as shipped"), and neither does the k6 load
+    # harness in practice, so they get a lower bar than product code.
     - path: "{**/*.spec.*,**/*.test.*,**/tests/**,e2e/**,hammer/**,packages/server/k6-tests/**}"
       instructions: >-
         This is test or benchmark code. Flag only a test that cannot fail, passes for the
@@ -276,9 +309,38 @@ knowledge_base:
       # The CI and release guide, for changes to the workflows it describes.
       - files: ".github/workflows/CONTEXT.md"
         applyTo: ".github/workflows/**"
+      # How Malloy, the server, the Console and the SDK fit together.
+      - files: "docs/architecture.md"
+        applyTo: "packages/**,examples/**,skills/**"
       # Who Publisher trusts, and what holds only behind a gateway.
       - files: "docs/security-posture.md"
         applyTo: "packages/server/src/**"
+      # The served REST API (/api/v0) and the server's lifecycle and probes.
+      - files: "docs/api-overview.md"
+        applyTo: "packages/server/src/controller/**,packages/server/src/routes/**,packages/server/src/server*.ts,api-doc.yaml,admin-api-doc.yaml"
+      - files: "docs/deployment.md"
+        applyTo: "packages/server/src/health.ts,packages/server/src/main_server.ts,packages/server/src/server.ts"
+      # The package format authors write: publisher.json, versions and annotations.
+      - files: "docs/packages.md,docs/package-versions.md"
+        applyTo: "packages/server/src/service/package*.ts,packages/server/src/service/package_sources/**,packages/server/src/service/versions/**,packages/server/src/service/deprecated/**"
+      - files: "docs/annotation-rules.md"
+        applyTo: "packages/server/src/service/annotation_reader.ts,packages/server/src/service/deprecated/**"
+      # MCP tools and retrieval, including the get_context shape shared with the hosted API.
+      - files: "docs/ai-agents.md"
+        applyTo: "packages/server/src/mcp/**,packages/server/src/retrieval/**"
+      - files: "docs/access-record.md"
+        applyTo: "packages/server/src/service/access_record*.ts"
+      - files: "docs/classification.md"
+        applyTo: "packages/server/src/service/classification*.ts"
+      - files: "docs/console.md"
+        applyTo: "packages/app/**"
+      # Each published package's own README, for changes to that package.
+      - files: "packages/sdk/README.md"
+        applyTo: "packages/sdk/**"
+      - files: "packages/cli/README.md"
+        applyTo: "packages/cli/**"
+      - files: "packages/create-malloy-package/README.md"
+        applyTo: "packages/create-malloy-package/**"
       # The store: forward-only migrations, and every file the server writes under its root.
       - files: "docs/migrations.md,docs/local-state.md"
         applyTo: "packages/server/src/storage/**,packages/server/src/package_load/**"
