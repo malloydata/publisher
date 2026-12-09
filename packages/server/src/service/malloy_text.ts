@@ -256,6 +256,18 @@ export function annotationValue(value: string): string {
 }
 
 /**
+ * A note as Malloy source, from its text as Malloy reads it back
+ * (`Annotations.texts()`): a line note as it is, without its line break; a
+ * block note (`#|…`) closed again, since its text is its opening line and
+ * its dedented body without the `|#` that ended it. No body line can close
+ * it early: one that reads as a close would have ended the note it came from.
+ */
+export function noteSource(text: string): string {
+   const note = text.replace(/\r?\n$/, "");
+   return /^##?\|/.test(note) ? `${note}\n|#` : note;
+}
+
+/**
  * A comparison of a field with the current time, `<field> <op> now [± <n>
  * <unit>s]`, as a `where:` term re-applies a rolling window at read. Every part
  * is checked against a closed set (the field is quoted as an identifier), so

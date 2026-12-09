@@ -17,6 +17,7 @@ import {
    identifier,
    MALLOY_BARE_KEYWORDS,
    MALLOY_STATEMENT_KEYWORDS,
+   noteSource,
    quotedIdentifier,
    quotedPath,
    stringLiteral,
@@ -328,5 +329,19 @@ describe("MALLOY_BARE_KEYWORDS", () => {
             .getModel();
       await expect(load(typed(identifier))).resolves.toBeDefined();
       await expect(load(typed((n) => n))).rejects.toThrow();
+   });
+});
+
+describe("noteSource", () => {
+   it("keeps a line note as written, without its line break", () => {
+      expect(noteSource('# label="Name"\n')).toBe('# label="Name"');
+      expect(noteSource('#(doc) "x"\r\n')).toBe('#(doc) "x"');
+   });
+
+   it("closes a block note again, its text as Malloy reads it back", () => {
+      expect(noteSource("#|(doc)\nA multi-line doc\nholding } and {")).toBe(
+         "#|(doc)\nA multi-line doc\nholding } and {\n|#",
+      );
+      expect(noteSource("##|\nA model doc\n")).toBe("##|\nA model doc\n|#");
    });
 });
