@@ -57,6 +57,7 @@ import {
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
 import {
    countQuarantine,
+   hasInterruptedQuarantine,
    quarantineStore,
    recordQuarantine,
    recordQuarantineRefused,
@@ -1268,7 +1269,9 @@ export class EnvironmentStore
     */
    private async openStore(reInit: boolean): Promise<void> {
       const root = this.serverRootPath;
-      const recovered = await recoverInterruptedQuarantine(root);
+      const recovered = hasInterruptedQuarantine(root)
+         ? await recoverInterruptedQuarantine(root)
+         : undefined;
       if (recovered) recordQuarantine(recovered);
       try {
          await this.storageManager.initialize(reInit);

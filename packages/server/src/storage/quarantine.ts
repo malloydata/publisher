@@ -240,6 +240,14 @@ async function writeJournal(root: string, journal: Journal): Promise<void> {
    await fs.promises.rename(tmp, file);
 }
 
+/**
+ * Whether an earlier boot left a quarantine unfinished. A synchronous check,
+ * so a boot with none starts opening its store at once.
+ */
+export function hasInterruptedQuarantine(root: string): boolean {
+   return fs.existsSync(path.join(root, QUARANTINE_DIR, QUARANTINE_JOURNAL));
+}
+
 async function readJournal(root: string): Promise<Journal | undefined> {
    const file = path.join(root, QUARANTINE_DIR, QUARANTINE_JOURNAL);
    let text: string;
