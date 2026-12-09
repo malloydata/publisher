@@ -152,6 +152,16 @@ function descend(
    return { leaf: node };
 }
 
+/** Whether `set` holds none of `ids`. */
+function holdsNone(
+   set: ReadonlySet<string>,
+   ids: ReadonlySet<string>,
+): boolean {
+   const [small, large] = set.size <= ids.size ? [set, ids] : [ids, set];
+   for (const id of small) if (large.has(id)) return false;
+   return true;
+}
+
 /** A chain of `asked[from…]`'s questions ending in `leaf`. */
 function chain(
    asked: QuestionLog["asked"],
@@ -376,6 +386,16 @@ export async function recordScopeFacts(
             continue;
          }
          const root = chain(first.log.asked, 0, { reads: first.out });
+         // The IDs the first walk asked about, per set: a pair holding none
+         // of them answers each of its questions "no", as the empty sets
+         // did, so it ends at the first walk's leaf without a descent (a
+         // scoped source over many joins and many unrelated bound tables
+         // would otherwise walk the whole path once per pair).
+         const firstAsked = {
+            stored: new Set<string>(),
+            rerooted: new Set<string>(),
+         };
+         for (const q of first.log.asked) firstAsked[q.which].add(q.id);
          // The source's distinct reads so far, each once, by fingerprint: a
          // new walk's reads are compared only with those that could equal
          // them, so a source whose every walk reads something else costs one
@@ -385,7 +405,12 @@ export async function recordScopeFacts(
          ]);
          let decided = true;
          for (const sets of pairs) {
-            if ("leaf" in descend(root, sets)) {
+            if (
+               holdsNone(sets.stored, firstAsked.stored) &&
+               holdsNone(sets.rerooted, firstAsked.rerooted)
+            ) {
+               walks.reused++;
+            } else if ("leaf" in descend(root, sets)) {
                walks.reused++;
             } else {
                walks.walked++;

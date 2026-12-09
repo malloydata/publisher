@@ -537,6 +537,72 @@ describe("scope facts behaviour", () => {
       expect(out.failed).toEqual([]);
    });
 
+   it("[record-cost-worst-case/tablename-nsets] a bound set holding nothing a source asked about costs no descent of its tree", async () => {
+      // A scoped hub over many joins, bound beside many tables it never
+      // joins: every pair ends at the first walk's leaf, and recording it
+      // asks each pair's set a few membership questions, not the hub's
+      // whole path once per pair.
+      const joins = 200;
+      const s = shapes(joins);
+      const unrelated = Array.from({ length: joins }, (_, i) => table(`u${i}`));
+      for (const u of unrelated) {
+         (s.m.modelDef.contents as Record<string, unknown>)[u.name] = u;
+      }
+      const snapshot = makeSnapshot(
+         unrelated.map(
+            (u, i) =>
+               ({ sourceIDs: [u.sourceID], virtualHandle: `u${i}` }) as never,
+         ),
+      );
+      const hub = s.m.modelDef.contents.hub;
+      const pathLength = (() => {
+         let n = 0;
+         const counting = {
+            has: () => {
+               n++;
+               return false;
+            },
+         } as unknown as ReadonlySet<string>;
+         gateReadsOfSource(hub, s.m.modelDef, counting, counting);
+         return n;
+      })();
+      expect(pathLength).toBeGreaterThan(joins);
+      const has = Set.prototype.has;
+      let calls = 0;
+      Set.prototype.has = function (this: Set<unknown>, v: unknown) {
+         calls++;
+         return has.call(this, v);
+      };
+      let facts;
+      try {
+         const runtime = {};
+         takeScopeFactWalksForTesting();
+         await recordScopeFacts(runtime, { modelDef: s.m.modelDef, snapshot });
+         facts = scopeFactsOf(runtime, snapshot)!;
+      } finally {
+         Set.prototype.has = has;
+      }
+      expect(takeScopeFactWalksForTesting().walked).toBe(0);
+      // Far fewer than one descent of the hub's path per pair.
+      expect(calls).toBeLessThan((joins * pathLength) / 4);
+      const looked = recordedReads(
+         facts,
+         "hub",
+         new Set([unrelated[7].sourceID]),
+         new Set(),
+      );
+      expect(show(looked)).toBe(
+         show(
+            gateReadsOfSource(
+               hub,
+               s.m.modelDef,
+               new Set([unrelated[7].sourceID]),
+               new Set(),
+            ),
+         ),
+      );
+   });
+
    it("[query-pinned-other-snapshot/unrecorded-path] another snapshot reads nothing recorded; one rebuilt over the same tables reads all", async () => {
       const s = shapes(2);
       const shape = s["tablename-nsets"];
