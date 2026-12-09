@@ -171,7 +171,7 @@ import {
    sourceRootOf,
    type SourceRoot,
 } from "../governance/ir/source_root";
-import { identifier } from "../malloy_text";
+import { identifier, noteSource } from "../malloy_text";
 import {
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
@@ -5273,7 +5273,7 @@ export class ExtractBinder {
     * file the scan read (its notes kept, never re-rooted): `run: q`,
     * `run: s -> v`, or `run: s -> { select: * }`, whose outputs carry `s`'s
     * fields' notes. Its notes are those a copy's output may carry
-    * ({@link carriedNote}), each without its line break; its drill
+    * ({@link carriedNote}), each as Malloy source ({@link noteSource}); its drill
     * metadata is Malloy's ({@link liveCallOf}).
     * Undefined when it does not compile here.
     */
@@ -5323,7 +5323,7 @@ export class ExtractBinder {
                   new Annotations(f.annotations)
                      .texts()
                      .filter(carriedNote)
-                     .map((t) => t.replace(/\n$/, "")),
+                     .map(noteSource),
                ]),
             ),
             ...(call ? { call } : {}),

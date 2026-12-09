@@ -1363,7 +1363,7 @@ describe("the extracts contract", () => {
             "capped at 120000",
          );
          expect(keys(schemas.ExtractDescribeColumn)).toEqual(
-            sorted(["name", "code", "projection", "aggregate"]),
+            sorted(["name", "code", "projection", "aggregate", "calculation"]),
          );
          expect(flat(schemas.ExtractColumnRef.description)).toContain(
             "Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown.",
