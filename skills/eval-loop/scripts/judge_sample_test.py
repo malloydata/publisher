@@ -83,6 +83,15 @@ class Pick(unittest.TestCase):
         self.assertEqual(sum(g["first"] for g in got), 1)
         self.assertEqual(len({m["turn_id"] for g in got for m in g["members"]}), 45)
 
+    def test_a_verdict_carries_only_to_turns_of_its_own_model_version(self):
+        turns = [{**turn(f"t{i:02d}", q="North wind summer sales"), "session_id": f"s{i}",
+                  "model_version": "1.0" if i < 4 else "2.0"} for i in range(10)]
+        got = js.pick(turns, set(), 10, "l", per_group=1)
+        [g] = got
+        v = g["turn"]["model_version"]
+        self.assertEqual({m["model_version"] for m in g["members"]}, {v})
+        self.assertEqual(len(g["members"]), 4 if v == "1.0" else 6)
+
     def test_share_keys_gives_a_groups_key_to_its_other_cases(self):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)

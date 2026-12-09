@@ -200,9 +200,18 @@ def pick(turns: list[dict[str, str]], judged: set[str], n: int, seed: str,
         rng.shuffle(rest)
         reps = (sig + rest)[:max(1, per_group)]
         others = [t for t in members if t not in reps]
+        # A verdict carries only to turns the same model version answered: a
+        # later version may answer the same question differently. A turn with
+        # no judged turn of its version stays unjudged.
+        share: dict[str, list[dict[str, str]]] = {r["turn_id"]: [] for r in reps}
+        for v in {t.get("model_version") or "" for t in others}:
+            mates = [r for r in reps if (r.get("model_version") or "") == v]
+            for i, o in enumerate(t for t in others if (t.get("model_version") or "") == v):
+                if mates:
+                    share[mates[i % len(mates)]["turn_id"]].append(o)
         entries = []
         for i, r in enumerate(reps):
-            mine = [r] + others[i::len(reps)]
+            mine = [r] + share[r["turn_id"]]
             entries.append({"turn": r, "members": mine, "group": key, "first": i == 0,
                             "signal": notes[r["turn_id"]]["signal"]})
         (flagged if sig else plain).append(entries)
