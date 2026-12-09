@@ -392,6 +392,7 @@ describe("the extracts contract", () => {
                "freshnessMaxSeconds",
                "expiresAt",
                "finding",
+               "findings",
                "problem",
             ]),
          );
@@ -411,7 +412,15 @@ describe("the extracts contract", () => {
 
       it(`${name}: findings, fixes and edits have their pinned shapes`, () => {
          expect(keys(schemas.ExtractFinding)).toEqual(
-            sorted(["code", "severity", "location", "message", "why", "fix"]),
+            sorted([
+               "code",
+               "detail",
+               "severity",
+               "location",
+               "message",
+               "why",
+               "fix",
+            ]),
          );
          expect(
             keys(schemas.ExtractFinding.properties?.location ?? {}),

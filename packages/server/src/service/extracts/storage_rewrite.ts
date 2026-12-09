@@ -1151,7 +1151,7 @@ export interface StorageInference {
    /** Columns whose ordering changes once extracted (`extract-collation-order`). */
    orderings: string[];
    /** What still refuses it: from the text, each fails the load; from the origin's state, the outcome rule decides it (extract_origin_state.ts). */
-   refusals: { code: string; message: string; why?: string }[];
+   refusals: { code: string; message: string; why?: string; detail?: string }[];
 }
 
 /** What the rewrite reads of an origin's describe (describe_extract.ts's `ExtractDescription`). */
@@ -1161,6 +1161,8 @@ export interface GeneratedDescription {
       readonly code: string;
       readonly message: string;
       readonly why: string;
+      /** For an operator: the connection, the query and the warehouse's error, in full. */
+      readonly detail?: string;
       readonly location: { readonly column?: string };
       readonly fix: readonly {
          readonly edits: readonly {
@@ -1224,7 +1226,12 @@ export function inferFromDescribe(
          out.casts.push({ column, type: cast });
          continue;
       }
-      out.refusals.push({ code: f.code, message: f.message, why: f.why });
+      out.refusals.push({
+         code: f.code,
+         message: f.message,
+         why: f.why,
+         ...(f.detail !== undefined ? { detail: f.detail } : {}),
+      });
    }
    for (const n of description.notices) {
       const column = rootColumn(n.path.replace(/^[^.]*\./, ""));
