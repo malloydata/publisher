@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { OWNED_RESULT_TAGS } from "./annotation_reader";
 import { invalidFindingLines } from "./materialization/plan/load_gate_text";
 import { describe, expect, it } from "bun:test";
 import { Annotations } from "@malloydata/malloy";
@@ -659,5 +660,11 @@ describe("sigilLineNames", () => {
       ["##@ x preaggregate", false],
    ] as const)("%p: %p", (text, names) => {
       expect(sigilLineNames(text, "@", "preaggregate")).toBe(names);
+   });
+});
+
+describe("OWNED_RESULT_TAGS", () => {
+   it("lists only the owned tags a query's result carries, never a model-level one", () => {
+      expect([...OWNED_RESULT_TAGS].sort()).toEqual(["artifact", "drill"]);
    });
 });

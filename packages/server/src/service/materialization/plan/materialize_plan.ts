@@ -2066,7 +2066,7 @@ type ReadDeclaration = NonNullable<
 /**
  * The source's own `#(materialize)` declaration, read and checked for what
  * refuses it before anything else: a declaration that does not parse, a
- * retired or unknown key (malformed, refused at publish), a source that also
+ * retired or unknown key (malformed, failing publish and every load), a source that also
  * carries or inherits `#@ persist`, and a deferred key.
  */
 function materializeDeclarationOf(

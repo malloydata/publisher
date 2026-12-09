@@ -36,8 +36,9 @@ export interface ReadableTag {
 /**
  * Read `freshness.window` / `freshness.fallback` from one tag layer, keeping only
  * recognized values. Nested keys, so {@link deriveAnnotationFields} misses them.
- * Per-source `sharing`/`schedule` are rejected at publish
- * (Package.persistencePolicyWarnings), not resolved here.
+ * Per-source `sharing`/`schedule` are retired keys that fail every load
+ * (`<route>-retired-key`, `PUBLISHER_ROUTES` in annotation_reader.ts), not
+ * resolved here.
  */
 export function tagFreshnessLayer(
    tag: ReadableTag | undefined,

@@ -28,11 +28,20 @@ Each row is one rule, with the code it reports and its outcome. `<route>` is the
 its name with `_` written `-` (`access-filter`), `persist` for `#@`, `rollup` for `#(preaggregate)`
 and `markdown` for its alias `#(text)`.
 
+Each route's findings fail the load unless the route's `enforcement` is `warn` (`PUBLISHER_ROUTES`
+in `annotation_reader.ts`), which reports the same codes as warnings while deployed packages still
+write the route: `#(filter)`, `#(agent-hidden)` and `##(filters)` today. A route deprecated as a
+whole (`replacedBy`) has its own switch, `deprecation`: `warn` reports `deprecated-<route>`, still
+read; `fail` fails the load as `<route>-retired`, with the rewrite. Moving a route to failing is
+one line in its registry entry.
+
 | Rule | Code | Outcome |
 |---|---|---|
 | A note on an owned route where the route does not attach (a `#(classification)` on a source, an `#(index)` on a measure, view or join) | `<route>-invalid` | fails the load |
 | A note on an owned route whose tag payload does not parse | `<route>-unparseable` | fails the load |
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
+| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`) | warns, or fails the load |
+| A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `dbt`, `ingest`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
 | `# persist` and `# preaggregate` (a bare tag for a `#@` directive) | `materialization-near-miss` | fails the load |
@@ -47,12 +56,12 @@ and `markdown` for its alias `#(text)`.
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `stale_ok` (`"fail"` is retired), or a `freshness.window` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
-| The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; fails the load in the next release |
+| The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; will fail the load in a future release |
 | A bare `#@ persist` | none | read, everywhere |
 | `#(materialize)` on a view or named query: `inline=`, an incremental key, or beside `#@ persist` on the same object | `materialize-view-invalid`, `materialize-query-invalid` | fails the load |
 | `#(materialize) storage=` on a view or named query | `materialize-retired-key`, with the `#(extract) into=` rewrite | fails the load |
 | `#@ persist storage=` on a view or named query | `persist-retired-key`, with the `#(extract) into=` rewrite | fails the load |
-| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-rewritten`, with the `#(extract) into=` rewrite | warns, and is served as that extract; fails the load in the next release |
+| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-rewritten`, with the `#(extract) into=` rewrite | warns, and is served as that extract; will fail the load in a future release |
 | On a rewritten `storage=` source, `merge_key=` naming one column as a string, camelCase `queryMetadata`, a `freshness.*` key other than `window` and `max`, or `query_metadata` a bag of names and text cannot hold | `storage-rewritten-key` | warns: the first two are translated (`merge_key=["id"]`, `query_metadata`), the rest are dropped |
 | `storage="<dest>"` on a rollup | `storage-rewritten` | warns, and is dropped: the rollup is built in its base's warehouse |
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
@@ -111,9 +120,13 @@ which spelling the Console's given control renders today.
   are checked: a bad fallback or window fails the load (`materialize-invalid`), and
   `## queryMetadata.*` is an old key form.
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
-- Not every route Publisher reads is in the registry: `agent-hidden` (retrieval's catalog) and
-  `filter` (deprecated) are read outside it, so the near-miss and bare-tag checks, which are built
-  from the registry, do not know them.
+- `#(agent-hidden)` is deprecated and warns. It hides a source from agent retrieval and the agent
+  catalog and leaves it queryable by name. `index.malloy` curation replaces it only where answering
+  404 by name is acceptable: a curated-out source is not queryable by name, and on a curated package
+  a source a notebook declares answers 404 too. It is not the same control.
+- The unknown-key findings on the `#` route's owned tags warn: failing the load on them is a later
+  decision, after a scan of deployed packages. The artifact tag's keys are the report lint's
+  (`does nothing in Publisher`), read from the registry, with no code yet.
 
 ## 2. Casing
 
@@ -215,15 +228,16 @@ column compares is `#(column)`'s, with its own codes.
 
 **Not yet.**
 
-- `filter-annotation-invalid`, on the deprecated `#(filter)` route, is a serving warning (`warn`, or
-  `error` when a malformed `required` or `implicit` note makes its source refuse queries), not a
-  load failure (`filter_note_warnings.ts`).
+- `filter-unparseable`, `filter-unknown-key` and `filter-invalid`, on the deprecated `#(filter)`
+  route, warn while the route's enforcement is `warn`. A malformed `required` or `implicit` note
+  also makes its source refuse queries, and a second `filter-invalid`, an `error` that does not fail
+  the load, says so (`filter_note_warnings.ts`).
 - "Retired" has two outcomes in this release. `partition=`, `sharing=`, `schedule=`,
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
   the load. `storage=` everywhere else is retired but loads, rewritten into an extract with a
   `storage-rewritten` warning ([extracts.md](extracts.md#rewritten-storage-declarations)), and
-  Publisher keys on an `#@ persist` source warn `deprecated-persist-keys`. Both fail the load in the
-  next release.
+  Publisher keys on an `#@ persist` source warn `deprecated-persist-keys`. Both will fail the load in a
+  future release.
 
 ## 5. Line base and severity
 

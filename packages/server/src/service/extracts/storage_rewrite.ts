@@ -238,7 +238,7 @@ export interface StorageRewriteResult {
 export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
 
 /** What every `storage-rewritten` warning ends its own text with. */
-const FAILS_NEXT_RELEASE = "This fails the load in the next release.";
+const FAILS_IN_FUTURE = "This will fail the load in a future release.";
 
 /** The code of a key the rewrite translated or dropped. */
 export const STORAGE_REWRITTEN_KEY_CODE = "storage-rewritten-key";
@@ -1134,7 +1134,7 @@ export function rewriteStorage(
                code: "storage-rewritten",
                modelPath: file.modelPath,
                subject: def.name,
-               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_NEXT_RELEASE}`,
+               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_IN_FUTURE}`,
             });
          }
       }
@@ -1251,7 +1251,7 @@ export function storageRewrittenWarning(
    },
 ): string {
    const parts = [
-      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_NEXT_RELEASE}`,
+      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_IN_FUTURE}`,
    ];
    if (inferred.exact.length > 0) {
       parts.push(

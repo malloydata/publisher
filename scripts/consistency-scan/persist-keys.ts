@@ -3,7 +3,7 @@
 
 // Persist keys, storage= and bare route tags (#2318, #2319): a text-only scan
 // of Malloy packages for the annotations Publisher 0.19.1 fails at load, or
-// warns about and fails in the next release.
+// warns about and will fail in a future release.
 //
 //   bun persist-keys.ts <dir> [<dir> ...] > findings.jsonl
 //
@@ -20,15 +20,16 @@
 //         query: persist-retired-key (fails the load), rewrite
 //         `#(materialize) <keys>`. A bare `#@ persist` stays valid.
 //   R2    The same on a source: deprecated-persist-keys, a warning in this
-//         release (the source builds as before), failing in the next one.
+//         release (the source builds as before), failing in a future one.
 //         The position is the next line that is not a note or blank:
 //         `source:` is R2, `view:` or `query:` is R1, anything else is
 //         reported as R1 with position "unknown".
-//   R3    `storage=`. On a source (`#@ persist` or `#(materialize)`), and on
-//         `#@ persist` on a view or query: storage-rewritten, a warning in this
-//         release (still rewritten to an extract, failing the next release),
-//         rewrite `#(extract) into="<connection>.<table>"`. On `#(materialize)`
-//         on a view or named query: materialize-retired-key (fails the load).
+//   R3    `storage=`. On a source (`#@ persist` or `#(materialize)`):
+//         storage-rewritten, a warning in this release (still rewritten to an
+//         extract, failing in a future release), rewrite
+//         `#(extract) into="<connection>.<table>"`. On a view or named query
+//         the load fails: materialize-retired-key on `#(materialize)`,
+//         persist-retired-key on `#@ persist`.
 //         On `#(rollup)`, `#(preaggregate)` or `#@ preaggregate`: a non-empty
 //         value is storage-rewritten (dropped, with a warning); `storage=""`
 //         is rollup-invalid (fails the load).
@@ -214,9 +215,11 @@ function classify(line: string, lines: string[], idx: number): string {
       l.startsWith("--")
     )
       continue;
-    const k = /(?:^|[\s{])(source|query|view|dimension|measure)\s*:\s*$/.exec(
-      l,
-    );
+    // The keyword ends its line, or its list's first definition follows it.
+    const k =
+      /(?:^|[\s{])(source|query|view|dimension|measure)\s*:\s*(?:$|[A-Za-z_`][\w`]*\s+is\b)/.exec(
+        l,
+      );
     if (k) return positionOf(k[1]);
     if (/^[A-Za-z_`][\w`]*\s+is\b/.test(l) || l.startsWith("}")) continue;
     break;
@@ -297,12 +300,15 @@ function scanFile(file: string, out: Finding[]): void {
       if (keys[0] === "persist" || keys.includes("persist")) {
         const storage = storageValue(payload);
         if (storage !== undefined) {
+          const position = positionAfter(lines, idx);
           push(
             "R3",
-            "storage-rewritten",
+            position === "view" || position === "query"
+              ? "persist-retired-key"
+              : "storage-rewritten",
             `#(extract) into="<connection>.<table>" (storage=${storage} is retired)`,
           );
-          out[out.length - 1].position = positionAfter(lines, idx);
+          out[out.length - 1].position = position;
         }
         const others = [
           ...keys.filter((k) => k !== "persist"),

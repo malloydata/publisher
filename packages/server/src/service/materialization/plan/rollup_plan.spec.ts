@@ -151,6 +151,18 @@ source: ops is orders include {
       ]);
    });
 
+   it("refuses a quoted top-level key with a dot in its name, which is no freshness key", async () => {
+      const { refused } = await plan({
+         "orders.malloy": `source: orders is ${ROWS} extend {
+  #(rollup) grain=["category"] \`bogus.key\`="x"
+  measure: a is amount.sum()
+}`,
+      });
+      expect(refused.map((r) => [r.measure, r.code])).toEqual([
+         ["a", "rollup-unknown-key"],
+      ]);
+   });
+
    it("names only the keys it reads, never a retired storage=, and refuses an empty one", async () => {
       const { refused } = await plan({
          "orders.malloy": `source: orders is ${ROWS} extend {

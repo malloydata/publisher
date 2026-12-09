@@ -259,8 +259,8 @@ Revenue first, then the seasonal split.
 - **The block is `##|(markdown) name`.** The name is one bare word on the opener line, the body starts
   on the next line, and `|##` closes it at the opener's column. A heading goes inside the block,
   because a bare `## Heading` line is a model tag, not prose. Keep the parentheses: `##|markdown` draws
-  a malformed-route warning and `##| markdown` reads the prose as tags. `##|(text) name` is also
-  read as a text tile; write `(markdown)`.
+  a malformed-route warning and `##| markdown` reads the prose as tags. `##|(text) name` is retired
+  and fails the load (`text-retired`); write `(markdown)`.
 - **The body is markdown**: headings, emphasis, lists, links and inline code.
 - **On a grid the entry reads `colspan`, `break` and `rowspan`** and nothing else, as every tile's entry
   does (see [Placing a tile on its entry](#placing-a-tile-on-its-entry)). On a linear report all three
