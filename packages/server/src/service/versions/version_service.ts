@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { settings } from "../../settings";
+import type { ColumnRecord } from "../column_record";
 import { Mutex } from "async-mutex";
 import * as path from "path";
 import type { VersionPromotionMode } from "../../config";
@@ -44,6 +45,7 @@ export type VersionRegistry = Pick<
    | "setVersionManifestPath"
    | "markVersionHostOwned"
    | "setVersionRestoreStatus"
+   | "setVersionColumnRecord"
    | "deleteVersion"
    | "deletePackageIfNoVersions"
 >;
@@ -81,13 +83,19 @@ export interface VersionHost<P> {
          strict?: boolean;
          /** The load of a publish: what it refuses never compiled here. */
          publishing?: boolean;
+         /** The record a host sent with a placement: the load's baseline. */
+         columnRecord?: ColumnRecord;
       },
    ): Promise<P>;
    /**
     * The record of the Malloy type of each column a version just published
     * reads, as JSON, kept on its row for its later loads to compare.
     */
-   columnRecordOf?(loaded: P, strict: boolean): Promise<string>;
+   columnRecordOf?(
+      loaded: P,
+      placed: ColumnRecord | undefined,
+      strict: boolean,
+   ): Promise<string>;
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
    /**
@@ -230,6 +238,12 @@ export interface PublishOptions<P> {
     * published is answered from its loaded copy, whatever this says.
     */
    strict?: boolean;
+   /**
+    * The column record a host sends with a placement of a version already
+    * published elsewhere: the baseline it took there, which this server
+    * stores and judges drift against, rather than what it reads itself.
+    */
+   columnRecord?: ColumnRecord;
 }
 
 export interface PublishResult<P> {
@@ -763,6 +777,9 @@ export class VersionService<P = unknown> {
                   ...(options.refreshSchemas ? { refreshSchemas: true } : {}),
                   strict: options.strict ?? settings.get("strictPublish"),
                   publishing: true,
+                  ...(options.columnRecord
+                     ? { columnRecord: options.columnRecord }
+                     : {}),
                },
             );
             const refusal = options.validate?.(loaded);
@@ -793,6 +810,7 @@ export class VersionService<P = unknown> {
                   columnRecord:
                      (await host.columnRecordOf?.(
                         loaded,
+                        options.columnRecord,
                         options.strict ?? settings.get("strictPublish"),
                      )) ?? null,
                },
@@ -1678,6 +1696,20 @@ export class VersionService<P = unknown> {
          }
          return fresh;
       });
+   }
+
+   /** Store a version's column record when it has none (its first load's). */
+   async storeColumnRecord(
+      packageName: string,
+      versionId: string,
+      columnRecord: string,
+   ): Promise<void> {
+      await this.registry.setVersionColumnRecord(
+         this.environmentId,
+         packageName,
+         versionId,
+         columnRecord,
+      );
    }
 
    /** Load a registered version for the cache, restoring a missing tree. */

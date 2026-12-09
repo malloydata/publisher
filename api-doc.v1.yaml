@@ -10778,6 +10778,34 @@ components:
               description: The table's stable identity, the `tableId` of the manifest entry that built it, when the
                 caller has it.
 
+    ColumnRecord:
+      type: object
+      description: "The Malloy type of each column a version's text reads, by `connection:table` then column (`types`),
+        and on Postgres the collation of each column its gates compare (`collations`). A column it reads that the
+        record holds no type for, on a table the record holds, counts as changed."
+      required:
+        - types
+      additionalProperties: false
+      properties:
+        types:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: string
+        collations:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type:
+                - string
+                - "null"
+        firstLoad:
+          type: boolean
+          readOnly: true
+          description: "Set by the server when no accepting publish took the record (`baseline-from-first-load`). A sent
+            record carrying it answers 400, since it is not an accepted publish's."
     Version:
       type: object
       description: "An immutable snapshot of a package's content. Its content never changes; its lifecycle fields (`archived`,
@@ -10836,6 +10864,15 @@ components:
             with its read-only fields left out. Absent when none is bound, and the version serves from the warehouse.
             Set with `PATCH`; `null` clears it, and a version a host has bound stays live after a clear, a reload or
             a restart."
+        columnRecord:
+          $ref: "#/components/schemas/ColumnRecord"
+          x-immutable: true
+          description: "The baseline drift is judged against (docs/package-versions.md#refused-parts). Set on publish and
+            never changed. A publish records what it read; a host placing a version accepted on another server sends
+            the `columnRecord` that publish returned, and this server stores it instead of its own read. A placement
+            (`strict=false`) without one stores its own read with `firstLoad: true` and reports the `warn` finding
+            `baseline-from-first-load` on every load. A `publisher.columns.json` in the package's tree is never read
+            as one (package warning `column-record-ignored`)."
         gitCommitSha:
           type: string
           readOnly: true

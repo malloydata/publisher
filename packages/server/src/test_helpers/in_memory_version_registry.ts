@@ -287,6 +287,17 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          target.updatedAt = new Date();
          return { ...target };
       },
+      setVersionColumnRecord: async (
+         environmentId: string,
+         packageName: string,
+         versionId: string,
+         columnRecord: string,
+      ) => {
+         const row = versions.get(
+            versionKey(environmentId, packageName, versionId),
+         );
+         if (row && !row.columnRecord) row.columnRecord = columnRecord;
+      },
       setVersionRestoreStatus: async (
          environmentId: string,
          packageName: string,

@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   placedColumnRecord,
+   type ColumnRecord,
+} from "../service/column_record";
+import {
    recordPackageReload,
    type ReloadTrigger,
 } from "../package_state_metrics";
@@ -713,6 +717,11 @@ export class PackageController {
                strict,
             );
          } else {
+            if ((body as Record<string, unknown>).columnRecord !== undefined) {
+               throw new BadRequestError(
+                  "`columnRecord` is a placement's baseline for a published version: send it with a `location`.",
+               );
+            }
             result = await environment.addPackage(packageName, {
                refreshSchemas: true,
             });
@@ -776,7 +785,7 @@ export class PackageController {
       body: ApiPackage,
       strict: boolean | undefined,
    ): Promise<Package> {
-      const { manifestLocation } = versionedPublishFields(body);
+      const { manifestLocation, columnRecord } = versionedPublishFields(body);
       const published = await versions
          .publish(packageName, download, {
             sourceLocation: location,
@@ -786,6 +795,7 @@ export class PackageController {
             validate: (pkg) => formatPublishRejections(pkg),
             refreshSchemas: true,
             ...(strict !== undefined ? { strict } : {}),
+            ...(columnRecord ? { columnRecord } : {}),
          })
          .catch((error: unknown) => {
             throw error instanceof LoadRefusedError
@@ -1021,6 +1031,7 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
  */
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
+   columnRecord: ColumnRecord | undefined;
 } {
    const fields = body as Record<string, unknown>;
    if (
@@ -1030,7 +1041,14 @@ function versionedPublishFields(body: ApiPackage): {
    ) {
       throw new BadRequestError("`description` must be a string.");
    }
+   let columnRecord: ColumnRecord | undefined;
+   try {
+      columnRecord = placedColumnRecord(fields.columnRecord);
+   } catch (error) {
+      throw new BadRequestError((error as Error).message);
+   }
    return {
       manifestLocation: versionManifestLocation(fields.manifestLocation),
+      columnRecord,
    };
 }

@@ -90,7 +90,14 @@ export function degradedMessage(
    versionId: string | undefined,
    findings: readonly LoadFinding[],
 ): string {
-   const parts = findings.map((f) => {
+   const refused = findings.filter((f) => f.severity === "error");
+   const baseline = findings.some((f) => f.code === "baseline-from-first-load")
+      ? `; ${versionId !== undefined ? `${packageName} ${versionId}` : packageName}'s column baseline is its first load's (baseline-from-first-load)`
+      : "";
+   if (refused.length === 0) {
+      return baseline.slice(2);
+   }
+   const parts = refused.map((f) => {
       const what = f.location?.sourceName
          ? `source ${f.location.sourceName}`
          : f.location?.queryName
@@ -104,10 +111,11 @@ export function degradedMessage(
    });
    const subject =
       versionId !== undefined ? `${packageName} ${versionId}` : packageName;
-   const count = findings.length;
+   const count = refused.length;
    return (
       `${count} part${count === 1 ? "" : "s"} of ${subject} ` +
-      `${count === 1 ? "is" : "are"} refused: ${parts.join(", ")}`
+      `${count === 1 ? "is" : "are"} refused: ${parts.join(", ")}` +
+      baseline
    );
 }
 

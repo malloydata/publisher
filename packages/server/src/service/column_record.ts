@@ -25,6 +25,11 @@ import { topLevelStatements } from "./refusal_text";
 export interface ColumnRecord {
    types: Record<string, Record<string, string>>;
    collations?: Record<string, Record<string, string | null>>;
+   /**
+    * Set when no accepting publish took this record: a load read it, for a
+    * version placed without one (`baseline-from-first-load`).
+    */
+   firstLoad?: boolean;
 }
 
 interface FieldLike {
@@ -190,10 +195,13 @@ export function columnChanges(
          compared.has(columnKey(table, column));
       let change: ColumnChange | undefined;
       for (const [table, columns] of tablesOf(source)) {
-         const recorded = record.types[table] ?? {};
+         const recorded = record.types[table];
+         if (recorded === undefined) continue;
          for (const [column, now] of Object.entries(columns)) {
+            // A column the record holds no type for, on a table it records,
+            // is a change: fail closed rather than pass what was never seen.
             const was = recorded[column];
-            const typeChanged = was !== undefined && was !== now;
+            const typeChanged = was !== now;
             const collation = collationChanged.has(columnKey(table, column));
             if (!typeChanged && !collation) continue;
             const [connection, ...rest] = table.split(":");
@@ -516,42 +524,76 @@ export async function changedCollations(
 }
 
 /**
- * The file in a version's own tree that carries the column record its
- * accepted publish took. A host copies it beside the archive from that
- * publish's response (`Package.columnRecord`), so every server that loads
- * the version later judges drift against the accepted publish, never
- * against what it first read itself.
+ * A file a version's tree may carry claiming to be its column record. It is
+ * never read as one: the package's author writes the tree, so a record there
+ * could be stale or forged. A load that finds it ignores it and says so
+ * (`column-record-ignored`); a host sends the record in the placement request
+ * instead (`columnRecord`).
  */
 export const CARRIED_COLUMN_RECORD = "publisher.columns.json";
 
-/** The record a version's tree carries, or undefined when it carries none or one that does not read. */
-export async function readCarriedColumnRecord(
+/** Whether a version's tree carries {@link CARRIED_COLUMN_RECORD}. */
+export async function treeCarriesColumnRecord(
    versionPath: string,
-): Promise<ColumnRecord | undefined> {
-   const { readFile } = await import("fs/promises");
+): Promise<boolean> {
+   const { stat } = await import("fs/promises");
    const { join } = await import("path");
-   try {
-      const parsed = JSON.parse(
-         await readFile(join(versionPath, CARRIED_COLUMN_RECORD), "utf8"),
-      ) as ColumnRecord;
-      return parsed && typeof parsed.types === "object" ? parsed : undefined;
-   } catch {
-      return undefined;
-   }
+   return stat(join(versionPath, CARRIED_COLUMN_RECORD)).then(
+      (found) => found.isFile(),
+      () => false,
+   );
 }
 
-/** Whether two records say the same, whatever order their keys are in. */
-export function sameColumnRecord(a: ColumnRecord, b: ColumnRecord): boolean {
-   const canonical = (value: unknown): unknown =>
-      value && typeof value === "object"
-         ? Object.fromEntries(
-              Object.keys(value as object)
-                 .sort()
-                 .map((k) => [
-                    k,
-                    canonical((value as Record<string, unknown>)[k]),
-                 ]),
-           )
-         : value;
-   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+/**
+ * The `columnRecord` a placement request sends, checked: `types` maps each
+ * `connection:table` to its columns' Malloy types, `collations` (optional)
+ * each to its columns' collation or null. Undefined when absent; throws a
+ * message for a 400 when it does not read. `firstLoad` is the server's own
+ * mark and is never taken from a request.
+ */
+export function placedColumnRecord(value: unknown): ColumnRecord | undefined {
+   if (value === undefined || value === null) return undefined;
+   const isObject = (v: unknown): v is Record<string, unknown> =>
+      typeof v === "object" && v !== null && !Array.isArray(v);
+   const mapOf = <T>(
+      v: unknown,
+      field: string,
+      leaf: (x: unknown) => x is T,
+   ): Record<string, Record<string, T>> => {
+      if (!isObject(v)) {
+         throw new Error(`\`columnRecord.${field}\` must be an object.`);
+      }
+      for (const [table, columns] of Object.entries(v)) {
+         if (!isObject(columns) || !Object.values(columns).every(leaf)) {
+            throw new Error(
+               `\`columnRecord.${field}["${table}"]\` must map each column to ${field === "types" ? "a type" : "a collation or null"}.`,
+            );
+         }
+      }
+      return v as Record<string, Record<string, T>>;
+   };
+   if (!isObject(value)) throw new Error("`columnRecord` must be an object.");
+   const extra = Object.keys(value).filter(
+      (k) => k !== "types" && k !== "collations",
+   );
+   if (extra.length > 0) {
+      throw new Error(
+         `\`columnRecord\` takes only \`types\` and \`collations\`, not ${extra.map((k) => `\`${k}\``).join(", ")}.`,
+      );
+   }
+   const types = mapOf(
+      value.types,
+      "types",
+      (x): x is string => typeof x === "string",
+   );
+   return value.collations === undefined
+      ? { types }
+      : {
+           types,
+           collations: mapOf(
+              value.collations,
+              "collations",
+              (x): x is string | null => x === null || typeof x === "string",
+           ),
+        };
 }

@@ -135,6 +135,20 @@ export function createDuckDBRepository(
          ),
       markVersionHostOwned: (environmentId, packageName, versionId) =>
          versions.markHostOwned(environmentId, packageName, versionId),
+      setVersionColumnRecord: (
+         environmentId,
+         packageName,
+         versionId,
+         columnRecord,
+      ) =>
+         writing(() =>
+            versions.setColumnRecord(
+               environmentId,
+               packageName,
+               versionId,
+               columnRecord,
+            ),
+         ),
       setVersionRestoreStatus: (
          environmentId,
          packageName,

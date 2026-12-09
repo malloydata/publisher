@@ -177,6 +177,17 @@ export interface ResourceRepository {
       packageName: string,
       versionId: string,
    ): Promise<void>;
+   /**
+    * Record a version's column record (`Version.columnRecord`) when it has
+    * none: the baseline a first load establishes for a version published
+    * without one. A record already there is kept.
+    */
+   setVersionColumnRecord(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      columnRecord: string,
+   ): Promise<void>;
    /** Record, or clear with null, why a version's folder is not fetched again. */
    setVersionRestoreStatus(
       environmentId: string,

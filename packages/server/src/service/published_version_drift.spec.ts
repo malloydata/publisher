@@ -254,7 +254,12 @@ describe("publishing a new version", () => {
             const { loaded } = await publish(source("1.0.0", WITHOUT_REGION));
             expect(
                loaded.getLoadFindings().map((f) => [f.code, f.cause]),
-            ).toEqual([["load-compile-failed", "model_text"]]);
+            ).toEqual([
+               ["load-compile-failed", "model_text"],
+               // A tolerant publish is a placement; sent no record, its own
+               // read is its baseline, and it says so.
+               ["baseline-from-first-load", "origin"],
+            ]);
             expect(await count(loaded, "names")).toBe(2);
          },
       );
@@ -264,6 +269,7 @@ describe("publishing a new version", () => {
       const { loaded } = await publish(source("1.0.0", WITHOUT_REGION), false);
       expect(loaded.getLoadFindings().map((f) => f.code)).toEqual([
          "load-compile-failed",
+         "baseline-from-first-load",
       ]);
       await withSettings(
          { env: { PUBLISHER_STRICT_PUBLISH: "false" } },

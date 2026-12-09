@@ -5563,6 +5563,9 @@ components:
             (nothing in it may be served) is listed here too, by its
             `versionId`, with its `package`-scope finding, until it loads again
             or is deleted; a refused `latest` is under `loadErrors` instead.
+            A version whose drift baseline is its first load's, because it was
+            placed without a `columnRecord`, is listed too, with the `warn`
+            finding `baseline-from-first-load`, on every load of it.
             Kept apart from `loadErrors`, where an entry without `stale`
             means the package is absent. A version can appear in both: a
             `stale` entry there, and its refused parts here. Present only
@@ -7095,20 +7098,21 @@ components:
             Ignored on create and update requests.
         columnRecord:
           type: object
-          readOnly: true
           description: >-
             The baseline drift is judged against: the Malloy type of each column
             the version's text reads (`types`, by `connection:table`, then
             column) and, on Postgres, the collation of each column its gates
-            compare (`collations`). Only a publish's response (`POST
-            …/packages`) carries it: the baseline that publish stored. A
-            strict publish stores what it read, and refuses (400) a tree
-            carrying a `publisher.columns.json` that disagrees with it. A host
-            that places the accepted version on other servers writes this
-            record into the version's tree as `publisher.columns.json`; a
-            placement (`strict=false`) stores that file's record, and every
-            server loading the version later compares against it rather than
-            what it reads itself. Absent on every other package response.
+            compare (`collations`). In a publish's response (`POST
+            …/packages`), the baseline that publish stored; absent on every
+            other package response. A publish records only what it read
+            itself; a `publisher.columns.json` in the package's tree is
+            ignored (`column-record-ignored`), never a baseline. In a publish
+            request, a host placing a version accepted elsewhere sends the
+            record that accepting publish returned, and this server stores it
+            and judges drift against it rather than what it reads. A
+            placement (`strict=false`) without one takes its own read, marked
+            `firstLoad`, and reports `baseline-from-first-load`. A strict
+            publish ignores none: a record sent with it is its baseline too.
           properties:
             types:
               type: object
@@ -7122,6 +7126,12 @@ components:
                 type: object
                 additionalProperties:
                   type: ["string", "null"]
+            firstLoad:
+              type: boolean
+              description: >-
+                Set when no accepting publish took this record: a load read
+                it (`baseline-from-first-load`). A placement sending a record that
+                carries it answers 400: it is not an accepted publish's.
         findings:
           type: array
           readOnly: true
@@ -16202,8 +16212,16 @@ components:
             already fails a load.
         severity:
           type: string
-          enum: [error]
-          description: Always `error`; every finding refuses something.
+          enum: [error, warn]
+          description: >-
+            `error` for a finding that refuses something. `warn` refuses
+            nothing and only reports: `baseline-from-first-load`, a
+            `package`-scope finding saying the version's drift baseline is
+            the columns a load of it read, because no accepting publish's
+            `columnRecord` was stored for it (a placement without one, or a
+            version published before records were kept). Drift before that
+            load is not detected. It is reported on every load of the
+            version until it is placed again with a record.
         message:
           type: string
           description: What is wrong, for a person, in model names only.
@@ -16283,7 +16301,10 @@ components:
 
     DegradedPackage:
       type: object
-      description: A package version that loaded with refused parts (`ServerStatus.degraded`).
+      description: >-
+        A package version that loaded with refused parts, or whose drift
+        baseline is its first load's (`baseline-from-first-load`, severity
+        `warn`, refusing nothing) (`ServerStatus.degraded`).
       required: [environment, package, message, codes, findings]
       properties:
         environment:

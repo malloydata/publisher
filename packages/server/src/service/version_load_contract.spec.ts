@@ -7,8 +7,9 @@
  * reload and a version check take `strict`, a load refused whole answers 422
  * `VERSION_LOAD_REFUSED` (never 404), the re-check is an endpoint the
  * orchestrator calls (no timer here), and the column record an accepted
- * publish took travels in the version's tree, so a server that first loads
- * the version after the drift still judges against the accepted publish.
+ * publish took reaches a placement in its request body (`columnRecord`),
+ * never through the version's tree, so a server that first loads the
+ * version after the drift still judges against the accepted publish.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
@@ -31,7 +32,7 @@ import {
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import { CARRIED_COLUMN_RECORD } from "./column_record";
 import { Environment } from "./environment";
-import type { EnvironmentStore } from "./environment_store";
+import { degradedEntry, type EnvironmentStore } from "./environment_store";
 import { parsePackageName, VersionRef } from "./identity";
 import type { Package } from "./package";
 
@@ -52,6 +53,7 @@ async function newEnvironment(): Promise<{
    env: Environment;
    root: string;
    repo: ResourceRepository;
+   db: DuckDBConnection;
 }> {
    const { root, envPath, db, repo } = await openTempStorage(
       "version-load-contract-",
@@ -64,7 +66,7 @@ async function newEnvironment(): Promise<{
       },
    });
    opened.push({ root, db, env });
-   return { env, root, repo };
+   return { env, root, repo, db };
 }
 
 function source(
@@ -290,68 +292,199 @@ describe("POST …/versions/{version}/checks", () => {
    });
 });
 
-describe("a publish's stored baseline", () => {
-   it("refuses a strict publish whose tree carries a record that disagrees with what it read", async () => {
+const FORGED = { [CARRIED_COLUMN_RECORD]: JSON.stringify({ types: {} }) };
+
+function codes(pkg: Package): string[] {
+   return pkg.getLoadFindings().map((f) => f.code);
+}
+
+function warningCodes(pkg: Package): (string | undefined)[] {
+   return (pkg.getPackageMetadata().warnings ?? []).map((w) => w.code);
+}
+
+async function storedRecord(env: Environment) {
+   const row = await env.getVersionService()!.getVersion(PKG, "1.0.0");
+   return row.columnRecord ? JSON.parse(row.columnRecord) : null;
+}
+
+/** Publish through the route's controller, as a host's placement does. */
+function place(
+   env: Environment,
+   location: string,
+   body: Record<string, unknown> = {},
+) {
+   return controllers(env).packages.addPackage(
+      "testEnv",
+      { name: PKG, location, ...body },
+      false,
+   ) as Promise<Package>;
+}
+
+describe("a tree's publisher.columns.json is never a baseline", () => {
+   for (const strict of [true, false]) {
+      it(`a ${strict ? "strict" : "tolerant"} publish ignores a forged record, says so, and still detects drift`, async () => {
+         const { env, root } = await newEnvironment();
+         const { loaded } = await publish(
+            env,
+            source(root, STRINGS, FORGED),
+            strict,
+         );
+         expect(warningCodes(loaded)).toContain("column-record-ignored");
+         const stored = await storedRecord(env);
+         expect(stored.types).not.toEqual({});
+         expect(stored.types).toEqual((await loaded.getColumnRecord()).types);
+         drift(loaded, NUMBERS);
+         const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+         expect(codes(rechecked)).toContain("load-type-changed");
+         expect(warningCodes(rechecked)).toContain("column-record-ignored");
+      });
+   }
+
+   it("a dry run, strict or not, ignores it and says so, never a 400", async () => {
       const { env, root } = await newEnvironment();
-      const stale = { types: { "duckdb:data/t.csv": { region: "number" } } };
-      const error = await publish(
-         env,
-         source(root, STRINGS, {
-            [CARRIED_COLUMN_RECORD]: JSON.stringify(stale),
-         }),
-      ).catch((e: unknown) => e);
-      expect(
-         internalErrorToHttpError(error as Error, { log: false }).status,
-      ).toBe(400);
+      const location = source(root, STRINGS, FORGED);
+      const { packages } = controllers(env);
+      for (const strict of [undefined, false]) {
+         const previewed = await packages.dryRunPackage(
+            "testEnv",
+            { name: PKG, location },
+            strict,
+         );
+         expect(previewed.warnings?.map((w) => w.code)).toContain(
+            "column-record-ignored",
+         );
+         expect(previewed.findings).toBeUndefined();
+      }
       expect(
          (await env.getVersionService()!.listVersions(PKG)).versions,
       ).toEqual([]);
    });
 
-   it("stores what it read, its response's record, and judges a later drift against it", async () => {
+   it("a reload reads the stored record, not a file written into the version since", async () => {
       const { env, root } = await newEnvironment();
       const { loaded } = await publish(env, source(root, STRINGS));
-      const response = await loaded.getColumnRecord();
-      const row = await env.getVersionService()!.getVersion(PKG, "1.0.0");
-      expect(JSON.parse(row.columnRecord!)).toEqual(response);
+      fs.writeFileSync(
+         path.join(loaded.getPackagePath(), CARRIED_COLUMN_RECORD),
+         JSON.stringify({ types: {} }),
+      );
       drift(loaded, NUMBERS);
-      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
-      expect(rechecked.getLoadFindings().map((f) => f.code)).toEqual([
-         "load-type-changed",
-      ]);
+      const reloaded = await env.getPackage(parsePackageName(PKG), true, {
+         strict: false,
+      });
+      expect(codes(reloaded)).toEqual(["load-type-changed"]);
+      expect(warningCodes(reloaded)).toContain("column-record-ignored");
    });
 });
 
-describe("the baseline travels with the version", () => {
-   it("a server that first loads the version after the drift still refuses what changed", async () => {
-      // The accepted publish, on one server: its response carries the record.
+describe("a publish's stored baseline", () => {
+   it("stores what it read, its response's record, and judges a later drift against it", async () => {
+      const { env, root } = await newEnvironment();
+      const { loaded } = await publish(env, source(root, STRINGS));
+      expect(await storedRecord(env)).toEqual(await loaded.getColumnRecord());
+      drift(loaded, NUMBERS);
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(codes(rechecked)).toEqual(["load-type-changed"]);
+   });
+});
+
+describe("a placement's columnRecord", () => {
+   async function accepted() {
       const first = await newEnvironment();
-      const accepted = await publish(first.env, source(first.root, STRINGS));
-      // The publish route returns it as `columnRecord`.
-      const record = await accepted.loaded.getColumnRecord();
-      expect(Object.keys(record.types).length).toBe(1);
+      const { loaded } = await publish(first.env, source(first.root, STRINGS));
+      return loaded.getColumnRecord();
+   }
 
-      // A placement on a fresh server after the column changed type, with the
-      // record a host copied into the version's tree.
-      const second = await newEnvironment();
-      const placed = await publish(
-         second.env,
-         source(second.root, NUMBERS, {
-            [CARRIED_COLUMN_RECORD]: JSON.stringify(record),
-         }),
-         false,
-      );
-      expect(placed.loaded.getLoadFindings().map((f) => f.code)).toEqual([
-         "load-type-changed",
+   it("is the baseline: a server placing the version after the drift still refuses what changed", async () => {
+      const record = await accepted();
+      const { env, root } = await newEnvironment();
+      const placed = await place(env, source(root, NUMBERS), {
+         columnRecord: record,
+      });
+      expect(codes(placed)).toEqual(["load-type-changed"]);
+      expect(await storedRecord(env)).toEqual(record);
+      expect(
+         env
+            .getDegradedCopies()
+            .flatMap((c) => c.findings)
+            .map((f) => f.code),
+      ).not.toContain("baseline-from-first-load");
+   });
+
+   it("absent, the placement takes its own read and reports baseline-from-first-load on /status", async () => {
+      const { env, root } = await newEnvironment();
+      const placed = await place(env, source(root, NUMBERS));
+      expect(codes(placed)).toEqual(["baseline-from-first-load"]);
+      const finding = placed.getLoadFindings()[0];
+      expect([finding.severity, finding.scope, finding.cause]).toEqual([
+         "warn",
+         "package",
+         "origin",
       ]);
+      const degraded = env
+         .getDegradedCopies()
+         .map((copy) => degradedEntry("testEnv", copy));
+      expect(degraded.map((d) => [d.versionId, d.codes])).toEqual([
+         ["1.0.0", ["baseline-from-first-load"]],
+      ]);
+      expect((await storedRecord(env)).firstLoad).toBe(true);
+      // Every later load still says so; it serves, refusing nothing.
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(codes(rechecked)).toEqual(["baseline-from-first-load"]);
+   });
 
-      // Without it, that server would take the drifted schema as normal.
-      const third = await newEnvironment();
-      const unrecorded = await publish(
-         third.env,
-         source(third.root, NUMBERS),
-         false,
-      );
-      expect(unrecorded.loaded.getLoadFindings()).toEqual([]);
+   it("fails closed on a column the record holds no type for", async () => {
+      const record = await accepted();
+      const [table] = Object.keys(record.types);
+      delete record.types[table].region;
+      const { env, root } = await newEnvironment();
+      const placed = await place(env, source(root, STRINGS), {
+         columnRecord: record,
+      });
+      expect(codes(placed)).toEqual(["load-type-changed"]);
+      expect(placed.getLoadFindings()[0].location?.sourceName).toBe("orders");
+   });
+
+   it("refuses a record that does not read, and one sent with no location", async () => {
+      const { env, root } = await newEnvironment();
+      for (const columnRecord of [
+         [],
+         { types: { t: { c: 1 } } },
+         { types: {}, firstLoad: true },
+      ]) {
+         const error = await place(env, source(root, STRINGS), {
+            columnRecord,
+         }).catch((e: unknown) => e);
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(400);
+      }
+      const error = await controllers(env)
+         .packages.addPackage("testEnv", {
+            name: PKG,
+            columnRecord: { types: {} },
+         } as never)
+         .catch((e: unknown) => e);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(400);
+   });
+});
+
+describe("a version with no stored record", () => {
+   it("takes its first load's columns as its baseline, visibly, stores them, and judges later drift against them", async () => {
+      const { env, root, db } = await newEnvironment();
+      await publish(env, source(root, STRINGS));
+      await db.run("UPDATE versions SET column_record = NULL");
+      const first = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(codes(first)).toEqual(["baseline-from-first-load"]);
+      const stored = await storedRecord(env);
+      expect(stored.firstLoad).toBe(true);
+      expect(Object.keys(stored.types).length).toBe(1);
+      drift(first, NUMBERS);
+      const second = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(codes(second)).toEqual([
+         "load-type-changed",
+         "baseline-from-first-load",
+      ]);
    });
 });

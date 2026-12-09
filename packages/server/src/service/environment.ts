@@ -2,11 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { LoadFinding } from "./load_findings";
-import {
-   CARRIED_COLUMN_RECORD,
-   readCarriedColumnRecord,
-   sameColumnRecord,
-} from "./column_record";
+import { treeCarriesColumnRecord, type ColumnRecord } from "./column_record";
 import { settings } from "../settings";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
@@ -3477,6 +3473,7 @@ export class Environment {
                      options?.refreshSchemas === true,
                      options?.strict === true,
                      options?.publishing === true,
+                     options?.columnRecord,
                   ),
                ).catch(async (error: unknown) => {
                   await this.noteLoadRefusal(
@@ -3486,23 +3483,19 @@ export class Environment {
                   );
                   throw error;
                }),
-            // The baseline a publish stores, which its response carries. A
-            // strict publish (an accepted version) takes what it read, and
-            // refuses a tree carrying a record that disagrees (a stale or
-            // forged file would become every later load's baseline). A
-            // tolerant publish (a placement of an accepted version) takes the
-            // record the tree carries, else what it read.
-            columnRecordOf: async (loaded, strict) => {
-               const carried = await readCarriedColumnRecord(
-                  loaded.getPackagePath(),
-               );
+            // The baseline a publish stores, which its response carries:
+            // the record a host sent with a placement (`columnRecord`), else
+            // what the publish read. The package's own tree is never a
+            // source of it: a `publisher.columns.json` there is ignored.
+            // A tolerant publish is a placement of a version accepted
+            // elsewhere: with no record sent, what it read is its baseline,
+            // marked so every later load still reports it
+            // (`baseline-from-first-load`).
+            columnRecordOf: async (loaded, placed, strict) => {
                const read = await loaded.getColumnRecord();
-               if (strict && carried && !sameColumnRecord(carried, read)) {
-                  throw new BadRequestError(
-                     `The published tree's ${CARRIED_COLUMN_RECORD} does not match the columns this publish read. Remove it: a publish records its own baseline, and a host carries it only to the version's later placements.`,
-                  );
-               }
-               const baseline = strict ? read : (carried ?? read);
+               const baseline: ColumnRecord =
+                  placed ?? (strict ? read : { ...read, firstLoad: true });
+               if (baseline.firstLoad) loaded.noteBaselineFromFirstLoad();
                loaded.setPublishedColumnRecord(baseline);
                return JSON.stringify(baseline);
             },
@@ -3639,11 +3632,27 @@ export class Environment {
       strict: boolean = false,
       /** A publish's load: what it refuses never compiled here (`model_text`). */
       publishing: boolean = false,
+      /** The record a host sent with a placement: this load's baseline. */
+      placed?: ColumnRecord,
    ): Promise<Package> {
-      // The baseline drift is judged against: the record the accepted
-      // publish took, carried in the version's own files when a host placed
-      // it there; else what this server recorded at its own publish.
-      const carried = await readCarriedColumnRecord(versionPath);
+      // The baseline drift is judged against: what a host sent with this
+      // placement, else the record stored for the version. Never a file in
+      // the package's own tree, which its author writes.
+      const carriesRecord = await treeCarriesColumnRecord(versionPath);
+      if (carriesRecord) {
+         logger.warn(
+            "A version's tree carries a column record; it is ignored (column-record-ignored)",
+            {
+               code: "column-record-ignored",
+               packageName,
+               versionId: version.versionId,
+            },
+         );
+      }
+      const baseline: ColumnRecord | undefined =
+         placed ??
+         (version.columnRecord ? JSON.parse(version.columnRecord) : undefined);
+      const tolerantLoad = !strict && settings.get("refuseOnDrift");
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
       return withPackageRelativeErrors(versionPath, async () => {
@@ -3703,22 +3712,49 @@ export class Environment {
                   () => undefined,
                ),
                ...(refreshSchemas ? { refreshSchemas } : {}),
-               ...(!strict && settings.get("refuseOnDrift")
+               ...(tolerantLoad
                   ? {
                        tolerant: publishing
                           ? ("model_text" as const)
                           : ("origin" as const),
-                       ...((carried ?? version.columnRecord)
-                          ? {
-                               columnRecord:
-                                  carried ?? JSON.parse(version.columnRecord!),
-                            }
-                          : {}),
+                       ...(baseline ? { columnRecord: baseline } : {}),
                     }
                   : {}),
             },
          );
          this.attachDeploymentFacts(loaded);
+         if (carriesRecord) loaded.noteIgnoredColumnRecord();
+         // No baseline to judge drift against: this load's columns become
+         // it, visibly, since a drift before this load goes unseen. One taken
+         // that way stays reported on every later load.
+         if (baseline?.firstLoad) loaded.noteBaselineFromFirstLoad();
+         if (tolerantLoad && !baseline) {
+            const record = await loaded.getColumnRecord();
+            loaded.noteBaselineFromFirstLoad();
+            if (!publishing) {
+               logger.warn(
+                  "A version with no column record took its first load's columns as its baseline (baseline-from-first-load)",
+                  {
+                     code: "baseline-from-first-load",
+                     packageName,
+                     versionId: version.versionId,
+                  },
+               );
+               await this.versionService
+                  ?.storeColumnRecord(
+                     packageName,
+                     version.versionId,
+                     JSON.stringify({ ...record, firstLoad: true }),
+                  )
+                  .catch((error: unknown) =>
+                     logger.warn("Could not store a version's column record", {
+                        packageName,
+                        versionId: version.versionId,
+                        error: errMessage(error),
+                     }),
+                  );
+            }
+         }
          // The version's serving state lives on its registry row, not in its
          // immutable publisher.json: where it came from, which version it is,
          // and the manifest it is bound to.
@@ -4383,7 +4419,7 @@ export class Environment {
                versioned &&
                reload &&
                (options.strict !== undefined ||
-                  versioned.loaded.getLoadFindings().length > 0)
+                  versioned.loaded.getRefusalFindings().length > 0)
             ) {
                return this.versionService.recheck(
                   packageName,
@@ -4962,6 +4998,11 @@ export class Environment {
          },
       );
       this.attachDeploymentFacts(pkg);
+      // A dry run reports what a publish would: a tree's own column record
+      // is ignored, never a baseline.
+      if (options.dryRun && (await treeCarriesColumnRecord(treePath))) {
+         pkg.noteIgnoredColumnRecord();
+      }
       // Publish and dry run only (an install passes no validator). A
       // validator refuses by returning why (400) or by throwing its own error.
       let validationMsg: string | undefined;

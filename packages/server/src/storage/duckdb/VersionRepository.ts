@@ -459,6 +459,24 @@ export class VersionRepository {
       return mapRow(row);
    }
 
+   async setColumnRecord(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      columnRecord: string,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE versions SET column_record = ?, updated_at = ? WHERE ${KEY} AND column_record IS NULL`,
+         [
+            columnRecord,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+         ],
+      );
+   }
+
    async setRestoreStatus(
       environmentId: string,
       packageName: string,

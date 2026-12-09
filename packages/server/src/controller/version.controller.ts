@@ -179,7 +179,7 @@ export class VersionController {
       const due =
          loaded === undefined ||
          (mode === "refused"
-            ? loaded.getLoadFindings().length > 0
+            ? loaded.getRefusalFindings().length > 0
             : await loaded.gateCollationsChanged());
       let checked = loaded;
       if (due) {

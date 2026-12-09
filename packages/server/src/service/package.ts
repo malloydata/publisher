@@ -2295,9 +2295,68 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public getLoadFindings(): LoadFinding[] {
       const extracts = this.refusedExtractFindings();
-      return extracts.length > 0
-         ? [...this.loadFindings, ...extracts]
+      const baseline = this.baselineFromFirstLoad
+         ? [this.baselineFinding()]
+         : [];
+      return extracts.length > 0 || baseline.length > 0
+         ? [...this.loadFindings, ...extracts, ...baseline]
          : this.loadFindings;
+   }
+
+   /** The findings that refuse something: every one but a `warning`. */
+   public getRefusalFindings(): LoadFinding[] {
+      return this.getLoadFindings().filter((f) => f.severity === "error");
+   }
+
+   /**
+    * Whether this copy's drift baseline is the columns a load of it read,
+    * not a record an accepting publish took: a version placed without a
+    * `columnRecord`, or published before records were kept. Drift before
+    * that load is not detected, so it is reported, never silent.
+    */
+   private baselineFromFirstLoad = false;
+
+   /** The warning a tree's own `publisher.columns.json` gets: it is never a baseline. */
+   private columnRecordWarnings: ApiPackageWarning[] = [];
+
+   /** Report that this version's tree carries a column record, which is ignored. */
+   public noteIgnoredColumnRecord(): void {
+      this.columnRecordWarnings = [
+         {
+            code: "column-record-ignored",
+            severity: "warn",
+            message:
+               "The package's publisher.columns.json is ignored: a version's drift baseline is the record its publish took, or the `columnRecord` a host sends with a placement, never a file in its tree. Remove the file.",
+         } as ApiPackageWarning,
+      ];
+   }
+
+   /** Mark this copy's baseline as its first load's ({@link baselineFromFirstLoad}). */
+   public noteBaselineFromFirstLoad(): void {
+      this.baselineFromFirstLoad = true;
+   }
+
+   private baselineFinding(): LoadFinding {
+      const code = "baseline-from-first-load";
+      return {
+         id: loadFindingId({
+            environment: this.environmentName,
+            package: this.packageName,
+            versionId: this.getVersionId(),
+            scope: "package",
+            code,
+            subject: this.packageName,
+         }),
+         scope: "package",
+         cause: "origin",
+         code,
+         severity: "warn",
+         message:
+            "This version has no column record from the publish that accepted it, so the columns its first load here read are its baseline: drift before that load is not detected.",
+         why: "It was placed without a `columnRecord`, or published before column records were kept. Place it with the `columnRecord` its accepting publish returned to judge drift against that publish.",
+         phase: "load",
+         detectedAt: this.loadedAt,
+      };
    }
 
    /**
@@ -3170,6 +3229,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.recompileFailedWarnings,
          ...this.entitiesWarnings,
          ...this.readerWarnings,
+         ...this.columnRecordWarnings,
          ...this.reportWarnings,
          ...this.manifestFindings,
          // What the extract describe noticed of the served declarations'
