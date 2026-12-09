@@ -53,11 +53,25 @@ const READS = /^(SELECT|WITH|VALUES|FROM|TABLE|DESCRIBE|SHOW|SUMMARIZE)\b/i;
 const WRAPPABLE = /^(SELECT|WITH|VALUES|TABLE)\b/i;
 
 /**
- * `sql` with its leading space, comments and open parentheses off, and
- * whether it holds a `;` outside a quoted string or comment with more
- * after it: a second statement.
+ * Words that write, wherever they stand outside a quoted string, a quoted
+ * identifier or a comment: a data-modifying CTE
+ * (`WITH x AS (DELETE … RETURNING …) SELECT …`) and `SELECT … INTO` open
+ * like a read. Matched as whole words, so `ducklake_delete_file` reads.
  */
-function statementHead(sql: string): { head: string; many: boolean } {
+const WRITES =
+   /\b(INSERT|UPDATE|DELETE|MERGE|INTO|TRUNCATE|DROP|CREATE|ALTER)\b/i;
+
+/**
+ * `sql` with its leading space, comments and open parentheses off; its
+ * words outside a quoted string, a quoted identifier or a comment; and
+ * whether it holds a `;` outside them with more after it: a second
+ * statement.
+ */
+function statementHead(sql: string): {
+   head: string;
+   bare: string;
+   many: boolean;
+} {
    let i = 0;
    for (;;) {
       while (i < sql.length && /[\s(]/.test(sql[i])) i++;
@@ -70,25 +84,31 @@ function statementHead(sql: string): { head: string; many: boolean } {
       } else break;
    }
    let many = false;
+   let bare = "";
    for (let j = i, quote = ""; j < sql.length && !many; j++) {
       const c = sql[j];
       if (quote) {
          if (c === quote) quote = "";
       } else if (c === "'" || c === '"' || c === "`") {
          quote = c;
+         bare += " ";
       } else if (sql.startsWith("--", j)) {
          const end = sql.indexOf("\n", j);
          j = end < 0 ? sql.length : end;
+         bare += " ";
       } else if (sql.startsWith("/*", j)) {
          const end = sql.indexOf("*/", j + 2);
          j = end < 0 ? sql.length : end + 1;
+         bare += " ";
       } else if (c === ";") {
          many = /\S/.test(
             sql.slice(j + 1).replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, ""),
          );
+      } else {
+         bare += c;
       }
    }
-   return { head: sql.slice(i), many };
+   return { head: sql.slice(i), bare, many };
 }
 
 /**
@@ -101,8 +121,9 @@ function statementHead(sql: string): { head: string; many: boolean } {
  * and Presto's drivers apply it by wrapping the statement in
  * `SELECT * FROM (…) LIMIT n`, which breaks a `COMMENT`, a `CREATE` or any
  * other statement. So anything but a read, or more than one statement, is
- * refused ({@link NotABoundedReadError}), and on Trino and Presto so is a
- * `DESCRIBE` or a `SHOW`.
+ * refused ({@link NotABoundedReadError}), as is a read that holds a word that
+ * writes ({@link WRITES}), and on Trino and Presto so is a `DESCRIBE` or a
+ * `SHOW`.
  */
 export async function runSQLBounded<R>(
    connection: {
@@ -111,11 +132,17 @@ export async function runSQLBounded<R>(
    sql: string,
    { maxRows = INTERNAL_READ_ROW_LIMIT, ...options }: BoundedOptions = {},
 ): Promise<R> {
-   const { head, many } = statementHead(sql);
+   const { head, bare, many } = statementHead(sql);
    if (many) throw new NotABoundedReadError("this is more than one statement");
    const verb = head.match(/^\S*/)![0].toUpperCase();
    if (!READS.test(head)) {
       throw new NotABoundedReadError(`a ${verb} statement is not a read`);
+   }
+   const writes = bare.match(WRITES)?.[1].toUpperCase();
+   if (writes !== undefined) {
+      throw new NotABoundedReadError(
+         `a ${verb} statement that holds ${writes} may write`,
+      );
    }
    const dialect = (connection as { dialectName?: unknown }).dialectName;
    if ((dialect === "trino" || dialect === "presto") && !WRAPPABLE.test(head)) {
