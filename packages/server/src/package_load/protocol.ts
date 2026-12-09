@@ -643,6 +643,8 @@ export interface SerializedError {
    isCompilationError?: boolean;
    /** Set when the error originated as `PackageManifestError`. */
    isManifestError?: boolean;
+   /** A `PackageManifestError`'s status when it is not the default 424. */
+   manifestStatus?: 400;
    /** Errno fields, so the receiver can recognize a refused filesystem access. */
    errno?: SerializedErrno;
 }

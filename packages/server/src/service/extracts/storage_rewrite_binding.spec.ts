@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { errorReason, internalErrorToHttpError } from "../../errors";
 import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
-import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import {
    gateReadsOfSource,
    queryFilterReadsOfQuery,
@@ -79,7 +79,7 @@ const env = (
    ...(tolerant ? { tolerant } : {}),
    ...(entriesAtLoad ? { entriesAtLoad: Promise.resolve(entriesAtLoad) } : {}),
    environmentName: "e",
-   snapshotsChanging,
+   snapshotsChangingTables,
    gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
    queryFilterReads: (runnable) =>
       queryFilterReadsOfQuery(runnable, new Set(), {
@@ -352,6 +352,62 @@ describe("a rewritten storage= declaration, bound", () => {
             message: `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
          },
       ]);
+   });
+
+   it("plans a rewritten source's query_metadata onto its extract, and warns for each key it translated or dropped", async () => {
+      const binder = binderFor({
+         "m.malloy": `#@ persist storage="lake" queryMetadata.team="growth" freshness.fallback="stale_ok"
+source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
+`,
+      });
+      binder.adopt(await binder.scan());
+      const [planned] = await binder.planExtracts();
+      expect(planned.queryMetadata).toEqual({ team: "growth" });
+      expect(
+         binder
+            .noticeWarnings()
+            .filter((w) => w.code === "storage-rewritten-key")
+            .map((w) => w.message),
+      ).toEqual([
+         'm.malloy:1: [storage-rewritten-key] order_rows: on #@ persist storage="lake", freshness.fallback="stale_ok" is dropped: an extract is never answered live, so remove it.',
+         'm.malloy:1: [storage-rewritten-key] order_rows: on #@ persist storage="lake", queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract\'s origin reads: write query_metadata.',
+      ]);
+   });
+
+   it("plans a hand-written #(extract)'s query_metadata onto its extract as it plans a rewritten source's", async () => {
+      const planOf = async (text: string) => {
+         const binder = binderFor({ "m.malloy": text });
+         binder.adopt(await binder.scan());
+         const [planned] = await binder.planExtracts();
+         return planned.queryMetadata;
+      };
+      const body = `source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }\n`;
+      expect(
+         await planOf(
+            `#@ persist storage="lake" query_metadata.team="growth"\n${body}`,
+         ),
+      ).toEqual({ team: "growth" });
+      expect(
+         await planOf(
+            `#(extract) into="credible.order_rows" query_metadata.team="growth"\n${body}`,
+         ),
+      ).toEqual({ team: "growth" });
+   });
+
+   it("fails the load for a key its extract refuses, naming the declaration as its author wrote it, at its line", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `source: raw is pg.table('main.src_orders_r')
+
+#(materialize) storage="lake" refresh="incremental" watermark="id" merge_key=["id","name"]
+source: order_rows is raw -> { select: id, name, amount }
+`,
+         }).scan(),
+      );
+      expect(message).toContain(
+         'm.malloy:3: [extract-merge-key-invalid] #(materialize) storage="lake" on order_rows (m.malloy:3): merge_key= names one output column',
+      );
+      expect(message).not.toContain("#(extract) on");
    });
 
    it("plans a rewritten source as a generated extract", async () => {
@@ -1629,7 +1685,7 @@ source: alias is over
          [10, "alias"],
       ] as const) {
          expect(message).toContain(
-            `m.malloy:${line}: [extract-not-query] ${name}'s storage="lake" is retired, and ${name} is not a query: write it as a query, e.g. source: ${name} is pg.table('main.src_orders_r') -> { select: * } extend { … }, or drop storage=`,
+            `m.malloy:${line}: [extract-not-query] ${name}'s storage="lake" is retired, and ${name} is not a query: write it as a query, e.g. source: ${name} is pg.table('main.src_orders_r') -> { select: id, amount } extend { … }, naming the columns it needs (select: * also copies a column an extract cannot hold, such as a GEOGRAPHY), or drop storage=`,
          );
       }
    });

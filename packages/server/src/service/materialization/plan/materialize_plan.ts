@@ -117,6 +117,10 @@ import { bigintKeySides } from "../domain/key_type_probe";
 import { dialectReadsCollations } from "../domain/column_contract";
 import { mergeKeyColumns, type RefusedReason } from "../domain/types";
 import {
+   PLAIN_PROPERTY,
+   readQueryMetadataGroup,
+} from "../domain/query_metadata_group";
+import {
    rollingWindowTerms,
    leftOutTermReadElsewhere,
    leftOutWindowTerms,
@@ -127,9 +131,6 @@ import {
  * `query_metadata.team="ops"`), as `#@ persist` reads them.
  */
 const CARRIED_GROUPS = ["freshness", "query_metadata"] as const;
-
-/** A property name inside a carried group that the persist line can hold bare. */
-const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** A table name `#@ persist name=` accepts (see persist_annotation_validation.ts). */
 const PLAIN_TABLE_NAME = /^[A-Za-z0-9_-]+$/;
@@ -373,6 +374,16 @@ export function carriedPersistKeys(
    }
    for (const group of CARRIED_GROUPS) {
       if (!declaration.keys.includes(group)) continue;
+      if (group === "query_metadata") {
+         const read = readQueryMetadataGroup(declaration.tag.tag(group));
+         if ("problem" in read) {
+            return { reason: `#(materialize) ${read.problem}` };
+         }
+         for (const [property, text] of Object.entries(read.queryMetadata)) {
+            persist[`query_metadata.${property}`] = text;
+         }
+         continue;
+      }
       const properties = [...(declaration.tag.tag(group)?.entries() ?? [])];
       if (properties.length === 0) {
          return {

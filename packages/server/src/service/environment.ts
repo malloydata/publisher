@@ -135,7 +135,7 @@ import {
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
-   snapshotsChanging,
+   snapshotsChangingTables,
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "./materialization";
@@ -1444,7 +1444,7 @@ export class Environment {
          describe: describeExtractColumns,
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
-         snapshotsChanging,
+         snapshotsChangingTables,
          gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
          queryFilterReads: (runnable) =>
             queryFilterReadsOfQuery(runnable, new Set(), {

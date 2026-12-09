@@ -21,6 +21,7 @@ import { extractRefinedLines } from "./extracts/extract_query_checks";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
+import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    managedSchemas,
    managedSchemasOf,
@@ -2938,7 +2939,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.refreshExtractPlan(() => binder.planExtracts());
+      await this.mz.refreshExtractPlan(async () =>
+         (await binder.planExtracts()).map((planned) => {
+            // Its own file's and source's, never another's: a query against
+            // that source carries the same layers.
+            const model = this.getModel(planned.modelPath);
+            const modelQueryMetadata = model?.getDeclaredQueryMetadata();
+            const sourceName = planned.sourceName ?? planned.runTargetSource;
+            const sourceQueryMetadata = sourceName
+               ? model
+                    ?.getDeclaredSourceQueryMetadata()
+                    .find((s) => s.sourceName === sourceName)?.queryMetadata
+               : undefined;
+            return {
+               ...planned,
+               ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
+               ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
+            };
+         }),
+      );
       await this.refreshExtractStatuses();
    }
 
@@ -6416,12 +6435,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (killer && !setupCrash) {
             setupCrash = new ConnectionSetupCrashedError(
                fatalErrorType(killer),
+               PACKAGE_SANDBOX_CONNECTION,
             );
             logSetupCrash(
                {
                   owner: "package",
                   root: packagePath,
-                  connection: "duckdb",
+                  connection: PACKAGE_SANDBOX_CONNECTION,
                   kind: "sandbox",
                },
                setupCrash.fatalType,

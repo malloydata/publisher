@@ -33,7 +33,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE / "build_run_package.py"
 sys.path.insert(0, str(HERE))
 import build_run_package  # noqa: E402
-MALLOY = (HERE.parent / "templates" / "eval-run-package" / "eval_run.malloy")
+MALLOY = (HERE.parent / "templates" / "eval-run-package" / "eval_run.malloy.tmpl")
 
 # `source: <name> is duckdb.table('data/<file>.csv')` then an `include { ... }`
 # block of `public: <column>` lines, up to the closing brace.
@@ -97,9 +97,11 @@ class SourcesMatchTheCsvs(unittest.TestCase):
         self.assertTrue(found, "no duckdb.table sources parsed from the model")
         return found
 
-    def test_the_package_carries_the_notebook_at_its_malloy_path(self):
-        self.assertTrue((self.out / "notebooks" / "eval_run.malloy").exists())
-        self.assertFalse((self.out / "eval_run.malloynb").exists())
+    def test_the_package_carries_a_malloy_report_and_no_notebook(self):
+        report = self.out / "run_report.malloy"
+        self.assertTrue(report.exists())
+        self.assertIn("##| artifact", report.read_text())
+        self.assertEqual(list(self.out.rglob("*.malloynb")), [])
 
     def test_every_declared_column_is_actually_written(self):
         for name, stem, block in self.sources():
@@ -179,6 +181,34 @@ class SourcesMatchTheCsvs(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class WholeRunQueries(unittest.TestCase):
+    """The app reads a few queries whole, one row per case (or per case, arm
+    and entity). With no `limit:` Publisher cuts one at its default 1000 rows
+    and the app shows a short run as if it were whole. Checked on the text:
+    compiling Malloy needs a server."""
+
+    # Named queries the app reads whole whose rows are one per arm or per cluster.
+    FEW = {"run_summary", "run_effort", "run_retrieval", "backlog"}
+
+    def test_every_query_the_app_reads_whole_has_a_limit(self):
+        model = MALLOY.read_text()
+        app = (MALLOY.parent / "public" / "app.js").read_text()
+        main = app[app.index("async function main()"):]
+        problems = []
+        for text in re.findall(r"query\('(run: [^']+)'\)", main):
+            name = re.match(r"run: (\w+)", text).group(1)
+            if "->" in text:
+                if "limit:" not in text:
+                    problems.append(text)
+                continue
+            if name in self.FEW:
+                continue
+            body = re.search(rf"^query: {name} is .*?^\}}", model, re.M | re.S).group(0)
+            if not re.search(r"^  limit: \d+", body, re.M):
+                problems.append(name)
+        self.assertEqual(problems, [])
+
+
 class RowsGoldenInAFile(unittest.TestCase):
     """A rows golden kept in a CSV showed as unanswerable in the cases table."""
 
@@ -256,8 +286,8 @@ class RefusalsAndServing(unittest.TestCase):
         out = self.tmp / "pkg"
         p = self.build("--out", str(out), "--no-register")
         self.assertEqual(p.returncode, 0, p.stderr)
-        want = ["# case matrix: http://localhost:4881/environments/truth/packages/pkg/",
-                "# notebook:    http://localhost:4881/truth/pkg/notebooks/eval_run"]
+        want = ["# data app:    http://localhost:4881/environments/truth/packages/pkg/",
+                "# report:      http://localhost:4881/truth/pkg/run_report"]
         for line in want:
             self.assertIn(line, p.stdout)
             self.assertIn(line, (out / "README.md").read_text())
@@ -361,6 +391,43 @@ class Register(unittest.TestCase):
         got = build_run_package.register("http://127.0.0.1:9", "truth",
                                          pathlib.Path("/x/eval-r1"))
         self.assertIsNotNone(got)
+
+
+class YesNoColumnsCompareAsStrings(unittest.TestCase):
+    """A yes/no column is cast before it is compared to 'true' or 'false'.
+
+    DuckDB reads a populated true/false CSV column as BOOLEAN and an empty one
+    as VARCHAR. Since Malloy 0.0.442 an uncast `submitted = 'true'` fails on
+    the BOOLEAN one with "Cannot compare a boolean to a string", which stopped
+    the run package registering (HTTP 424). `::string = 'true'` works on both."""
+
+    COMPARE = re.compile(r"([\w.:]+)\s*(?:=|!=|\?)\s*'(?:true|false)'")
+
+    def test_every_template_casts_before_comparing(self):
+        bad = []
+        for t in sorted((HERE.parent / "templates").rglob("*.malloy.tmpl")):
+            for n, line in enumerate(t.read_text().splitlines(), 1):
+                code = line.split("--", 1)[0]
+                for m in self.COMPARE.finditer(code):
+                    if not m.group(1).endswith("::string"):
+                        bad.append(f"{t.name}:{n}: {m.group(0)}")
+        self.assertEqual(bad, [])
+
+    # The run package reads its CSVs untyped, so each of these is BOOLEAN when
+    # populated and VARCHAR when empty. Used bare, `where: unmeasured` fails on
+    # the empty one ("Can't use type string"), which a run with no calls has.
+    YES_NO = ("submitted", "contaminated", "failed", "counts", "is_error", "unmeasured")
+
+    def test_the_run_package_never_reads_a_yes_no_column_bare(self):
+        bad = []
+        for n, line in enumerate(MALLOY.read_text().splitlines(), 1):
+            code = line.split("--", 1)[0]
+            if "where:" not in code:
+                continue
+            for col in self.YES_NO:
+                for m in re.finditer(rf"(?<![\w.]){col}\b(?!::string| is\b)", code):
+                    bad.append(f"{n}: {code.strip()}")
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":

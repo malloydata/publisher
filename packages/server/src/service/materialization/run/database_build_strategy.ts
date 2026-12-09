@@ -114,11 +114,12 @@ export class DatabaseTier {
    async drop(site: DatabaseSite, table: DroppedTable): Promise<void> {
       const { connection, runOptions } = site;
       const dialect = connection.dialectName;
-      const dropTable = (name: string) =>
-         connection.runSQL(
+      const dropTable = async (name: string) => {
+         await connection.runSQL(
             `DROP TABLE IF EXISTS ${quoteTablePath(name, dialect)}`,
             runOptions,
          );
+      };
       let dropErr: unknown;
       try {
          await dropTable(table.physicalTableName);
@@ -292,6 +293,9 @@ export class DatabaseTier {
               lineage: incrementalRefresh.lineage,
               quotedTablePath: quotedPhysical,
               dialect,
+              // Statements and one-row reads; a read of a row per column
+              // bounds itself (incremental_apply.ts).
+              // eslint-disable-next-line no-restricted-syntax
               runner: (sql) => connection.runSQL(sql, runOptions),
            })
          : undefined;
@@ -475,7 +479,9 @@ async function swapInTransaction({
    stagingTableName,
    connectionName,
 }: SwapArgs): Promise<void> {
-   const run = (sql: string) => connection.runSQL(sql, runOptions);
+   const run = async (sql: string) => {
+      await connection.runSQL(sql, runOptions);
+   };
    const swap = transactionalSwapSql(dialect, {
       quotedPhysical: quoteTablePath(physicalTableName, dialect),
       quotedStaging: quoteTablePath(stagingTableName, dialect),
@@ -577,7 +583,9 @@ async function swapByRenamingAside({
    backupTableName,
    connectionName,
 }: SwapArgs): Promise<void> {
-   const run = (sql: string) => connection.runSQL(sql, runOptions);
+   const run = async (sql: string) => {
+      await connection.runSQL(sql, runOptions);
+   };
    const quotedPhysical = quoteTablePath(physicalTableName, dialect);
    const quotedStaging = quoteTablePath(stagingTableName, dialect);
    const quotedBackup = quoteTablePath(backupTableName, dialect);

@@ -7,7 +7,7 @@
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runInternalSQL } from "../../duckdb_lockdown";
 import { mixedWideIntegers, probeColumn } from "../domain/key_type_probe";
 
 /**
@@ -26,11 +26,10 @@ export async function mixedKeyTypes(
    const describe = `DESCRIBE SELECT * FROM (${sql})`;
    let rows: Record<string, unknown>[];
    try {
-      rows = (
-         await runAsInternalStatement(describe, () =>
-            connection.runSQL(describe),
-         )
-      ).rows as Record<string, unknown>[];
+      rows = (await runInternalSQL(connection, describe)).rows as Record<
+         string,
+         unknown
+      >[];
    } catch {
       return "unread";
    }

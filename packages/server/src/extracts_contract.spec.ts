@@ -400,6 +400,7 @@ describe("the extracts contract", () => {
             "awaiting_build",
             "refused",
             "expired",
+            "catalog_unreadable",
          ]);
          expect(sorted(status.required ?? [])).toEqual(
             sorted(["address", "modelPath", "state", "target"]),
@@ -1071,7 +1072,7 @@ describe("the extracts contract", () => {
          "Readers read `<table> AT (VERSION => <snapshot>)`",
          "`extract.snapshot` (required on every generation)",
          "and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
-         "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
+         "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
       ]) {
          expect(d).toContain(phrase);
@@ -1371,7 +1372,7 @@ describe("the extracts contract", () => {
             "capped at 120000",
          );
          expect(keys(schemas.ExtractDescribeColumn)).toEqual(
-            sorted(["name", "code", "projection", "aggregate"]),
+            sorted(["name", "code", "projection", "aggregate", "calculation"]),
          );
          expect(flat(schemas.ExtractColumnRef.description)).toContain(
             "Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown.",
@@ -1656,7 +1657,7 @@ describe("the extracts contract", () => {
       }
       // 14: extract-unknown-key lists the incremental keys.
       expect(row("| `extract-unknown-key`")).toContain(
-         "refresh=, watermark=, merge_key= and lookback=",
+         "refresh=, watermark=, merge_key=, lookback=",
       );
       // 15: the proxy's identity is read from its config.
       expect(row("| `publisher` proxy |")).toContain(
@@ -2502,7 +2503,7 @@ source: orders is pg.table('public.orders') -> {
          "`extract_reader_stored` / `EXTRACT_READER_STORED`",
       );
       for (const phrase of [
-         "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`",
+         "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Query <reader> itself, which is answered from the extract, or store over the extract query's own source`",
          "`st_over stores a table over st_reader, which reads the extract into credible.st_q: …`",
          "a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
          "decided from the text, before any catalog read",

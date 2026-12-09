@@ -533,6 +533,10 @@ export function persistRefusalWarnings(
    refusedRollups: Record<string, RefusedRollup>,
    materializePlans: Record<string, MaterializePlan>,
    notices: RefusalNotices = {},
+   /** Each persisted view's names, by its build source's sourceID. */
+   persistedViews: Readonly<
+      Record<string, { sourceName: string; viewName: string }>
+   > = {},
    /** Only the records it keeps; every one when absent. */
    only: (sourceID: string) => boolean = () => true,
 ): ApiPackageWarning[] {
@@ -563,7 +567,9 @@ export function persistRefusalWarnings(
       const rollup = preaggregate
          ? (refusedRollups[sourceID] ?? plan?.sources?.[sourceID]?.preaggregate)
          : undefined;
-      const subject = preaggregate ? rollup?.baseSourceName : source.name;
+      const subject = preaggregate
+         ? rollup?.baseSourceName
+         : authoredSubject(sourceID, source.name, persistedViews);
       const code = preaggregate
          ? ROLLUP_NOT_BUILT_CODE
          : materializePlans[sourceID]
@@ -583,6 +589,25 @@ export function persistRefusalWarnings(
       if (subject) warning.subject = subject;
       return [warning];
    });
+}
+
+/**
+ * A stored table as its author names it: a persisted view as
+ * `<source> -> <view>`, a persisted query by its name, else the source,
+ * never a generated build source's name.
+ */
+function authoredSubject(
+   sourceID: string,
+   name: string,
+   persistedViews: Readonly<
+      Record<string, { sourceName: string; viewName: string }>
+   >,
+): string {
+   const view = persistedViews[sourceID];
+   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   return isPersistedQuerySourceID(sourceID)
+      ? name.replace(/__query$/, "")
+      : name;
 }
 
 /**
@@ -625,9 +650,7 @@ export function asOfBuildWarnings(
          view === undefined && isPersistedQuerySourceID(sourceID)
             ? table.name.replace(/__query$/, "")
             : undefined;
-      const subject = view
-         ? `${view.sourceName} -> ${view.viewName}`
-         : (query ?? table.name);
+      const subject = authoredSubject(sourceID, table.name, persistedViews);
       const what = view
          ? `view "${view.viewName}" of source "${view.sourceName}"`
          : query !== undefined

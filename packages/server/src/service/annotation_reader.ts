@@ -461,7 +461,7 @@ export interface RouteSpec {
  * The `#@` persistence route's keys. `persist` and its directives, and the
  * pre-aggregation directive and its keys, which share the route.
  */
-const PERSIST_KEYS: ReadonlySet<string> = new Set([
+export const PERSIST_KEYS: ReadonlySet<string> = new Set([
    "persist",
    "name",
    "storage",
@@ -521,8 +521,9 @@ export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * `#(extract)`'s keys: the target it builds into (`into=`), its `freshness`
- * group (`window`, `max`), and the incremental build's keys (`refresh=`,
- * `watermark=`, `merge_key=`, `lookback=`). A closed set: any other key is a
+ * group (`window`, `max`), the incremental build's keys (`refresh=`,
+ * `watermark=`, `merge_key=`, `lookback=`), and the `query_metadata` its
+ * origin reads carry. A closed set: any other key is a
  * finding that fails the load (service/extracts/extract_scan.ts). How an
  * output column compares is declared on the column (`#(column) compare=`).
  */
@@ -533,6 +534,7 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
    "watermark",
    "merge_key",
    "lookback",
+   "query_metadata",
 ]);
 
 /**
@@ -747,7 +749,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source", "query", "view"],
       grammar:
-         "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.",
+         "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key`, `lookback` and `query_metadata` as on `#(materialize)`.",
       keys: EXTRACT_KEYS,
    },
    // How an extract's output column compares. On a source or the model it
@@ -973,7 +975,7 @@ export function readRouteTag(
                // (`nmae=`) would otherwise build under a defaulted name.
                outcome: "malformed",
                code: `${routeCodeWord(route)}-unknown-key`,
-               message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+               message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${didYouMean(route, near)}`,
             });
          }
       }
@@ -1003,7 +1005,7 @@ export function readRouteTag(
             route,
             outcome: "malformed",
             code: `${routeCodeWord(route)}-unknown-key`,
-            message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
+            message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${didYouMean(route, near && `freshness.${near}`)}`,
          });
       }
    }
@@ -1214,12 +1216,29 @@ function nestedPersistKeyFindings(nested: Tag): AnnotationFinding[] {
             route: "@",
             outcome: "malformed",
             code: "persist-unknown-key",
-            message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+            message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${didYouMean("@", near)}`,
             nested: true,
          });
       }
    }
    return out;
+}
+
+/**
+ * The likely intended key, as an unknown-key finding suggests it. On the
+ * `#@` route Publisher's keys are written on `#(materialize)`, so the
+ * suggestion names that line, never a deprecated `#@ persist` key.
+ */
+function didYouMean(route: string, near: string | undefined): string {
+   if (!near) return "";
+   // `storage=` is retired on `#@`: its replacement is an extract.
+   if (route === "@" && near === "storage") {
+      return ' (to copy the result into a managed database, write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line)';
+   }
+   if (route === "@" && PERSIST_PUBLISHER_KEYS.has(near.split(".")[0])) {
+      return ` (did you mean \`#(materialize) ${near}=\`? Publisher's keys are written on \`#(materialize)\`, in place of the \`#@ persist\` line)`;
+   }
+   return ` (did you mean \`${near}=\`?)`;
 }
 
 /**

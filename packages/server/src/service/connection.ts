@@ -181,6 +181,7 @@ import {
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
 import { quoteIdentifier, tablePathParts } from "./quoting";
+import { runSQLBounded } from "./bounded_sql";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).
 installDuckDBInstanceSharing();
@@ -219,12 +220,15 @@ export type InternalConnection = ApiConnection & {
    ducklakeConnection?: components["schemas"]["DucklakeConnection"];
 };
 
-async function isDatabaseAttached(
+export async function isDatabaseAttached(
    connection: DuckDBConnection,
    dbName: string,
 ): Promise<boolean> {
    try {
-      const existingDatabases = await connection.runSQL("SHOW DATABASES");
+      const existingDatabases = await runSQLBounded(
+         connection,
+         "SHOW DATABASES",
+      );
       const rows = Array.isArray(existingDatabases)
          ? existingDatabases
          : existingDatabases.rows || [];
@@ -2488,7 +2492,7 @@ export function buildEnvironmentMalloyConfig(
          return setupCrashOf(latchKey);
       };
       for (let attempt = 0; ; attempt++) {
-         // Before a wrapper is built: only an edit of this connection's config clears a latched crash.
+         // Before a wrapper is built, so a latched crash builds no instance; ConnectionSetupCrashedError says what clears it.
          const latched = setupCrash();
          if (latched) throw latched;
          const connection = await cachedDuckDB(name, metadata);

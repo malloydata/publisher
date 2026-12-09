@@ -25,6 +25,7 @@ This file is the core. The details live beside it, one topic per file, and each 
 - `reference/refresh.md` - keeping a table current: `freshness`, `schedule`, and `refresh="incremental"`.
 - `reference/access-filter.md` - materializing a `#(access_filter)`-gated source, and the bound on a stale access decision.
 - `reference/tuning.md` - after building: reading the materialization history to decide what to materialize, stop materializing, or reschedule (recommendations only).
+- `reference/workload.md` - choosing what to materialize from the queries people ran: measuring them without the warehouse's result cache, which queries a rollup can answer, how fast a stored table reads (small tables in tens of ms; a large one must be measured), estimating cost per option, and checking it after the build.
 
 ## Which annotation to write
 
