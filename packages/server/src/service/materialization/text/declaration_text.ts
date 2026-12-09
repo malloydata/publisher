@@ -20,6 +20,7 @@ import { identifier, stringLiteral } from "../../malloy_text";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
 import {
    lexAll,
+   noteEnd,
    statementHead,
    statementStarts,
    type Token,
@@ -509,27 +510,31 @@ export function inverseRenameBlocks(
 }
 
 /**
- * Where a model file's statements begin: past its leading model annotations
- * (`##` lines), blank lines and comments, so text inserted there separates no
- * statement from its own annotations (`#@ persist`, `#(authorize)`).
+ * Where a model file's statements begin, at the start of a line: past its
+ * leading model annotations (`##` notes, a `##|` block whole), blank lines
+ * and comments, so text inserted there separates no statement from its own
+ * annotations (`#@ persist`, `#(authorize)`) and lands in no note's body.
  */
 export function afterModelHeader(text: string): number {
-   const lines = text.split("\n");
-   let offset = 0;
-   for (const line of lines) {
+   let at = 0;
+   while (at < text.length) {
+      const eol = text.indexOf("\n", at);
+      const next = eol === -1 ? text.length : eol + 1;
+      const line = text.slice(at, next);
       const t = line.trim();
-      if (
-         t === "" ||
-         t.startsWith("##") ||
-         t.startsWith("--") ||
-         t.startsWith("//")
-      ) {
-         offset += line.length + 1;
+      if (t.startsWith("##")) {
+         const end = noteEnd(text, at + line.indexOf("#"));
+         if (end < 0) break;
+         at = end;
+         continue;
+      }
+      if (t === "" || t.startsWith("--") || t.startsWith("//")) {
+         at = next;
          continue;
       }
       break;
    }
-   return Math.min(offset, text.length);
+   return Math.min(at, text.length);
 }
 
 /** The statements of a source's blocks that define fields by name. */

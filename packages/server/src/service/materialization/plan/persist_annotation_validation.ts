@@ -73,7 +73,7 @@ export function persistNameProblems(
 ): PersistNameProblem[] {
    const problems: PersistNameProblem[] = [];
    for (const rawLine of modelSource.split("\n")) {
-      if (!sigilLineOpens(rawLine, "@", "persist", true)) continue;
+      if (!sigilLineOpens(rawLine, "@", "persist")) continue;
       // A line that reads the environment is invalid whatever its name says
       // (persist-invalid, a 400 with its code, persistDeclarationProblems).
       if (hasEnvReference(rawLine)) continue;

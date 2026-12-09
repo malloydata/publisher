@@ -48,6 +48,7 @@ function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
       sourceID: "orders_extract@a.malloy",
       target: "credible.orders",
       connection: "credible",
+      table: "orders",
       address: ADDRESS,
       queryName: "orders_extract",
       modelPath: "a.malloy",
@@ -889,7 +890,7 @@ describe("an extract build's origin reads", () => {
       expect(bags).toEqual([expected, expected]);
    });
 
-   it("carry a rewritten storage= declaration's query_metadata over the package's, the enforced layer still winning", async () => {
+   it("carry an #(extract)'s query_metadata, hand-written or rewritten from storage=, over the package's, the enforced layer still winning", async () => {
       const bags: unknown[] = [];
       const built = await build(
          planned({ queryMetadata: { team: "growth", billing: "mine" } }),
@@ -900,7 +901,7 @@ describe("an extract build's origin reads", () => {
       expect(bags).toEqual([{ ...expected, team: "growth" }]);
    });
 
-   it("carry their file's ## and source's #@ query_metadata as a query against that source does: package, file, source, then a generated extract's own, the enforced layer still winning", async () => {
+   it("carry their file's ## and source's #@ query_metadata as a query against that source does: package, file, source, then the #(extract)'s own, the enforced layer still winning", async () => {
       const bags: unknown[] = [];
       const built = await build(
          planned({
@@ -962,6 +963,8 @@ describe("a destination's configured metadata schema", () => {
       );
       expect(g1.failure).toBeUndefined();
       expect(typeof g1.entry.extract?.snapshot).toBe("number");
+      // Not incremental: it records no boundary, so names no rule.
+      expect(g1.entry.extract?.markRule).toBeUndefined();
    });
 
    it("extends a generation, its head read in that schema", async () => {
@@ -983,6 +986,10 @@ describe("a destination's configured metadata schema", () => {
       );
       expect(g2.failure).toBeUndefined();
       expect(g2.entry.extract?.base).toEqual({ generation: 1 });
+      // A zone-less timestamp's boundary, full or delta, is capped twelve
+      // hours behind the build's clock.
+      expect(g1.extract?.markRule).toBe("zoneless_clock_minus_12h");
+      expect(g2.entry.extract?.markRule).toBe("zoneless_clock_minus_12h");
       // The range from the mark (row 2's) is replaced by what the stubbed
       // origin answers: row 3 alone.
       expect(await ids(`${ADDRESS}__g1`, g2.entry.extract!.snapshot!)).toEqual([

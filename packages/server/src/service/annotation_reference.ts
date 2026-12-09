@@ -12,6 +12,7 @@
 
 import {
    EVERY_PLACEMENT,
+   ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
    routeCodeWord,
    routeSpelling,
@@ -19,6 +20,7 @@ import {
 } from "./annotation_reader";
 import {
    checksStatementNotes,
+   deprecatedRouteCode,
    invalidCode,
    listed,
    OWN_PARSE_CHECKS,
@@ -71,12 +73,23 @@ function attachesLine(route: string, spec: RouteSpec): string {
       ? `${capitalize(listed(own.covers))}${own.topLevel ? ", among a source's own fields" : ""}`
       : "";
    const elsewhere = [
-      ...(own ? [`${ownWhere}: ${own.reports}`] : []),
+      ...(own
+         ? [
+              `${ownWhere}: ${own.reports}${spec.enforcement === "warn" ? ", which warns" : ""}`,
+           ]
+         : []),
       ...(generic
-         ? [`Anywhere else: ${code(invalidCode(route))}, which fails the load`]
+         ? [`Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}`]
          : []),
    ];
    return elsewhere.length > 0 ? `${where} ${elsewhere.join(". ")}.` : where;
+}
+
+/** What a registry finding on the route does: fail the load, or warn while the route's `enforcement` is `warn`. */
+function outcome(spec: RouteSpec): string {
+   return spec.enforcement === "warn"
+      ? "which warns (the route's enforcement is `warn`)"
+      : "which fails the load";
 }
 
 function capitalize(text: string): string {
@@ -89,7 +102,7 @@ function keysLine(route: string, spec: RouteSpec): string {
    if (spec.reserved) return "None yet.";
    if (!spec.keys) return "Open: any key is read as written.";
    const keys = [...spec.keys].sort().map(code).join(", ");
-   return `${keys}. Closed: any other key is ${code(`${routeCodeWord(route)}-unknown-key`)}, which fails the load.`;
+   return `${keys}. Closed: any other key is ${code(`${routeCodeWord(route)}-unknown-key`)}, ${outcome(spec)}.`;
 }
 
 /** The retired keys, each with its rewrite, or undefined. */
@@ -97,7 +110,7 @@ function retiredLines(route: string, spec: RouteSpec): string[] {
    const retired = Object.entries(spec.retiredKeys ?? {});
    if (retired.length === 0) return [];
    return [
-      `- **Retired keys** (${code(`${routeCodeWord(route)}-retired-key`)}, which fails the load):`,
+      `- **Retired keys** (${code(`${routeCodeWord(route)}-retired-key`)}, ${outcome(spec)}):`,
       ...retired.map(([key, rewrite]) => `  - ${code(`${key}=`)}: ${rewrite}.`),
    ];
 }
@@ -107,11 +120,37 @@ function parseLine(route: string, spec: RouteSpec): string | undefined {
    if (spec.payload !== "tag" || spec.reserved) return undefined;
    if (route === "" || route === "!") return "Malloy's own compile warning.";
    const own = OWN_PARSE_CHECKS[route];
-   if (own) return `${own.reports}, which fails the load.`;
+   if (own) return `${own.reports}, ${outcome(spec)}.`;
    const generic = unparseableCode(route);
    return parseCodes().includes(generic)
-      ? `${code(generic)}, which fails the load.`
+      ? `${code(generic)}, ${outcome(spec)}.`
       : undefined;
+}
+
+/** The tags Publisher owns on the `#` route, each with where it attaches and its keys. */
+function ownedTagLines(spec: RouteSpec): string[] {
+   const owned = Object.entries(spec.ownedTags ?? {}).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+   );
+   if (owned.length === 0) return [];
+   const lines = [
+      `- **Tags Publisher owns** (on a given, every key: any other is ${code("given-control-unknown-key")}):`,
+   ];
+   for (const [name, tag] of owned) {
+      const outcomeWords =
+         tag.enforcement === "warn" ? "which warns" : "which fails the load";
+      const keys = !tag.keys
+         ? tag.attachesTo.includes("given")
+            ? "it takes a value"
+            : "its keys are the author's own names"
+         : tag.ownKeyCheck
+           ? `keys ${[...tag.keys].sort().map(code).join(", ")}; any other is ${tag.ownKeyCheck}`
+           : `keys ${[...tag.keys].sort().map(code).join(", ")}; any other is ${code(ownedTagUnknownKeyCode(name))}, ${outcomeWords}`;
+      lines.push(
+         `  - ${code(name)}, on ${listed(tag.attachesTo)}: ${tag.grammar} ${capitalize(keys)}.`,
+      );
+   }
+   return lines;
 }
 
 /** One route's section. */
@@ -120,6 +159,21 @@ function routeSection(route: string, spec: RouteSpec): string {
    if (spec.aliasOf && spec.retired) {
       lines.push(
          `A retired spelling of \`#(${spec.aliasOf})\`, no longer read: any note on it fails the load as \`${routeCodeWord(route)}-invalid\`, with the rewrite to \`#(${spec.aliasOf})\`.`,
+      );
+      return lines.join("\n");
+   }
+   if (spec.replacedBy) {
+      const deprecated =
+         spec.deprecation === "warn"
+            ? spec.ignored
+               ? "which warns; nothing reads the route"
+               : "which warns while the route is still read"
+            : "which fails the load";
+      lines.push(
+         `Deprecated${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
+         "",
+         `- **Attaches to:** ${spec.deprecation === "fail" ? `Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells ${spec.aliasOf ? `\`#(${spec.aliasOf})\` where it attaches (${listed(PUBLISHER_ROUTES[spec.aliasOf]?.attachesTo ?? [])}), and removes the note anywhere else` : "what to write instead"}.` : attachesLine(route, spec)}`,
+         `- **Payload:** ${spec.grammar}`,
       );
       return lines.join("\n");
    }
@@ -137,9 +191,10 @@ function routeSection(route: string, spec: RouteSpec): string {
    );
    const parse = parseLine(route, spec);
    if (parse) lines.push(`- **Does not parse:** ${parse}`);
+   lines.push(...ownedTagLines(spec));
    if (checksStatementNotes(route)) {
       lines.push(
-         `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, which fails the load.`,
+         `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, ${outcome(spec)}.`,
       );
    }
    return lines.join("\n");
@@ -156,11 +211,16 @@ export function annotationReference(): string {
             ? "reserved"
             : spec.retired
               ? "retired"
-              : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
-                ? "anywhere"
-                : spec.attachesTo.join(", ");
+              : spec.replacedBy
+                ? "deprecated"
+                : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
+                  ? "anywhere"
+                  : spec.attachesTo.join(", ");
          const keys =
-            spec.payload !== "tag" || spec.reserved || spec.retired
+            spec.payload !== "tag" ||
+            spec.reserved ||
+            spec.retired ||
+            spec.replacedBy
                ? "none"
                : spec.keys
                  ? "closed"

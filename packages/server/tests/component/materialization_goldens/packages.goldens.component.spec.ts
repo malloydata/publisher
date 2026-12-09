@@ -73,8 +73,6 @@ const CORPUS_AREA = "corpus";
 const SERVED_COPY_AREA = "served_copy";
 /** The area served_copy_reasons.goldens.component.spec.ts owns. */
 const SERVED_COPY_REASONS_AREA = "served_copy_reasons";
-/** The area plan/preaggregate_synonym_parity.spec.ts owns. */
-const PREAGGREGATE_SYNONYM_AREA = "preaggregate_synonym";
 /** The area r4/extract_conformance.component.spec.ts owns. */
 const EXTRACT_CONFORMANCE_AREA = "extract_conformance";
 
@@ -203,7 +201,6 @@ describe("materialization goldens: housekeeping", () => {
             CORPUS_AREA,
             SERVED_COPY_AREA,
             SERVED_COPY_REASONS_AREA,
-            PREAGGREGATE_SYNONYM_AREA,
             EXTRACT_CONFORMANCE_AREA,
          ]),
       ).toEqual([]);

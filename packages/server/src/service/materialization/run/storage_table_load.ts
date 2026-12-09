@@ -26,8 +26,8 @@ import {
    recordedCatalogSettings,
    stripTrailingSlashes,
 } from "../../dialects/ducklake_catalog";
-import { redactStorageUrls } from "../../../pg_helpers";
-import { runInternalSQL } from "../../duckdb_lockdown";
+import { redactSecrets } from "../../../redaction";
+import { runInternalSQL, runInternalStatement } from "../../duckdb_lockdown";
 import { escapeSQL, installAndLoadExtension } from "../../duckdb_session_setup";
 import { commitMessageSql } from "../domain/duckdb_sql";
 import {
@@ -46,6 +46,7 @@ import { quoteIdentifier } from "../../quoting";
 import { errMessage } from "../../../utils";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { losslessWidening } from "../domain/lossless_widening";
+import { runSQLBounded } from "../../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -322,7 +323,7 @@ function readerWords(
    )) {
       words = words.split(uri).join(label);
    }
-   return redactStorageUrls(words).trim();
+   return redactSecrets(words).trim();
 }
 
 /**
@@ -402,7 +403,7 @@ export async function writeTableAs(
    try {
       await flushInlinedRows(session, destinationName, schemaName, tableName);
       const counted = rows(
-         await session.runSQL(`SELECT count(*) AS n FROM ${target}`),
+         await runSQLBounded(session, `SELECT count(*) AS n FROM ${target}`),
       );
       return {
          rowCount: Number(counted[0]?.n ?? 0),
@@ -457,8 +458,8 @@ function setCommitRecord(
    message: string,
    record?: LoadRecord | TableRecord,
    author: string = LOAD_COMMIT_AUTHOR,
-): Promise<unknown> {
-   return runInternalSQL(
+): Promise<void> {
+   return runInternalStatement(
       session,
       commitMessageSql(
          destinationName,
@@ -486,11 +487,13 @@ async function describeColumns(
    session: DuckDBConnection,
    relation: string,
 ): Promise<Column[]> {
-   return rows(await session.runSQL(`DESCRIBE ${relation}`)).map((r) => ({
-      name: String(r.column_name),
-      type: String(r.column_type),
-      ...(r.null === "NO" ? { notNull: true } : {}),
-   }));
+   return rows(await runSQLBounded(session, `DESCRIBE ${relation}`)).map(
+      (r) => ({
+         name: String(r.column_name),
+         type: String(r.column_type),
+         ...(r.null === "NO" ? { notNull: true } : {}),
+      }),
+   );
 }
 
 function rows(result: unknown): Record<string, unknown>[] {
@@ -1090,7 +1093,8 @@ async function readSchemaShapes(
    uris: readonly string[],
 ): Promise<SchemaShape[]> {
    const shapes = rows(
-      await session.runSQL(
+      await runSQLBounded(
+         session,
          "SELECT names, kids, kinds, types, min(file_name) AS uri FROM (SELECT file_name, list(name) AS names, " +
             "list(coalesce(num_children, 0)) AS kids, list(logical_type) AS kinds, " +
             "list(concat_ws('|', type, converted_type, scale, precision, type_length)) AS types " +
@@ -1123,7 +1127,8 @@ async function assertObjectTypesConvert(
       `SELECT '${escapeSQL(uri)}' AS uri, column_name, column_type FROM (DESCRIBE SELECT * FROM ${reader})`;
    const objects = [...new Set([...variants.values()].flat())];
    const described = rows(
-      await session.runSQL(
+      await runSQLBounded(
+         session,
          [
             describe("", readObjectsByName(uris)),
             ...objects.map((uri) => describe(uri, readObjects([uri]))),
@@ -1224,8 +1229,12 @@ async function createStage(
          .map((uri, i) => `('${escapeSQL(uri)}', ${i})`)
          .join(", ");
       const threads = Number(
-         rows(await session.runSQL("SELECT current_setting('threads') AS n"))[0]
-            .n,
+         rows(
+            await runSQLBounded(
+               session,
+               "SELECT current_setting('threads') AS n",
+            ),
+         )[0].n,
       );
       // Remote objects wait on storage, not the CPU: more threads for the read alone.
       await session.runSQL("SET threads = 4");
@@ -1274,7 +1283,8 @@ async function assertScopeValues(
    scope: NonNullable<LoadLayout["scope"]>,
 ): Promise<void> {
    const [bad] = rows(
-      await session.runSQL(
+      await runSQLBounded(
+         session,
          `SELECT v FROM (VALUES ${scope.values.map((v) => `('${escapeSQL(v)}')`).join(", ")}) AS t(v) ` +
             `WHERE TRY_CAST(TRY_CAST(v AS ${scope.type}) AS VARCHAR) IS DISTINCT FROM v LIMIT 1`,
       ),
@@ -1311,7 +1321,8 @@ async function settleStage(
    if (scope) await assertScopeValues(session, scope);
    const measure = async () => {
       const [r] = rows(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             "SELECT count(*) AS n, count(*) FILTER (WHERE __publisher_pos IS NULL) AS strays, " +
                (scope
                   ? `count(*) FILTER (WHERE NOT coalesce(${inScope(scope, q(scope.name))}, FALSE)) AS out_of_scope, `
@@ -1372,7 +1383,9 @@ async function settleStage(
             `FROM ${STAGE} AS __s SEMI JOIN ${stored} AS __t ON ${keyJoin(layout.keys)} AND __t.${q(cursor.name)} > __s.${q(cursor.name)}`,
       );
       stale = Number(
-         rows(await session.runSQL(`SELECT count(*) AS n FROM ${STALE}`))[0].n,
+         rows(
+            await runSQLBounded(session, `SELECT count(*) AS n FROM ${STALE}`),
+         )[0].n,
       );
       if (stale > 0) {
          await session.runSQL(
@@ -1386,7 +1399,8 @@ async function settleStage(
       scope &&
       stored !== null &&
       rows(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             `SELECT 1 FROM ${STAGE} AS __s JOIN ${stored} AS __t ON ${keyJoin(layout.keys)} ` +
                `WHERE NOT coalesce(${inScope(scope, `__t.${q(scope.name)}`)}, FALSE) LIMIT 1`,
          ),
@@ -1613,7 +1627,8 @@ export async function parquetRowBytes(
    const longestFirst = [...names].sort((a, b) => b.length - a.length);
    const perRow = new Map<string, number>();
    for (const { path, bytes } of rows(
-      await session.runSQL(
+      await runSQLBounded(
+         session,
          "SELECT path_in_schema AS path, sum(total_uncompressed_size) AS bytes " +
             `FROM parquet_metadata([${quotedList(uris)}]) GROUP BY path_in_schema`,
       ),
@@ -1642,7 +1657,8 @@ async function compareBudget(
       duckDBByteSize(
          String(
             rows(
-               await session.runSQL(
+               await runSQLBounded(
+                  session,
                   "SELECT current_setting('memory_limit') AS size",
                ),
             )[0].size,
@@ -1771,7 +1787,8 @@ async function planKeyedLoad(
    });
    for (const statement of changes) await session.runSQL(statement);
    const [r] = rows(
-      await session.runSQL(
+      await runSQLBounded(
+         session,
          "SELECT count(*) FILTER (WHERE __publisher_status = 'new') AS inserted, " +
             "count(*) FILTER (WHERE __publisher_status = 'changed') AS replaced, " +
             "coalesce(sum(__publisher_stored) FILTER (WHERE __publisher_status = 'changed'), 0) AS changed_stored, " +
@@ -1820,7 +1837,8 @@ async function planKeylessLoad(
       const share =
          passes > 1 ? `WHERE hash(${names}) % ${passes} = ${pass} ` : "";
       const [r] = rows(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             "SELECT coalesce(sum(greatest(net, 0)), 0) AS inserted, coalesce(sum(greatest(-net, 0)), 0) AS deleted FROM " +
                `(SELECT ${names}, sum(__publisher_side) AS net FROM (` +
                `${side(STAGE, (c) => c.inStage, 1)} UNION ALL ${side(target, (c) => c.inTable, -1)}` +
@@ -2117,9 +2135,11 @@ export async function compactTable(
          session,
          target,
          async () => {
+            // Read whole: a limit would fail a step that already ran.
             const files = rows(
                await session.runSQL(
                   `CALL ${fn}('${escapeSQL(destinationName)}', '${escapeSQL(tableName)}', schema => '${escapeSQL(schemaName)}'${options})`,
+                  { rowLimit: Number.MAX_SAFE_INTEGER },
                ),
             ).reduce((n, row) => n + Number(row.files_processed ?? 0), 0);
             // A step that changed nothing commits nothing.
@@ -2162,7 +2182,8 @@ export async function filesPresent(
    await session.runSQL("SET http_retries = 1");
    try {
       const sizes = rows(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             `SELECT size FROM read_blob([${quotedList(paths)}])`,
          ),
       );
@@ -2200,7 +2221,8 @@ export async function checkTableFiles(
 ): Promise<"present" | "missing"> {
    const wanted = params.files.map((file) => `('${escapeSQL(file.path)}')`);
    const resolved = rows(
-      await session.runSQL(
+      await runSQLBounded(
+         session,
          `SELECT v.w AS w, l.p AS p FROM (VALUES ${wanted.join(", ")}) v(w) LEFT JOIN ` +
             `(SELECT DISTINCT unnest([data_file, delete_file]) AS p FROM ` +
             `ducklake_list_files('${escapeSQL(params.destinationName)}', '${escapeSQL(params.tableName)}', schema => '${escapeSQL(params.schemaName)}')) l ` +
@@ -2295,7 +2317,8 @@ async function planAndApply(
 ): Promise<LoadOutcome> {
    const present =
       rows(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(params.destinationName)}' ` +
                `AND lower(schema_name) = lower('${escapeSQL(params.schemaName)}') AND lower(table_name) = lower('${escapeSQL(params.tableName)}')`,
          ),
@@ -2303,8 +2326,12 @@ async function planAndApply(
    const tableColumns = present ? await describeColumns(session, target) : null;
    const rowsBefore = present
       ? Number(
-           rows(await session.runSQL(`SELECT count(*) AS n FROM ${target}`))[0]
-              .n,
+           rows(
+              await runSQLBounded(
+                 session,
+                 `SELECT count(*) AS n FROM ${target}`,
+              ),
+           )[0].n,
         )
       : 0;
    // An empty table a define made is no contract yet: it is replaced as an absent one is created.

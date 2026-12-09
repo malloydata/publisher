@@ -1,4 +1,18 @@
 CLEAN org/env/clean
+FAILS org/env/declarations
+  org/env/declarations/model.malloy:5 deprecated-persist-keys
+  org/env/declarations/model.malloy:9 storage-rewritten
+  org/env/declarations/model.malloy:11 persist-invalid
+  org/env/declarations/model.malloy:13 materialize-invalid
+  org/env/declarations/model.malloy:16 materialize-invalid
+  org/env/declarations/model.malloy:19 storage-rewritten
+  org/env/declarations/model.malloy:22 storage-rewritten
+  org/env/declarations/model.malloy:23 rollup-invalid
+  org/env/declarations/model.malloy:30 rollup-invalid
+FAILS org/env/deletions
+  org/env/deletions/model.malloy:2 index-unknown-key
+  org/env/deletions/model.malloy:17 annotation-deleted-key-reset
+  org/env/deletions/model.malloy:23 materialize-unknown-key
 FAILS org/env/mixed
   org/env/mixed/model.malloy:3 index-retired-key
   org/env/mixed/model.malloy:5 doc-invalid
@@ -14,6 +28,10 @@ FAILS org/env/near-miss
   org/env/near-miss/model.malloy:11 materialization-near-miss
   org/env/near-miss/model.malloy:13 annotation-gate-near-miss
   org/env/near-miss/model.malloy:15 test-invalid
+FAILS org/env/notebook
+  org/env/notebook/nb.malloynb:19 rollup-unknown-key
+  org/env/notebook/nb.malloynb:21 rollup-invalid
+  org/env/notebook/nb.malloynb:23 rollup-invalid
 FAILS org/env/persist-keys
   org/env/persist-keys/positions.malloy:1 deprecated-persist-keys
   org/env/persist-keys/positions.malloy:5 deprecated-persist-keys
@@ -34,6 +52,16 @@ FAILS org/env/persist-keys
   org/env/persist-keys/rules.malloy:28 rollup-invalid
   org/env/persist-keys/rules.malloy:30 materialize-retired-key
   org/env/persist-keys/rules.malloy:34 storage-rewritten
+  org/env/persist-keys/rules.malloy:37 persist-retired-key
+  org/env/persist-keys/rules.malloy:40 persist-retired-key
+  org/env/persist-keys/rules.malloy:45 persist-retired-key
+FAILS org/env/registry
+  org/env/registry/model.malloy:6 index-unknown-key
+  org/env/registry/model.malloy:8 rollup-invalid
+  org/env/registry/model.malloy:14 persist-retired-key
+  org/env/registry/model.malloy:19 annotation-old-key-form
+  org/env/registry/model.malloy:22 materialization-near-miss
+  org/env/registry/model.malloy:25 materialize-invalid
 FAILS org/env/statement-notes
   org/env/statement-notes/statements.malloy:7 classification-invalid
   org/env/statement-notes/statements.malloy:11 doc-invalid

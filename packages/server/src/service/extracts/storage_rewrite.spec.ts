@@ -22,6 +22,8 @@ import {
 import type { SourceRoot } from "../governance/ir/source_root";
 import { MATERIALIZE_KEYS, PERSIST_KEYS } from "../annotation_reader";
 import { FRESHNESS_KEYS } from "../materialization/domain/freshness";
+import { planModelMaterialize } from "../materialization/plan/materialize_plan";
+import { testFileURL, testSourceID } from "../../test_helpers/test_file_url";
 
 const dirs: string[] = [];
 
@@ -238,12 +240,10 @@ source: fresh is orders extend { dimension: two is id * 2 }
          freshnessWindow: "1h",
          queryMetadata: { team: "x" },
       });
-      // Beside the note, never in it: #(extract) takes no query_metadata.
       expect(s.texts?.get("m.malloy")?.split("\n")[0]).toBe(
-         `#(extract) into="credible.m__orders__${hex("m.malloy")}" freshness.window="1h" refresh="incremental" watermark="updated_at"`,
+         `#(extract) into="credible.m__orders__${hex("m.malloy")}" freshness.window="1h" refresh="incremental" watermark="updated_at" query_metadata.team="x"`,
       );
       expect(s.storageRewritten?.[0].notApplied).toEqual([
-         "its query_metadata (team) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata, or in a ## query_metadata line of its file where a server's extracts read one, when you write that note",
          "#@ -persist on fresh is not applied: fresh reads the copy",
       ]);
       expect(s.storageWarnings).toEqual([
@@ -377,24 +377,22 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "other",
-            message: `m.malloy:8: [storage-rewritten] a rollup on other: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:8: [storage-rewritten] a rollup on other: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
    });
 
-   // The three preaggregate_synonym_parity spellings whose goldens moved when
-   // the storage tier was removed. That spec plans each model's text as
-   // written, which no load hands the planner any more: at load the rewrite
-   // runs first, and these are what it makes of them.
+   // Three rollups over storage=: at load the rewrite runs first, and these
+   // are what it makes of them.
    const ORDERS_RAW = `source: orders_raw is pg.table('public.orders')\n`;
 
-   it("drops storage= from a rollup that also names namespace=, keeping namespace= (namespace-with-storage)", async () => {
+   it("drops storage= from a rollup that also names name=, keeping name= (name-with-storage)", async () => {
       const s = await scan({
          "m.malloy":
             ORDERS_RAW +
             `source: orders is orders_raw extend {
   measure:
-    #@ preaggregate grain="category" namespace="ns_a" storage="lake"
+    #(rollup) grain=["category"] name="ns_a.by_category" storage="lake"
     total is amount.sum()
 }
 `,
@@ -407,11 +405,11 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
       expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
-         `    #@ preaggregate grain="category" namespace="ns_a"${" ".repeat(' storage="lake"'.length)}`,
+         `    #(rollup) grain=["category"] name="ns_a.by_category"${" ".repeat(' storage="lake"'.length)}`,
       );
    });
 
@@ -421,9 +419,9 @@ source: other is pg.table('public.other') extend {
             ORDERS_RAW +
             `source: orders is orders_raw extend {
   measure:
-    #@ preaggregate grain="category" storage="lake"
+    #(rollup) grain=["category"] storage="lake"
     total is amount.sum()
-    #@ preaggregate grain="category" storage="other"
+    #(rollup) grain=["category"] storage="other"
     n is count()
 }
 `,
@@ -438,19 +436,19 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
          {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:6: [storage-rewritten] a rollup on orders: \`storage="other"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:6: [storage-rewritten] a rollup on orders: \`storage="other"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
       const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
       expect([lines[3].trimEnd(), lines[5].trimEnd()]).toEqual([
-         `    #@ preaggregate grain="category"`,
-         `    #@ preaggregate grain="category"`,
+         `    #(rollup) grain=["category"]`,
+         `    #(rollup) grain=["category"]`,
       ]);
    });
 
@@ -461,7 +459,7 @@ source: other is pg.table('public.other') extend {
             `#@ persist storage="lake"
 source: orders is orders_raw -> { select: * } extend {
   measure:
-    #@ preaggregate grain="category" namespace="ns_a"
+    #(rollup) grain=["category"] name="ns_a.by_category"
     total is amount.sum()
 }
 `,
@@ -722,7 +720,9 @@ describe("the keys a storage= declaration carries onto its extract", () => {
       ]) {
          const r = await rewrite(note);
          expect(r.findings).toEqual([]);
-         expect(r.note).toBe(into());
+         expect(r.note).toBe(
+            `${into()} query_metadata.team="growth" query_metadata.tier="gold"`,
+         );
          expect(r.declarations[0].queryMetadata).toEqual({
             team: "growth",
             tier: "gold",
@@ -777,7 +777,7 @@ describe("the keys a storage= declaration carries onto its extract", () => {
          );
          expect(r.findings).toEqual([]);
          expect(r.note).toBe(
-            `${into()} freshness.window="1h" freshness.max="1d"`,
+            `${into()} freshness.window="1h" freshness.max="1d" query_metadata.team="a"`,
          );
          expect(r.declarations[0]).toMatchObject({
             freshnessMax: "1d",
@@ -898,11 +898,20 @@ ${rows}
                warned: ['freshness.window.extra="1"'],
             },
          ],
-         ['query_metadata.team="a"', { queryMetadata: { team: "a" } }],
+         [
+            'query_metadata.team="a"',
+            { note: 'query_metadata.team="a"', queryMetadata: { team: "a" } },
+         ],
          [
             'queryMetadata.team="a"',
-            { queryMetadata: { team: "a" }, warned: ["queryMetadata"] },
+            {
+               note: 'query_metadata.team="a"',
+               queryMetadata: { team: "a" },
+               warned: ["queryMetadata"],
+            },
          ],
+         ["query_metadata.n=5", { fails: "query-metadata-invalid" }],
+         ['query_metadata.`a-b`="x"', { warned: ['query_metadata.a-b="x"'] }],
          ['query_metadata="x"', { warned: ['query_metadata="x"'] }],
          [
             'query_metadata.deep.leaf="b"',
@@ -936,7 +945,10 @@ ${rows}
          ],
          [
             'persist { query_metadata.team="a" } query_metadata.extra="b"',
-            { queryMetadata: { team: "a", extra: "b" } },
+            {
+               note: 'query_metadata.team="a" query_metadata.extra="b"',
+               queryMetadata: { team: "a", extra: "b" },
+            },
          ],
          ['persist { bogus="1" }', { warned: ['persist.bogus="1"'] }],
       ];
@@ -992,7 +1004,6 @@ ${rows}
    it("keeps failing the same keys on a hand-written #(extract), named as #(extract)", async () => {
       for (const [keys, key] of [
          ['merge_key="id,seq" refresh="incremental" watermark="seq"', ""],
-         ['query_metadata.team="x"', "query_metadata"],
          ['queryMetadata.team="x"', "queryMetadata"],
          ['freshness.fallback="live"', "freshness.fallback"],
       ]) {
@@ -1002,6 +1013,86 @@ ${rows}
          expect(r.findings).toHaveLength(1);
          expect(r.findings[0][2]).toStartWith("#(extract) on orders: ");
          if (key) expect(r.findings[0][2]).toContain(`${key}= is not read`);
+      }
+   });
+
+   it("reads query_metadata on a hand-written #(extract) as a rewritten storage= declaration carries it", async () => {
+      const authored = await rewrite(
+         '#@ persist storage="lake" query_metadata.team="x" query_metadata { tier="gold" }',
+      );
+      expect(authored.findings).toEqual([]);
+      expect(authored.note).toBe(
+         `${into()} query_metadata.team="x" query_metadata.tier="gold"`,
+      );
+      // The note the rewrite writes, written by hand, plans the same extract.
+      const hand = await rewrite(authored.note!);
+      expect(hand.findings).toEqual([]);
+      expect(hand.warnings).toEqual([]);
+      for (const r of [authored, hand]) {
+         expect(r.declarations[0].queryMetadata).toEqual({
+            team: "x",
+            tier: "gold",
+         });
+      }
+      const block = await rewrite(
+         '#(extract) into="credible.orders" query_metadata { team="x" tier="gold" }',
+      );
+      expect(block.declarations[0].queryMetadata).toEqual({
+         team: "x",
+         tier: "gold",
+      });
+   });
+
+   it("fails a query_metadata #(extract) cannot read as extract-invalid, with the problem #(materialize) reports for it", async () => {
+      const materializeReason = (keys: string) => {
+         const text = `#(materialize) storage="lake" ${keys}`;
+         return planModelMaterialize({
+            orders: {
+               sourceID: testSourceID("orders", "pkg", "m.malloy"),
+               annotations: {
+                  notes: [
+                     {
+                        text: `${text}\n`,
+                        at: {
+                           url: testFileURL("pkg", "m.malloy"),
+                           range: {
+                              start: { line: 0, character: 0 },
+                              end: { line: 0, character: text.length },
+                           },
+                        },
+                     },
+                  ],
+               },
+               fields: [{ name: "id", type: "number" }],
+            } as never,
+         }).refused[0]?.reason;
+      };
+      for (const [keys, problem, code] of [
+         [
+            'query_metadata="x"',
+            '`query_metadata` takes properties, as `query_metadata.<name>="…"`',
+            "extract-invalid",
+         ],
+         [
+            'query_metadata.deep.leaf="b"',
+            "`query_metadata.deep` must be a plain name with a string value",
+            "query-metadata-invalid",
+         ],
+         [
+            'query_metadata.`a-b`="x"',
+            "`query_metadata.a-b` must be a plain name with a string value",
+            "query-metadata-invalid",
+         ],
+      ]) {
+         const r = await rewrite(`#(extract) into="credible.orders" ${keys}`);
+         expect([keys, r.findings.map((f) => [f[0], f[2]])]).toEqual([
+            keys,
+            [[code, `#(extract) on orders: ${problem}`]],
+         ]);
+         expect([keys, materializeReason(keys)]).toEqual([
+            keys,
+            `#(materialize) ${problem}`,
+         ]);
       }
    });
 });
@@ -1026,14 +1117,14 @@ describe("the storage-rewritten warning", () => {
       notApplied: ["#@ -persist on fresh is not applied: fresh reads the copy"],
    };
 
-   it("pins the exact wording: the #(extract) to write, that it is served as that extract, and that it fails the load in the next release", () => {
+   it("pins the exact wording: the #(extract) to write, that it is served as that extract, and that it will fail the load in a future release", () => {
       expect(
          storageRewrittenWarning(
             { ...rewritten, notApplied: [] },
             { exact: [], casts: [], orderings: [] },
          ),
       ).toBe(
-         'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.',
+         'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.',
       );
    });
 
@@ -1047,7 +1138,7 @@ describe("the storage-rewritten warning", () => {
          }),
       ).toBe(
          [
-            'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.',
+            'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.',
             'compare="exact" is inferred on name, code: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "city orders by code point in the copy, not by the origin's collation.",
             "amount is cast to numeric(38,9): the origin gives it no fixed scale.",

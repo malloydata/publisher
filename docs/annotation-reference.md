@@ -66,6 +66,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | Route | Attaches to | Payload | Keys |
 | --- | --- | --- | --- |
 | `#(access_filter)` | source | expression | none |
+| `#(agent-hidden)` | deprecated | none | none |
 | `#(authorize)` | source | expression | none |
 | `#(carries)` | source, join | list | none |
 | `#(classification)` | dimension, measure, view, join | list | none |
@@ -75,16 +76,18 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(dbt)` | reserved | tag | none |
 | `#(doc)` | anywhere | prose | none |
 | `#(extract)` | source, query, view | tag | closed |
+| `#(filter)` | source | tag | closed |
+| `#(filters)` | deprecated | list | none |
 | `#(index)` | dimension | tag | closed |
 | `#(index_values)` | retired | tag | none |
 | `#(ingest)` | reserved | tag | none |
 | `#(markdown)` | model, source, query, given | prose | none |
 | `#(materialize)` | source, query, view | tag | closed |
-| `#(preaggregate)` | measure | tag | closed |
+| `#(preaggregate)` | retired | tag | none |
 | `#(rollup)` | measure | tag | closed |
 | `#(secure)` | given | none | none |
 | `#(test)` | reserved | tag | none |
-| `#(text)` | model | prose | none |
+| `#(text)` | deprecated | prose | none |
 | `#` (a MOTLY tag) | anywhere | tag | open |
 | `#!` | anywhere | tag | open |
 | `#@` | source, query, view, measure | tag | closed |
@@ -95,6 +98,13 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `access-filter-invalid`, which fails the load.
+
+### `#(agent-hidden)`
+
+Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
+
+- **Attaches to:** The model file (`##`) or a source. Anywhere else: `agent-hidden-invalid`, which warns (the route's enforcement is `warn`).
+- **Payload:** None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.
 
 ### `#(authorize)`
 
@@ -155,10 +165,25 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 ### `#(extract)`
 
 - **Attaches to:** A source, a named query or a view. The model file (`##`), a given, a dimension, a measure or a join: `extract-invalid`.
-- **Payload:** MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.
-- **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
+- **Payload:** MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key`, `lookback` and `query_metadata` as on `#(materialize)`.
+- **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `query_metadata`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
 - **Does not parse:** `extract-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `extract-invalid`, which fails the load.
+
+### `#(filter)`
+
+- **Attaches to:** A source. The model file (`##`), a named query, a given, a dimension, a measure, a view or a join: `filter-invalid`, naming the JSON form on a field as the notebook filter-bar setting it is, which warns.
+- **Payload:** Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement: `dimension` the dimension to filter, `type` one of `equal`, `in`, `like`, `greater_than`, `less_than`, `name` the filter's name (the dimension's, by default), and `implicit` and `required`, each a bare flag (`required`, never `required=true`). Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.
+- **Keys:** `dimension`, `implicit`, `name`, `required`, `type`. Closed: any other key is `filter-unknown-key`, which warns (the route's enforcement is `warn`).
+- **Does not parse:** `filter-unparseable` for a note read as written that is not tag properties; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`, which warns (the route's enforcement is `warn`).
+- **Before a statement that declares two or more fields:** `filter-invalid`, which warns (the route's enforcement is `warn`).
+
+### `#(filters)`
+
+Deprecated: any note on it where it attaches is `deprecated-filters`, which warns while the route is still read, with the rewrite: declare a `given:` for each filter and read it in the source, which every report renders as a control (docs/givens.md).
+
+- **Attaches to:** The model file (`##`). Anywhere else: `filters-invalid`, which warns (the route's enforcement is `warn`).
+- **Payload:** Deprecated: a list of `"source.dimension"` names that configured a notebook's filter panel. Publisher reads nothing on it.
 
 ### `#(index)`
 
@@ -202,17 +227,13 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
 
 ### `#(preaggregate)`
 
-- **Attaches to:** A measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
-- **Payload:** As `#(rollup)`, whose deprecated spelling it is.
-- **Keys:** `freshness`, `grain`, `name`, `namespace`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
-- **Does not parse:** `rollup-unparseable`, which fails the load.
-- **Before a statement that declares two or more fields:** `rollup-invalid`, which fails the load.
+A retired spelling of `#(rollup)`, no longer read: any note on it fails the load as `rollup-invalid`, with the rewrite to `#(rollup)`.
 
 ### `#(rollup)`
 
 - **Attaches to:** A measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.
-- **Keys:** `freshness`, `grain`, `name`, `namespace`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
+- **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.
+- **Keys:** `freshness`, `grain`, `name`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Does not parse:** `rollup-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `rollup-invalid`, which fails the load.
 
@@ -231,19 +252,29 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
 
 ### `#(text)`
 
-An older spelling of `#(markdown)`, read as it is. Its codes are spelled `markdown-`, and the near-miss scan never suggests it.
+Deprecated, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else.
 
-- **Attaches to:** The model file (`##`). Anywhere else: `markdown-invalid`, which fails the load.
+- **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells `#(markdown)` where it attaches (the model file (`##`), a source, a named query or a given), and removes the note anywhere else.
 - **Payload:** Free text for a person. Markdown, shown as a report's prose.
-- **Keys:** None: the payload is not a tag.
-- **Before a statement that declares two or more fields:** `markdown-invalid`, which fails the load.
 
 ### `#` (a MOTLY tag)
 
 - **Attaches to:** Anywhere.
-- **Payload:** Malloy's MOTLY tags, read by the renderer and by Publisher.
+- **Payload:** Malloy's MOTLY tags, read by the renderer, and the tags Publisher owns where they attach (below). On a given every key is Publisher's.
 - **Keys:** Open: any key is read as written.
 - **Does not parse:** Malloy's own compile warning.
+- **Tags Publisher owns** (on a given, every key: any other is `given-control-unknown-key`):
+  - `artifact`, on the model file (`##`) or a named query: A report: `layout` `grid` or `linear`, `title`, `tiles` the list of tiles, `givens` starting values, `autorun`. Keys `autorun`, `givens`, `layout`, `tiles`, `title`; any other is the report lint's `does nothing in Publisher` warning.
+  - `control`, on a given: A given's control: `select` or `multiselect`. It takes a value.
+  - `dashboard`, on the model file (`##`): A grid report's width, beside the artifact tag: `## dashboard { columns=N }`. On a query or a view, `# dashboard` is Malloy's render tag. Keys `columns`; any other is `dashboard-unknown-key`, which warns.
+  - `description`, on a given: A given's help text. It takes a value.
+  - `drill`, on a dimension, a measure, a view or a named query: Report click-through: `to` the report or reports to open, `given` the given the clicked value sets. Keys `given`, `to`; any other is `drill-unknown-key`, which warns.
+  - `givens`, on the model file (`##`): Starting values for a report's controls, keyed by given name: `## givens { REGION=f'US' }`. Its keys are the author's own names.
+  - `label`, on a given: A given's control label. It takes a value.
+  - `query_metadata`, on the model file (`##`): Properties written into every query this file runs, keyed by property name: `## query_metadata.team="growth"`. Its keys are the author's own names.
+  - `range_max`, on a given: A numeric given's highest value. It takes a value.
+  - `range_min`, on a given: A numeric given's lowest value. It takes a value.
+  - `suggest`, on a given: Where a given's control finds its options: a `query`, or a `source` and a `dimension`. Keys `dimension`, `query`, `source`; any other is `given-control-unknown-key`, which warns.
 
 ### `#!`
 
@@ -254,9 +285,9 @@ An older spelling of `#(markdown)`, read as it is. Its codes are spelled `markdo
 
 ### `#@`
 
-- **Attaches to:** `#@ persist` attaches to a source, a named query or a view; `#@ preaggregate` attaches to a measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure` for a `#@ preaggregate` line. Anywhere else: `persist-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source for one release; write them on `#(materialize)`), or the `preaggregate` directive and its keys, as on `#(rollup)`.
-- **Keys:** `freshness`, `grain`, `lookback`, `merge_key`, `name`, `namespace`, `persist`, `preaggregate`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
+- **Attaches to:** `#@ persist` attaches to a source, a named query or a view. Anywhere else: `persist-invalid`, which fails the load.
+- **Payload:** MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `rollup-invalid`, with the `#(rollup)` line to write instead.
+- **Keys:** `freshness`, `lookback`, `merge_key`, `name`, `persist`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
 - **Retired keys** (`persist-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.
   - `schedule=`: set materialization.schedule in publisher.json; a source no longer sets its own schedule.

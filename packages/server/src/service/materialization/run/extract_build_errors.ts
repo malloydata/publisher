@@ -10,7 +10,10 @@
 
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
-import type { ExtractBuildOrder } from "../domain/extract_generation";
+import {
+   extractIntoOf,
+   type ExtractBuildOrder,
+} from "../domain/extract_generation";
 import type { SourceFailure } from "../domain/types";
 import { classifyBuildError } from "./build_failure_class";
 
@@ -102,7 +105,9 @@ export function extractFailureOf(
 ): SourceFailure {
    const { planned } = order;
    const finding =
-      error instanceof ExtractBuildFindingError ? error.finding : undefined;
+      error instanceof ExtractBuildFindingError
+         ? { ...error.finding, into: extractIntoOf(planned) }
+         : undefined;
    const conflict = isBuildConflict(error);
    const code =
       finding?.code ??

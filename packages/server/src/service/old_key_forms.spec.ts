@@ -83,13 +83,6 @@ const OLD: Case[] = [
          ],
       ],
    ],
-   // K3: a deprecated preaggregate's comma grain.
-   [
-      "@",
-      'preaggregate grain="a, b"',
-      undefined,
-      [['grain="a, b"', 'write `#(rollup) grain=["a","b"]`']],
-   ],
    // K4: one home for a persist key.
    [
       "@",
@@ -178,7 +171,6 @@ const NEW: [string, string, OldFormPlacement | undefined][] = [
       undefined,
    ],
    ["@", 'persist merge_key="id" lookback="48h"', undefined],
-   ["@", 'preaggregate grain="category"', undefined],
    [
       "materialize",
       'merge_key=["a"] query_metadata { team="ops" } lookback="1h"',

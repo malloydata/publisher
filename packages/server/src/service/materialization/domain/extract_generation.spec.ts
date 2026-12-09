@@ -34,6 +34,7 @@ const planned = (over: Partial<PlannedExtract> = {}): PlannedExtract => ({
    sourceID: "orders_extract@a.malloy",
    target: "credible.orders",
    connection: "credible",
+   table: "orders",
    address: ADDRESS,
    queryName: "orders_extract",
    modelPath: "a.malloy",
@@ -491,6 +492,7 @@ describe("a built generation's manifest entry", () => {
          builtAt: "2026-12-03T10:01:00.000Z",
          snapshot: 42,
          watermark: "9",
+         markRule: "newest_value",
          upstreams: [{ kind: "extract", target: "credible.up", generation: 4 }],
          schema: [{ name: "id", type: "BIGINT" }],
          rowCount: 3,
@@ -508,6 +510,7 @@ describe("a built generation's manifest entry", () => {
             snapshot: 42,
             base: { generation: 1 },
             watermark: "9",
+            markRule: "newest_value",
             upstreams: [
                { kind: "extract", target: "credible.up", generation: 4 },
             ],
@@ -562,6 +565,7 @@ describe("a refused extract's finding", () => {
          message: "m",
          why: "w",
          fix: [],
+         into: { connection: "credible", table: "orders" },
       });
       expect(extractFindingOf(planned())).toBeUndefined();
    });

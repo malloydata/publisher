@@ -3,8 +3,8 @@
 
 // The pre-aggregation publish/load gate, end to end over a real package.
 //
-// `#@ preaggregate` is read as a synonym of `#(rollup)` (preaggregate_synonym.ts),
-// whose specs cover the RULES. This file covers the WIRING: that a bad `#@ preaggregate` actually fails the load as
+// The rollup planner's specs cover the RULES. This file covers the WIRING:
+// that a bad `#(rollup)` actually fails the load as
 // a 400 rather than being logged somewhere, that the message names the file, and
 // that a valid declaration does not disturb a package that loads fine today.
 //
@@ -81,7 +81,7 @@ describe("a valid declaration does not disturb the load", () => {
       "loads, and the gate is silent",
       async () => {
          const pkg = await loadPackage(
-            model(`  #@ preaggregate grain="category"
+            model(`  #(rollup) grain=["category"]
   measure: total is amount.sum()`),
          );
          // It loaded: the gate refused nothing.
@@ -107,7 +107,7 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          let error: unknown;
          try {
             await loadPackage(
-               model(`  #@ preaggregate grain="category"
+               model(`  #(rollup) grain=["category"]
   measure: avg_amount is amount.avg()`),
             );
          } catch (e) {
@@ -133,7 +133,7 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          let error: unknown;
          try {
             await loadPackage(
-               model(`  #@ preaggregate grain="category"
+               model(`  #(rollup) grain=["category"]
   dimension: cat is category`),
             );
          } catch (e) {
@@ -152,7 +152,7 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          let error: unknown;
          try {
             await loadPackage(
-               model(`  #@ preaggregate grain="order_time.day"
+               model(`  #(rollup) grain=["order_time.day"]
   measure: total is amount.sum()`),
             );
          } catch (e) {
@@ -171,9 +171,9 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          let error: unknown;
          try {
             await loadPackage(
-               model(`  #@ preaggregate grain="category"
+               model(`  #(rollup) grain=["category"]
   measure: avg_amount is amount.avg()
-  #@ preaggregate grain="nope"
+  #(rollup) grain=["nope"]
   measure: total is amount.sum()`),
             );
          } catch (e) {
@@ -202,7 +202,7 @@ describe("a hidden field warns at BOTH gates rather than refusing", () => {
          const pkg = await loadPackage(
             `##! experimental { persistence composite_sources access_modifiers }
 source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 } include {
   public: category, amount
@@ -232,7 +232,7 @@ source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend 
          const pkg = await loadPackage(
             `##! experimental { persistence composite_sources access_modifiers }
 source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 source: orders_pub is orders extend {} include {

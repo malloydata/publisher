@@ -314,6 +314,19 @@ function skipAnnotation(
    return at;
 }
 
+/**
+ * Where the annotation at `i` (a `#`) ends, as the lexer reads it: the start
+ * of the line after it, a `#|` block's closing line included; -1 when a lone
+ * `\r` ends its line.
+ */
+export function noteEnd(text: string, i: number): number {
+   const end = skipAnnotation(text, i, () => undefined);
+   if (end < 0) return -1;
+   return end > i && text.charCodeAt(end - 1) === 10
+      ? end
+      : nextLine(text, end);
+}
+
 /** An annotation as the lexer reads it: where it starts and ends, and whether it is a `##` one. */
 interface AnnotationSpan {
    from: number;

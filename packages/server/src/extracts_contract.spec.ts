@@ -72,6 +72,7 @@ const SHARED = [
    "ExtractDescription",
    "ExtractDescribedColumn",
    "ExtractNotice",
+   "ExtractInto",
 ];
 
 /** A v1 component in v0's words: its table, destination, manifest and plan-entry names, and no `tableId`. */
@@ -275,6 +276,7 @@ describe("the extracts contract", () => {
                "snapshot",
                "base",
                "watermark",
+               "markRule",
                "upstreams",
             ]),
          );
@@ -392,6 +394,7 @@ describe("the extracts contract", () => {
                "freshnessMaxSeconds",
                "expiresAt",
                "finding",
+               "findings",
                "problem",
             ]),
          );
@@ -411,7 +414,16 @@ describe("the extracts contract", () => {
 
       it(`${name}: findings, fixes and edits have their pinned shapes`, () => {
          expect(keys(schemas.ExtractFinding)).toEqual(
-            sorted(["code", "severity", "location", "message", "why", "fix"]),
+            sorted([
+               "code",
+               "detail",
+               "severity",
+               "location",
+               "message",
+               "why",
+               "fix",
+               "into",
+            ]),
          );
          expect(
             keys(schemas.ExtractFinding.properties?.location ?? {}),
@@ -980,13 +992,13 @@ describe("the extracts contract", () => {
          '`compare="exact"` on every column that compares case-insensitively at the origin, or whose comparison cannot be read',
          "the connection's default project on a BigQuery table that names none (refused when the connection names none)",
          "a cast on an unconstrained numeric, at the widest scale read",
-         '`` <file>:<line>: [storage-rewritten] <source>: `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. ``',
-         "**In the next release `storage=` fails the load**",
+         '`` <file>:<line>: [storage-rewritten] <source>: `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release. ``',
+         "**In a future release `storage=` will fail the load**",
          "A declaration the rewrite cannot convert for what its text says **fails the whole package's load**",
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
          "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. Findings from the text alone always fail the load.",
-         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
+         "A rollup (`#(rollup)`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
@@ -1063,7 +1075,7 @@ describe("the extracts contract", () => {
          "Readers read `<table> AT (VERSION => <snapshot>)`",
          "`extract.snapshot` (required on every generation)",
          "and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
-         "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
+         "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
       ]) {
          expect(d).toContain(phrase);
@@ -1363,7 +1375,7 @@ describe("the extracts contract", () => {
             "capped at 120000",
          );
          expect(keys(schemas.ExtractDescribeColumn)).toEqual(
-            sorted(["name", "code", "projection", "aggregate"]),
+            sorted(["name", "code", "projection", "aggregate", "calculation"]),
          );
          expect(flat(schemas.ExtractColumnRef.description)).toContain(
             "Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown.",
@@ -1648,7 +1660,7 @@ describe("the extracts contract", () => {
       }
       // 14: extract-unknown-key lists the incremental keys.
       expect(row("| `extract-unknown-key`")).toContain(
-         "refresh=, watermark=, merge_key= and lookback=",
+         "refresh=, watermark=, merge_key=, lookback=",
       );
       // 15: the proxy's identity is read from its config.
       expect(row("| `publisher` proxy |")).toContain(
@@ -2496,14 +2508,14 @@ source: orders is pg.table('public.orders') -> {
       for (const phrase of [
          "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Query <reader> itself, which is answered from the extract, or store over the extract query's own source`",
          "`st_over stores a table over st_reader, which reads the extract into credible.st_q: …`",
-         "a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
+         "a `#(materialize)`, `#(rollup)` or `#@ persist` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
          "decided from the text, before any catalog read",
       ]) {
          expect(row).toContain(phrase);
       }
       for (const phrase of [
          "**Refused stored sources.** One reason refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
-         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built` on route `rollup` for a rollup (`#(rollup)` or `#@ preaggregate`), `persist-view-not-built` or `persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on route `@` for a `#@ persist` source.",
+         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, `persist-view-not-built` or `persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on route `@` for a `#@ persist` source.",
          "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
          "`<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line)",
          "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",

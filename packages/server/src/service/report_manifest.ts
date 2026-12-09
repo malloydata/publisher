@@ -24,7 +24,12 @@
  */
 
 import { isJoined, isSourceDef } from "@malloydata/malloy";
-import { isOnRoute } from "./annotation_reader";
+import {
+   marksSecure,
+   OWNED_RESULT_TAGS,
+   PUBLISHER_ROUTES,
+   routeGroup,
+} from "./annotation_reader";
 import type {
    ModelDef,
    NamedModelObject,
@@ -217,18 +222,19 @@ export interface ServedReportManifest {
 }
 
 /**
- * MOTLY tags the dashboard grammar owns. They share the `#` namespace with
- * `@malloydata/render`, which reports every tag it did not consume as
- * `Unknown render tag '<name>' on field '<field>'`; without this list every
- * dashboard query would carry a spurious warning. The renderer's own
- * suppression is internal to it, so the log is filtered afterwards
- * (`docs/malloyyo-dashboards-design.md` §Follow-ups).
+ * MOTLY tags the renderer reports as unknown although something reads them.
+ * They share the `#` namespace with `@malloydata/render`, which reports every
+ * tag it did not consume as `Unknown render tag '<name>' on field '<field>'`;
+ * without this list every report query would carry a spurious warning. The
+ * renderer's own suppression is internal to it, so the log is filtered
+ * afterwards. The tags Publisher owns come from the route registry
+ * (`OWNED_RESULT_TAGS`).
  */
 //
-// `theme` is the per-chart theme (`# theme.palette.series=[…]`), which the SDK
-// reads off the result to colour that one chart; the report builder writes it
-// for a tile's colour, so without it every coloured tile warned.
-const PUBLISHER_OWNED_TAGS = ["artifact", "drill", "theme"];
+// `theme` is Malloy's per-chart theme (`# theme.palette.series=[…]`), which
+// the SDK reads off the result to colour that one chart; the report builder
+// writes it for a tile's colour, so without it every coloured tile warned.
+const PUBLISHER_OWNED_TAGS: readonly string[] = [...OWNED_RESULT_TAGS, "theme"];
 
 /**
  * The renderer's own per-child dashboard tags, which Publisher also reads for a
@@ -328,31 +334,15 @@ export function filterPublisherOwnedRenderLogs<T extends { message?: string }>(
 }
 
 /**
- * Artifact-tag properties {@link readArtifactTag} reads. The lint enumerates
- * against these, so anything added to the reader belongs here too.
+ * The artifact tag's properties and their hints, from the route registry:
+ * {@link readArtifactTag} reads these, and the lint enumerates against them,
+ * so anything added to the reader belongs in the registry too.
  */
-const ARTIFACT_PROPERTIES: readonly string[] = [
-   "title",
-   "tiles",
-   "givens",
-   "autorun",
-   // Not read here: notebook_lint.ts judges `layout`; this lint only stays quiet about it.
-   "layout",
-];
-
-/**
- * Properties that reach the artifact tag by mistake, and what to write instead.
- * The grid width is a sibling tag, so `## artifact { … dashboard { columns=12 } }`
- * reads naturally and puts it somewhere nothing looks.
- */
-const ARTIFACT_PROPERTY_REPLACEMENTS: Record<string, string> = {
-   dashboard:
-      "The grid width is a sibling of the artifact tag, not a property of it: " +
-      "close the artifact braces first, as `## artifact { … } dashboard { columns=N }`.",
-   dashboard_columns:
-      "The grid width is written beside the artifact tag: " +
-      "`## artifact { … } dashboard { columns=N }`.",
-};
+const ARTIFACT_TAG = PUBLISHER_ROUTES[""]?.ownedTags?.artifact;
+const ARTIFACT_PROPERTIES: ReadonlySet<string> =
+   ARTIFACT_TAG?.keys ?? new Set();
+const ARTIFACT_PROPERTY_REPLACEMENTS: Readonly<Record<string, string>> =
+   ARTIFACT_TAG?.hints ?? {};
 
 /**
  * The layout a `tiles=[…]` entry carries, read the same on either kind of
@@ -440,7 +430,7 @@ function readArtifactTag(
    tag: Tag,
    declaredType: (name: string) => string | undefined,
 ): ArtifactTagData | undefined {
-   const artifact = tag.tag("artifact");
+   const artifact = routeGroup(tag, "artifact");
    if (!artifact) return undefined;
 
    const givens = readStartingGivens(artifact, declaredType);
@@ -457,8 +447,8 @@ function readArtifactTag(
       // integer: `Tag.numeric()` is parseFloat, which takes `12abc` as 12 and
       // `1e999` as Infinity (JSON null on an integer field), so the manifest
       // would serve a value the lint reports as dropped.
-      dashboardColumns: tag.tag("dashboard")?.has("columns")
-         ? positiveInteger(tagNumeric(tag.tag("dashboard"), "columns"))
+      dashboardColumns: routeGroup(tag, "dashboard")?.has("columns")
+         ? positiveInteger(tagNumeric(routeGroup(tag, "dashboard"), "columns"))
          : undefined,
       givens,
       autorun,
@@ -799,7 +789,7 @@ function readTileLayout(annotations: string[]): ReportTileLayout | undefined {
 function readDrillTag(
    annotations: string[],
 ): Omit<ReportDrill, "source" | "dimension"> | undefined {
-   const drill = motlyTag(annotations)?.tag("drill");
+   const drill = routeGroup(motlyTag(annotations), "drill");
    if (!drill) return undefined;
    // Malloyyo accepts a single destination unbracketed (`to=overview`) as well
    // as the list form, so fall back to reading `to` as text.
@@ -949,9 +939,7 @@ function givenSpec(
       annotations: declaration.annotations.filter(
          (text) => /^##?\(/.test(text) && !isMarkdownNote(text),
       ),
-      ...(declaration.annotations.some((text) => isOnRoute(text, "secure")) && {
-         secure: true,
-      }),
+      ...(marksSecure(declaration.annotations) && { secure: true }),
       ...control,
    };
 }
@@ -1113,7 +1101,7 @@ export function lintReport(
 
    // The file's own model-level notes: the tag and every line beside it.
    const ownTag = motlyTag(facts.modelAnnotations);
-   const artifactTag = ownTag?.tag("artifact");
+   const artifactTag = routeGroup(ownTag, "artifact");
 
    // A dropped or refused annotation on a dashboard that still built: every
    // `motlyParseErrors` reason is per line, so a well-formed `## artifact`
@@ -1131,7 +1119,7 @@ export function lintReport(
    // name, so a misspelling is silently never asked for. Top level only;
    // `givens` keys are the author's own given names.
    for (const property of Object.keys(artifactTag?.dict ?? {})) {
-      if (ARTIFACT_PROPERTIES.includes(property)) continue;
+      if (ARTIFACT_PROPERTIES.has(property)) continue;
       add(
          `\`${property}\` in the artifact tag does nothing in Publisher` +
             (ARTIFACT_PROPERTY_REPLACEMENTS[property]
@@ -1304,7 +1292,7 @@ export function lintReport(
 
    // A bad grid width is invisible in the manifest (`positiveInteger` drops it
    // there too), so it needs saying aloud.
-   const columnsTag = ownTag?.tag("dashboard");
+   const columnsTag = routeGroup(ownTag, "dashboard");
    if (columnsTag?.has("columns")) {
       const width = positiveInteger(tagNumeric(columnsTag, "columns"));
       if (width === undefined) {
@@ -1384,9 +1372,10 @@ export function lintReport(
       if (!suggest) {
          // `readGivenControlSpec` silently drops a `suggest` that cannot fetch
          // options, so read the declaration back to say what was dropped.
-         const declared = motlyTag(
-            facts.givens.get(spec.name)?.annotations ?? [],
-         )?.tag("suggest");
+         const declared = routeGroup(
+            motlyTag(facts.givens.get(spec.name)?.annotations ?? []),
+            "suggest",
+         );
          if (declared) {
             const has = (key: string) => tagText(declared, key) !== undefined;
             const missing = has("dimension")
@@ -1521,7 +1510,10 @@ export function lintUndiscoveredReport(
    // A tag that parses but describes no dashboard vanishes just as completely:
    // a grid `## artifact` whose `tiles=` is missing or empty. (A removed
    // `kind=` is the text lint's to report.)
-   const modelArtifact = motlyTag(facts.modelAnnotations)?.tag("artifact");
+   const modelArtifact = routeGroup(
+      motlyTag(facts.modelAnnotations),
+      "artifact",
+   );
    if (modelArtifact && factsReportTag(facts).status === "report") {
       findings.push({
          subject,
@@ -1546,7 +1538,7 @@ function lintArtifactOnView(facts: ReportModelFacts): ReportLintFinding[] {
    const subject = reportName(facts.modelPath);
    const findings: ReportLintFinding[] = [];
    for (const [view, annotations] of facts.viewAnnotations) {
-      if (!motlyTag(annotations)?.tag("artifact")) continue;
+      if (!routeGroup(motlyTag(annotations), "artifact")) continue;
       findings.push({
          subject,
          message:

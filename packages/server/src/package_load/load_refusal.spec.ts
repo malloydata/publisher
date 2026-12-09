@@ -37,13 +37,13 @@ const ORDERS_CSV =
 
 /** Each refused package, as its files. */
 const REFUSED: Record<string, Record<string, string>> = {
-   "an old key form on #@ preaggregate": {
+   "a retired rollup spelling": {
       "raw.malloy": RAW,
       "m.malloy": `##! experimental.persistence
 import "raw.malloy"
 
 source: rolled is orders extend {
-  #@ preaggregate grain="category"
+  #(preaggregate) grain=["category"]
   measure: total is amount.sum()
   #@ preaggregate grain="category, region"
   measure: order_count is count()
@@ -59,6 +59,19 @@ import "raw.malloy"
 >>>malloy
 #@ persits
 source: nb_orders is orders -> { group_by: category }
+`,
+   },
+   "a #(rollup) namespace= and an unknown key in a notebook cell": {
+      "raw.malloy": RAW,
+      "book.malloynb": `>>>markdown
+# Orders
+>>>malloy
+import "raw.malloy"
+>>>malloy
+source: nb_orders is orders extend {
+  #(rollup) grain=["category"] Namespace="main" bogus=1
+  measure: total is amount.sum()
+}
 `,
    },
    "an unquoted name=, a near miss and a plan finding in two files": {
@@ -167,6 +180,24 @@ describe("a load its invalid annotations refuse", () => {
          expect((after as { message: string }).message).not.toBe("");
       }, 60000);
    }
+
+   it("checks a notebook cell's #(rollup) keys, which no planner reads there", async () => {
+      await usePool();
+      const { message } = (await refusalOf(
+         REFUSED[
+            "a #(rollup) namespace= and an unknown key in a notebook cell"
+         ],
+         "notebook-rollup",
+      )) as { message: string };
+      expect(message).toContain(
+         'book.malloynb line 7: `#(rollup) grain=["category"] Namespace="main" bogus=1`: Namespace= is retired; write name="main.by_category" in its place.',
+      );
+      expect(message).toContain("[rollup-invalid]");
+      expect(message).toContain(
+         "`bogus=` is not a key `#(rollup)` reads, so it does nothing",
+      );
+      expect(message).toContain("[rollup-unknown-key]");
+   });
 
    it("places a notebook's finding at its line in the file, and keeps author SQL first", async () => {
       await usePool();

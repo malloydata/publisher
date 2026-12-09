@@ -318,7 +318,7 @@ package. A request with no `search_text` is a listing: it enumerates what its ta
 index and no model, and works in every state. The engine answers in six steps, each with one job:
 
 1. **Authorize.** The request's scope (model, source, field), with the sources the caller may not see
-   taken out: deny-all and `#(agent-hidden)` sources, and those whose `#(authorize)` lock cannot admit
+   taken out: deny-all sources, and those whose `#(authorize)` lock cannot admit
    the caller's givens. The givens also say which stored values the caller may match. A given that
    no source in the scope declares is refused, naming it; a `filter_params` name none declares gets
    a warning.
@@ -366,10 +366,11 @@ The engine builds its own index when a package loads (and on reload): a catalog 
 text for each field, a keyword index, a value index of `#(index)` dimensions and the embedding vectors.
 It is built in the background, one package at a time across the whole server, because the embedding
 provider and its rate limit are shared. A reload does not repeat work: every model call and every
-embedding is stored by content, so a package that changed nothing costs none. A source marked
-`#(agent-hidden)` gets no card of its own, in any file that imports it; its fields are reached
-through the joins of the sources that are served. `##(agent-hidden)` on a model file hides the
-sources defined in that file, unless a file without the mark imports them.
+embedding is stored by content, so a package that changed nothing costs none. `#(agent-hidden)` and
+`##(agent-hidden)` have no effect: a marked source is indexed and served like any other, and the
+mark warns `deprecated-agent-hidden`. To keep a source from agents, leave it out of `index.malloy`'s
+`export { … }` ([discovery-and-access.md](discovery-and-access.md)), which also makes it
+unqueryable by name.
 
 ### Embeddings
 
@@ -1114,7 +1115,7 @@ source, model, table, destination, connection or query.
 | `publisher_materialization_table_read_total{trigger,tier,outcome}` | Counter | Bound tables whose columns a `bind` (or the rebind from the catalog), a standalone `run` holding the tables it would carry, or a `retry` read, one per table per read: `read`, `unread` (the read failed or found nothing) or `timed_out`. An unread table answers live until a read of it succeeds. |
 | `publisher_materialization_read_retry_total{tier,outcome}` | Counter | Retries of the tables a bind left unread, with backoff, up to ten: `scheduled` each time one is armed, `recovered` when one leaves nothing unread, `exhausted` when the last still left some, beside a WARN `Gave up reading bound tables again; …` naming the package. Alert on `exhausted`. |
 | `publisher_materialization_plan_omitted_total{reason}` | Counter | Sources or files an adopted build plan left out because planning them failed (`BuildPlan.omittedSources[].reason`: `unkeyable`, `eligibility_check_failed`, `projection_failed`, `rollup_companion_failed`, `rollup_companion_blanking_failed`, `materialize_companion_failed`, `persisted_view_companion_failed`, `persist_companion_failed`, `address_shared_across_connections`, `upstream_address_shared_across_connections`, else `other`), once per entry per adopted plan. |
-| `publisher_materialization_plan_findings_total{code}` | Counter | What a build plan's derivation found and could not say in the plan, once per finding per derivation, beside the log line that names the package. `code`: `connection_digest_skipped`, `connection_unresolved`, `persist_gate_unclassified`, `persist_annotation_unparseable`, `persist_companion_omitted`, `persist_annotations_unread`, `persist_projection_failed`, `incremental_declaration_unread`, `refused_source_unaddressable`, `eligible_source_unaddressable`, `cross_file_chain_failed`, `chained_copy_omits_declarations`, `extension_not_over_parent`, `generated_build_failed`, `extensions_not_over_parents`, `cross_file_parent_unplanned`, `cross_file_parent_not_rerooted`, `cross_file_columns_differ`, `companion_failed`, `persist_columns_underived`, `rollup_base_copy_failed`, `rollup_bases_copy_failed`, `rollups_from_warehouse`, `parent_key_check_uncompiled`, `grain_join_unchecked`, `grain_join_check_uncompiled`, `rollup_key_check_uncompiled`. `generated_build_failed` and `companion_failed` are Publisher defects. |
+| `publisher_materialization_plan_findings_total{code}` | Counter | What a build plan's derivation found and could not say in the plan, once per finding per derivation, beside the log line that names the package. `code`: `connection_digest_skipped`, `connection_unresolved`, `persist_gate_unclassified`, `persist_annotation_unparseable`, `persist_companion_omitted`, `persist_annotations_unread`, `persist_projection_failed`, `incremental_declaration_unread`, `refused_source_unaddressable`, `eligible_source_unaddressable`, `cross_file_chain_failed`, `chained_copy_omits_declarations`, `extension_not_over_parent`, `generated_build_failed`, `extensions_not_over_parents`, `cross_file_parent_unplanned`, `cross_file_parent_not_rerooted`, `cross_file_columns_differ`, `companion_failed`, `persist_columns_underived`, `rollup_base_copy_failed`, `rollup_bases_copy_failed`, `rollups_from_warehouse`, `parent_key_check_uncompiled`, `grain_join_unchecked`, `grain_join_check_uncompiled`, `rollup_key_check_uncompiled`, `upstream_unread` (a source refused because a table it reads could not be read from its catalog). `generated_build_failed` and `companion_failed` are Publisher defects. |
 | `publisher_materialization_serve_verdicts_duration_ms{outcome}` | Histogram | Computing a package's serve verdicts (a package read, a status poll, a preview): `computed` or `failed`. |
 | `publisher_served_copy_compile_duration_ms{leg,where,outcome}` | Histogram | Compiling one pass of a model's served copy (`leg` `served`) or one variant of a persisted view, persisted query or rollup (`view`, `query`, `rollup`): `where` `worker` (a package-load worker, off the event loop) or `inline` (this thread), `outcome` `compiled` or `failed`. |
 | `publisher_materialization_pin_excluded_total{reason}` | Counter | Built tables a query looked up and its pin left out, once per table per query, so the query answered live. `reason`: `stale` (past its freshness window, with no fallback that serves it). |

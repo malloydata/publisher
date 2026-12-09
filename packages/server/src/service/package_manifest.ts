@@ -12,6 +12,12 @@ import {
    PACKAGE_MANIFEST_NAME,
 } from "../constants";
 import { PackageManifestError } from "../errors";
+import { codedLine } from "./annotation_reader";
+import {
+   PLAIN_PROPERTY,
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "./materialization/domain/query_metadata_group";
 import {
    freshnessFallbackProblem,
    freshnessKeyProblem,
@@ -256,36 +262,40 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
 
 /**
  * String-valued `queryMetadata` properties verbatim; null when there are none.
- * A non-string value cannot be a property, so it is dropped and reported (the
- * drop happens before the validation that would otherwise name it).
+ * A name that is not plain or a value that is not a string fails the load
+ * (`query-metadata-invalid`), as one in a model's `query_metadata` does: it
+ * is refused, never dropped.
  */
 function parseQueryMetadata(
    raw: unknown,
    label = QUERY_METADATA_HOME_LABELS.envelope,
-): {
-   metadata: Record<string, string> | null;
-   warnings: string[];
-} {
-   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { metadata: null, warnings: [] };
-   }
+): Record<string, string> | null {
+   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
    const out: Record<string, string> = {};
-   const warnings: string[] = [];
    for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof value === "string") {
-         out[name] = value;
-      } else {
-         warnings.push(
-            `${label}: property '${name}' must be a ` +
-               `string (got ${value === null ? "null" : typeof value}); it is ` +
-               `not attached to any statement`,
+      if (typeof value !== "string" || !PLAIN_PROPERTY.test(name)) {
+         throw new PackageManifestError(
+            codedLine(
+               `${label} in ${PACKAGE_MANIFEST_NAME}: ${queryMetadataValueProblem(name)}`,
+               QUERY_METADATA_INVALID_CODE,
+            ),
+            400,
          );
       }
+      out[name] = value;
    }
-   return {
-      metadata: Object.keys(out).length > 0 ? out : null,
-      warnings,
-   };
+   return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Fail the load for a property of the winning `queryMetadata` home whose
+ * value is not a string, named after that home.
+ */
+export function assertQueryMetadataStrings(
+   raw: unknown,
+   home: QueryMetadataHome = "root",
+): void {
+   parseQueryMetadata(raw, QUERY_METADATA_HOME_LABELS[home]);
 }
 
 /**
@@ -306,7 +316,7 @@ export function parsePackageMaterialization(
    return {
       schedule: typeof schedule === "string" ? schedule : null,
       freshness: parseFreshness(freshness),
-      queryMetadata: parseQueryMetadata(queryMetadata).metadata,
+      queryMetadata: parseQueryMetadata(queryMetadata),
    };
 }
 
@@ -319,21 +329,16 @@ export function materializationWithQueryMetadata(
    parsed: PackageMaterializationConfig | null,
    queryMetadataRaw: unknown,
 ): PackageMaterializationConfig | null {
-   const queryMetadata = parseQueryMetadata(queryMetadataRaw).metadata;
+   const queryMetadata = parseQueryMetadata(
+      queryMetadataRaw,
+      QUERY_METADATA_HOME_LABELS.root,
+   );
    if (!parsed && !queryMetadata) return null;
    return {
       schedule: parsed?.schedule ?? null,
       freshness: parsed?.freshness ?? null,
       queryMetadata,
    };
-}
-
-/** Properties the winning `queryMetadata` home declared but could not keep, named after that home. */
-export function queryMetadataParseWarnings(
-   raw: unknown,
-   home: QueryMetadataHome = "root",
-): string[] {
-   return parseQueryMetadata(raw, QUERY_METADATA_HOME_LABELS[home]).warnings;
 }
 
 // ──────────────────────────────────────────────────────────────────────

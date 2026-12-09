@@ -14,9 +14,8 @@
 
 import type { DocumentLocation } from "@malloydata/malloy";
 import {
-   DBMETA_KEYS,
-   nearestKey,
    payloadsOnRoute,
+   unreadRouteKeys,
    type AnnotationFinding,
 } from "./annotation_reader";
 import { hasEnvReference, parseBounded } from "./motly";
@@ -47,12 +46,17 @@ export function dbmetaNoteFindings(
       rewrite: REMOVE_IT,
       ...(at ? { at } : {}),
    });
+   const unread = unreadRouteKeys(tag, "dbmeta", {
+      countOldForms: true,
+   });
    const findings: AnnotationFinding[] = [];
    for (const [key, value] of tag.entries()) {
-      if (!DBMETA_KEYS.has(key)) {
-         findings.push(unknown(key, nearestKey(key, DBMETA_KEYS)));
+      const top = unread.find((u) => !u.group && u.path === key);
+      if (top) {
+         findings.push(unknown(key, top.near));
          continue;
       }
+      // `description` takes a value, so a key under it is never read.
       for (const [nested] of value.entries()) {
          findings.push(unknown(`${key}.${nested}`, undefined));
       }
