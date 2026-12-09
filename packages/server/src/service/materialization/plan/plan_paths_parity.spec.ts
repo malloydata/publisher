@@ -56,13 +56,13 @@ source: a is raw extend { where: id > 0 }
 `,
    ],
    [
-      "a #(rollup) and a v1 #@ preaggregate",
+      "two #(rollup) rollups on two sources",
       `${RAW}source: r is raw extend {
   #(rollup) grain=["c"]
   measure: n is count()
 }
 source: v is raw extend {
-  #@ preaggregate grain="c"
+  #(rollup) grain=["c"]
   measure: total is id.sum()
 }
 `,

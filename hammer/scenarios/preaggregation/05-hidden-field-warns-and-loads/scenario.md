@@ -45,7 +45,7 @@ either failing or working. A publish is still refused — this is the load path 
 
 source: orders is orders_pg.table('public.ph_orders') extend {
   measure:
-    #@ preaggregate grain="category"
+    #(rollup) grain=["category"]
     total is amount.sum()
 } include {
   public: category, amount, order_id
@@ -59,8 +59,7 @@ The package loads. If the violation were fatal this step would fail outright.
 
 ## Warns ph
 
-The refusal says why: `#@ preaggregate` is read as `#(rollup)`, which never publishes a
-measure the source hides.
+The refusal says why: `#(rollup)` never publishes a measure the source hides.
 
 cites: the measure is not public
 

@@ -275,6 +275,7 @@ describe("the extracts contract", () => {
                "snapshot",
                "base",
                "watermark",
+               "markRule",
                "upstreams",
             ]),
          );
@@ -995,7 +996,7 @@ describe("the extracts contract", () => {
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
          "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. Findings from the text alone always fail the load.",
-         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
+         "A rollup (`#(rollup)`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
@@ -2505,14 +2506,14 @@ source: orders is pg.table('public.orders') -> {
       for (const phrase of [
          "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Query <reader> itself, which is answered from the extract, or store over the extract query's own source`",
          "`st_over stores a table over st_reader, which reads the extract into credible.st_q: …`",
-         "a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
+         "a `#(materialize)`, `#(rollup)` or `#@ persist` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
          "decided from the text, before any catalog read",
       ]) {
          expect(row).toContain(phrase);
       }
       for (const phrase of [
          "**Refused stored sources.** One reason refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
-         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built` on route `rollup` for a rollup (`#(rollup)` or `#@ preaggregate`), `persist-view-not-built` or `persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on route `@` for a `#@ persist` source.",
+         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, `persist-view-not-built` or `persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on route `@` for a `#@ persist` source.",
          "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
          "`<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line)",
          "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",

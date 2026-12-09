@@ -381,7 +381,10 @@ export function carriedPersistKeys(
       if (group === "query_metadata") {
          const read = readQueryMetadataGroup(declaration.tag.tag(group));
          if ("problem" in read) {
-            return { reason: `#(materialize) ${read.problem}` };
+            return {
+               reason: `#(materialize) ${read.problem}`,
+               ...(read.code ? { code: read.code } : {}),
+            };
          }
          for (const [property, text] of Object.entries(read.queryMetadata)) {
             persist[`query_metadata.${property}`] = text;

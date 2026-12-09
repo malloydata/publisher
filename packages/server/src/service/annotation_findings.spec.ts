@@ -397,7 +397,7 @@ describe("annotation findings on a loaded package", () => {
       "codes a pre-aggregation of a field the source hides",
       async () => {
          const pkg = await loadPackage(`${RAW}source: orders is raw extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   private measure: total is amount.sum()
 }
 `);

@@ -1880,8 +1880,7 @@ async function collectGeneratedTables(
       );
       recordLegOutcome(parts, views, modelPath);
    }
-   // Rollups: `#(rollup)`, and v1 `#@ preaggregate` lines read as their
-   // declarations. A model declaring only rollups needs no persistence flag.
+   // Rollups: `#(rollup)` declarations. A model declaring only rollups needs no persistence flag.
    const rollups = await leg("rollup", rollupFile, () =>
       collectGeneratedRollups(parts, {
          modelPath,

@@ -328,7 +328,9 @@ function refusedItem(
       tier: "database",
       mode: input.mode,
       state: "refused",
-      serves: "not_judged",
+      // A stored source over an extract's reader has no table of its own,
+      // and is answered from the extract.
+      serves: verdict?.verdict === "extract" ? "extract" : "not_judged",
       reason: refusal.reason,
       message: verdict?.message ?? refusal.message,
       ...(verdict?.fixes &&

@@ -63,7 +63,11 @@ const WARNING = "persist-incremental-merge-key-not-unique";
 
 setDefaultTimeout(600_000);
 
-type Entry = { sourceName: string; refresh?: string };
+type Entry = {
+   sourceName: string;
+   refresh?: string;
+   mergeKeyNotUnique?: { mergeKeys: string[] };
+};
 
 /** Rows `ago` minutes before now, in the session's zone (UTC). */
 const stamped = (rows: [number | null, number, number][]) =>
@@ -527,6 +531,12 @@ source: order_rows is orders -> {
          (m.manifest as { entries: Record<string, Entry> }).entries,
       ).find((e) => e.sourceName === source)?.refresh;
 
+   /** What the run's manifest entry for `events` says of its merge key. */
+   const notUniqueOf = (m: Materialization) =>
+      Object.values(
+         (m.manifest as { entries: Record<string, Entry> }).entries,
+      ).find((e) => e.sourceName === "events")?.mergeKeyNotUnique;
+
    async function run(
       query: string,
       givens?: Record<string, unknown>,
@@ -643,30 +653,39 @@ source: order_rows is orders -> {
          [1, 50, 11],
          [1, 40, 12],
       ]);
-      expect(refreshOf(await build())).toBe("full");
+      const repeated = await build();
+      expect(refreshOf(repeated)).toBe("full");
       await expectEqualsLive();
       const [w, ...rest] = await warned();
       expect(rest).toEqual([]);
       expect(w.subject).toBe("events");
       expect(w.message).toContain('merge_key=["id"] is not unique');
+      // The run's manifest entry carries the finding, for a host to read.
+      expect(notUniqueOf(repeated)).toEqual({ mergeKeys: ["id"] });
 
       // The table holds key 3 twice, as live does: no boundary was recorded.
       await insert([[4, 10, 40]]);
-      expect(refreshOf(await build())).toBe("full");
+      const again = await build();
+      expect(refreshOf(again)).toBe("full");
       await expectEqualsLive();
       expect((await warned()).length).toBe(1);
+      expect(notUniqueOf(again)).toEqual({ mergeKeys: ["id"] });
 
       await sql(
          `DELETE FROM ev WHERE (id, amt) IN ((3, 30), (1, 10), (1, 11))`,
       );
-      expect(refreshOf(await build())).toBe("full");
+      const unique = await build();
+      expect(refreshOf(unique)).toBe("full");
       await expectEqualsLive();
       expect(await warned()).toEqual([]);
+      expect(notUniqueOf(unique)).toBeUndefined();
 
       await insert([[7, 5, 70]]);
-      expect(refreshOf(await build())).toBe("delta");
+      const delta = await build();
+      expect(refreshOf(delta)).toBe("delta");
       await expectEqualsLive();
       expect(await warned()).toEqual([]);
+      expect(notUniqueOf(delta)).toBeUndefined();
    });
 
    it("rebuilds a first seed that repeats a key on every run, equal to live", async () => {

@@ -298,7 +298,7 @@ source: gated is base -> { select: org_id }
    );
 
    it(
-      "records a row_level/attributed outcome for a synthesized #@ preaggregate rollup, from the DIFFERENT {model, materializer} pair the rollup was compiled with",
+      "records a row_level/attributed outcome for a synthesized #(rollup) rollup, from the DIFFERENT {model, materializer} pair the rollup was compiled with",
       async () => {
          // No `#(authorize)` gate anywhere in this fixture, so the vacuous
          // (no entry-point gate) case applies: `row_level` because there is
@@ -313,7 +313,7 @@ source: gated is base -> { select: org_id }
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);

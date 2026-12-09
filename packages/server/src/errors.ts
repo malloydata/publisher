@@ -144,6 +144,10 @@ export type ErrorReason =
    // file or table URL) refused access; the fix is the path or the caller's
    // grant to it.
    | "PATH_ACCESS_DENIED"
+   // 409: a stored table or an extract the query read is missing a data
+   // file in its database's storage; the query and the model are fine, and
+   // it answers only once the table is rebuilt: a retry fails the same way.
+   | "STORED_DATA_MISSING"
    // 403: a gate (`#(authorize)` or `#(access_filter)`) refused the caller.
    // A gate that could not be decided answers the same; only the metrics and
    // the log tell the two apart.
@@ -1477,6 +1481,36 @@ export class StorageAccessDeniedError extends Error {
          : [
               "Check the path the query or the model reads (a file or table URL) and that the database may read it. Retrying unchanged fails the same way.",
            ];
+   }
+}
+
+/**
+ * A query answered from a stored table or an extract whose data file is
+ * gone from its database's storage (deleted under it, on disk or in an
+ * object store). 409, as an extract that is not built: the table's state
+ * refuses the query, a retry anywhere fails the same way, and a rebuild
+ * fixes it. The message names only `subject`; the driver's text, which
+ * quotes the file's path, is kept on `cause` and never logged or sent.
+ */
+export class StoredDataMissingError extends Error {
+   get kind(): "stored_data_missing" {
+      return "stored_data_missing";
+   }
+
+   constructor(
+      /** The source the caller read. */
+      readonly subject?: string,
+      options?: ErrorOptions,
+   ) {
+      const reads =
+         subject === undefined
+            ? "the query reads"
+            : `source "${subject}" reads`;
+      super(
+         `A data file of the stored table ${reads} is missing from its database's storage, so it cannot answer until the table is rebuilt. The query and the model are fine.`,
+         options,
+      );
+      this.name = "StoredDataMissingError";
    }
 }
 
@@ -2903,6 +2937,7 @@ interface ErrorByKind {
    connection_auth: ConnectionAuthError;
    connection_setup_crashed: ConnectionSetupCrashedError;
    storage_access_denied: StorageAccessDeniedError;
+   stored_data_missing: StoredDataMissingError;
    unsupported_catalog_format: UnsupportedCatalogFormatError;
    model_compilation: ModelCompilationError;
    version_files_missing: VersionFilesMissingError;
@@ -3016,6 +3051,7 @@ const ERROR_CLASSES: {
    connection_auth: ConnectionAuthError,
    connection_setup_crashed: ConnectionSetupCrashedError,
    storage_access_denied: StorageAccessDeniedError,
+   stored_data_missing: StoredDataMissingError,
    unsupported_catalog_format: UnsupportedCatalogFormatError,
    model_compilation: ModelCompilationError,
    version_files_missing: VersionFilesMissingError,
@@ -3544,6 +3580,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          message: (error) => error.callerMessage,
          suggestions: (error) => error.suggestions,
          log: "Storage access denied",
+      },
+   },
+   stored_data_missing: {
+      // The message names no path; the driver's text stays on `cause`.
+      status: 409,
+      reason: "STORED_DATA_MISSING",
+      log: { summary: "Stored data file missing", level: "warn" },
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them, and do not retry: it fails the same way, on every replica, until the table is rebuilt.",
+            "Report that a stored table's data is missing from its database's storage, so the operator rebuilds it (a materialization run).",
+         ],
+         log: "Stored data file missing",
       },
    },
    connection_failed: {

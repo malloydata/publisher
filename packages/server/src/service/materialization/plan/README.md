@@ -1,7 +1,7 @@
 # `materialization/plan/`
 
 Turns a compiled package's declarations (`#(materialize)` and its synonym
-`#@ persist` on a source, `#(rollup)` and its synonym `#@ preaggregate`, a
+`#@ persist` on a source, `#(rollup)`, a
 persisted view) into the tables a
 run should build, or a refusal or omission for each. It compiles and never
 runs: on the package-load worker its connection refuses SQL.
@@ -17,7 +17,7 @@ check, and its kind, fixed by the planner that made it:
 | ------------- | ------------------------------------------------------------------------------------------------- | --------------------- |
 | `materialize` | `materialize_plan.ts` (`#(materialize)` and `#@ persist` on a source alike), compiled by `materialize_compile.ts` | its `MaterializePlan` |
 | `pair`        | the same, for an inlined join_many                                                                | its `MaterializePlan` |
-| `rollup`      | `rollup_plan.ts` (`#(rollup)` and `#@ preaggregate` lines alike), compiled by `rollup_compile.ts` | its rollup plan       |
+| `rollup`      | `rollup_plan.ts`, compiled by `rollup_compile.ts` | its rollup plan       |
 | `view`        | `persisted_view.ts`, compiled by `persisted_view_compile.ts`                                      | nothing more          |
 | `query`       | the same, for a named query (`persisted_query.ts` reads its declaration)                          | nothing more          |
 
@@ -96,7 +96,6 @@ as a load does; only a run's plan compiles the key checks its builds run
 | `gate_join_freshness.ts`               | The warning on a database table read past a gate whose field reads through a join the table bakes in (an `inline=` join, or a query upstream), with no freshness window falling back to live                                      | the facade                                                                                                                   |
 | `refusal_key.ts`                       | A refusal record's key and the tier a declaration would have been built in                                                                                                                                                        | every planner that refuses a valid declaration                                                                               |
 | `rollup_measure_grammar.ts`            | Which measures a rollup can store and merge                                                                                                                                                                                       | the rollup plan                                                                                                              |
-| `preaggregate_synonym.ts`              | Reading `#@ preaggregate` as the `#(rollup)` line it means                                                                                                                                                                        | the rollup plan, the deprecation lint                                                                                        |
 | `rollup_container.ts`                  | Which rollup containers (a `name=`'s schema or dataset) may be spliced into a table name                                                                                                                                          | the rollup plan, `rollup_base.ts`                                                                                            |
 | `rollup_base.ts`                       | What the rollup planners read off a base: a fan-out join, and the container its database `name=` lends its rollups                                                                                                                | the rollup plan                                                                                                              |
 

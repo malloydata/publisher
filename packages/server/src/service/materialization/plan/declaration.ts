@@ -3,7 +3,7 @@
 
 /**
  * The one reader of materialization's annotations: every `#@` line
- * (`persist`, a v1 `preaggregate`, a persisted view's), `#(materialize)`,
+ * (`persist`, a persisted view's), `#(materialize)`,
  * `#(rollup)`, `#(extract)` and a model's `##` and `##!` lines are parsed
  * here and nowhere else in materialization or `service/extracts` (the
  * annotation ratchet, `layer_rules.spec.ts`), and a declaration's place is
@@ -126,8 +126,7 @@ export function declares(
 
 /**
  * Whether a source's own notes (its statement's, not the ones it inherits)
- * declare `#@ persist`: a `#@` line that writes another key (a v1
- * `preaggregate`) does not.
+ * declare `#@ persist`: a `#@` line that writes another key does not.
  */
 export function notesDeclarePersist(
    notes: readonly { text: string; at?: unknown }[],

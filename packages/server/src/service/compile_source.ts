@@ -910,8 +910,7 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
 }
 
 /** A materialization route, written anywhere in a file's text. */
-const MATERIALIZATION_ROUTE =
-   /#\(\s*(?:rollup|preaggregate|materialize)\b|#@\s*(?:persist|preaggregate)\b/;
+const MATERIALIZATION_ROUTE = /#\(\s*(?:rollup|materialize)\b|#@\s*persist\b/;
 
 /**
  * Whether the file-scope compile runs the load's materialization checks: the

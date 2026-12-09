@@ -386,7 +386,7 @@ const ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -923,7 +923,7 @@ source: daily is orders -> {
 const STRIP_ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is ${ORDERS_SQL} extend {
   primary_key: id
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: amount_total is amount.sum()
 }
 

@@ -1974,9 +1974,8 @@ function sourceRefNamesOf(
 
 /**
  * Whether `def` stores a table: a `#(materialize)` or `#(rollup)` source, or
- * one a `#@ persist` or `#@ preaggregate` line annotates; or one whose own
- * fields and views carry one (a `#(rollup)` or `#@ preaggregate` measure
- * inside `extend`, a `#@ persist` view).
+ * one a `#@ persist` line annotates; or one whose own fields and views carry
+ * one (a `#(rollup)` measure inside `extend`, a `#@ persist` view).
  */
 function storesATable(file: ParsedFile, def: Definition): boolean {
    const inner = innerNotesOf(file, def);
@@ -1984,10 +1983,7 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
    const persistLine = (notes: readonly (string | { text: string })[]) =>
       notes.some((n) => {
          const text = typeof n === "string" ? n : n.text;
-         return (
-            sigilLineNames(text, "@", "persist") ||
-            sigilLineNames(text, "@", "preaggregate")
-         );
+         return sigilLineNames(text, "@", "persist");
       });
    return (
       declaresRoute(own, "materialize") ||
@@ -2018,10 +2014,8 @@ function innerNotesOf(file: ParsedFile, def: Definition): string[] {
 
 /** The rollup a field inside `def` declares, as a finding names it. */
 function innerRollupOf(file: ParsedFile, def: Definition): string | undefined {
-   const inner = innerNotesOf(file, def);
-   if (declaresRoute(inner, "rollup")) return "#(rollup)";
-   return inner.some((text) => sigilLineNames(text, "@", "preaggregate"))
-      ? "#@ preaggregate"
+   return declaresRoute(innerNotesOf(file, def), "rollup")
+      ? "#(rollup)"
       : undefined;
 }
 
@@ -2926,10 +2920,10 @@ function declarationsOf(
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a
-   // #@ persist or #@ preaggregate source that builds on, derives from or
-   // joins a definition reading an extract's target): an extract's refresh
-   // would not rebuild it, so it is refused alone (extract_reader_stored),
-   // decided from the text, before anything reads a catalog.
+   // #@ persist source that builds on, derives from or joins a definition
+   // reading an extract's target): an extract's refresh would not rebuild
+   // it, so it is refused alone (extract_reader_stored), decided from the
+   // text, before anything reads a catalog.
    const readerStored: ExtractReaderStored[] = [];
    const targetOfDef = new Map<string, ExtractDeclaration>();
    for (const d of declarations) {
@@ -3565,14 +3559,16 @@ function readDeclaration(
       ok = false;
       finding(code, message);
    };
-   for (const { path, group } of unreadRouteKeys(tag, "extract", {
+   for (const { path, group, under } of unreadRouteKeys(tag, "extract", {
       countOldForms: true,
    })) {
       fail(
          "extract-unknown-key",
-         group !== undefined
-            ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
-            : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
+         under !== undefined
+            ? `${path}= is not read on #(extract): ${under}= takes one value, not keys of its own`
+            : group !== undefined
+              ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
+              : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
       );
    }
    const into = tag.text("into");
@@ -3610,7 +3606,7 @@ function readDeclaration(
       ? readQueryMetadataGroup(tag.tag("query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
-      fail("extract-invalid", metadata.problem);
+      fail(metadata.code ?? "extract-invalid", metadata.problem);
    }
    if (!ok || into === undefined) return undefined;
    return {

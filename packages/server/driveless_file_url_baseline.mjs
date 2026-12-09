@@ -93,7 +93,6 @@ export const DRIVELESS_FILE_URL_BASELINE = [
    "packages/server/src/service/materialization/plan/rolling_window.spec.ts",
    "packages/server/src/service/materialization/plan/rollup_plan.spec.ts",
    "packages/server/src/service/materialization/plan/upstream_schema_address.spec.ts",
-   "packages/server/src/service/materialization/plan/v1_rollup_plan.spec.ts",
    "packages/server/src/service/materialization/preaggregate_not_built.spec.ts",
    "packages/server/src/service/materialization/run/build_failure_class.spec.ts",
    "packages/server/src/service/materialization/run/build_upstreams.spec.ts",

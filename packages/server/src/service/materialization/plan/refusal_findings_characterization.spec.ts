@@ -400,23 +400,5 @@ describe("each mechanism's refusal projector", () => {
          subject: "s.t",
          model: "m.malloy",
       });
-      expect(
-         rollupRefusalFinding(
-            {
-               outcome: "deprecated",
-               code: "deprecated-preaggregate-annotation",
-               message: "m2",
-               sourceName: "s",
-            },
-            "m.malloy",
-         ),
-      ).toEqual({
-         route: "rollup",
-         outcome: "deprecated",
-         code: "deprecated-preaggregate-annotation",
-         message: "m2",
-         subject: "s",
-         model: "m.malloy",
-      });
    });
 });
