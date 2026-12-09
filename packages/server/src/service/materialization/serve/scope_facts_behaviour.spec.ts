@@ -25,6 +25,7 @@ import {
    recordScopeFacts,
    scopeFactsOf,
    type ScopeLane,
+   takeScopeFactWalksForTesting,
 } from "./scope_facts";
 
 /** Sets and Maps as sorted arrays, before any `toJSON` runs. */
@@ -179,9 +180,8 @@ const COLUMNS = ["storage-1set", "tablename-nsets", "lane"] as const;
  * removed with the change that makes it hold.
  */
 const KNOWN_GAPS = new Set([
+   // Taken once per path: its walks never meet on a question to disagree.
    "nondeterministic-walk/storage-1set",
-   "nondeterministic-walk/tablename-nsets",
-   "nondeterministic-walk/lane",
    "concurrent-recordings/tablename-nsets",
 ]);
 
@@ -368,11 +368,14 @@ describe("scope facts behaviour", () => {
             };
             (s.m.modelDef.contents as Record<string, unknown>).hub = hub;
             const shape = s[col];
+            takeScopeFactWalksForTesting();
             const facts = await record(
                s.m.modelDef,
                shape.snapshot,
                shape.lane,
             );
+            // The recording dropped that one source.
+            expect(takeScopeFactWalksForTesting().undecided).toBe(1);
             // The case this guards: two live walks over one pair disagree.
             const one = new Set([a.sourceID]);
             const live = new Set(
@@ -393,6 +396,42 @@ describe("scope facts behaviour", () => {
          },
       );
    }
+
+   it("[lookup-steps/lane] a lookup asks the query's sets only the questions on one walk's path", async () => {
+      const s = shapes(12);
+      const shape = s.lane;
+      const facts = await record(s.m.modelDef, shape.snapshot, shape.lane);
+      /** A set that keeps every ID it is asked about, in order. */
+      const counted = (of: ReadonlySet<string>) => {
+         const asked: string[] = [];
+         const set = {
+            has: (id: string) => {
+               asked.push(id);
+               return of.has(id);
+            },
+         } as unknown as ReadonlySet<string>;
+         return { asked, set };
+      };
+      for (const [stored, rerooted] of shape.pairs) {
+         const a = counted(stored);
+         const b = counted(rerooted);
+         expect(recordedReads(facts, "hub", a.set, b.set)).not.toBe(
+            "unrecorded",
+         );
+         const w1 = counted(stored);
+         const w2 = counted(rerooted);
+         gateReadsOfSource(
+            s.m.modelDef.contents.hub,
+            s.m.modelDef,
+            w1.set,
+            w2.set,
+         );
+         // Each distinct question the walk asks, once: no more for a lookup.
+         expect(a.asked.length + b.asked.length).toBe(
+            new Set(w1.asked).size + new Set(w2.asked).size,
+         );
+      }
+   });
 
    it("[query-pinned-other-snapshot/unrecorded-path] another snapshot reads nothing recorded; one rebuilt over the same tables reads all", async () => {
       const s = shapes(2);

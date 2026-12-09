@@ -21,6 +21,11 @@ import { createHash } from "crypto";
  * pair, bound or not. A walk that took a set's size, iterated it, or read
  * state kept outside the model would break those recorded answers: keep this
  * type as narrow as it is.
+ *
+ * The recording checks it too: it keeps each source's walks as a tree of
+ * their questions, and drops a source whose walks ask different questions
+ * after the same answers. A walk it takes only once per path cannot show
+ * that, so the check catches what it can and the type does the rest.
  */
 export type IdMembership = { has(id: string): boolean };
 

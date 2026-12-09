@@ -432,7 +432,7 @@ export class Model {
               snapshot: Snapshot;
               lane?: ReturnType<ServedCopyServe["scopeLane"]>;
            },
-        ) => Promise<void>)
+        ) => Promise<{ readonly undecided?: readonly string[] } | void>)
       | undefined;
 
    /** Set what {@link recordScopeFactsOver} records through. */
@@ -3325,11 +3325,17 @@ export class Model {
          return;
       }
       try {
-         await record(runtime, {
+         const out = await record(runtime, {
             modelDef,
             snapshot,
             ...(lane ? { lane } : {}),
          });
+         if (out?.undecided?.length) {
+            logger.warn(
+               "Some sources' scope facts were not recorded: a walk was not decided by its answers",
+               { modelPath: this.modelPath, sources: out.undecided },
+            );
+         }
       } catch (err) {
          logger.warn("Could not record this model's scope facts", {
             modelPath: this.modelPath,
