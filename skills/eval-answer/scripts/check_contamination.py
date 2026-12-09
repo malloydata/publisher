@@ -37,7 +37,7 @@ The log is a JSON object:
 `reportedCalls` may also be passed as --reported-calls.
 """
 from __future__ import annotations
-import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import json

@@ -31,7 +31,7 @@ edit is an honest open question; a cluster with a fabricated one is worse than
 nothing.
 """
 from __future__ import annotations
-import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import collections

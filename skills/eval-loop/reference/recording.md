@@ -248,7 +248,7 @@ with no candidate, such as a measurement, still records the key read.
   held-out/cases.jsonl` is a read, and so is `cd held-out`.
 - **What it gets wrong.** A shell command that names a key's file or column
   while searching code (`grep judge_reason *.py`) counts as a read.
-- **On a hosted agent computer**, the chat keeps a copy of the transcript
+- **On a hosted machine**, the chat keeps a copy of the transcript
   only up to 50 MiB, so the audit runs on the box, in the same turn as
   `R end`, where the session's own files are whole.
 

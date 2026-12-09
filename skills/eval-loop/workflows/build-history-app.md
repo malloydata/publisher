@@ -39,7 +39,7 @@ Three cases, by how the rows were loaded (`[storage]` in the set's
   the published history model's `// Tables read:` line is the same as
   the one just written, there is nothing to rebuild: skip steps 1 and 5 and
   give the published app's address.
-- **Each batch is its own table** (a computer without `load_database_table`, or
+- **Each batch is its own table** (a host with no `append` loader, or
   a schema `opt` that does not exist yet). The app reads only the tables that
   exist when you write its model, so every run would have to rebuild it, in
   its own pull request. The one history package for every target needs

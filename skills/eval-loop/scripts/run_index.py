@@ -35,7 +35,7 @@ total query time, and against the previous version's replay, how many queries
 got faster or slower and how many changed rows (`query_replay.compare`).
 """
 from __future__ import annotations
-import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import json

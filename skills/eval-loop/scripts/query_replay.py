@@ -84,7 +84,7 @@ OUTPUT, in <workdir>/runs/<label>/ unless --out says otherwise:
   summary.json   p50, p95, total, slow queries, per source, and the comparison
 """
 from __future__ import annotations
-import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import datetime

@@ -4603,8 +4603,15 @@ class HistoryAppTest(unittest.TestCase):
 # Words retired by the cleanup. Spelled in pieces so this file passes its own check.
 OLD_WORDS = ["sp" + "eed", "fla" + "ke", "change" + "_id", "optimize" + "_quality"]
 # Host-specific names that never appear under skills/.
-HOST_WORDS = ["agent " + "computer", "create_database" + "_table", "stage" + "_work", "cred" + "ible",
-              "cred" + " add", "cred" + " token"]
+HOST_WORDS = ["agent " + "computer", "create_database" + "_table", "load_database" + "_table",
+              "stage" + "_work", "cred" + "ible", "cred" + " add", "cred" + " token",
+              "ms2data/" + "service"]
+TEXT_SUFFIXES = {".py", ".md", ".json", ".jsonl", ".js", ".html", ".css", ".malloy", ".toml", ".txt",
+                 ".sh", ".yaml", ".yml", ".csv"}
+# Named on purpose: a test that parses a hosted client's real tool names,
+# one that asserts the word is absent, and a public samples repository.
+HOST_WORD_EXEMPT = {"eval-loop/scripts/agent_harness_test.py", "eval-loop/scripts/platform_target_test.py",
+                    "eval-answer/reference/coverage-limits.md"}
 # The files the optimize workflows added under skills/eval-loop. Older files
 # still use some of the old words.
 OWNED = ["record.py", "record_test.py", "history_model.py", "flip_triage.py", "sample_logs.py",
@@ -4626,9 +4633,18 @@ class VocabularyTest(unittest.TestCase):
                 self.assertFalse(w in text, f"{f.relative_to(PKG)} says {w!r}")
 
     def test_no_host_name_under_skills(self):
-        for f in ([HERE / x for x in OWNED] + sorted((HERE.parent / "templates" / "history-package").rglob("*.*"))
-                  + sorted((HERE.parent / "workflows").glob("*.md"))):
-            text = f.read_text().lower()
+        # Every text file of the eval skills, and the materialization
+        # references the optimize loop added. The copyright line names the
+        # company and is not a host reference.
+        skills = PKG / "skills"
+        files = [f for d in sorted(skills.glob("eval-*")) for f in sorted(d.rglob("*"))
+                 if f.is_file() and f.suffix in TEXT_SUFFIXES and "__pycache__" not in f.parts]
+        files += [skills / "malloy-materialization" / "reference" / n
+                  for n in ("estimating.md", "tuning.md", "workload.md")]
+        for f in files:
+            if f.relative_to(skills).as_posix() in HOST_WORD_EXEMPT:
+                continue
+            text = "\n".join(l for l in f.read_text().lower().splitlines() if "copyright" not in l)
             for w in HOST_WORDS:
                 self.assertFalse(w in text, f"{f.relative_to(PKG)} says {w!r}")
 

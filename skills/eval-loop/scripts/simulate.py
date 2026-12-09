@@ -87,7 +87,7 @@ prediction and the assumptions), `options.csv` and `predictions.csv` (for the
 options app), and prints the options against the objective.
 """
 from __future__ import annotations
-import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import csv

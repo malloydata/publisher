@@ -95,7 +95,7 @@ class Report(unittest.TestCase):
         self.assertIn("has no [truth] section", text)
 
     def test_a_model_served_elsewhere_needs_no_repo_and_no_truth(self):
-        # An agent computer serves the model itself: nothing to edit, nothing
+        # A hosted machine serves the model itself: nothing to edit, nothing
         # to re-derive keys with, and the run still scores against stored keys.
         d = a_set('[model]\nenvironment = "e"\npackage = "p"\n'
                   'publisher = "http://localhost:4000"\n', [CASE], truth="t")

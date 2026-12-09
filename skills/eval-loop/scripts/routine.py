@@ -63,7 +63,7 @@ the last line printed. The exit status says whether the number can be used:
      there is no number
 """
 from __future__ import annotations
-import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import datetime
@@ -554,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
                          "edit can pass it by what one edit costs")
     ap.add_argument("--no-pages", action="store_true",
                     help="skip building the run's page and the history page (eval.py "
-                         "package and history), as on an agent computer that is thrown "
+                         "package and history), as on a hosted machine that is thrown "
                          "away after the run")
     ap.add_argument("--max-turns", default="40")
     ap.add_argument("--parallel", default="4")

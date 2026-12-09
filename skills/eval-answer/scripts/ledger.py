@@ -22,7 +22,7 @@ ever did that, and 23 run directories exist in the flat shape, so the flat
 shape is the contract and the draft was the bug.
 """
 from __future__ import annotations
-import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import hashlib
 import json
