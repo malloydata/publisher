@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "nd.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"nd_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"nd_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       }
@@ -24,9 +24,50 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/nd/nd.malloy": "persist"
+      "daily@<hammer>/nd/nd.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/nd/nd.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "by_region",
+            "computed": false,
+            "dimension": "by_region"
+          }
+        ],
+        "persist": {
+          "name": "nd_daily"
+        },
+        "sourceID": "daily@<hammer>/nd/nd.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "by_region",
+            "type": "STRUCT(\"region\" VARCHAR, \"region_total\" DOUBLE)[]"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/nd/nd.malloy": {
@@ -76,7 +117,7 @@
         "freshness": null,
         "modelPath": "nd.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -86,9 +127,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "2b4a5fd3342d0b1021f845a61be2f630e13af7d2f8e203eaa1bad0ce7a2667c3",
+        "sourceEntityId": "bfe6279af2a7a8841c7b2c308555775fb83ddb80d3d4a9c63d53ad21ae8f8a2d",
         "sourceID": "daily@<hammer>/nd/nd.malloy",
-        "sql": "sha256:678faa76feba278d"
+        "sql": "sha256:0084ef1fd8b66ddb"
       }
     }
   }

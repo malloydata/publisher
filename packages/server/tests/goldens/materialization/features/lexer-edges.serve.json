@@ -3,7 +3,7 @@
     "buildErrors": {},
     "built": [
       {
-        "name": "注文",
+        "name": "via_sql",
         "tier": "database"
       },
       {
@@ -11,14 +11,14 @@
         "tier": "database"
       },
       {
-        "name": "via_sql",
+        "name": "注文",
         "tier": "database"
       }
     ],
     "verdicts": [
-      "注文:serves",
       "café:serves",
-      "via_sql:serves"
+      "via_sql:serves",
+      "注文:serves"
     ],
     "warnings": []
   },
@@ -66,10 +66,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "café",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
+            "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963"
           }
         ],
         "notConsidered": [
@@ -97,8 +97,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
+          "origin": "materialize",
+          "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963",
           "tableSql": "sha256:d8762ab122ded980",
           "tier": "database",
           "via": "served_copy"
@@ -163,10 +163,10 @@
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "café",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
+            "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963"
           }
         ],
         "query": {
@@ -239,10 +239,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "via_sql",
-            "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede"
+            "tableId": "635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9"
           }
         ],
         "notConsidered": [],
@@ -260,8 +260,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
+          "origin": "materialize",
+          "tableId": "635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9",
           "tableSql": "sha256:2d02156255496fdd",
           "tier": "database",
           "via": "served_copy"

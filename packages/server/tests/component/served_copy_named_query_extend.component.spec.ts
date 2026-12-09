@@ -2,23 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A v1 `#@ persist` source declared as a refinement of a named query
- * (`query: q is base -> { … }`, then `x is q extend { … }`) holds that
- * query's output in its table, as a `->` declaration's does. Through the
- * real host path on DuckDB (publish a version, `PUT …/versions/{v}/manifest`,
- * a second worker loading it and binding the same manifest again):
- *
- * - it is answered from its own table: `servedBy.tableId` is its own content
- *   address, and its verdict serves, over a named query of a persisted
- *   source and of a plain one alike. Before this fix the served copy left it as
- *   written for no named reason: its table was built and never read, every
- *   query recomputed it from the table under it, and its verdict pointed at
- *   a `served-copy-not-served` warning that did not exist;
- * - one declared over a refinement that filters (`y is q extend { where: …
- *   }`, then `x is y extend { … }`) stays as written, since its table holds
- *   the query's rows before that filter, and it says so: a
- *   `refinement_left_as_written` warning on its model, and the verdict names
- *   that reason.
+ * A `#@ persist` source declared as a refinement of a named query
+ * (`query: q is base -> { … }`, then `x is q extend { … }`), read as
+ * `#(materialize)`, its synonym. Through the real host path on DuckDB
+ * (publish a version, `PUT …/versions/{v}/manifest`, a second worker loading
+ * it and binding the same manifest again), it is answered from its own
+ * table: `servedBy.tableId` is its own content address, and its verdict
+ * serves, over a named query of a persisted source and of a plain one alike,
+ * and over a refinement that filters, whose rows `#(materialize)` stores as
+ * written. A refinement of it with its own `#@ persist` is an extension
+ * table, served from its own table too.
  *
  * Each table holds a sentinel no live answer gives (`n` is 100 per row), so
  * a served answer shows which table it read.
@@ -335,7 +328,7 @@ describe("a persist declared as a refinement of a named query", () => {
          expect(answer.t).toBe(200);
          expect(answer.servedBy).toMatchObject({
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             tier: "database",
             via: "served_copy",
             tableId: entityOf.user_sessions,
@@ -343,58 +336,47 @@ describe("a persist declared as a refinement of a named query", () => {
       }, 300_000);
    }
 
-   it("over a refinement that filters: stays as written, and says why", async () => {
-      const { pkg } = await publishAndBind(OVER_FILTERED);
-      const warnings = servedCopyWarnings(pkg).filter(
-         (w) => w.model === MODEL_PATH && w.subject === "user_sessions",
-      );
-      expect(warnings.map((w) => w.reason)).toEqual([
-         "refinement_left_as_written",
-      ]);
-      const verdict = verdictOf(pkg, "user_sessions");
-      expect(verdict).toMatchObject({ verdict: "live", reason: "served_copy" });
-      expect(
-         verdict.notServedIn?.find((n) => n.model === MODEL_PATH)?.reasons,
-      ).toEqual(["refinement_left_as_written"]);
-      expect(verdict.message).not.toContain("not_rerooted");
-      // Answered live, as written: the filter keeps one row.
+   it("over a refinement that filters: stored as written and served from its own table, as #(materialize) is", async () => {
+      // `#@ persist` on a source is `#(materialize)`'s synonym, which stores
+      // the source with its inherited filter applied, so the served copy
+      // re-roots it on its table rather than leave it as written.
+      const { pkg, entityOf } = await publishAndBind(OVER_FILTERED);
+      expect(servedCopyWarnings(pkg)).toEqual([]);
+      expect(verdictOf(pkg, "user_sessions")).toMatchObject({
+         verdict: "serves",
+         tier: "database",
+      });
       const answer = await total(pkg);
-      expect(answer.t).toBe(1);
-      expect(answer.servedBy?.kind ?? "live").toBe("live");
+      // The planted table's sentinel: it is the table that answered.
+      expect(answer.t).toBe(200);
+      expect(answer.servedBy).toMatchObject({
+         kind: "materialized",
+         origin: "materialize",
+         tableId: entityOf.user_sessions,
+      });
    }, 300_000);
 });
 
-describe("a persisted refinement the served copy leaves as written", () => {
-   it("read through a re-rooted base, by design: `through_base`, not a defect", async () => {
-      const { pkg } = await publishAndBind(THROUGH_BASE);
-      expect(verdictOf(pkg, "user_sessions").verdict).toBe("serves");
-      const verdict = verdictOf(pkg, "sessions_by_user");
-      // Its model and the importer read it through the base alike.
-      expect(verdict.notServedIn?.map((n) => n.model)).toContain(MODEL_PATH);
-      for (const n of verdict.notServedIn ?? []) {
-         expect([n.model, n.reasons]).toEqual([n.model, ["through_base"]]);
-      }
-      expect(verdict.message).not.toContain("Publisher defect");
-      expect(verdict.message).toContain("by design");
-      expect(
-         servedCopyWarnings(pkg).filter(
-            (w) => w.subject === "sessions_by_user",
-         ),
-      ).toEqual([]);
-   }, 300_000);
-
-   it("whose base a later pass dropped: says so, rather than nothing", async () => {
-      const { pkg } = await publishAndBind(BASE_DROPPED);
-      const reasonsOf = (name: string) =>
-         servedCopyWarnings(pkg)
-            .filter((w) => w.model === MODEL_PATH && w.subject === name)
-            .map((w) => w.reason);
-      expect(reasonsOf("mid")).toEqual(["refinement_left_as_written"]);
-      expect(reasonsOf("dn")).toEqual(["refinement_left_as_written"]);
-      const verdict = verdictOf(pkg, "dn");
-      expect(
-         verdict.notServedIn?.find((n) => n.model === MODEL_PATH)?.reasons,
-      ).toEqual(["refinement_left_as_written"]);
-      expect(verdict.message).not.toContain("not_rerooted");
-   }, 300_000);
+describe("a persisted refinement, read as #(materialize)", () => {
+   // A refinement with its own `#@ persist` is a `#(materialize)` extension
+   // table: re-rooted on its own table, never left as written.
+   for (const [what, model, names] of [
+      [
+         "over a re-rooted base",
+         THROUGH_BASE,
+         ["user_sessions", "sessions_by_user"],
+      ],
+      ["over a base that filters", BASE_DROPPED, ["mid", "dn"]],
+   ] as const) {
+      it(`${what}: serves each from its own table, with no warning`, async () => {
+         const { pkg } = await publishAndBind(model);
+         for (const name of names) {
+            expect({ name, verdict: verdictOf(pkg, name).verdict }).toEqual({
+               name,
+               verdict: "serves",
+            });
+         }
+         expect(servedCopyWarnings(pkg)).toEqual([]);
+      }, 300_000);
+   }
 });

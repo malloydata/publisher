@@ -13,7 +13,7 @@ type: pv_base__served is {
 import "raw.malloy"
 
 #@ persist name="pv_base"
-source: pv_base is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792')::pv_base__served extend {
+source: pv_base is duckdb.virtual('cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2')::pv_base__served extend {
   private rename:
     id__stored is id
   dimension:

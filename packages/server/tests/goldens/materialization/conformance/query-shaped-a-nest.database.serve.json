@@ -13,7 +13,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"nested\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"nested\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"nested\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"nested\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "subject": "nested"
       }
     ]
@@ -62,10 +62,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "nested",
-            "tableId": "4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732"
+            "tableId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c"
           }
         ],
         "notConsidered": [],
@@ -84,8 +84,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732",
+          "origin": "materialize",
+          "tableId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c",
           "tableSql": "sha256:155a6d75841ba08d",
           "tier": "database",
           "via": "served_copy"
@@ -144,10 +144,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "nested",
-            "tableId": "4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732"
+            "tableId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c"
           }
         ],
         "notConsidered": [],
@@ -166,8 +166,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732",
+          "origin": "materialize",
+          "tableId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c",
           "tableSql": "sha256:9317cd8d1916c263",
           "tier": "database",
           "via": "served_copy"

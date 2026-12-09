@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "chv.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"chv_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"chv_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "chv.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"chv_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"chv_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/chv/chv.malloy": [],
-          "rollup@<hammer>/chv/chv.malloy": [
-            "daily@<hammer>/chv/chv.malloy"
-          ]
+          "rollup@<hammer>/chv/chv.malloy": []
         },
         "order": [
           "daily@<hammer>/chv/chv.malloy",
@@ -38,10 +36,82 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/chv/chv.malloy": "persist",
-      "rollup@<hammer>/chv/chv.malloy": "persist"
+      "daily@<hammer>/chv/chv.malloy": "materialize",
+      "rollup@<hammer>/chv/chv.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/chv/chv.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "chv_daily"
+        },
+        "sourceID": "daily@<hammer>/chv/chv.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/chv/chv.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "t",
+            "computed": false,
+            "dimension": "t"
+          }
+        ],
+        "persist": {
+          "name": "chv_rollup"
+        },
+        "sourceID": "rollup@<hammer>/chv/chv.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "t",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/chv/chv.malloy": {
@@ -70,9 +140,7 @@
               "sourceID": "daily@<hammer>/chv/chv.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/chv/chv.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/chv/chv.malloy"
             }
           ]
@@ -106,7 +174,7 @@
         "freshness": null,
         "modelPath": "chv.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -116,9 +184,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "dd81ffda61591cfd3fdd71ca8b05a84ef34a4c12e0aff4fa37a29bfefc5097f0",
+        "sourceEntityId": "c769d21dc9ce4fad6adb1e55b632d9b4cc0825ff305631d1d657f7a955f8ac84",
         "sourceID": "daily@<hammer>/chv/chv.malloy",
-        "sql": "sha256:2129be708a38f3b9"
+        "sql": "sha256:229dac79bc19247b"
       },
       "rollup@<hammer>/chv/chv.malloy": {
         "annotationFields": {
@@ -139,7 +207,7 @@
         "freshness": null,
         "modelPath": "chv.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -149,9 +217,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "916655bef3e5990a7592e3ee3b894aa63bafa69315263fd5dda140675acf7581",
+        "sourceEntityId": "822055b4ffed81a7790f96838a260ebecad676e1e5a0dfdedfa8b1d26f4e9170",
         "sourceID": "rollup@<hammer>/chv/chv.malloy",
-        "sql": "sha256:42c56b3850e482d2"
+        "sql": "sha256:9cf2f52437045a25"
       }
     }
   }

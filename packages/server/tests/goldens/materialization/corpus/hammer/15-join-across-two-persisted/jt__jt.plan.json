@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "jt.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"jt_orders_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"jt_orders_t\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "orders"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"regions\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"regions\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "jt.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"jt_regions_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"jt_regions_t\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "regions"
       }
@@ -26,22 +26,92 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "orders@<hammer>/jt/jt.malloy": [
-            "regions@<hammer>/jt/jt.malloy"
-          ],
+          "orders@<hammer>/jt/jt.malloy": [],
           "regions@<hammer>/jt/jt.malloy": []
         },
         "order": [
-          "regions@<hammer>/jt/jt.malloy",
-          "orders@<hammer>/jt/jt.malloy"
+          "orders@<hammer>/jt/jt.malloy",
+          "regions@<hammer>/jt/jt.malloy"
         ]
       }
     ],
     "kinds": {
-      "orders@<hammer>/jt/jt.malloy": "persist",
-      "regions@<hammer>/jt/jt.malloy": "persist"
+      "orders@<hammer>/jt/jt.malloy": "materialize",
+      "regions@<hammer>/jt/jt.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "orders@<hammer>/jt/jt.malloy": {
+        "buildSourceName": "orders__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          }
+        ],
+        "persist": {
+          "name": "jt_orders_t"
+        },
+        "sourceID": "orders@<hammer>/jt/jt.malloy",
+        "sourceName": "orders",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region_id",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "regions@<hammer>/jt/jt.malloy": {
+        "buildSourceName": "regions__mat",
+        "columns": [
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          },
+          {
+            "column": "region_name",
+            "computed": false,
+            "dimension": "region_name"
+          }
+        ],
+        "persist": {
+          "name": "jt_regions_t"
+        },
+        "sourceID": "regions@<hammer>/jt/jt.malloy",
+        "sourceName": "regions",
+        "storedColumns": [
+          {
+            "name": "region_id",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "region_name",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "orders@<hammer>/jt/jt.malloy": {
@@ -67,13 +137,11 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "regions@<hammer>/jt/jt.malloy"
+              "sourceID": "orders@<hammer>/jt/jt.malloy"
             },
             {
-              "dependsOn": [
-                "regions@<hammer>/jt/jt.malloy"
-              ],
-              "sourceID": "orders@<hammer>/jt/jt.malloy"
+              "dependsOn": [],
+              "sourceID": "regions@<hammer>/jt/jt.malloy"
             }
           ]
         ]
@@ -106,7 +174,7 @@
         "freshness": null,
         "modelPath": "jt.malloy",
         "name": "orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -116,9 +184,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8",
+        "sourceEntityId": "dba3e33403180c698b0572df78bb1bd1b671a89a9065f6495df15813ad4b9a57",
         "sourceID": "orders@<hammer>/jt/jt.malloy",
-        "sql": "sha256:5c7588100ef75475"
+        "sql": "sha256:9aeb22506bd0da55"
       },
       "regions@<hammer>/jt/jt.malloy": {
         "annotationFields": {
@@ -139,7 +207,7 @@
         "freshness": null,
         "modelPath": "jt.malloy",
         "name": "regions",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -149,9 +217,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f",
+        "sourceEntityId": "1a86ed704c023e3e1689b74d3eea88156607495adf3be97bdb255b124f382f14",
         "sourceID": "regions@<hammer>/jt/jt.malloy",
-        "sql": "sha256:9d2841e3691b367b"
+        "sql": "sha256:39bf1417252d3f12"
       }
     }
   }

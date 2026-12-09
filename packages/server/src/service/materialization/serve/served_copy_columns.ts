@@ -32,6 +32,8 @@ import {
    storedColumnReadPlan,
    storedTypeServesAs,
    type BigIntegerReadOptions,
+   spelledNativeType,
+   storedMalloyTypeFor,
 } from "../stored_column_types";
 import { fieldNotes } from "../text/field_notes";
 import {
@@ -113,6 +115,27 @@ function recordTypeText(fields: unknown, depth: number): string | undefined {
 function isListOrRecord(field: unknown): boolean {
    const type = (field as { type?: unknown } | undefined)?.type;
    return type === "array" || type === "record";
+}
+
+/**
+ * Whether a list or record column the warehouse holds as `native` reads back
+ * as live's shape for `field`: true for any other field, or when the type
+ * cannot be judged (no dialect).
+ */
+function nativeReadsAsLive(
+   native: string,
+   dialect: unknown,
+   field: unknown,
+): boolean {
+   if (!isListOrRecord(field) || typeof dialect !== "string") return true;
+   let spelled: string | undefined;
+   try {
+      spelled = spelledNativeType(native, dialect);
+   } catch {
+      return true;
+   }
+   // A DuckDB LIST or STRUCT is already in the spelling a stored type takes.
+   return storedMalloyTypeFor(spelled ?? native, field, true) !== undefined;
 }
 
 /** How a caller's detail names a column the author's source hides. */
@@ -400,8 +423,15 @@ function materializedOwnColumns(
       castTo: ReadonlyMap<string, "boolean" | "date">;
    },
 ): { columns: ServedColumn[]; columnsLeftOut: string[] } | undefined {
-   const { binding, node, sourceName, fieldsByName, timeframeOf, problems } =
-      subject;
+   const {
+      binding,
+      node,
+      sourceName,
+      def,
+      fieldsByName,
+      timeframeOf,
+      problems,
+   } = subject;
    const { stored, lineage, leftOut, castTo } = read;
    const columns: ServedColumn[] = [];
    const columnsLeftOut: string[] = [];
@@ -449,6 +479,31 @@ function materializedOwnColumns(
                subject.columnRef(c.column),
                fieldsByName.get(c.dimension),
                nativeTypeLookup(binding.nativeSchema)(c.column),
+            ),
+         );
+         continue;
+      }
+      // A list or record the warehouse holds in a type that does not read
+      // back as live's shape (a list held as JSON) is left out the same way,
+      // named with the type the table holds: declared as live's, it would
+      // be read as that type, not live's.
+      const native = nativeTypeLookup(binding.nativeSchema)(c.column);
+      if (
+         type !== undefined &&
+         native !== undefined &&
+         !nativeReadsAsLive(
+            native,
+            (def as { dialect?: unknown }).dialect,
+            fieldsByName.get(c.dimension),
+         )
+      ) {
+         columnsLeftOut.push(c.column);
+         subject.leftOutWhy.set(
+            c.column,
+            leftOutPhrase(
+               subject.columnRef(c.column),
+               fieldsByName.get(c.dimension),
+               native,
             ),
          );
          continue;

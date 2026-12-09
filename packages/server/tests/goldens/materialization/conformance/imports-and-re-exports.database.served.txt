@@ -14,7 +14,7 @@ type: daily__served is {
 import "raw.malloy"
 
 #@ persist name="daily"
-source: daily is duckdb.virtual('59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632')::daily__served extend {
+source: daily is duckdb.virtual('a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9')::daily__served extend {
   measure: grand is total.sum()
 }
 

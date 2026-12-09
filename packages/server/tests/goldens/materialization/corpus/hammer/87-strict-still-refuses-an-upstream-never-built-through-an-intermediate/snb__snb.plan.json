@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "snb.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"snb_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"snb_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "snb.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"snb_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"snb_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/snb/snb.malloy": [],
-          "rollup@<hammer>/snb/snb.malloy": [
-            "daily@<hammer>/snb/snb.malloy"
-          ]
+          "rollup@<hammer>/snb/snb.malloy": []
         },
         "order": [
           "daily@<hammer>/snb/snb.malloy",
@@ -38,10 +36,64 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/snb/snb.malloy": "persist",
-      "rollup@<hammer>/snb/snb.malloy": "persist"
+      "daily@<hammer>/snb/snb.malloy": "materialize",
+      "rollup@<hammer>/snb/snb.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/snb/snb.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "snb_daily"
+        },
+        "sourceID": "daily@<hammer>/snb/snb.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/snb/snb.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "snb_rollup"
+        },
+        "sourceID": "rollup@<hammer>/snb/snb.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/snb/snb.malloy": {
@@ -70,9 +122,7 @@
               "sourceID": "daily@<hammer>/snb/snb.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/snb/snb.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/snb/snb.malloy"
             }
           ]
@@ -102,7 +152,7 @@
         "freshness": null,
         "modelPath": "snb.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -112,9 +162,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "432945af4a72e0facd92c4998840b95f47d3ad1963211977be51bf52921314d5",
+        "sourceEntityId": "d504decc0681a1877302407d36b58a0c72cde4b6c1e5a00ed91a66080a5ed3fe",
         "sourceID": "daily@<hammer>/snb/snb.malloy",
-        "sql": "sha256:9b0b54d8a7861ccb"
+        "sql": "sha256:9d4c63436f585cf3"
       },
       "rollup@<hammer>/snb/snb.malloy": {
         "annotationFields": {
@@ -131,7 +181,7 @@
         "freshness": null,
         "modelPath": "snb.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -141,9 +191,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "8f067150c16e8a60bcd4fb8d4db1a38763cdf8254bc941872e56f2a680971e9f",
+        "sourceEntityId": "bab0d15dcbf302f23076d95b9aa37b1dce7b24dcd1713bf1f59233e661e112a2",
         "sourceID": "rollup@<hammer>/snb/snb.malloy",
-        "sql": "sha256:4d291fa5582b4557"
+        "sql": "sha256:5bde49e9c1d5a4ce"
       }
     }
   }

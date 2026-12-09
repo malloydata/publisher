@@ -4,15 +4,24 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "pv_base"
       }
     ],
     "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "pv_base@<pkg>/m.malloy": []
+        },
+        "order": [
+          "pv_base@<pkg>/m.malloy"
+        ]
+      },
       {
         "connectionName": "duckdb",
         "dependsOn": {
@@ -23,22 +32,63 @@
         "order": [
           "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy"
         ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "pv_base@<pkg>/m.malloy": []
-        },
-        "order": [
-          "pv_base@<pkg>/m.malloy"
-        ]
       }
     ],
     "kinds": {
-      "pv_base@<pkg>/m.malloy": "persist",
+      "pv_base@<pkg>/m.malloy": "materialize",
       "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy": "view"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "pv_base@<pkg>/m.malloy": {
+        "buildSourceName": "pv_base__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "pv_base"
+        },
+        "sourceID": "pv_base@<pkg>/m.malloy",
+        "sourceName": "pv_base",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "pv_base@<pkg>/m.malloy": {
@@ -58,7 +108,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "pv_base"
@@ -71,10 +121,8 @@
         "nodes": [
           [
             {
-              "dependsOn": [
-                "pv_base@<pkg>/m.malloy"
-              ],
-              "sourceID": "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy"
+              "dependsOn": [],
+              "sourceID": "pv_base@<pkg>/m.malloy"
             }
           ]
         ]
@@ -84,8 +132,10 @@
         "nodes": [
           [
             {
-              "dependsOn": [],
-              "sourceID": "pv_base@<pkg>/m.malloy"
+              "dependsOn": [
+                "pv_base@<pkg>/m.malloy"
+              ],
+              "sourceID": "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy"
             }
           ]
         ]
@@ -122,13 +172,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "pv_base",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
+        "sourceEntityId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
         "sourceID": "pv_base@<pkg>/m.malloy",
-        "sql": "sha256:1c11c4f32b8df464"
+        "sql": "sha256:39c379d1a9e6f2cd"
       },
       "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy": {
         "annotationFields": {

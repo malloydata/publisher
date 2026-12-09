@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"spaced\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"spaced\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"spaced\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"spaced\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "spaced"
       }
@@ -24,9 +24,41 @@
       }
     ],
     "kinds": {
-      "spaced@<pkg>/m.malloy": "persist"
+      "spaced@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "spaced@<pkg>/m.malloy": {
+        "buildSourceName": "spaced__mat",
+        "columns": [
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "line total",
+            "computed": false,
+            "dimension": "line total"
+          }
+        ],
+        "persist": {
+          "name": "spaced"
+        },
+        "sourceID": "spaced@<pkg>/m.malloy",
+        "sourceName": "spaced",
+        "storedColumns": [
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "line total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "spaced@<pkg>/m.malloy": {
@@ -41,7 +73,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"spaced\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"spaced\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"spaced\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"spaced\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "spaced"
@@ -84,13 +116,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "spaced",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "5af4cda2cb1755ea8666a6d3d3846c41477f2dbc3de37ef4b5618385021eb460",
+        "sourceEntityId": "ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44",
         "sourceID": "spaced@<pkg>/m.malloy",
-        "sql": "sha256:202972a170247e14"
+        "sql": "sha256:fd9af7539496e7df"
       }
     }
   }

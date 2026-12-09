@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"q\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"q\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "uxp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"uxp_q\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"uxp_q\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "q"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"r\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"r\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "uxp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"uxp_r\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"uxp_r\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "r"
       }
@@ -36,10 +36,55 @@
       }
     ],
     "kinds": {
-      "q@<hammer>/uxp/uxp.malloy": "persist",
-      "r@<hammer>/uxp/uxp.malloy": "persist"
+      "q@<hammer>/uxp/uxp.malloy": "materialize",
+      "r@<hammer>/uxp/uxp.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "q@<hammer>/uxp/uxp.malloy": {
+        "buildSourceName": "q__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          }
+        ],
+        "persist": {
+          "name": "uxp_q"
+        },
+        "sourceID": "q@<hammer>/uxp/uxp.malloy",
+        "sourceName": "q",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "r@<hammer>/uxp/uxp.malloy": {
+        "buildSourceName": "r__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          }
+        ],
+        "persist": {
+          "name": "uxp_r"
+        },
+        "sourceID": "r@<hammer>/uxp/uxp.malloy",
+        "sourceName": "r",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "q@<hammer>/uxp/uxp.malloy": {
@@ -94,7 +139,7 @@
         "freshness": null,
         "modelPath": "uxp.malloy",
         "name": "q",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -104,9 +149,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "b15e6875eea713c93b2eb1f6b69195a23fd62c6eed9033ab465e3a2c48b01fa4",
+        "sourceEntityId": "0e937323362616fe9e0464b27f9b3356b5ad7c5a43dd8009d7e5b05b6a976ddc",
         "sourceID": "q@<hammer>/uxp/uxp.malloy",
-        "sql": "sha256:69cfd89fadef853f"
+        "sql": "sha256:536749da07a2beb4"
       },
       "r@<hammer>/uxp/uxp.malloy": {
         "annotationFields": {
@@ -123,7 +168,7 @@
         "freshness": null,
         "modelPath": "uxp.malloy",
         "name": "r",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -133,9 +178,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "b05ff593c05baa5c661267ddc1867e6e45221c23710dd944fe0ad9bc4b18b85c",
+        "sourceEntityId": "8098fa01338e318a8f81eb3b5d306e1775cd363da28168606cbc0cae75c46991",
         "sourceID": "r@<hammer>/uxp/uxp.malloy",
-        "sql": "sha256:66a5240dddbb1bee"
+        "sql": "sha256:79df8e21a783d747"
       }
     }
   }

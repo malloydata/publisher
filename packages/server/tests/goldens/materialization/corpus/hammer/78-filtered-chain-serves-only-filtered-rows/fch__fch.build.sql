@@ -5,23 +5,54 @@
 -- ==== source deals
 -- sourceID: deals@<hammer>/fch/fch.malloy
 -- connection: orders_pg
--- sourceEntityId: 236df6a74f584bdafe1071b6d0692bc163b8b7624800d74054b385d11d24afad
--- compiler key: 0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586
+-- sourceEntityId: 947b6d6ec8cbd35fdd33d464ffd75a70f140404cf88c0b84af987d37656a2682
+-- compiler key: 947b6d6ec8cbd35fdd33d464ffd75a70f140404cf88c0b84af987d37656a2682 (the sourceEntityId)
 -- build SQL:
-SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals
+SELECT 
+   base."deal_id" as "deal_id",
+   base."amount" as "amount",
+   base."is_deleted" as "is_deleted",
+   base."is_open" as "is_open"
+FROM (SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals) as base
+WHERE COALESCE(NOT base."is_deleted",TRUE)
 
 -- ==== source pipeline_now
 -- sourceID: pipeline_now@<hammer>/fch/fch.malloy
 -- connection: orders_pg
--- sourceEntityId: 3cf1e97a12cdd2c16a7efae6a0df2f0dd4aba0fdf914b73e31a0ac03ed725260
--- compiler key: 0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586
+-- reads: deals@<hammer>/fch/fch.malloy
+-- sourceEntityId: 2d371a3aa9373b0c8a72e2e37da99e41fe54e96f2139ec91821674036708fe50
+-- compiler key: 2d371a3aa9373b0c8a72e2e37da99e41fe54e96f2139ec91821674036708fe50 (the sourceEntityId)
 -- build SQL:
-SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals
+WITH __stage0 AS (
+  SELECT 
+     base."deal_id" as "deal_id",
+     base."amount" as "amount",
+     base."is_deleted" as "is_deleted",
+     base."is_open" as "is_open"
+  FROM (SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals) as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
+SELECT 
+   base."deal_id" as "deal_id",
+   base."amount" as "amount",
+   base."is_deleted" as "is_deleted",
+   base."is_open" as "is_open"
+FROM __stage0 as base
+WHERE (COALESCE(NOT base."is_deleted",TRUE))
+AND (base."is_open")
+-- build SQL with every other planned source built:
+SELECT 
+   base."deal_id" as "deal_id",
+   base."amount" as "amount",
+   base."is_deleted" as "is_deleted",
+   base."is_open" as "is_open"
+FROM built.deals as base
+WHERE (COALESCE(NOT base."is_deleted",TRUE))
+AND (base."is_open")
 
 -- generated files
 
 -- ==== <hammer>/fch/fch.malloy
-##! experimental.persistence
 ##! experimental.persistence
 
 source: all_deals is orders_pg.sql('SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals')
@@ -36,9 +67,49 @@ source: pipeline_now is deals extend {
   where: is_open
 }
 
-#@ persist name="fch_deals_tbl"
-source: deals__persist is deals
+-- ==== <hammer>/fch/fch.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { deals__mat } from 'fch.malloy.0.materialize-level.malloy'
+source: all_deals is orders_pg.sql('SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals')
+
+                               
+source: deals is deals__mat extend {
+  where: not is_deleted
+}
+
+                              
+source: pipeline_now is deals extend {
+  where: is_open
+}
+
+-- ==== <hammer>/fch/fch.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { deals__mat__base is deals } from 'fch.malloy'
 
 #@ persist name="fch_deals_tbl"
+source: deals__mat is deals__mat__base -> {
+  select:
+    deal_id,
+    amount,
+    is_deleted,
+    is_open
+}
+
+-- ==== <hammer>/fch/fch.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { pipeline_now__mat__base is pipeline_now } from 'fch.malloy.0.materialize-build.malloy'
+
 #@ persist name="fch_open_tbl"
-source: pipeline_now__persist is pipeline_now
+source: pipeline_now__mat is pipeline_now__mat__base -> {
+  select:
+    deal_id,
+    amount,
+    is_deleted,
+    is_open
+}
+
+-- ==== <hammer>/fch/fch.malloy.materialize.malloy
+##! experimental.persistence
+import { deals__mat } from 'fch.malloy.0.materialize-level.malloy'
+import { pipeline_now__mat } from 'fch.malloy.1.materialize-level.malloy'

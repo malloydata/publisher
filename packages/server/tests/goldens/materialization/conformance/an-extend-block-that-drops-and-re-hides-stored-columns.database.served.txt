@@ -2,37 +2,35 @@
 
 // ==== <pkg>/m.malloy
 ##! experimental { persistence access_modifiers }
-##! experimental { virtual_source }
+##! experimental { virtual_source access_modifiers }
 type: rehidden__served is {
    id::number,
    segment::string,
-   home_region::string
+   region_raw::string
 }
 type: dropped__served is {
    id::number,
    region::string,
-   amount::number,
-   status::string
+   amount::number
 }
 
 import "raw.malloy"
 
 #@ persist name="dropped"
-source: dropped is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792')::dropped__served extend {
+source: dropped is duckdb.virtual('baad1890ef1e75c7ee3cf0080e36a326ba06bf1c153548bf4e4f79374477f545')::dropped__served extend {
   private rename:
     id__stored is id
   dimension:
     id is id__stored::"BIGINT"
-  except: status
+  
   measure: total is amount.sum()
 }
 
 #@ persist name="rehidden"
-source: rehidden is duckdb.virtual('d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e')::rehidden__served extend {
-  rename: region_raw is home_region
-} include { internal: region_raw; public: * } extend {
-  private rename:
+source: rehidden is duckdb.virtual('1b13fe4ddce7cf5710757591f52c3bd0dda8664ab18db4913f86212b1e1c7f67')::rehidden__served extend {
+  rename:
     id__stored is id
+} include { public: *; private: id__stored; internal: region_raw } extend {
   dimension:
     id is id__stored::"BIGINT"
   measure: n is count()

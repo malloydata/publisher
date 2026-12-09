@@ -5,36 +5,46 @@
 -- ==== source counts
 -- sourceID: counts@<hammer>/dcr/dcr.malloy
 -- connection: orders_pg
--- sourceEntityId: 9649ac4da618f5bf43b41ba01ae55ea8b1bc4b58c0b17c888f1f64ad1e93bb30
--- compiler key: 9649ac4da618f5bf43b41ba01ae55ea8b1bc4b58c0b17c888f1f64ad1e93bb30 (the sourceEntityId)
+-- sourceEntityId: 7c11a282086efacaca49b0a6ce26cbe48bc25fa22c9286049f00ecc278b3f632
+-- compiler key: 7c11a282086efacaca49b0a6ce26cbe48bc25fa22c9286049f00ecc278b3f632 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COUNT(1) as "order_count"
+  FROM public.dcr_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COUNT(1) as "order_count"
-FROM public.dcr_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."order_count" as "order_count"
+FROM __stage0 as base
 
 -- ==== source daily
 -- sourceID: daily@<hammer>/dcr/dcr.malloy
 -- connection: orders_pg
--- reads: counts@<hammer>/dcr/dcr.malloy
--- sourceEntityId: 4670d7babf11d94680862c23003c6f6982bdf24affcc6e0a1c8e38be88a7d40a
--- compiler key: 4670d7babf11d94680862c23003c6f6982bdf24affcc6e0a1c8e38be88a7d40a (the sourceEntityId)
+-- sourceEntityId: 343d6c24975e7f9939fde9dce0d16a5e7958c2e8b5b97904d4d16f6ed6f221e4
+-- compiler key: 343d6c24975e7f9939fde9dce0d16a5e7958c2e8b5b97904d4d16f6ed6f221e4 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.dcr_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.dcr_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/dcr/dcr.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/dcr/dcr.malloy
--- sourceEntityId: 7198faaf8672ba01060bb77f1ae48c2820d856f5a172a1d9962efdb8094e749e
--- compiler key: 7198faaf8672ba01060bb77f1ae48c2820d856f5a172a1d9962efdb8094e749e (the sourceEntityId)
+-- sourceEntityId: ed4ade1f189e9cbb308ab88aab861b53967195ca468724d6c1866b045d80c784
+-- compiler key: ed4ade1f189e9cbb308ab88aab861b53967195ca468724d6c1866b045d80c784 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -51,34 +61,27 @@ WITH __stage0 AS (
   FROM public.dcr_orders as base
   GROUP BY 1
 )
+, __stage2 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total",
+     COALESCE((
+          SELECT SUM(a.val) as value
+          FROM (
+            SELECT UNNEST(list(distinct {key:c_0."order_date", val: CASE WHEN c_0."order_date" IS NOT NULL THEN c_0."order_count" END})) a
+          )
+        ),0) as "orders"
+  FROM __stage0 as base
+   LEFT JOIN __stage1 AS c_0
+    ON base."order_date"=c_0."order_date"
+)
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total",
-   COALESCE((
-        SELECT SUM(a.val) as value
-        FROM (
-          SELECT UNNEST(list(distinct {key:c_0."order_date", val: CASE WHEN c_0."order_date" IS NOT NULL THEN c_0."order_count" END})) a
-        )
-      ),0) as "orders"
-FROM __stage0 as base
- LEFT JOIN __stage1 AS c_0
-  ON base."order_date"=c_0."order_date"
--- build SQL with every other planned source built:
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total",
-   COALESCE((
-        SELECT SUM(a.val) as value
-        FROM (
-          SELECT UNNEST(list(distinct {key:c_0."order_date", val: CASE WHEN c_0."order_date" IS NOT NULL THEN c_0."order_count" END})) a
-        )
-      ),0) as "orders"
-FROM built.daily as base
- LEFT JOIN built.counts AS c_0
-  ON base."order_date"=c_0."order_date"
+   base."grand_total" as "grand_total",
+   base."orders" as "orders"
+FROM __stage2 as base
 
 -- generated files
 
--- ==== <hammer>/dcr/dcr.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/dcr/dcr.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.dcr_orders')
@@ -104,44 +107,29 @@ source: rollup is daily -> {
     orders is c.order_count.sum()
 }
 
-#@ persist name="dcr_counts"
-source: counts__persist is counts
-
-#@ persist name="dcr_daily"
-source: daily__persist is daily
-
-#@ persist name="dcr_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/dcr/dcr.malloy (text 2 of 2)
+-- ==== <hammer>/dcr/dcr.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.dcr_orders')
+import { counts__mat__base is counts } from 'dcr.malloy'
+import { daily__mat__base is daily } from 'dcr.malloy'
+import { rollup__mat__base is rollup } from 'dcr.malloy'
 
 #@ persist name="dcr_counts"
-source: counts is orders -> {
-  group_by: order_date
-  aggregate: order_count is count()
+source: counts__mat is counts__mat__base -> {
+  select:
+    order_date,
+    order_count
 }
 
 #@ persist name="dcr_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-} extend {
-  join_one: c is counts on order_date = c.order_date
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
 }
-
-                            
-source: rollup is daily -> {
-  aggregate:
-    grand_total is total_amount.sum()
-    orders is c.order_count.sum()
-}
-
-#@ persist name="dcr_daily"
-source: daily__persist is daily
 
 #@ persist name="dcr_rollup"
-source: rollup__persist is rollup
+source: rollup__mat is rollup__mat__base -> {
+  select:
+    grand_total,
+    orders
+}

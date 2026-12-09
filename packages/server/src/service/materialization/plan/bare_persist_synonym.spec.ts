@@ -329,6 +329,28 @@ source: pb is raw2 -> { group_by: id, e }
       expect(refused.map((r) => r.reason)).toEqual(["upstream_table_unusable"]);
    });
 
+   for (const spelling of ["#@ persist", "#(materialize)"]) {
+      it(`plans a ${spelling} source the file does not export`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `##! experimental { persistence }
+source: t is duckdb.sql("SELECT 1 AS a, 2 AS b")
+${spelling}
+source: q is t -> { group_by: a }
+${spelling}
+source: r is t -> { group_by: b }
+export { r }
+`,
+         });
+         const plan = derivePackagePlan(c, null).plan;
+         expect(
+            Object.values(plan?.sources ?? {})
+               .map((s) => s.name)
+               .sort(),
+         ).toEqual(["q", "r"]);
+         expect(Object.values(plan?.refusedSources ?? {})).toEqual([]);
+      });
+   }
+
    it("plans a #@ persist source declared under a dot directory, as #(materialize)", async () => {
       const { c } = await packages.plan({
          ".lib/b.malloy": `##! experimental { persistence }

@@ -16,7 +16,7 @@ import "raw.malloy"
 
 #(carries) ["pii", "none"]
 #@ persist name="classified"
-source: classified is duckdb.virtual('7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2')::classified__served extend {
+source: classified is duckdb.virtual('38ce5f3db9c65fb2c67e1dd4e7e5d6d52666932eabcb5ddc9b2ad503b52cfeeb')::classified__served extend {
   private rename:
     customer_id__stored is customer_id
   dimension:

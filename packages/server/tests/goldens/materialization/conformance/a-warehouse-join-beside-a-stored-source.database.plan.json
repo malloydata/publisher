@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"cust_b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"cust_b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "cust_b"
       }
@@ -24,9 +24,41 @@
       }
     ],
     "kinds": {
-      "cust_b@<pkg>/m.malloy": "persist"
+      "cust_b@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "cust_b@<pkg>/m.malloy": {
+        "buildSourceName": "cust_b__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "segment",
+            "computed": false,
+            "dimension": "segment"
+          }
+        ],
+        "persist": {
+          "name": "cust_b"
+        },
+        "sourceID": "cust_b@<pkg>/m.malloy",
+        "sourceName": "cust_b",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "segment",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "cust_b@<pkg>/m.malloy": {
@@ -41,7 +73,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"cust_b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"cust_b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "cust_b"
@@ -84,13 +116,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "cust_b",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280",
+        "sourceEntityId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a",
         "sourceID": "cust_b@<pkg>/m.malloy",
-        "sql": "sha256:81fe99d466a9c86b"
+        "sql": "sha256:bdab8c28cb0a7dbb"
       }
     }
   }

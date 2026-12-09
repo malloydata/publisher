@@ -178,3 +178,32 @@ export function persistBlankedText(
    if (!notes?.length) return text;
    return blankNoteSpans(text, notes) ?? text;
 }
+
+/**
+ * `text` with each top-level `export { … }` statement blanked (line breaks
+ * and every position kept), so a generated companion that imports the file
+ * reaches every source it declares, as a `#@ persist` source's companion
+ * did, which compiled in the file's own scope. Undefined when the file does
+ * not lex.
+ */
+export function exportListsBlanked(text: string): string | undefined {
+   const tokens = lexAll(text);
+   if (!tokens) return undefined;
+   let out = text;
+   for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.kind !== "word" || t.text !== "export" || t.depth !== 0) continue;
+      if (tokens[k + 1]?.text !== "{") continue;
+      let close = k + 2;
+      while (close < tokens.length && tokens[close].text !== "}") close++;
+      if (close >= tokens.length) return undefined;
+      const from = t.start;
+      const to = tokens[close].end;
+      out =
+         out.slice(0, from) +
+         out.slice(from, to).replace(/[^\n]/g, " ") +
+         out.slice(to);
+      k = close;
+   }
+   return out;
+}

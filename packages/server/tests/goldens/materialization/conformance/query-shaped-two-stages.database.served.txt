@@ -12,4 +12,4 @@ type: two_stage__served is {
 import "raw.malloy"
 
 #@ persist name="two_stage"
-source: two_stage is duckdb.virtual('921510abab0f740ae898b326a5a3b03a271691c3a156ffd02ece7916f74c78f0')::two_stage__served
+source: two_stage is duckdb.virtual('2c9a41b07b97b53c525b3357ea2ac18d040c22dc82548fe282a2d81b9ea3a549')::two_stage__served

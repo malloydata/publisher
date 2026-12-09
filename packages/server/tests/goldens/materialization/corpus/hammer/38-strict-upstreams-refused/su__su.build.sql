@@ -5,22 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/su/su.malloy
 -- connection: orders_pg
--- sourceEntityId: 71cccaa18633fc6cb2e7e8f8bd82493b9c04ebd94ff75ace97bd7dd37ac4a749
--- compiler key: 71cccaa18633fc6cb2e7e8f8bd82493b9c04ebd94ff75ace97bd7dd37ac4a749 (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.su_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
-
--- ==== source rollup
--- sourceID: rollup@<hammer>/su/su.malloy
--- connection: orders_pg
--- reads: daily@<hammer>/su/su.malloy
--- sourceEntityId: 732ca4509f2c7f60a5a2850d829750c349838172937fe60d7633d2b44c0e1e31
--- compiler key: 732ca4509f2c7f60a5a2850d829750c349838172937fe60d7633d2b44c0e1e31 (the sourceEntityId)
+-- sourceEntityId: a8a0999131b1180467d956e6ebd259c28e1853a805dee10a244547c93a7cdea5
+-- compiler key: a8a0999131b1180467d956e6ebd259c28e1853a805dee10a244547c93a7cdea5 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -31,17 +17,36 @@ WITH __stage0 AS (
   ORDER BY 1 desc NULLS LAST
 )
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+   base."order_date" as "order_date",
+   base."total_amount" as "total_amount"
 FROM __stage0 as base
--- build SQL with every other planned source built:
+
+-- ==== source rollup
+-- sourceID: rollup@<hammer>/su/su.malloy
+-- connection: orders_pg
+-- sourceEntityId: 70cae485de633341a8f0990b1c03c016afc1f496c86b7ed17fca4da9530638da
+-- compiler key: 70cae485de633341a8f0990b1c03c016afc1f496c86b7ed17fca4da9530638da (the sourceEntityId)
+-- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.su_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM __stage0 as base
+)
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM built.daily as base
+   base."grand_total" as "grand_total"
+FROM __stage1 as base
 
 -- generated files
 
--- ==== <hammer>/su/su.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/su/su.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.su_orders')
@@ -57,28 +62,20 @@ source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="su_daily"
-source: daily__persist is daily
-
-#@ persist name="su_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/su/su.malloy (text 2 of 2)
+-- ==== <hammer>/su/su.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.su_orders')
+import { daily__mat__base is daily } from 'su.malloy'
+import { rollup__mat__base is rollup } from 'su.malloy'
 
 #@ persist name="su_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-                           
-source: rollup is daily -> {
-  aggregate: grand_total is total_amount.sum()
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
 }
 
 #@ persist name="su_rollup"
-source: rollup__persist is rollup
+source: rollup__mat is rollup__mat__base -> {
+  select:
+    grand_total
+}

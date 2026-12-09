@@ -11,7 +11,7 @@ type: summary__served is {
 import "raw.malloy"
 
 #@ persist
-source: summary is duckdb.virtual('29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3')::summary__served
+source: summary is duckdb.virtual('2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f')::summary__served
 
 // ==== <pkg>/b.malloy
 ##! experimental { persistence }
@@ -24,4 +24,4 @@ type: summary__served is {
 import "raw.malloy"
 
 #@ persist
-source: summary is duckdb.virtual('16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7')::summary__served
+source: summary is duckdb.virtual('dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392')::summary__served

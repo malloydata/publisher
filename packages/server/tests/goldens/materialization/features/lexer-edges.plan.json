@@ -5,30 +5,87 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
+          "café@<pkg>/m.malloy": [],
+          "via_sql@<pkg>/m.malloy": [],
           "注文@<pkg>/m.malloy": []
         },
         "order": [
-          "注文@<pkg>/m.malloy"
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "café@<pkg>/m.malloy": [],
-          "via_sql@<pkg>/m.malloy": []
-        },
-        "order": [
           "café@<pkg>/m.malloy",
-          "via_sql@<pkg>/m.malloy"
+          "via_sql@<pkg>/m.malloy",
+          "注文@<pkg>/m.malloy"
         ]
       }
     ],
     "kinds": {
-      "café@<pkg>/m.malloy": "persist",
-      "via_sql@<pkg>/m.malloy": "persist",
+      "café@<pkg>/m.malloy": "materialize",
+      "via_sql@<pkg>/m.malloy": "materialize",
       "注文@<pkg>/m.malloy": "materialize"
     },
     "materializePlans": {
+      "café@<pkg>/m.malloy": {
+        "buildSourceName": "café__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "größe",
+            "computed": false,
+            "dimension": "größe"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "caf_850f7dc4"
+        },
+        "sourceID": "café@<pkg>/m.malloy",
+        "sourceName": "café",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "größe",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "via_sql@<pkg>/m.malloy": {
+        "buildSourceName": "via_sql__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "via_sql"
+        },
+        "sourceID": "via_sql@<pkg>/m.malloy",
+        "sourceName": "via_sql",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
       "注文@<pkg>/m.malloy": {
         "buildSourceName": "注文__mat",
         "columns": [
@@ -164,22 +221,15 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "注文@<pkg>/m.malloy"
-            }
-          ]
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
               "sourceID": "café@<pkg>/m.malloy"
             },
             {
               "dependsOn": [],
               "sourceID": "via_sql@<pkg>/m.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "注文@<pkg>/m.malloy"
             }
           ]
         ]
@@ -190,7 +240,9 @@
     "refusedSources": {},
     "sources": {
       "café@<pkg>/m.malloy": {
-        "annotationFields": {},
+        "annotationFields": {
+          "name": "caf_850f7dc4"
+        },
         "columns": [
           {
             "name": "region",
@@ -206,16 +258,18 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "café",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
+        "sourceEntityId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963",
         "sourceID": "café@<pkg>/m.malloy",
-        "sql": "sha256:8fd9507f4e361a0c"
+        "sql": "sha256:e855a1717c8cedfe"
       },
       "via_sql@<pkg>/m.malloy": {
-        "annotationFields": {},
+        "annotationFields": {
+          "name": "via_sql"
+        },
         "columns": [
           {
             "name": "region",
@@ -231,13 +285,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "via_sql",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
+        "sourceEntityId": "635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9",
         "sourceID": "via_sql@<pkg>/m.malloy",
-        "sql": "sha256:fae23182c7b575c7"
+        "sql": "sha256:7a895750a9a7fcca"
       },
       "注文@<pkg>/m.malloy": {
         "annotationFields": {

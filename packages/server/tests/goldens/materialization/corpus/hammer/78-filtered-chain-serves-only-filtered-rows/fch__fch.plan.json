@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "fch.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fch_deals_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"fch_deals_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "deals"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"pipeline_now\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"pipeline_now\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "fch.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fch_open_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"fch_open_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "pipeline_now"
       }
@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "deals@<hammer>/fch/fch.malloy": [],
-          "pipeline_now@<hammer>/fch/fch.malloy": []
+          "pipeline_now@<hammer>/fch/fch.malloy": [
+            "deals@<hammer>/fch/fch.malloy"
+          ]
         },
         "order": [
           "deals@<hammer>/fch/fch.malloy",
@@ -36,10 +38,142 @@
       }
     ],
     "kinds": {
-      "deals@<hammer>/fch/fch.malloy": "persist",
-      "pipeline_now@<hammer>/fch/fch.malloy": "persist"
+      "deals@<hammer>/fch/fch.malloy": "materialize",
+      "pipeline_now@<hammer>/fch/fch.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "deals@<hammer>/fch/fch.malloy": {
+        "buildSourceName": "deals__mat",
+        "columns": [
+          {
+            "column": "deal_id",
+            "computed": false,
+            "dimension": "deal_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "is_deleted",
+            "computed": false,
+            "dimension": "is_deleted"
+          },
+          {
+            "column": "is_open",
+            "computed": false,
+            "dimension": "is_open"
+          }
+        ],
+        "persist": {
+          "name": "fch_deals_tbl"
+        },
+        "sourceID": "deals@<hammer>/fch/fch.malloy",
+        "sourceName": "deals",
+        "storedColumns": [
+          {
+            "name": "deal_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "is_deleted",
+            "type": "BOOLEAN"
+          },
+          {
+            "name": "is_open",
+            "type": "BOOLEAN"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "pipeline_now@<hammer>/fch/fch.malloy": {
+        "buildSourceName": "pipeline_now__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/fch/fch.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 12
+                },
+                "start": {
+                  "character": 8,
+                  "line": 10
+                }
+              },
+              "url": "<hammer>/fch/fch.malloy"
+            }
+          ],
+          "sourceID": "deals@<hammer>/fch/fch.malloy",
+          "sourceName": "deals"
+        },
+        "columns": [
+          {
+            "column": "deal_id",
+            "computed": false,
+            "dimension": "deal_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "is_deleted",
+            "computed": false,
+            "dimension": "is_deleted"
+          },
+          {
+            "column": "is_open",
+            "computed": false,
+            "dimension": "is_open"
+          }
+        ],
+        "persist": {
+          "name": "fch_open_tbl"
+        },
+        "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
+        "sourceName": "pipeline_now",
+        "storedColumns": [
+          {
+            "name": "deal_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "is_deleted",
+            "type": "BOOLEAN"
+          },
+          {
+            "name": "is_open",
+            "type": "BOOLEAN"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "deals@<hammer>/fch/fch.malloy": {
@@ -68,7 +202,9 @@
               "sourceID": "deals@<hammer>/fch/fch.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "deals@<hammer>/fch/fch.malloy"
+              ],
               "sourceID": "pipeline_now@<hammer>/fch/fch.malloy"
             }
           ]
@@ -106,13 +242,13 @@
         "freshness": null,
         "modelPath": "fch.malloy",
         "name": "deals",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "236df6a74f584bdafe1071b6d0692bc163b8b7624800d74054b385d11d24afad",
+        "sourceEntityId": "947b6d6ec8cbd35fdd33d464ffd75a70f140404cf88c0b84af987d37656a2682",
         "sourceID": "deals@<hammer>/fch/fch.malloy",
-        "sql": "sha256:becc8d0f65a9021d"
+        "sql": "sha256:42b0a9a417635405"
       },
       "pipeline_now@<hammer>/fch/fch.malloy": {
         "annotationFields": {
@@ -141,13 +277,13 @@
         "freshness": null,
         "modelPath": "fch.malloy",
         "name": "pipeline_now",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "3cf1e97a12cdd2c16a7efae6a0df2f0dd4aba0fdf914b73e31a0ac03ed725260",
+        "sourceEntityId": "2d371a3aa9373b0c8a72e2e37da99e41fe54e96f2139ec91821674036708fe50",
         "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
-        "sql": "sha256:becc8d0f65a9021d"
+        "sql": "sha256:dd134ab0810ef904"
       }
     }
   }

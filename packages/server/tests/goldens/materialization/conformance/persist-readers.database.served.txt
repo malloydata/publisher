@@ -12,7 +12,7 @@ type: summary__served is {
 import "raw.malloy"
 
 #@ persist name="summary"
-source: summary is duckdb.virtual('2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da')::summary__served
+source: summary is duckdb.virtual('1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e')::summary__served
 
 #@ -persist
 source: summary_fresh is summary extend {

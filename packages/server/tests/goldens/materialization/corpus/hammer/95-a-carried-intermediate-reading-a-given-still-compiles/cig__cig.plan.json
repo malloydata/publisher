@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "cig.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cig_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cig_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "cig.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cig_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cig_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/cig/cig.malloy": [],
-          "rollup@<hammer>/cig/cig.malloy": [
-            "daily@<hammer>/cig/cig.malloy"
-          ]
+          "rollup@<hammer>/cig/cig.malloy": []
         },
         "order": [
           "daily@<hammer>/cig/cig.malloy",
@@ -38,10 +36,73 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/cig/cig.malloy": "persist",
-      "rollup@<hammer>/cig/cig.malloy": "persist"
+      "daily@<hammer>/cig/cig.malloy": "materialize",
+      "rollup@<hammer>/cig/cig.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/cig/cig.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "cig_daily"
+        },
+        "sourceID": "daily@<hammer>/cig/cig.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/cig/cig.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "cig_rollup"
+        },
+        "sourceID": "rollup@<hammer>/cig/cig.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/cig/cig.malloy": {
@@ -70,9 +131,7 @@
               "sourceID": "daily@<hammer>/cig/cig.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/cig/cig.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/cig/cig.malloy"
             }
           ]
@@ -106,7 +165,7 @@
         "freshness": null,
         "modelPath": "cig.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -116,9 +175,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e27cb5498cfa910170634ba0b5bbc714d81aedb8abb90539cae65d24835f62b0",
+        "sourceEntityId": "649f56cf1567d0516461daa1816296b323649a1d6cc45b87e5847df673d9648b",
         "sourceID": "daily@<hammer>/cig/cig.malloy",
-        "sql": "sha256:64aea73eedac28ea"
+        "sql": "sha256:412203975611c8a6"
       },
       "rollup@<hammer>/cig/cig.malloy": {
         "annotationFields": {
@@ -135,7 +194,7 @@
         "freshness": null,
         "modelPath": "cig.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -145,9 +204,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "31679b00e56acf24b4de3827230b7b7847a807b8f7a444f69684202a4af92fc3",
+        "sourceEntityId": "36763b8fe51d2adc22266d7cd0405558172aa15837a218360b6ed4d4240248cf",
         "sourceID": "rollup@<hammer>/cig/cig.malloy",
-        "sql": "sha256:ff9a4cf8850dadf6"
+        "sql": "sha256:03c4a8ae81c77552"
       }
     }
   }

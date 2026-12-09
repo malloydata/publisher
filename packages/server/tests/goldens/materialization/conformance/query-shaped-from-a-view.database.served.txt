@@ -20,7 +20,7 @@ source: orders_v is orders_raw extend {
 }
 
 #@ persist name="from_view"
-source: from_view is duckdb.virtual('4250ea814a3dff950753ae0c1d232c25465baaa30ddfe31fc97e7db31327e426')::from_view__served
+source: from_view is duckdb.virtual('9ed55dbb1432fac7ffd6246709050d36f20372cdc3def07717591f4f42623980')::from_view__served
 
 source: from_view_rollup is from_view -> {
   group_by: status

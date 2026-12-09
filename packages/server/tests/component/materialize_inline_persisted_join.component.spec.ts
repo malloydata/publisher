@@ -3,20 +3,17 @@
 
 /**
  * A `#(materialize)` source over a `#@ persist` source that inlines a join to
- * a second persisted source reads that source's table in its build, so the
- * plan names it as an upstream (`withReadEdges`): Malloy files the
- * `#(materialize)` source with the persisted source it extends, whose persist
- * it inherits, and keeps only the dependencies they share, so its own targets
- * drop the joined one. End to end on DuckDB, through a real Environment and
+ * a second `#@ persist` source. `#@ persist` on a source is `#(materialize)`'s
+ * synonym, so the inlined source is read as any inlined `#(materialize)`
+ * source is: from its warehouse SQL, never its table, and the plan names no
+ * edge to it. End to end on DuckDB, through a real Environment and
  * MaterializationService:
  *
- *  - a run of the `#(materialize)` source alone builds the joined source's
- *    table first, rather than missing it strictly;
+ *  - a run of the `#(materialize)` source alone builds it over its parent's
+ *    table, and needs no table of the joined source;
  *  - after the joined source's raw rows change, a run that rebuilds the
- *    `#(materialize)` source past its window rebuilds the joined source
- *    before it, so its stored rows are live's, not the old table's;
- *  - a joined source built over another persisted source is the upstream,
- *    not the one beneath it.
+ *    `#(materialize)` source past its window stores live's rows;
+ *  - a joined source built over another is read from the warehouse too.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -216,34 +213,33 @@ function packageOf(model: string) {
    return { build, sql, live, stored, upstreamsOf };
 }
 
-describe("a #(materialize) source inlining a join to a persisted source", () => {
+describe("a #(materialize) source inlining a join to a #@ persist source", () => {
    const { build, sql, live, stored, upstreamsOf } = packageOf(MODEL);
 
-   it("names the joined persisted source as an upstream in the plan", () => {
-      expect(upstreamsOf("ma")).toEqual(["pa", "pb"]);
+   it("names only the parent it extends as an upstream in the plan", () => {
+      expect(upstreamsOf("ma")).toEqual(["pa"]);
    });
 
-   let scoped: Materialization;
-
-   it("builds it alone, building the joined source's table first", async () => {
-      scoped = await build({ sourceNames: ["ma"] });
+   it("builds it alone over its parent's table, the joined source inlined from the warehouse", async () => {
+      const scoped = await build({ sourceNames: ["ma"] });
       expect([scoped.status, scoped.error]).toEqual([
          "MANIFEST_FILE_READY",
          null,
       ]);
-      // Before, `ma` failed `runtime-manifest-strict-miss`: `pb` was not built.
-      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 3 });
-      const [pbAddress, pb] = entryNamed(scoped, "pb");
+      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 2 });
+      const [paAddress, pa] = entryNamed(scoped, "pa");
       const [, ma] = entryNamed(scoped, "ma");
-      expect(ma.builtFrom).toContainEqual({
-         sourceEntityId: pbAddress,
-         physicalTableName: pb.physicalTableName,
-         builtAt: pb.builtAt,
-      });
+      expect(ma.builtFrom).toEqual([
+         {
+            sourceEntityId: paAddress,
+            physicalTableName: pa.physicalTableName,
+            builtAt: pa.builtAt,
+         },
+      ]);
       expect(await stored(scoped)).toEqual(await live());
    });
 
-   it("rebuilds the joined source before it once its rows change, so its rows are live's", async () => {
+   it("stores live's rows once the joined source's rows change and it is rebuilt", async () => {
       const first = await build({});
       expect([first.status, first.error]).toEqual([
          "MANIFEST_FILE_READY",
@@ -259,16 +255,6 @@ describe("a #(materialize) source inlining a join to a persisted source", () => 
          "MANIFEST_FILE_READY",
          null,
       ]);
-      const [pbAddress, pb] = entryNamed(second, "pb");
-      const [, pbBefore] = entryNamed(first, "pb");
-      const [, ma] = entryNamed(second, "ma");
-      // `pb` was rebuilt, and `ma` was built over that build.
-      expect(pb.builtAt).not.toEqual(pbBefore.builtAt);
-      expect(ma.builtFrom).toContainEqual({
-         sourceEntityId: pbAddress,
-         physicalTableName: pb.physicalTableName,
-         builtAt: pb.builtAt,
-      });
       const expected = await live();
       expect(expected).toEqual([
          { id: 1, c: "a", e2: "Z1" },
@@ -278,7 +264,7 @@ describe("a #(materialize) source inlining a join to a persisted source", () => 
    });
 });
 
-describe("a #(materialize) source inlining an extension of a persisted source built over another", () => {
+describe("a #(materialize) source inlining an extension of a #@ persist source built over another", () => {
    const { build, upstreamsOf } = packageOf(`##! experimental { persistence }
 source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
 source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
@@ -301,22 +287,22 @@ source: ma is pa extend {
 }
 `);
 
-   it("names pb, whose table it reads, and not pc beneath it", () => {
-      expect(upstreamsOf("ma")).toEqual(["pa", "pb"]);
+   it("names neither pb nor pc, whose warehouse SQL it inlines", () => {
+      expect(upstreamsOf("ma")).toEqual(["pa"]);
    });
 
-   it("builds alone over pb's table", async () => {
+   it("builds alone over its parent's table", async () => {
       const scoped = await build({ sourceNames: ["ma"] });
       expect([scoped.status, scoped.error]).toEqual([
          "MANIFEST_FILE_READY",
          null,
       ]);
-      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 4 });
-      const [pbAddress, pb] = entryNamed(scoped, "pb");
-      expect(entryNamed(scoped, "ma")[1].builtFrom).toContainEqual({
-         sourceEntityId: pbAddress,
-         physicalTableName: pb.physicalTableName,
-         builtAt: pb.builtAt,
-      });
+      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 2 });
+      const [paAddress] = entryNamed(scoped, "pa");
+      expect(
+         (entryNamed(scoped, "ma")[1].builtFrom ?? []).map(
+            (b) => b.sourceEntityId,
+         ),
+      ).toEqual([paAddress]);
    });
 });

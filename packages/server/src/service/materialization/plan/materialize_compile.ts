@@ -72,7 +72,11 @@ import {
    GeneratedFiles,
    type SynthesizedRuntimeFactory,
 } from "../text/generated_files";
-import { persistBlankedText } from "../text/persist_blanking";
+import {
+   exportListsBlanked,
+   persistBlankedText,
+} from "../text/persist_blanking";
+import { overlayKey } from "../../overlay_key";
 import { leftOutWindowTerms } from "./rolling_window";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import {
@@ -364,15 +368,14 @@ function companionCompiler(
    const files = GeneratedFiles.over(args.getRuntime);
    let modelText: Promise<string> | undefined;
    const readModelText = () =>
-      (modelText ??= files
-         .read(pathToFileURL(modelFile))
-         .then((text) =>
-            persistBlankedText(
-               { contents: args.contents },
-               pathToFileURL(modelFile).href,
-               text,
-            ),
-         ));
+      (modelText ??= files.read(pathToFileURL(modelFile)).then((text) => {
+         const blanked = persistBlankedText(
+            { contents: args.contents },
+            pathToFileURL(modelFile).href,
+            text,
+         );
+         return exportListsBlanked(blanked) ?? blanked;
+      }));
    // A build copy compiled on its own, beside the author's model, so its
    // imports resolve as the author's do; never run. The hidden-field check
    // reads which hidden fields the copy lets the build select off it.
@@ -713,6 +716,17 @@ async function compileCompanion(
    const authorFiles =
       (await generatedFiles.blanked({ contents: args.contents })) ??
       new Map<string, string>();
+   // And the model's `export { … }` list blanked, so the companion imports
+   // every source the model declares, exported or not.
+   const modelKey = overlayKey(pathToFileURL(modelFile));
+   const modelText =
+      authorFiles.get(modelKey) ??
+      (await generatedFiles.readIfAny(pathToFileURL(modelFile)));
+   const exported =
+      modelText === undefined ? undefined : exportListsBlanked(modelText);
+   if (exported !== undefined && exported !== modelText) {
+      authorFiles.set(modelKey, exported);
+   }
    const overlay = new Map([...authorFiles, [url.href, text]]);
    const dir = path.dirname(modelFile);
    // The companions of the files a cross-file parent is declared in, which

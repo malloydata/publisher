@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"gated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"gated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"gated\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"gated\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "gated"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"scoped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"scoped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"scoped\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"scoped\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "scoped"
       }
@@ -36,10 +36,177 @@
       }
     ],
     "kinds": {
-      "gated@<pkg>/m.malloy": "persist",
-      "scoped@<pkg>/m.malloy": "persist"
+      "gated@<pkg>/m.malloy": "materialize",
+      "scoped@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "gated@<pkg>/m.malloy": {
+        "buildSourceName": "gated__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "gated"
+        },
+        "sourceID": "gated@<pkg>/m.malloy",
+        "sourceName": "gated",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "scoped@<pkg>/m.malloy": {
+        "buildSourceName": "scoped__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 12
+            },
+            "start": {
+              "character": 8,
+              "line": 7
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "REGION",
+            "url": "<pkg>/m.malloy"
+          }
+        ],
+        "persist": {
+          "name": "scoped"
+        },
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 10
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 10
+                  }
+                },
+                "url": "<pkg>/m.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 10
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 10
+                  }
+                },
+                "url": "<pkg>/m.malloy"
+              }
+            ],
+            "code": "region = $REGION",
+            "columns": [
+              "region"
+            ],
+            "givens": [
+              "REGION"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "scoped@<pkg>/m.malloy",
+        "sourceName": "scoped",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "gated@<pkg>/m.malloy": {
@@ -59,14 +226,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"gated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"gated\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"gated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"gated\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "gated"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"scoped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"scoped\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"scoped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"scoped\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "scoped"
@@ -121,13 +288,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "gated",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
+        "sourceEntityId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
         "sourceID": "gated@<pkg>/m.malloy",
-        "sql": "sha256:1c11c4f32b8df464"
+        "sql": "sha256:39c379d1a9e6f2cd"
       },
       "scoped@<pkg>/m.malloy": {
         "annotationFields": {
@@ -160,13 +327,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "scoped",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9",
+        "sourceEntityId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
         "sourceID": "scoped@<pkg>/m.malloy",
-        "sql": "sha256:9c53cda73d07f582",
+        "sql": "sha256:1cc9ebc9265e40b4",
         "strippedTerms": [
           {
             "code": "region = $REGION",

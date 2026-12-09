@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "cti.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cti_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cti_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "cti.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cti_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cti_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/cti/cti.malloy": [],
-          "rollup@<hammer>/cti/cti.malloy": [
-            "daily@<hammer>/cti/cti.malloy"
-          ]
+          "rollup@<hammer>/cti/cti.malloy": []
         },
         "order": [
           "daily@<hammer>/cti/cti.malloy",
@@ -38,10 +36,64 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/cti/cti.malloy": "persist",
-      "rollup@<hammer>/cti/cti.malloy": "persist"
+      "daily@<hammer>/cti/cti.malloy": "materialize",
+      "rollup@<hammer>/cti/cti.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/cti/cti.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "cti_daily"
+        },
+        "sourceID": "daily@<hammer>/cti/cti.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/cti/cti.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "cti_rollup"
+        },
+        "sourceID": "rollup@<hammer>/cti/cti.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/cti/cti.malloy": {
@@ -70,9 +122,7 @@
               "sourceID": "daily@<hammer>/cti/cti.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/cti/cti.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/cti/cti.malloy"
             }
           ]
@@ -102,7 +152,7 @@
         "freshness": null,
         "modelPath": "cti.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -112,9 +162,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e65255304b213b45b04d9021f7bce7502de93d2f49b6f8ca33b364b6206fd293",
+        "sourceEntityId": "a3a24615732972e054c0574c7ed8dff41fdc9bca05d5552c04bf8c787c9711e9",
         "sourceID": "daily@<hammer>/cti/cti.malloy",
-        "sql": "sha256:48ac916c6bc104b9"
+        "sql": "sha256:94b597505461b315"
       },
       "rollup@<hammer>/cti/cti.malloy": {
         "annotationFields": {
@@ -131,7 +181,7 @@
         "freshness": null,
         "modelPath": "cti.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -141,9 +191,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25",
+        "sourceEntityId": "b540bea9a5729aa33b134e10e70379f6e02ce33d21960c0fa4124e42ead9640a",
         "sourceID": "rollup@<hammer>/cti/cti.malloy",
-        "sql": "sha256:6d4fbc2dfb809b52"
+        "sql": "sha256:bcf22b0c0593be0b"
       }
     }
   }

@@ -160,10 +160,11 @@ describe("materialization run telemetry, through a real build", () => {
       const first = await build();
       expect(first.status).toBe("MANIFEST_FILE_READY");
 
-      // One built, one failed: counted once each, by kind and tier.
+      // One built, one failed: counted once each, by kind and tier. `#@ persist`
+      // on a source is `#(materialize)`'s synonym, so its kind is `materialize`.
       expect(
          await builds({
-            kind: "persist",
+            kind: "materialize",
             tier: "database",
             outcome: "built",
             failure_class: "none",
@@ -171,7 +172,7 @@ describe("materialization run telemetry, through a real build", () => {
       ).toBe(1);
       expect(
          await builds({
-            kind: "persist",
+            kind: "materialize",
             tier: "database",
             outcome: "failed",
             failure_class: "unclassified",
@@ -185,7 +186,7 @@ describe("materialization run telemetry, through a real build", () => {
          (
             await harness.collectHistogram(
                "publisher_materialization_build_duration_ms",
-               { kind: "persist", tier: "database", method: "full" },
+               { kind: "materialize", tier: "database", method: "full" },
             )
          ).count,
       ).toBe(2);
@@ -216,7 +217,7 @@ describe("materialization run telemetry, through a real build", () => {
          meta: {
             runId: first.id,
             environmentName: ENV,
-            kind: "persist",
+            kind: "materialize",
             tier: "database",
             method: "full",
             sourceName: "good",

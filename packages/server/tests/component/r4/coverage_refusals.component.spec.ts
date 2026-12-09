@@ -619,7 +619,8 @@ source: tagged_join is orders_raw extend {
             "plain_join:live:refused",
             "tagged_join:serves",
          ]);
-         const refused = codes(l, "persist-not-built").filter(
+         // `#@ persist` on a source is `#(materialize)`'s synonym.
+         const refused = codes(l, "materialize-not-built").filter(
             (w) => w.subject === "plain_join",
          );
          expect(refused).toHaveLength(1);

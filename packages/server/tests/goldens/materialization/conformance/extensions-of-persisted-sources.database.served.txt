@@ -15,7 +15,7 @@ type: base_daily__served is {
 import "raw.malloy"
 
 #@ persist name="base_daily"
-source: base_daily is duckdb.virtual('175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad')::base_daily__served extend {
+source: base_daily is duckdb.virtual('4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f')::base_daily__served extend {
   private rename:
     customer_id__stored is customer_id
   dimension:

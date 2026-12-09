@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"all_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"all_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "base.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"mpd_all\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"mpd_all\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "all_orders"
       }
@@ -29,15 +29,6 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "all_orders@<hammer>/mpd/base.malloy": []
-        },
-        "order": [
-          "all_orders@<hammer>/mpd/base.malloy"
-        ]
-      },
-      {
-        "connectionName": "orders_pg",
-        "dependsOn": {
           "all_orders@<hammer>/mpd/base.malloy": [],
           "west@<hammer>/mpd/top.malloy": [
             "all_orders@<hammer>/mpd/base.malloy"
@@ -50,11 +41,60 @@
       }
     ],
     "kinds": {
-      "all_orders@<hammer>/mpd/base.malloy": "persist",
+      "all_orders@<hammer>/mpd/base.malloy": "materialize",
       "east@<hammer>/mpd/base.malloy": "materialize",
       "west@<hammer>/mpd/top.malloy": "materialize"
     },
     "materializePlans": {
+      "all_orders@<hammer>/mpd/base.malloy": {
+        "buildSourceName": "all_orders__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          }
+        ],
+        "persist": {
+          "name": "mpd_all"
+        },
+        "sourceID": "all_orders@<hammer>/mpd/base.malloy",
+        "sourceName": "all_orders",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
       "east@<hammer>/mpd/base.malloy": {
         "buildSourceName": "east__mat",
         "buildsOver": {
@@ -87,49 +127,6 @@
               "url": "<hammer>/mpd/base.malloy"
             }
           ],
-          "persistParent": {
-            "buildSourceName": "all_orders__persist",
-            "columnTypes": [
-              {
-                "name": "amount",
-                "type": "number"
-              },
-              {
-                "name": "order_date",
-                "type": "date"
-              },
-              {
-                "name": "order_id",
-                "type": "number"
-              },
-              {
-                "name": "region",
-                "type": "string"
-              }
-            ],
-            "columns": [
-              {
-                "column": "amount",
-                "computed": false,
-                "dimension": "amount"
-              },
-              {
-                "column": "order_date",
-                "computed": false,
-                "dimension": "order_date"
-              },
-              {
-                "column": "order_id",
-                "computed": false,
-                "dimension": "order_id"
-              },
-              {
-                "column": "region",
-                "computed": false,
-                "dimension": "region"
-              }
-            ]
-          },
           "sourceID": "all_orders@<hammer>/mpd/base.malloy",
           "sourceName": "all_orders"
         },
@@ -184,6 +181,7 @@
         "buildSourceName": "west__mat",
         "buildsOver": {
           "crossFile": {
+            "buildSourceURL": "<hammer>/mpd/base.malloy.0.materialize-level.malloy",
             "modelFile": "<hammer>/mpd/base.malloy"
           },
           "declaration": {
@@ -215,49 +213,6 @@
               "url": "<hammer>/mpd/top.malloy"
             }
           ],
-          "persistParent": {
-            "buildSourceName": "all_orders__persist",
-            "columnTypes": [
-              {
-                "name": "amount",
-                "type": "number"
-              },
-              {
-                "name": "order_date",
-                "type": "date"
-              },
-              {
-                "name": "order_id",
-                "type": "number"
-              },
-              {
-                "name": "region",
-                "type": "string"
-              }
-            ],
-            "columns": [
-              {
-                "column": "amount",
-                "computed": false,
-                "dimension": "amount"
-              },
-              {
-                "column": "order_date",
-                "computed": false,
-                "dimension": "order_date"
-              },
-              {
-                "column": "order_id",
-                "computed": false,
-                "dimension": "order_id"
-              },
-              {
-                "column": "region",
-                "computed": false,
-                "dimension": "region"
-              }
-            ]
-          },
           "sourceID": "all_orders@<hammer>/mpd/base.malloy",
           "sourceName": "all_orders"
         },
@@ -357,17 +312,6 @@
             {
               "dependsOn": [],
               "sourceID": "all_orders@<hammer>/mpd/base.malloy"
-            }
-          ]
-        ]
-      },
-      {
-        "connectionName": "orders_pg",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "all_orders@<hammer>/mpd/base.malloy"
             },
             {
               "dependsOn": [
@@ -410,7 +354,7 @@
         "freshness": null,
         "modelPath": "base.malloy",
         "name": "all_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -420,9 +364,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "390ee9396b08621def081a1385855d3f46b88513a7af58cc0430b188c954aba8",
+        "sourceEntityId": "f54185d748454c22b9ad8a147d1c6130777099d2689be0a9bfc3d4eba61b0ef9",
         "sourceID": "all_orders@<hammer>/mpd/base.malloy",
-        "sql": "sha256:830635325789ac0d"
+        "sql": "sha256:0a95e4d65b5bbe32"
       },
       "east@<hammer>/mpd/base.malloy": {
         "annotationFields": {
@@ -461,9 +405,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "7028fe978bf2068792831dd783a1695450d768bcdae303147a400ab5ddcf7792",
+        "sourceEntityId": "0d4dd7752e4602218d57c4a84f452c772b1464e8060fcbdc4d2eff9895614f3a",
         "sourceID": "east@<hammer>/mpd/base.malloy",
-        "sql": "sha256:1d67a056fb3ac45f"
+        "sql": "sha256:616783db4fb93cf1"
       },
       "west@<hammer>/mpd/top.malloy": {
         "annotationFields": {
@@ -502,9 +446,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5ff875198b388835613f3d47208c6941c6c2eec3833cc1a8b7bbfce0ddf54017",
+        "sourceEntityId": "967a9dfe297ccda48216a7620f92ad98ff3bf1dc2fb4bc1c8b2202b753b92348",
         "sourceID": "west@<hammer>/mpd/top.malloy",
-        "sql": "sha256:4248c803678b0fa6"
+        "sql": "sha256:a3cbf57662f8a881"
       }
     }
   }

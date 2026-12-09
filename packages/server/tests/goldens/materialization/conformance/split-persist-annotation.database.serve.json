@@ -13,7 +13,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "subject": "split_daily"
       }
     ]
@@ -62,10 +62,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "split_daily",
-            "tableId": "35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533"
+            "tableId": "09f64f2baf7771d31d2a507ee84c592fa7b73dd950f6b515f995edbe3fee3b68"
           }
         ],
         "notConsidered": [],
@@ -84,8 +84,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533",
+          "origin": "materialize",
+          "tableId": "09f64f2baf7771d31d2a507ee84c592fa7b73dd950f6b515f995edbe3fee3b68",
           "tableSql": "sha256:1ba5e0925d8b08b3",
           "tier": "database",
           "via": "served_copy"

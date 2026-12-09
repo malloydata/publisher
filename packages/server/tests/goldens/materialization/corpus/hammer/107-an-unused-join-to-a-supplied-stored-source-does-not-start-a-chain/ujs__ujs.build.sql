@@ -5,35 +5,27 @@
 -- ==== source counts
 -- sourceID: counts@<hammer>/ujs/ujs.malloy
 -- connection: orders_pg
--- sourceEntityId: add3bd758b374145f2c876a893a6a62fd7612b92707396f89bffcd6a343089c3
--- compiler key: add3bd758b374145f2c876a893a6a62fd7612b92707396f89bffcd6a343089c3 (the sourceEntityId)
+-- sourceEntityId: f2ee6d10954c318b614795a53c9d5d3ad58a9ab489026d2b3d8edb0af3034d87
+-- compiler key: f2ee6d10954c318b614795a53c9d5d3ad58a9ab489026d2b3d8edb0af3034d87 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COUNT(1) as "order_count"
+  FROM public.ujs_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COUNT(1) as "order_count"
-FROM public.ujs_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."order_count" as "order_count"
+FROM __stage0 as base
 
 -- ==== source daily
 -- sourceID: daily@<hammer>/ujs/ujs.malloy
 -- connection: orders_pg
--- sourceEntityId: 6e9338a16903017e0cadcd9b6a07830981604ce9ed265c03e631eb990310418d
--- compiler key: 6e9338a16903017e0cadcd9b6a07830981604ce9ed265c03e631eb990310418d (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.ujs_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
-
--- ==== source rollup
--- sourceID: rollup@<hammer>/ujs/ujs.malloy
--- connection: orders_pg
--- reads: counts@<hammer>/ujs/ujs.malloy, daily@<hammer>/ujs/ujs.malloy
--- sourceEntityId: 9508c458098dd2677d0ad4064fe96e9f4d9d6f2166d5a287821d6faf3a1fcb05
--- compiler key: 9508c458098dd2677d0ad4064fe96e9f4d9d6f2166d5a287821d6faf3a1fcb05 (the sourceEntityId)
+-- sourceEntityId: 80f5c3a205651512f1842600b3de7a66ee1078cb997f65b4831c984d73f375fe
+-- compiler key: 80f5c3a205651512f1842600b3de7a66ee1078cb997f65b4831c984d73f375fe (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -44,17 +36,36 @@ WITH __stage0 AS (
   ORDER BY 1 desc NULLS LAST
 )
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+   base."order_date" as "order_date",
+   base."total_amount" as "total_amount"
 FROM __stage0 as base
--- build SQL with every other planned source built:
+
+-- ==== source rollup
+-- sourceID: rollup@<hammer>/ujs/ujs.malloy
+-- connection: orders_pg
+-- sourceEntityId: 4ce79bc17eba7b7b390a3f1c9e22911376c5c4640bf1ab94e0fb26b2389aabaf
+-- compiler key: 4ce79bc17eba7b7b390a3f1c9e22911376c5c4640bf1ab94e0fb26b2389aabaf (the sourceEntityId)
+-- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.ujs_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM __stage0 as base
+)
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM built.daily as base
+   base."grand_total" as "grand_total"
+FROM __stage1 as base
 
 -- generated files
 
--- ==== <hammer>/ujs/ujs.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/ujs/ujs.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.ujs_orders')
@@ -78,39 +89,28 @@ source: rollup is daily extend {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="ujs_counts"
-source: counts__persist is counts
-
-#@ persist name="ujs_daily"
-source: daily__persist is daily
-
-#@ persist name="ujs_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/ujs/ujs.malloy (text 2 of 2)
+-- ==== <hammer>/ujs/ujs.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.ujs_orders')
+import { counts__mat__base is counts } from 'ujs.malloy'
+import { daily__mat__base is daily } from 'ujs.malloy'
+import { rollup__mat__base is rollup } from 'ujs.malloy'
 
 #@ persist name="ujs_counts"
-source: counts is orders -> {
-  group_by: order_date
-  aggregate: order_count is count()
+source: counts__mat is counts__mat__base -> {
+  select:
+    order_date,
+    order_count
 }
 
 #@ persist name="ujs_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-                            
-source: rollup is daily extend {
-  join_one: c is counts on order_date = c.order_date
-} -> {
-  aggregate: grand_total is total_amount.sum()
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
 }
 
 #@ persist name="ujs_rollup"
-source: rollup__persist is rollup
+source: rollup__mat is rollup__mat__base -> {
+  select:
+    grand_total
+}

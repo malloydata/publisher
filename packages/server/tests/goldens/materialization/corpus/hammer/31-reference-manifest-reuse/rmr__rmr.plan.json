@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "rmr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"rmr_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"rmr_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "rmr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"rmr_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"rmr_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/rmr/rmr.malloy": [],
-          "rollup@<hammer>/rmr/rmr.malloy": [
-            "daily@<hammer>/rmr/rmr.malloy"
-          ]
+          "rollup@<hammer>/rmr/rmr.malloy": []
         },
         "order": [
           "daily@<hammer>/rmr/rmr.malloy",
@@ -38,10 +36,64 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/rmr/rmr.malloy": "persist",
-      "rollup@<hammer>/rmr/rmr.malloy": "persist"
+      "daily@<hammer>/rmr/rmr.malloy": "materialize",
+      "rollup@<hammer>/rmr/rmr.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/rmr/rmr.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "rmr_daily"
+        },
+        "sourceID": "daily@<hammer>/rmr/rmr.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/rmr/rmr.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "rmr_rollup"
+        },
+        "sourceID": "rollup@<hammer>/rmr/rmr.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/rmr/rmr.malloy": {
@@ -70,9 +122,7 @@
               "sourceID": "daily@<hammer>/rmr/rmr.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/rmr/rmr.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/rmr/rmr.malloy"
             }
           ]
@@ -102,7 +152,7 @@
         "freshness": null,
         "modelPath": "rmr.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -112,9 +162,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "017934443568616422765ac9b053f6cabf4ff431ee837c61857c5e61dcf7ddb2",
+        "sourceEntityId": "1145757c071b3a9e3bc410664aa6829c9012c09d39bc104e462e0a1ba9319baf",
         "sourceID": "daily@<hammer>/rmr/rmr.malloy",
-        "sql": "sha256:3e3307dbbb25a791"
+        "sql": "sha256:11286b3553400360"
       },
       "rollup@<hammer>/rmr/rmr.malloy": {
         "annotationFields": {
@@ -131,7 +181,7 @@
         "freshness": null,
         "modelPath": "rmr.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -141,9 +191,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "0a989cfe00f2150b8f35859f194234f2d6530c5a415ab81bc3b71189689c0653",
+        "sourceEntityId": "12348d84c9b02a5585fd9ba1802f02e6c74a8b0142585f667a60a3b4b096cf8b",
         "sourceID": "rollup@<hammer>/rmr/rmr.malloy",
-        "sql": "sha256:dd4b1412e3c6fab6"
+        "sql": "sha256:915b4fbaffb7d1b5"
       }
     }
   }

@@ -5,45 +5,58 @@
 -- ==== source cust
 -- sourceID: cust@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e
--- compiler key: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e (the sourceEntityId)
+-- sourceEntityId: bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59
+-- compiler key: bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."id" as "id",
+     base."segment" as "segment",
+     base."home_region" as "home_region"
+  FROM (
+    SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,
+           CAST(signup_date AS DATE) AS signup_date
+    FROM read_csv('data/customers.csv', header=true, all_varchar=true)
+  ) as base
+)
 SELECT 
    base."id" as "id",
    base."segment" as "segment",
    base."home_region" as "home_region"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,
-         CAST(signup_date AS DATE) AS signup_date
-  FROM read_csv('data/customers.csv', header=true, all_varchar=true)
-) as base
+FROM __stage0 as base
 
 -- ==== source order_facts
 -- sourceID: order_facts@<pkg>/m.malloy
 -- connection: duckdb
--- reads: cust@<pkg>/m.malloy
--- sourceEntityId: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee
--- compiler key: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee (the sourceEntityId)
+-- sourceEntityId: ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e
+-- compiler key: ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."id" as "id",
+     base."customer_id" as "customer_id",
+     base."region" as "region",
+     base."amount" as "amount"
+  FROM (
+    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+           region, status,
+           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+           CAST(order_date AS DATE) AS order_date,
+           CAST(created_at AS TIMESTAMP) AS created_at,
+           CAST("order" AS BIGINT) AS "order"
+    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+  ) as base
+)
 SELECT 
    base."id" as "id",
    base."customer_id" as "customer_id",
    base."region" as "region",
    base."amount" as "amount"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <pkg>/m.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <pkg>/m.malloy
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -61,30 +74,24 @@ source: order_facts is orders_raw -> {
   join_one: c is cust with customer_id
 }
 
-#@ persist name="cust"
-source: cust__persist is cust
-
-#@ persist name="order_facts"
-source: order_facts__persist is order_facts
-
--- ==== <pkg>/m.malloy (text 2 of 2)
+-- ==== <pkg>/m.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental { persistence }
-import "raw.malloy"
+import { cust__mat__base is cust } from 'm.malloy'
+import { order_facts__mat__base is order_facts } from 'm.malloy'
 
 #@ persist name="cust"
-source: cust is customers_raw -> {
-  select: id, segment, home_region
-} extend {
-  primary_key: id
-}
-
-                             
-source: order_facts is orders_raw -> {
-  select: id, customer_id, region, amount
-} extend {
-  join_one: c is cust with customer_id
+source: cust__mat is cust__mat__base -> {
+  select:
+    id,
+    segment,
+    home_region
 }
 
 #@ persist name="order_facts"
-source: order_facts__persist is order_facts
+source: order_facts__mat is order_facts__mat__base -> {
+  select:
+    id,
+    customer_id,
+    region,
+    amount
+}

@@ -4,30 +4,30 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "dcr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"dcr_counts\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"dcr_counts\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "counts"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "dcr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"dcr_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"dcr_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "dcr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"dcr_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"dcr_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       }
@@ -37,12 +37,8 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "counts@<hammer>/dcr/dcr.malloy": [],
-          "daily@<hammer>/dcr/dcr.malloy": [
-            "counts@<hammer>/dcr/dcr.malloy"
-          ],
-          "rollup@<hammer>/dcr/dcr.malloy": [
-            "daily@<hammer>/dcr/dcr.malloy"
-          ]
+          "daily@<hammer>/dcr/dcr.malloy": [],
+          "rollup@<hammer>/dcr/dcr.malloy": []
         },
         "order": [
           "counts@<hammer>/dcr/dcr.malloy",
@@ -52,11 +48,105 @@
       }
     ],
     "kinds": {
-      "counts@<hammer>/dcr/dcr.malloy": "persist",
-      "daily@<hammer>/dcr/dcr.malloy": "persist",
-      "rollup@<hammer>/dcr/dcr.malloy": "persist"
+      "counts@<hammer>/dcr/dcr.malloy": "materialize",
+      "daily@<hammer>/dcr/dcr.malloy": "materialize",
+      "rollup@<hammer>/dcr/dcr.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "counts@<hammer>/dcr/dcr.malloy": {
+        "buildSourceName": "counts__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          }
+        ],
+        "persist": {
+          "name": "dcr_counts"
+        },
+        "sourceID": "counts@<hammer>/dcr/dcr.malloy",
+        "sourceName": "counts",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "daily@<hammer>/dcr/dcr.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "dcr_daily"
+        },
+        "sourceID": "daily@<hammer>/dcr/dcr.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/dcr/dcr.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          },
+          {
+            "column": "orders",
+            "computed": false,
+            "dimension": "orders"
+          }
+        ],
+        "persist": {
+          "name": "dcr_rollup"
+        },
+        "sourceID": "rollup@<hammer>/dcr/dcr.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "counts@<hammer>/dcr/dcr.malloy": {
@@ -90,15 +180,11 @@
               "sourceID": "counts@<hammer>/dcr/dcr.malloy"
             },
             {
-              "dependsOn": [
-                "counts@<hammer>/dcr/dcr.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "daily@<hammer>/dcr/dcr.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/dcr/dcr.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/dcr/dcr.malloy"
             }
           ]
@@ -128,7 +214,7 @@
         "freshness": null,
         "modelPath": "dcr.malloy",
         "name": "counts",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -138,9 +224,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9649ac4da618f5bf43b41ba01ae55ea8b1bc4b58c0b17c888f1f64ad1e93bb30",
+        "sourceEntityId": "7c11a282086efacaca49b0a6ce26cbe48bc25fa22c9286049f00ecc278b3f632",
         "sourceID": "counts@<hammer>/dcr/dcr.malloy",
-        "sql": "sha256:583d5080a9f06233"
+        "sql": "sha256:8cf48482c1f26b0a"
       },
       "daily@<hammer>/dcr/dcr.malloy": {
         "annotationFields": {
@@ -161,7 +247,7 @@
         "freshness": null,
         "modelPath": "dcr.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -171,9 +257,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "4670d7babf11d94680862c23003c6f6982bdf24affcc6e0a1c8e38be88a7d40a",
+        "sourceEntityId": "343d6c24975e7f9939fde9dce0d16a5e7958c2e8b5b97904d4d16f6ed6f221e4",
         "sourceID": "daily@<hammer>/dcr/dcr.malloy",
-        "sql": "sha256:a542db75f3078817"
+        "sql": "sha256:dc311b6ddf2e9e3b"
       },
       "rollup@<hammer>/dcr/dcr.malloy": {
         "annotationFields": {
@@ -194,7 +280,7 @@
         "freshness": null,
         "modelPath": "dcr.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -204,9 +290,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "7198faaf8672ba01060bb77f1ae48c2820d856f5a172a1d9962efdb8094e749e",
+        "sourceEntityId": "ed4ade1f189e9cbb308ab88aab861b53967195ca468724d6c1866b045d80c784",
         "sourceID": "rollup@<hammer>/dcr/dcr.malloy",
-        "sql": "sha256:fe160456df315afe"
+        "sql": "sha256:8c29b07bfddcb30e"
       }
     }
   }

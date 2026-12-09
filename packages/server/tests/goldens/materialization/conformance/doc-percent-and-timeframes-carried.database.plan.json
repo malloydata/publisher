@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "monthly"
       }
@@ -24,9 +24,77 @@
       }
     ],
     "kinds": {
-      "monthly@<pkg>/m.malloy": "persist"
+      "monthly@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "monthly@<pkg>/m.malloy": {
+        "buildSourceName": "monthly__mat",
+        "columns": [
+          {
+            "column": "order_month",
+            "computed": false,
+            "dimension": "order_month"
+          },
+          {
+            "column": "created_hour",
+            "computed": false,
+            "dimension": "created_hour"
+          },
+          {
+            "column": "order_week",
+            "computed": false,
+            "dimension": "order_week"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          },
+          {
+            "column": "discount_rate",
+            "computed": false,
+            "dimension": "discount_rate"
+          }
+        ],
+        "persist": {
+          "name": "monthly"
+        },
+        "sourceID": "monthly@<pkg>/m.malloy",
+        "sourceName": "monthly",
+        "storedColumns": [
+          {
+            "name": "order_month",
+            "type": "DATE"
+          },
+          {
+            "name": "created_hour",
+            "type": "TIMESTAMP"
+          },
+          {
+            "name": "order_week",
+            "type": "DATE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "discount_rate",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "monthly@<pkg>/m.malloy": {
@@ -41,7 +109,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"monthly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "monthly"
@@ -100,13 +168,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "monthly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
+        "sourceEntityId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
         "sourceID": "monthly@<pkg>/m.malloy",
-        "sql": "sha256:66a70d0fec36cb34"
+        "sql": "sha256:1b44eec2b835345d"
       }
     }
   }

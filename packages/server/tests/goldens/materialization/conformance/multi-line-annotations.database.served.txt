@@ -19,7 +19,7 @@ import "raw.malloy"
 #(doc) "Rebuilt nightly."
 #@ persist name="annotated"
 # dashboard
-source: annotated is duckdb.virtual('e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924')::annotated__served extend {
+source: annotated is duckdb.virtual('f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584')::annotated__served extend {
   private rename:
     order_month__stored is order_month
   dimension:

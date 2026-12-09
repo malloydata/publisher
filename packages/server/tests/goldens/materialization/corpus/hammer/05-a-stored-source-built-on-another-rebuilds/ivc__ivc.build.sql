@@ -5,22 +5,8 @@
 -- ==== source batch_totals
 -- sourceID: batch_totals@<hammer>/ivc/ivc.malloy
 -- connection: orders_pg
--- sourceEntityId: 98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be
--- compiler key: 98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."batch" as "batch",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.ivc_orders as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
-
--- ==== source doubled
--- sourceID: doubled@<hammer>/ivc/ivc.malloy
--- connection: orders_pg
--- reads: batch_totals@<hammer>/ivc/ivc.malloy
--- sourceEntityId: 9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf
--- compiler key: 9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf (the sourceEntityId)
+-- sourceEntityId: db06829e2020984518975c45e7d86b59e69b6f6291ba03f2301cb5bf65249165
+-- compiler key: db06829e2020984518975c45e7d86b59e69b6f6291ba03f2301cb5bf65249165 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -32,22 +18,39 @@ WITH __stage0 AS (
 )
 SELECT 
    base."batch" as "batch",
-   COALESCE(SUM(base."total_amount"),0)*2 as "doubled_total"
+   base."total_amount" as "total_amount"
 FROM __stage0 as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
--- build SQL with every other planned source built:
+
+-- ==== source doubled
+-- sourceID: doubled@<hammer>/ivc/ivc.malloy
+-- connection: orders_pg
+-- sourceEntityId: 689fa5c07129388316ed737453cc3e3d14428eefb57699fbdf4ff983eefcba02
+-- compiler key: 689fa5c07129388316ed737453cc3e3d14428eefb57699fbdf4ff983eefcba02 (the sourceEntityId)
+-- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."batch" as "batch",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.ivc_orders as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     base."batch" as "batch",
+     COALESCE(SUM(base."total_amount"),0)*2 as "doubled_total"
+  FROM __stage0 as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
 SELECT 
    base."batch" as "batch",
-   COALESCE(SUM(base."total_amount"),0)*2 as "doubled_total"
-FROM built.batch_totals as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
+   base."doubled_total" as "doubled_total"
+FROM __stage1 as base
 
 -- generated files
 
--- ==== <hammer>/ivc/ivc.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/ivc/ivc.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.ivc_orders')
@@ -64,29 +67,21 @@ source: doubled is batch_totals -> {
   aggregate: doubled_total is total_amount.sum() * 2
 }
 
-#@ persist name="ivc_batches" refresh="incremental" watermark="batch"
-source: batch_totals__persist is batch_totals
-
-#@ persist name="ivc_doubled" refresh="incremental" watermark="batch"
-source: doubled__persist is doubled
-
--- ==== <hammer>/ivc/ivc.malloy (text 2 of 2)
+-- ==== <hammer>/ivc/ivc.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.ivc_orders')
+import { batch_totals__mat__base is batch_totals } from 'ivc.malloy'
+import { doubled__mat__base is doubled } from 'ivc.malloy'
 
 #@ persist name="ivc_batches" refresh="incremental" watermark="batch"
-source: batch_totals is orders -> {
-  group_by: batch
-  aggregate: total_amount is amount.sum()
-}
-
-                                                                     
-source: doubled is batch_totals -> {
-  group_by: batch
-  aggregate: doubled_total is total_amount.sum() * 2
+source: batch_totals__mat is batch_totals__mat__base -> {
+  select:
+    batch,
+    total_amount
 }
 
 #@ persist name="ivc_doubled" refresh="incremental" watermark="batch"
-source: doubled__persist is doubled
+source: doubled__mat is doubled__mat__base -> {
+  select:
+    batch,
+    doubled_total
+}

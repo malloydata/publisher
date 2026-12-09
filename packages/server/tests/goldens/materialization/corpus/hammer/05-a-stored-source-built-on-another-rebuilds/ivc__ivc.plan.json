@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"batch_totals\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"batch_totals\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ivc.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivc_batches\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ivc_batches\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "batch_totals"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"doubled\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"doubled\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ivc.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivc_doubled\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ivc_doubled\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "doubled"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "batch_totals@<hammer>/ivc/ivc.malloy": [],
-          "doubled@<hammer>/ivc/ivc.malloy": [
-            "batch_totals@<hammer>/ivc/ivc.malloy"
-          ]
+          "doubled@<hammer>/ivc/ivc.malloy": []
         },
         "order": [
           "batch_totals@<hammer>/ivc/ivc.malloy",
@@ -38,10 +36,77 @@
       }
     ],
     "kinds": {
-      "batch_totals@<hammer>/ivc/ivc.malloy": "persist",
-      "doubled@<hammer>/ivc/ivc.malloy": "persist"
+      "batch_totals@<hammer>/ivc/ivc.malloy": "materialize",
+      "doubled@<hammer>/ivc/ivc.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "batch_totals@<hammer>/ivc/ivc.malloy": {
+        "buildSourceName": "batch_totals__mat",
+        "columns": [
+          {
+            "column": "batch",
+            "computed": false,
+            "dimension": "batch"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "ivc_batches",
+          "refresh": "incremental",
+          "watermark": "batch"
+        },
+        "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy",
+        "sourceName": "batch_totals",
+        "storedColumns": [
+          {
+            "name": "batch",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "doubled@<hammer>/ivc/ivc.malloy": {
+        "buildSourceName": "doubled__mat",
+        "columns": [
+          {
+            "column": "batch",
+            "computed": false,
+            "dimension": "batch"
+          },
+          {
+            "column": "doubled_total",
+            "computed": false,
+            "dimension": "doubled_total"
+          }
+        ],
+        "persist": {
+          "name": "ivc_doubled",
+          "refresh": "incremental",
+          "watermark": "batch"
+        },
+        "sourceID": "doubled@<hammer>/ivc/ivc.malloy",
+        "sourceName": "doubled",
+        "storedColumns": [
+          {
+            "name": "batch",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "doubled_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "batch_totals@<hammer>/ivc/ivc.malloy": {
@@ -70,9 +135,7 @@
               "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy"
             },
             {
-              "dependsOn": [
-                "batch_totals@<hammer>/ivc/ivc.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "doubled@<hammer>/ivc/ivc.malloy"
             }
           ]
@@ -104,7 +167,7 @@
         "freshness": null,
         "modelPath": "ivc.malloy",
         "name": "batch_totals",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -114,9 +177,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be",
+        "sourceEntityId": "db06829e2020984518975c45e7d86b59e69b6f6291ba03f2301cb5bf65249165",
         "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy",
-        "sql": "sha256:d569e28d71a50ca5"
+        "sql": "sha256:1ff0a98ac30e4c38"
       },
       "doubled@<hammer>/ivc/ivc.malloy": {
         "annotationFields": {
@@ -139,7 +202,7 @@
         "freshness": null,
         "modelPath": "ivc.malloy",
         "name": "doubled",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -149,9 +212,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf",
+        "sourceEntityId": "689fa5c07129388316ed737453cc3e3d14428eefb57699fbdf4ff983eefcba02",
         "sourceID": "doubled@<hammer>/ivc/ivc.malloy",
-        "sql": "sha256:88325a7899c3ffc1"
+        "sql": "sha256:c73c39d5adaf8e21"
       }
     }
   }

@@ -5,22 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/sim/orders.malloy
 -- connection: orders_pg
--- sourceEntityId: bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3
--- compiler key: bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3 (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.sim_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
-
--- ==== source weekly
--- sourceID: weekly@<hammer>/sim/orders.malloy
--- connection: orders_pg
--- reads: daily@<hammer>/sim/orders.malloy
--- sourceEntityId: cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179
--- compiler key: cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179 (the sourceEntityId)
+-- sourceEntityId: 92775dcbcbe6015e0e8c8ee339708c1fc6c9a01034b05c9ec2d04b2bfb34c7cd
+-- compiler key: 92775dcbcbe6015e0e8c8ee339708c1fc6c9a01034b05c9ec2d04b2bfb34c7cd (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -31,17 +17,36 @@ WITH __stage0 AS (
   ORDER BY 1 desc NULLS LAST
 )
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+   base."order_date" as "order_date",
+   base."total_amount" as "total_amount"
 FROM __stage0 as base
--- build SQL with every other planned source built:
+
+-- ==== source weekly
+-- sourceID: weekly@<hammer>/sim/orders.malloy
+-- connection: orders_pg
+-- sourceEntityId: c9aa520f5986ab5352ae9829c21c3815d61905cd74c583a55d2924604e5e6d46
+-- compiler key: c9aa520f5986ab5352ae9829c21c3815d61905cd74c583a55d2924604e5e6d46 (the sourceEntityId)
+-- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.sim_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM __stage0 as base
+)
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM built.daily as base
+   base."grand_total" as "grand_total"
+FROM __stage1 as base
 
 -- generated files
 
--- ==== <hammer>/sim/orders.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/sim/orders.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.sim_orders')
@@ -57,28 +62,20 @@ source: weekly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="sim_daily"
-source: daily__persist is daily
-
-#@ persist name="sim_weekly"
-source: weekly__persist is weekly
-
--- ==== <hammer>/sim/orders.malloy (text 2 of 2)
+-- ==== <hammer>/sim/orders.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.sim_orders')
+import { daily__mat__base is daily } from 'orders.malloy'
+import { weekly__mat__base is weekly } from 'orders.malloy'
 
 #@ persist name="sim_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-                            
-source: weekly is daily -> {
-  aggregate: grand_total is total_amount.sum()
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
 }
 
 #@ persist name="sim_weekly"
-source: weekly__persist is weekly
+source: weekly__mat is weekly__mat__base -> {
+  select:
+    grand_total
+}

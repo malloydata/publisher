@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "agg.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cim_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cim_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "base.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cim_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cim_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       }
@@ -26,9 +26,7 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "rollup@<hammer>/cim/agg.malloy": [
-            "daily@<hammer>/cim/base.malloy"
-          ]
+          "rollup@<hammer>/cim/agg.malloy": []
         },
         "order": [
           "rollup@<hammer>/cim/agg.malloy"
@@ -45,10 +43,73 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/cim/base.malloy": "persist",
-      "rollup@<hammer>/cim/agg.malloy": "persist"
+      "daily@<hammer>/cim/base.malloy": "materialize",
+      "rollup@<hammer>/cim/agg.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/cim/base.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          }
+        ],
+        "persist": {
+          "name": "cim_daily"
+        },
+        "sourceID": "daily@<hammer>/cim/base.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/cim/agg.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "cim_rollup"
+        },
+        "sourceID": "rollup@<hammer>/cim/agg.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/cim/base.malloy": {
@@ -73,9 +134,7 @@
         "nodes": [
           [
             {
-              "dependsOn": [
-                "daily@<hammer>/cim/base.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/cim/agg.malloy"
             }
           ]
@@ -120,7 +179,7 @@
         "freshness": null,
         "modelPath": "base.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -130,9 +189,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "cf7d087d64620ff1eb2c523463c0b6628858e8050579b6f504efd253c86afeb8",
+        "sourceEntityId": "8ed3be883850b9b58465ea74578eb2e85d793b47ed1f8d101a9c019f382c43f8",
         "sourceID": "daily@<hammer>/cim/base.malloy",
-        "sql": "sha256:0f5a9f30d9a4ef50"
+        "sql": "sha256:a28cee7209c3b768"
       },
       "rollup@<hammer>/cim/agg.malloy": {
         "annotationFields": {
@@ -149,7 +208,7 @@
         "freshness": null,
         "modelPath": "agg.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -159,9 +218,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "a3a214c891e0ab845be62a8fa88a472b7d57a157c972a21b11ac1e7664d7949e",
+        "sourceEntityId": "e2dd1fe6133f20b3f63ec803cb0f802956610598d592bd73f6dcb29ca808e563",
         "sourceID": "rollup@<hammer>/cim/agg.malloy",
-        "sql": "sha256:f4afc9434ea4cd4b"
+        "sql": "sha256:bf7a46732a4e8433"
       }
     }
   }

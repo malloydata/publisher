@@ -516,7 +516,11 @@ describe.skipIf(!POSTGRES_URL)(
          const jsonb = answers(s, QUERIES.find((q) => q.reads.includes("jb"))!);
          expect(jsonb.v.servedBy).toBe("live");
          expect(jsonb.v.declined).toEqual(["materialized:MISSING_FIELD"]);
-         expect(jsonb.v.details.join(" ")).toContain("stored as jsonb");
+         // Read through the `#(materialize)` served copy (`#@ persist` on a
+         // source is its synonym), which names the column it cannot read back.
+         expect(jsonb.v.details.join(" ")).toContain(
+            "no cast reads column `jb` as declared",
+         );
          const rest = queriesOf(s)
             .filter(
                (q) =>

@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * P5-03: a persisted source whose persisted upstream failed to build fails
- * for its upstream's reason, said in the author's terms: the upstream's name,
- * its file (with its directory) and its own build error, never the compiler's "not found in
- * manifest". End to end through a real Environment and MaterializationService
+ * P5-03: a stored extension whose stored parent failed to build fails for
+ * its parent's reason, said in the author's terms: the upstream's name and
+ * its own build error, never the compiler's "not found in manifest" or key. End to end through a real Environment and MaterializationService
  * on DuckDB.
  */
 
@@ -47,7 +46,7 @@ const FILES = {
       "#@ persist",
       "source: good is base -> { group_by: who }",
       "#@ persist",
-      "source: bad_down is bad -> { group_by: who; aggregate: n is count() }",
+      "source: bad_down is bad extend { dimension: who2 is who }",
       "",
    ].join("\n"),
 };
@@ -112,7 +111,7 @@ describe("a persisted source over an upstream that failed to build", () => {
       }
    }
 
-   it("names the upstream, its file and its build error, never the manifest", async () => {
+   it("names the upstream and its build error, never the compiler's key or a file URL", async () => {
       const m = await build();
       expect(m.status).toBe("MANIFEST_FILE_READY");
       const failures = Object.values(
@@ -124,9 +123,10 @@ describe("a persisted source over an upstream that failed to build", () => {
       expect(byName.get("bad")).toContain(BOOM);
 
       const reason = byName.get("bad_down") ?? "";
-      expect(reason).toContain(
-         "its persisted upstream 'bad' (sub/fail.malloy) failed to build in this run:",
-      );
+      // `bad_down` extends `bad`, a `#@ persist` source read as
+      // `#(materialize)`, so it builds over `bad`'s table, which this run
+      // could not write.
+      expect(reason).toContain("upstream 'bad' failed in this run:");
       expect(reason).toContain(BOOM);
       expect(reason).not.toContain("not found in manifest");
       expect(reason).not.toContain("buildId");

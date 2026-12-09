@@ -16,7 +16,7 @@ source: raw_orders is duckdb.table('data/orders.csv')
 
 // Upstream persist source: an aggregate over the base CSV.
 #@ persist name="orders_base"
-source: orders_base is duckdb.virtual('1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911')::orders_base__served extend {
+source: orders_base is duckdb.virtual('c6756fc643fdc38144e1916f6735007ecb69c3f0b572155d03708ffd4e559b06')::orders_base__served extend {
   private rename:
     total_amount__stored is total_amount
   dimension:
@@ -27,4 +27,4 @@ source: orders_base is duckdb.virtual('1bb28858164cefd3a2649fb9cb621d7d9f68d5389
 // A per-unit build of `orders_rollup` alone must REFERENCE orders_base's
 // materialized table (via referenceManifest) rather than recompute it live.
 #@ persist name="orders_rollup"
-source: orders_rollup is duckdb.virtual('ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2')::orders_rollup__served
+source: orders_rollup is duckdb.virtual('f0dec3a31a60769a8baea2a785262fe2866d350765e6b97669f9f7d5d86a7e6e')::orders_rollup__served

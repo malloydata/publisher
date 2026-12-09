@@ -41,6 +41,8 @@ import { writePackageFiles } from "../../src/test_helpers/temp_package";
 const ENV = "e1";
 const PKG = "pkg";
 
+// `#@ persist` on a source is `#(materialize)`'s synonym: `b`, an extension
+// with its own line, builds over `a`'s table.
 const MODEL = `##! experimental { persistence }
 source: raw is warehouse.sql("""
   SELECT * FROM (VALUES
@@ -53,7 +55,7 @@ source: raw is warehouse.sql("""
 source: a is raw -> { select: cat, amt }
 
 #@ persist name="rt_b"
-source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
+source: b is a extend { dimension: big is amt > 5 }
 `;
 
 interface Entry {
@@ -129,7 +131,7 @@ describe("a host's reference is checked against the nativeSchema it carries", ()
          await (
             await env.getMalloyConnection("warehouse")
          ).runSQL(
-            `SELECT cat, total::VARCHAR AS total FROM ${table} ORDER BY cat`,
+            `SELECT cat, SUM(amt)::VARCHAR AS total FROM ${table} GROUP BY cat ORDER BY cat`,
          )
       ).rows;
 

@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "d1.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"d1_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"d1_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily_orders"
       }
@@ -24,9 +24,60 @@
       }
     ],
     "kinds": {
-      "daily_orders@<hammer>/d1/d1.malloy": "persist"
+      "daily_orders@<hammer>/d1/d1.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily_orders@<hammer>/d1/d1.malloy": {
+        "buildSourceName": "daily_orders__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "is_big",
+            "computed": true,
+            "dimension": "is_big",
+            "zoneFree": true
+          }
+        ],
+        "persist": {
+          "name": "d1_daily"
+        },
+        "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
+        "sourceName": "daily_orders",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "is_big",
+            "type": "BOOLEAN"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily_orders@<hammer>/d1/d1.malloy": {
@@ -73,6 +124,10 @@
           {
             "name": "total_amount",
             "type": "number"
+          },
+          {
+            "name": "is_big",
+            "type": "boolean"
           }
         ],
         "connectionName": "orders_pg",
@@ -80,7 +135,7 @@
         "freshness": null,
         "modelPath": "d1.malloy",
         "name": "daily_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -90,9 +145,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "1c18e73bc37a3997f1734e7b211b2c2361a79eab0258860864b5de33c55d2f3d",
+        "sourceEntityId": "5bafb5bbe227cf388230f260635b844de57bbba8a819c945b00e557308c0ac85",
         "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
-        "sql": "sha256:deb1411dd9bbc08f"
+        "sql": "sha256:44e4aad2d581f340"
       }
     }
   }

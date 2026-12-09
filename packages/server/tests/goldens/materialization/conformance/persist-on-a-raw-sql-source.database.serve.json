@@ -13,7 +13,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"raw_direct\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"raw_direct\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"raw_direct\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"raw_direct\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "subject": "raw_direct"
       }
     ]
@@ -62,10 +62,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "raw_direct",
-            "tableId": "1e1f98e3727ab4f0ce7de85d34d4f237f7a11123dd46e7b8a969abec8bbe672e"
+            "tableId": "d315aa74c60e26bdae2de1c53ed1a5dbd279d607ad66f56d81a4684721304742"
           }
         ],
         "notConsidered": [],
@@ -84,8 +84,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "1e1f98e3727ab4f0ce7de85d34d4f237f7a11123dd46e7b8a969abec8bbe672e",
+          "origin": "materialize",
+          "tableId": "d315aa74c60e26bdae2de1c53ed1a5dbd279d607ad66f56d81a4684721304742",
           "tableSql": "sha256:418de4bcee9f3ffe",
           "tier": "database",
           "via": "served_copy"

@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "xpn.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"daily_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily_with_avg\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily_with_avg\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "xpn.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_with_avg_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"daily_with_avg_tbl\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily_with_avg"
       }
@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/xpn/xpn.malloy": [],
-          "daily_with_avg@<hammer>/xpn/xpn.malloy": []
+          "daily_with_avg@<hammer>/xpn/xpn.malloy": [
+            "daily@<hammer>/xpn/xpn.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/xpn/xpn.malloy",
@@ -36,10 +38,134 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/xpn/xpn.malloy": "persist",
-      "daily_with_avg@<hammer>/xpn/xpn.malloy": "persist"
+      "daily@<hammer>/xpn/xpn.malloy": "materialize",
+      "daily_with_avg@<hammer>/xpn/xpn.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/xpn/xpn.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "num_orders",
+            "computed": false,
+            "dimension": "num_orders"
+          }
+        ],
+        "persist": {
+          "name": "daily_tbl"
+        },
+        "sourceID": "daily@<hammer>/xpn/xpn.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "num_orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "daily_with_avg@<hammer>/xpn/xpn.malloy": {
+        "buildSourceName": "daily_with_avg__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 10
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/xpn/xpn.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 15
+                },
+                "start": {
+                  "character": 8,
+                  "line": 13
+                }
+              },
+              "url": "<hammer>/xpn/xpn.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/xpn/xpn.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "num_orders",
+            "computed": false,
+            "dimension": "num_orders"
+          },
+          {
+            "column": "avg_order_value",
+            "computed": true,
+            "dimension": "avg_order_value",
+            "zoneFree": true
+          }
+        ],
+        "persist": {
+          "name": "daily_with_avg_tbl"
+        },
+        "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
+        "sourceName": "daily_with_avg",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "num_orders",
+            "type": "BIGINT"
+          },
+          {
+            "name": "avg_order_value",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/xpn/xpn.malloy": {
@@ -68,7 +194,9 @@
               "sourceID": "daily@<hammer>/xpn/xpn.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/xpn/xpn.malloy"
+              ],
               "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy"
             }
           ]
@@ -102,7 +230,7 @@
         "freshness": null,
         "modelPath": "xpn.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -112,9 +240,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "bbd710d6e522f2ecb13f6cc756060a32752660ce8839ed176ebbd7b0729c51c7",
+        "sourceEntityId": "63db49bfb4887bf6f7c7d52cbe87b26a4101dc2bfbc8923de64782fefbc87825",
         "sourceID": "daily@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:41531151ec7cdf8b"
+        "sql": "sha256:48e059398c10cea4"
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
         "annotationFields": {
@@ -132,6 +260,10 @@
           {
             "name": "num_orders",
             "type": "number"
+          },
+          {
+            "name": "avg_order_value",
+            "type": "number"
           }
         ],
         "connectionName": "orders_pg",
@@ -139,7 +271,7 @@
         "freshness": null,
         "modelPath": "xpn.malloy",
         "name": "daily_with_avg",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -149,9 +281,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "a488ac5a2b6eb1a61248c5c7a8343146ebecc0ddf02bd092ae29fd8203ba5e21",
+        "sourceEntityId": "10af0a689ab1d33fa267edccfee9b38f232a481a836609bdfba15e481a9dc305",
         "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:41531151ec7cdf8b"
+        "sql": "sha256:7783380593fb944f"
       }
     }
   }

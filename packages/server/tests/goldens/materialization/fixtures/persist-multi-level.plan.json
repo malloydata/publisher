@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "multi_level.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "orders_base"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "multi_level.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "orders_rollup"
       }
@@ -27,9 +27,7 @@
         "connectionName": "duckdb",
         "dependsOn": {
           "orders_base@<pkg>/multi_level.malloy": [],
-          "orders_rollup@<pkg>/multi_level.malloy": [
-            "orders_base@<pkg>/multi_level.malloy"
-          ]
+          "orders_rollup@<pkg>/multi_level.malloy": []
         },
         "order": [
           "orders_base@<pkg>/multi_level.malloy",
@@ -38,10 +36,64 @@
       }
     ],
     "kinds": {
-      "orders_base@<pkg>/multi_level.malloy": "persist",
-      "orders_rollup@<pkg>/multi_level.malloy": "persist"
+      "orders_base@<pkg>/multi_level.malloy": "materialize",
+      "orders_rollup@<pkg>/multi_level.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "orders_base@<pkg>/multi_level.malloy": {
+        "buildSourceName": "orders_base__mat",
+        "columns": [
+          {
+            "column": "category",
+            "computed": false,
+            "dimension": "category"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "orders_base"
+        },
+        "sourceID": "orders_base@<pkg>/multi_level.malloy",
+        "sourceName": "orders_base",
+        "storedColumns": [
+          {
+            "name": "category",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "orders_rollup@<pkg>/multi_level.malloy": {
+        "buildSourceName": "orders_rollup__mat",
+        "columns": [
+          {
+            "column": "category_count",
+            "computed": false,
+            "dimension": "category_count"
+          }
+        ],
+        "persist": {
+          "name": "orders_rollup"
+        },
+        "sourceID": "orders_rollup@<pkg>/multi_level.malloy",
+        "sourceName": "orders_rollup",
+        "storedColumns": [
+          {
+            "name": "category_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "orders_base@<pkg>/multi_level.malloy": {
@@ -61,14 +113,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "multi_level.malloy",
       "severity": "warn",
       "subject": "orders_base"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "multi_level.malloy",
       "severity": "warn",
       "subject": "orders_rollup"
@@ -85,9 +137,7 @@
               "sourceID": "orders_base@<pkg>/multi_level.malloy"
             },
             {
-              "dependsOn": [
-                "orders_base@<pkg>/multi_level.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "orders_rollup@<pkg>/multi_level.malloy"
             }
           ]
@@ -117,7 +167,7 @@
         "freshness": null,
         "modelPath": "multi_level.malloy",
         "name": "orders_base",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -127,9 +177,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911",
+        "sourceEntityId": "c6756fc643fdc38144e1916f6735007ecb69c3f0b572155d03708ffd4e559b06",
         "sourceID": "orders_base@<pkg>/multi_level.malloy",
-        "sql": "sha256:9ef1424a8fa233c7",
+        "sql": "sha256:7f4d2d9f97f5c12a",
         "upstreamSchemas": [
           {
             "columns": [
@@ -163,7 +213,7 @@
         "freshness": null,
         "modelPath": "multi_level.malloy",
         "name": "orders_rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -173,9 +223,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2",
+        "sourceEntityId": "f0dec3a31a60769a8baea2a785262fe2866d350765e6b97669f9f7d5d86a7e6e",
         "sourceID": "orders_rollup@<pkg>/multi_level.malloy",
-        "sql": "sha256:a64e6c9f91637058",
+        "sql": "sha256:18971e2c0b16325c",
         "upstreamSchemas": [
           {
             "columns": [

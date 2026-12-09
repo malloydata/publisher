@@ -18,12 +18,12 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "subject": "customers_hidden"
       },
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "subject": "west_spend"
       }
     ]
@@ -61,20 +61,20 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "customers_hidden",
-            "tableId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064"
+            "tableId": "eff691955fecf888733daa95b379446342a3e989d82016366f13b1337a1b3f35"
           }
         ],
         "notConsidered": [
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "below",
             "sourceName": "west_spend",
-            "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572"
+            "tableId": "202e50ceeb670464a4758d8368f4e3d105d2f27c6104a55a8afc146dfe0639f4"
           }
         ],
         "query": {
@@ -88,8 +88,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064",
+          "origin": "materialize",
+          "tableId": "eff691955fecf888733daa95b379446342a3e989d82016366f13b1337a1b3f35",
           "tableSql": "sha256:9eb1585e74295f6b",
           "tier": "database",
           "via": "served_copy"
@@ -133,10 +133,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "west_spend",
-            "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572"
+            "tableId": "202e50ceeb670464a4758d8368f4e3d105d2f27c6104a55a8afc146dfe0639f4"
           }
         ],
         "notConsidered": [],
@@ -151,8 +151,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572",
+          "origin": "materialize",
+          "tableId": "202e50ceeb670464a4758d8368f4e3d105d2f27c6104a55a8afc146dfe0639f4",
           "tableSql": "sha256:fc2aa53e592b1acd",
           "tier": "database",
           "via": "served_copy"

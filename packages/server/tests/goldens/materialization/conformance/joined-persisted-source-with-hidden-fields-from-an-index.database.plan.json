@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "dims.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "customer_dim"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "facts.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "order_facts"
       }
@@ -35,9 +35,7 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
-          "order_facts@<pkg>/facts.malloy": [
-            "customer_dim@<pkg>/dims.malloy"
-          ]
+          "order_facts@<pkg>/facts.malloy": []
         },
         "order": [
           "order_facts@<pkg>/facts.malloy"
@@ -45,10 +43,114 @@
       }
     ],
     "kinds": {
-      "customer_dim@<pkg>/dims.malloy": "persist",
-      "order_facts@<pkg>/facts.malloy": "persist"
+      "customer_dim@<pkg>/dims.malloy": "materialize",
+      "order_facts@<pkg>/facts.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "customer_dim@<pkg>/dims.malloy": {
+        "buildSourceName": "customer_dim__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "segment",
+            "computed": false,
+            "dimension": "segment"
+          },
+          {
+            "access": "internal",
+            "column": "home_region",
+            "computed": false,
+            "dimension": "home_region"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 10
+            },
+            "start": {
+              "character": 8,
+              "line": 4
+            }
+          },
+          "url": "<pkg>/dims.malloy"
+        },
+        "persist": {
+          "name": "customer_dim"
+        },
+        "sourceID": "customer_dim@<pkg>/dims.malloy",
+        "sourceName": "customer_dim",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "segment",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "home_region",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "order_facts@<pkg>/facts.malloy": {
+        "buildSourceName": "order_facts__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "customer_id",
+            "computed": false,
+            "dimension": "customer_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "order_facts"
+        },
+        "sourceID": "order_facts@<pkg>/facts.malloy",
+        "sourceName": "order_facts",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customer_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "customer_dim@<pkg>/dims.malloy": {
@@ -68,14 +170,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "dims.malloy",
       "severity": "warn",
       "subject": "customer_dim"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "facts.malloy",
       "severity": "warn",
       "subject": "order_facts"
@@ -99,9 +201,7 @@
         "nodes": [
           [
             {
-              "dependsOn": [
-                "customer_dim@<pkg>/dims.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "order_facts@<pkg>/facts.malloy"
             }
           ]
@@ -135,13 +235,13 @@
         "freshness": null,
         "modelPath": "dims.malloy",
         "name": "customer_dim",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
+        "sourceEntityId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59",
         "sourceID": "customer_dim@<pkg>/dims.malloy",
-        "sql": "sha256:8a0625f7f9864927"
+        "sql": "sha256:06d209c15bc097df"
       },
       "order_facts@<pkg>/facts.malloy": {
         "annotationFields": {
@@ -170,13 +270,13 @@
         "freshness": null,
         "modelPath": "facts.malloy",
         "name": "order_facts",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+        "sourceEntityId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
         "sourceID": "order_facts@<pkg>/facts.malloy",
-        "sql": "sha256:21e13ad9d9bed26f"
+        "sql": "sha256:8ef05e37e9bb47eb"
       }
     }
   }

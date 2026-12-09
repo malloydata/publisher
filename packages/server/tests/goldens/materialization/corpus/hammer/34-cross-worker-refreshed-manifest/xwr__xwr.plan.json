@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "xwr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xwr_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"xwr_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "xwr.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xwr_monthly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"xwr_monthly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "monthly"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/xwr/xwr.malloy": [],
-          "monthly@<hammer>/xwr/xwr.malloy": [
-            "daily@<hammer>/xwr/xwr.malloy"
-          ]
+          "monthly@<hammer>/xwr/xwr.malloy": []
         },
         "order": [
           "daily@<hammer>/xwr/xwr.malloy",
@@ -38,10 +36,64 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/xwr/xwr.malloy": "persist",
-      "monthly@<hammer>/xwr/xwr.malloy": "persist"
+      "daily@<hammer>/xwr/xwr.malloy": "materialize",
+      "monthly@<hammer>/xwr/xwr.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/xwr/xwr.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "xwr_daily"
+        },
+        "sourceID": "daily@<hammer>/xwr/xwr.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "monthly@<hammer>/xwr/xwr.malloy": {
+        "buildSourceName": "monthly__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "xwr_monthly"
+        },
+        "sourceID": "monthly@<hammer>/xwr/xwr.malloy",
+        "sourceName": "monthly",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/xwr/xwr.malloy": {
@@ -70,9 +122,7 @@
               "sourceID": "daily@<hammer>/xwr/xwr.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/xwr/xwr.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "monthly@<hammer>/xwr/xwr.malloy"
             }
           ]
@@ -102,7 +152,7 @@
         "freshness": null,
         "modelPath": "xwr.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -112,9 +162,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660",
+        "sourceEntityId": "85fdca465a8a0859f110830adacbc847d64d633c70c06b7234e1bf73f8b168eb",
         "sourceID": "daily@<hammer>/xwr/xwr.malloy",
-        "sql": "sha256:b1dba16ebb6f774a"
+        "sql": "sha256:d2e32d440596fcdd"
       },
       "monthly@<hammer>/xwr/xwr.malloy": {
         "annotationFields": {
@@ -131,7 +181,7 @@
         "freshness": null,
         "modelPath": "xwr.malloy",
         "name": "monthly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -141,9 +191,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4",
+        "sourceEntityId": "26264390ddef3562c9ef16a2fd1125c2f475da822fd97ef0260d89752ad55b8f",
         "sourceID": "monthly@<hammer>/xwr/xwr.malloy",
-        "sql": "sha256:4ac968ad7638f980"
+        "sql": "sha256:8a8c0e856beb126c"
       }
     }
   }

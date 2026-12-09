@@ -173,7 +173,7 @@ describe("the access record's copy of the path report", () => {
       expect(audit.path).toEqual({
          servedBy: {
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             tier: "database",
             tableId: entityIdOf(pkg, "daily"),
             via: "served_copy",
@@ -204,7 +204,7 @@ source: orders is duckdb.sql("SELECT 1 AS id, 'east' AS region") extend {
    });
 });
 
-describe("the path report over database #@ persist", () => {
+describe("the path report over database #@ persist (read as #(materialize))", () => {
    it("reports an unbuilt table as NOT_BUILT and answers live", async () => {
       const pkg = await loadPackage();
       const report = await pathOf(
@@ -216,7 +216,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "skipped",
             reason: "NOT_BUILT",
@@ -241,7 +241,7 @@ describe("the path report over database #@ persist", () => {
       );
       expect(report.servedBy).toEqual({
          kind: "materialized",
-         origin: "persist",
+         origin: "materialize",
          tier: "database",
          tableId: entityIdOf(pkg, "daily"),
          dataAsOf: "2026-11-01T00:00:00.000Z",
@@ -254,7 +254,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "used",
          },
@@ -270,7 +270,7 @@ describe("the path report over database #@ persist", () => {
       );
       expect(report.servedBy).toMatchObject({
          kind: "materialized",
-         origin: "persist",
+         origin: "materialize",
          tableId: entityIdOf(pkg, "daily"),
       });
       // E1: an extension that only inherits #@ persist has no table of its
@@ -282,7 +282,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "used",
          },
@@ -308,7 +308,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "skipped",
             reason: "STALE",
@@ -329,7 +329,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "by_region"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "by_region",
             relationship: "below",
             built: true,
@@ -337,7 +337,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             relationship: "below",
             built: false,
@@ -373,7 +373,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             relationship: "sibling",
             built: false,
@@ -413,7 +413,7 @@ describe("the path report reading the serve verdicts", () => {
          {
             tableId: entityIdOf(pkg, "by_region"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "by_region",
             outcome: "skipped",
             reason: "NOT_SERVED",
@@ -640,7 +640,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          expect(res.path?.considered).toContainEqual({
             tableId: staleId,
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: expect.any(String),
             outcome: "skipped",
             reason: "STALE",
@@ -700,7 +700,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          ] as never);
          expect(res.path?.servedBy).toMatchObject({
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             tableId: dailyId,
          });
       }, 60_000);
@@ -896,10 +896,11 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          const stale = await preview(DAILY_QUERY);
          expect(stale).toBeDefined();
          expect(stale).not.toContain("built_daily_sentinel");
-         // Not over-corrected: a table within its window is still previewed.
+         // `#@ persist` on a source is `#(materialize)`'s synonym, whose
+         // preview is the source's own SQL, never a table's.
          expect(
             await preview("run: by_region -> { group_by: region }"),
-         ).toContain("built_by_region");
+         ).not.toContain("built_by_region");
       }, 60_000);
    }
 });

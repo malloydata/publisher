@@ -4,30 +4,30 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"accounts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"accounts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pvj.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pvj_accounts_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pvj_accounts_t\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "accounts"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"grants\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"grants\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pvj.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pvj_grants_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pvj_grants_t\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "grants"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"opps\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"opps\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pvj.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pvj_opps_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pvj_opps_t\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "opps"
       }
@@ -38,9 +38,7 @@
         "dependsOn": {
           "accounts@<hammer>/pvj/pvj.malloy": [],
           "grants@<hammer>/pvj/pvj.malloy": [],
-          "opps@<hammer>/pvj/pvj.malloy": [
-            "grants@<hammer>/pvj/pvj.malloy"
-          ]
+          "opps@<hammer>/pvj/pvj.malloy": []
         },
         "order": [
           "accounts@<hammer>/pvj/pvj.malloy",
@@ -50,11 +48,349 @@
       }
     ],
     "kinds": {
-      "accounts@<hammer>/pvj/pvj.malloy": "persist",
-      "grants@<hammer>/pvj/pvj.malloy": "persist",
-      "opps@<hammer>/pvj/pvj.malloy": "persist"
+      "accounts@<hammer>/pvj/pvj.malloy": "materialize",
+      "grants@<hammer>/pvj/pvj.malloy": "materialize",
+      "opps@<hammer>/pvj/pvj.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "accounts@<hammer>/pvj/pvj.malloy": {
+        "buildSourceName": "accounts__mat",
+        "columns": [
+          {
+            "column": "account_id",
+            "computed": false,
+            "dimension": "account_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 15
+            },
+            "start": {
+              "character": 8,
+              "line": 12
+            }
+          },
+          "url": "<hammer>/pvj/pvj.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/pvj/pvj.malloy"
+          }
+        ],
+        "persist": {
+          "name": "pvj_accounts_t"
+        },
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 13
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 13
+                  }
+                },
+                "url": "<hammer>/pvj/pvj.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 13
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 13
+                  }
+                },
+                "url": "<hammer>/pvj/pvj.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "accounts@<hammer>/pvj/pvj.malloy",
+        "sourceName": "accounts",
+        "storedColumns": [
+          {
+            "name": "account_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "grants@<hammer>/pvj/pvj.malloy": {
+        "buildSourceName": "grants__mat",
+        "columns": [
+          {
+            "column": "opp_id",
+            "computed": false,
+            "dimension": "opp_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          },
+          {
+            "column": "user_id",
+            "computed": false,
+            "dimension": "user_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 20
+            },
+            "start": {
+              "character": 8,
+              "line": 18
+            }
+          },
+          "url": "<hammer>/pvj/pvj.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/pvj/pvj.malloy"
+          },
+          {
+            "name": "USER_ID",
+            "url": "<hammer>/pvj/pvj.malloy"
+          }
+        ],
+        "persist": {
+          "name": "pvj_grants_t"
+        },
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 19
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 19
+                  }
+                },
+                "url": "<hammer>/pvj/pvj.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 37,
+                    "line": 19
+                  },
+                  "start": {
+                    "character": 30,
+                    "line": 19
+                  }
+                },
+                "url": "<hammer>/pvj/pvj.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 19
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 19
+                  }
+                },
+                "url": "<hammer>/pvj/pvj.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 48,
+                    "line": 19
+                  },
+                  "start": {
+                    "character": 40,
+                    "line": 19
+                  }
+                },
+                "url": "<hammer>/pvj/pvj.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID and user_id = $USER_ID",
+            "columns": [
+              "org_id",
+              "user_id"
+            ],
+            "givens": [
+              "ORG_ID",
+              "USER_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "grants@<hammer>/pvj/pvj.malloy",
+        "sourceName": "grants",
+        "storedColumns": [
+          {
+            "name": "opp_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "user_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "opps@<hammer>/pvj/pvj.malloy": {
+        "buildSourceName": "opps__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "opp_id",
+            "computed": false,
+            "dimension": "opp_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          },
+          {
+            "column": "restricted",
+            "computed": false,
+            "dimension": "restricted"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 31
+            },
+            "start": {
+              "character": 8,
+              "line": 23
+            }
+          },
+          "url": "<hammer>/pvj/pvj.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/pvj/pvj.malloy"
+          }
+        ],
+        "leftOut": [
+          {
+            "dimension": "visible",
+            "reads": [
+              "given"
+            ]
+          }
+        ],
+        "persist": {
+          "name": "pvj_opps_t"
+        },
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 24
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 24
+                  }
+                },
+                "url": "<hammer>/pvj/pvj.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 24
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 24
+                  }
+                },
+                "url": "<hammer>/pvj/pvj.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "opps@<hammer>/pvj/pvj.malloy",
+        "sourceName": "opps",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "opp_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "restricted",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "accounts@<hammer>/pvj/pvj.malloy": {
@@ -92,9 +428,7 @@
               "sourceID": "grants@<hammer>/pvj/pvj.malloy"
             },
             {
-              "dependsOn": [
-                "grants@<hammer>/pvj/pvj.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "opps@<hammer>/pvj/pvj.malloy"
             }
           ]
@@ -124,13 +458,13 @@
         "freshness": null,
         "modelPath": "pvj.malloy",
         "name": "accounts",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "fd23eb961ebce416e2efbcfa822d44848635eb2003d7711ddda1abd7d4126195",
+        "sourceEntityId": "4211db17504e5b14d7fbfdfba29f1e4da4e0e854f2962d8274368e8640e4af99",
         "sourceID": "accounts@<hammer>/pvj/pvj.malloy",
-        "sql": "sha256:1670163abb4659cd",
+        "sql": "sha256:6a9dc4931ed8d5b6",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",
@@ -163,13 +497,13 @@
         "freshness": null,
         "modelPath": "pvj.malloy",
         "name": "grants",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "ddb6090be76dc7348a5b30e0548f6ef2e98836a942916176c986d167b8a36055",
+        "sourceEntityId": "6abbca9b5110adb4c49ca0367744212f4a67cf0ce19414a17e650fc3029d6165",
         "sourceID": "grants@<hammer>/pvj/pvj.malloy",
-        "sql": "sha256:4bbc91d4efa3c362",
+        "sql": "sha256:c4457c36806ed7e0",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID and user_id = $USER_ID",
@@ -207,13 +541,21 @@
         "freshness": null,
         "modelPath": "pvj.malloy",
         "name": "opps",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12",
+        "sourceEntityId": "1bd79428d3732c35d10fa0632ae77e305aeb39938ffac31614ef373c47d25915",
         "sourceID": "opps@<hammer>/pvj/pvj.malloy",
-        "sql": "sha256:bebccedbe55000c0"
+        "sql": "sha256:e4aae7be084160ee",
+        "strippedTerms": [
+          {
+            "code": "org_id = $ORG_ID",
+            "givens": [
+              "ORG_ID"
+            ]
+          }
+        ]
       }
     }
   }

@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"month\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"month\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"month\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"month\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "month"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"order\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"order\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"order\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"order\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "order"
       }
@@ -36,10 +36,100 @@
       }
     ],
     "kinds": {
-      "month@<pkg>/m.malloy": "persist",
-      "order@<pkg>/m.malloy": "persist"
+      "month@<pkg>/m.malloy": "materialize",
+      "order@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "month@<pkg>/m.malloy": {
+        "buildSourceName": "month__mat",
+        "columns": [
+          {
+            "column": "month",
+            "computed": false,
+            "dimension": "month"
+          },
+          {
+            "column": "group",
+            "computed": false,
+            "dimension": "group"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "month"
+        },
+        "sourceID": "month@<pkg>/m.malloy",
+        "sourceName": "month",
+        "storedColumns": [
+          {
+            "name": "month",
+            "type": "BIGINT"
+          },
+          {
+            "name": "group",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "order@<pkg>/m.malloy": {
+        "buildSourceName": "order__mat",
+        "columns": [
+          {
+            "column": "order",
+            "computed": false,
+            "dimension": "order"
+          },
+          {
+            "column": "select",
+            "computed": false,
+            "dimension": "select"
+          },
+          {
+            "column": "count",
+            "computed": false,
+            "dimension": "count"
+          },
+          {
+            "column": "amt",
+            "computed": false,
+            "dimension": "amt"
+          }
+        ],
+        "persist": {
+          "name": "order"
+        },
+        "sourceID": "order@<pkg>/m.malloy",
+        "sourceName": "order",
+        "storedColumns": [
+          {
+            "name": "order",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "select",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "count",
+            "type": "BIGINT"
+          },
+          {
+            "name": "amt",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "month@<pkg>/m.malloy": {
@@ -59,14 +149,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"month\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"month\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"month\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"month\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "month"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"order\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"order\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"order\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"order\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "order"
@@ -117,13 +207,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "month",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
+        "sourceEntityId": "506790f386a062d41ddcf1ebc52dcb1313c9a71c07ed5b97cbdc1a72c7067220",
         "sourceID": "month@<pkg>/m.malloy",
-        "sql": "sha256:961db5e8a78a3802"
+        "sql": "sha256:ee4f1d30ea772a7f"
       },
       "order@<pkg>/m.malloy": {
         "annotationFields": {
@@ -152,13 +242,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "order",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635",
+        "sourceEntityId": "f4c625d477b98206d172cedd4c593f384037d09cbe230405a47b44a43fa84627",
         "sourceID": "order@<pkg>/m.malloy",
-        "sql": "sha256:7b560bfe94acbf3f"
+        "sql": "sha256:d84ffbefd6d50b38"
       }
     }
   }

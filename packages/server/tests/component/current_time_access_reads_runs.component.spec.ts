@@ -84,8 +84,17 @@ source: down6 is graw -> { where: expires_at > now; select: doc_id }
 #@ persist name="plainp"
 source: plainp is draw -> { select: id }
 `;
-/** The relations an access decision reads, refused; the one none reads, stored. */
-const REFUSED = ["vis5", "d5", "g6"];
+/**
+ * The relations an access decision reads, refused, each with its reason; the
+ * one none reads, stored. `d5`, an extension table over `vis5`, is refused
+ * as `#(materialize)` refuses one over a refused parent: `#@ persist` on a
+ * source is its synonym.
+ */
+const REFUSED: Record<string, string> = {
+   vis5: "current_time",
+   d5: "upstream_table_unusable",
+   g6: "current_time",
+};
 /**
  * E1: `d7` only inherits `g6`'s `#@ persist`, so it has no plan entry and no
  * refusal of its own; it reads through `g6`, which is refused, so it answers
@@ -312,19 +321,20 @@ for (const tier of tiers) {
             (w) => w as { code?: string; subject?: string; reason?: string },
          );
          expect(
-            REFUSED.filter(
-               (name) =>
+            Object.entries(REFUSED).filter(
+               ([name, reason]) =>
                   warnings.find(
                      (w) =>
-                        w.subject === name && w.code === "persist-not-built",
-                  )?.reason !== "current_time",
+                        w.subject === name &&
+                        w.code === "materialize-not-built",
+                  )?.reason !== reason,
             ),
          ).toEqual([]);
          expect(
             warnings.some(
                (w) =>
                   w.subject === "down6" &&
-                  w.code === "persist-reads-current-time",
+                  w.code === "materialize-reads-current-time",
             ),
          ).toBe(true);
          for (const name of INHERITS_REFUSED) {

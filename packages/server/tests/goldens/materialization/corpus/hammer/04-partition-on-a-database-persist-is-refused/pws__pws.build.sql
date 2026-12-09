@@ -5,19 +5,25 @@
 -- ==== source orders
 -- sourceID: orders@<hammer>/pws/pws.malloy
 -- connection: orders_pg
--- sourceEntityId: 07a8f5115ffc9c3654abb7f84215819edba831cde166131328a61361a5897feb
--- compiler key: 07a8f5115ffc9c3654abb7f84215819edba831cde166131328a61361a5897feb (the sourceEntityId)
+-- sourceEntityId: 3157cc138d3e49cc3ea6da036c2b191062817a730c5b50aba0a3a940dbf02804
+-- compiler key: 3157cc138d3e49cc3ea6da036c2b191062817a730c5b50aba0a3a940dbf02804 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."order_id" as "order_id",
+     base."org_id" as "org_id"
+  FROM (SELECT order_id, org_id, amount FROM public.pws_orders) as base
+)
 SELECT 
    base."amount" as "amount",
    base."order_id" as "order_id",
    base."org_id" as "org_id"
-FROM (SELECT order_id, org_id, amount FROM public.pws_orders) as base
+FROM __stage0 as base
 
 -- generated files
 
 -- ==== <hammer>/pws/pws.malloy
-##! experimental.persistence
 ##! experimental.persistence
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.pws_orders')
@@ -25,5 +31,14 @@ source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.pws_or
                                                
 source: orders is raw -> { select: * }
 
-#@ persist name="pws_orders" partition="org_id"
-source: orders__persist is orders
+-- ==== <hammer>/pws/pws.malloy.materialize.malloy
+##! experimental.persistence
+import { orders__mat__base is orders } from 'pws.malloy'
+
+#@ persist name="pws_orders"
+source: orders__mat is orders__mat__base -> {
+  select:
+    amount,
+    order_id,
+    org_id
+}

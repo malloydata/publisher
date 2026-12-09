@@ -13,7 +13,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "subject": "daily"
       }
     ]
@@ -62,10 +62,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
-            "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
+            "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9"
           }
         ],
         "notConsidered": [],
@@ -84,8 +84,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
+          "origin": "materialize",
+          "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
           "tableSql": "sha256:3a9219ba1b44bf91",
           "tier": "database",
           "via": "served_copy"
@@ -140,10 +140,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
-            "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
+            "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9"
           }
         ],
         "notConsidered": [],
@@ -162,8 +162,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
+          "origin": "materialize",
+          "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
           "tableSql": "sha256:cdb547eb76d598ed",
           "tier": "database",
           "via": "served_copy"
@@ -218,10 +218,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
-            "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
+            "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9"
           }
         ],
         "notConsidered": [],
@@ -240,8 +240,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
+          "origin": "materialize",
+          "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
           "tableSql": "sha256:3a9219ba1b44bf91",
           "tier": "database",
           "via": "served_copy"
@@ -296,10 +296,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
-            "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
+            "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9"
           }
         ],
         "notConsidered": [],
@@ -318,8 +318,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
+          "origin": "materialize",
+          "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
           "tableSql": "sha256:2fa59055e6fe055d",
           "tier": "database",
           "via": "served_copy"
@@ -374,10 +374,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
-            "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
+            "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9"
           }
         ],
         "notConsidered": [],
@@ -396,8 +396,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
+          "origin": "materialize",
+          "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
           "tableSql": "sha256:c44ddeb158420bd9",
           "tier": "database",
           "via": "served_copy"

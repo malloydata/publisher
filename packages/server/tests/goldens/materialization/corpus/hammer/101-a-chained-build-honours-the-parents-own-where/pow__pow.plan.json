@@ -4,30 +4,30 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pow.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pow_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pow_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pow.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pow_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pow_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup_wide\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup_wide\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pow.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pow_rollup_wide\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pow_rollup_wide\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup_wide"
       }
@@ -37,12 +37,8 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/pow/pow.malloy": [],
-          "rollup@<hammer>/pow/pow.malloy": [
-            "daily@<hammer>/pow/pow.malloy"
-          ],
-          "rollup_wide@<hammer>/pow/pow.malloy": [
-            "daily@<hammer>/pow/pow.malloy"
-          ]
+          "rollup@<hammer>/pow/pow.malloy": [],
+          "rollup_wide@<hammer>/pow/pow.malloy": []
         },
         "order": [
           "daily@<hammer>/pow/pow.malloy",
@@ -52,11 +48,87 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/pow/pow.malloy": "persist",
-      "rollup@<hammer>/pow/pow.malloy": "persist",
-      "rollup_wide@<hammer>/pow/pow.malloy": "persist"
+      "daily@<hammer>/pow/pow.malloy": "materialize",
+      "rollup@<hammer>/pow/pow.malloy": "materialize",
+      "rollup_wide@<hammer>/pow/pow.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/pow/pow.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "pow_daily"
+        },
+        "sourceID": "daily@<hammer>/pow/pow.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/pow/pow.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "pow_rollup"
+        },
+        "sourceID": "rollup@<hammer>/pow/pow.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup_wide@<hammer>/pow/pow.malloy": {
+        "buildSourceName": "rollup_wide__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "pow_rollup_wide"
+        },
+        "sourceID": "rollup_wide@<hammer>/pow/pow.malloy",
+        "sourceName": "rollup_wide",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/pow/pow.malloy": {
@@ -90,15 +162,11 @@
               "sourceID": "daily@<hammer>/pow/pow.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/pow/pow.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/pow/pow.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/pow/pow.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup_wide@<hammer>/pow/pow.malloy"
             }
           ]
@@ -128,7 +196,7 @@
         "freshness": null,
         "modelPath": "pow.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -138,9 +206,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "da948460b5d6502931ca9f86fd869d810bbdf141b4a9533d3255071595e54840",
+        "sourceEntityId": "73f1ce96382b41ee1eee6627cac60da8afd93d41fd7eb8639e91171721c91cf2",
         "sourceID": "daily@<hammer>/pow/pow.malloy",
-        "sql": "sha256:356d50c9e4db9794"
+        "sql": "sha256:8d9b6338d76d0f76"
       },
       "rollup@<hammer>/pow/pow.malloy": {
         "annotationFields": {
@@ -157,7 +225,7 @@
         "freshness": null,
         "modelPath": "pow.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -167,9 +235,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ac73059f2d2e96c361028db929c2655c05cee2fb50faac3574446180a1367142",
+        "sourceEntityId": "b701578f2c900597f97e064fbe0a93bff9c9889cc4b1ce382fe1dd062ea819da",
         "sourceID": "rollup@<hammer>/pow/pow.malloy",
-        "sql": "sha256:3e705754835cf125"
+        "sql": "sha256:d4061721bfbf3cf3"
       },
       "rollup_wide@<hammer>/pow/pow.malloy": {
         "annotationFields": {
@@ -186,7 +254,7 @@
         "freshness": null,
         "modelPath": "pow.malloy",
         "name": "rollup_wide",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -196,9 +264,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e4a9b36d870cf7eae94fb53d317300f830933e333b93f795ba93fd34c8096ae4",
+        "sourceEntityId": "5f879f6204cee2711330e80981a35ea25dc2adfc522d2d4efeca5de515728162",
         "sourceID": "rollup_wide@<hammer>/pow/pow.malloy",
-        "sql": "sha256:223cda5ad9f8db21"
+        "sql": "sha256:249ccfa2842d8950"
       }
     }
   }

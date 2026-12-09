@@ -5,22 +5,30 @@
 -- ==== source deals
 -- sourceID: deals@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- sourceEntityId: 9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb
--- compiler key: 9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb (the sourceEntityId)
+-- sourceEntityId: 7d9bd248bc02df3974a232026d005fca3bfdaf70fc9555d7138721e710578a4c
+-- compiler key: 7d9bd248bc02df3974a232026d005fca3bfdaf70fc9555d7138721e710578a4c (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."deal_id" as "deal_id",
+     base."is_deleted" as "is_deleted",
+     base."is_open" as "is_open"
+  FROM public.frp_deals as base
+)
 SELECT 
    base."amount" as "amount",
    base."deal_id" as "deal_id",
    base."is_deleted" as "is_deleted",
    base."is_open" as "is_open"
-FROM public.frp_deals as base
+FROM __stage0 as base
+WHERE COALESCE(NOT base."is_deleted",TRUE)
 
 -- ==== source w
 -- sourceID: w@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- reads: deals@<hammer>/frp/frp.malloy
--- sourceEntityId: cf4461896a5a940f45f0c599155081dacaa0ffd03f1f54e78e9b2c8d7548daa2
--- compiler key: cf4461896a5a940f45f0c599155081dacaa0ffd03f1f54e78e9b2c8d7548daa2 (the sourceEntityId)
+-- sourceEntityId: cfa2b4fc62a74548e88e2f04058f7d74b0357fc2c8c4f271c4c9e9ccb54fddae
+-- compiler key: cfa2b4fc62a74548e88e2f04058f7d74b0357fc2c8c4f271c4c9e9ccb54fddae (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -39,29 +47,20 @@ WITH __stage0 AS (
   FROM __stage0 as base
   WHERE COALESCE(NOT base."is_deleted",TRUE)
 )
-SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage1 as base
--- build SQL with every other planned source built:
-WITH __stage0 AS (
+, __stage2 AS (
   SELECT 
-     base."amount" as "amount",
-     base."deal_id" as "deal_id",
-     base."is_deleted" as "is_deleted",
-     base."is_open" as "is_open"
-  FROM built.deals as base
-  WHERE COALESCE(NOT base."is_deleted",TRUE)
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM __stage1 as base
 )
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage0 as base
+   base."total" as "total"
+FROM __stage2 as base
 
 -- ==== source x
 -- sourceID: x@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- reads: deals@<hammer>/frp/frp.malloy
--- sourceEntityId: 83831f3a9aa8a6acd61b001f72557a76b91abf07a388b09cfb13f139d4188f7d
--- compiler key: 83831f3a9aa8a6acd61b001f72557a76b91abf07a388b09cfb13f139d4188f7d (the sourceEntityId)
+-- sourceEntityId: 56bfd8556967fc92560a7b3b6bab68bb75b39a0f715ed09a4b41c086c102fa44
+-- compiler key: 56bfd8556967fc92560a7b3b6bab68bb75b39a0f715ed09a4b41c086c102fa44 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -71,24 +70,22 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM __stage0 as base
+  WHERE (COALESCE(NOT base."is_deleted",TRUE))
+  AND (base."is_open")
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage0 as base
-WHERE (COALESCE(NOT base."is_deleted",TRUE))
-AND (base."is_open")
--- build SQL with every other planned source built:
-SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM built.deals as base
-WHERE (COALESCE(NOT base."is_deleted",TRUE))
-AND (base."is_open")
+   base."total" as "total"
+FROM __stage1 as base
 
 -- ==== source y
 -- sourceID: y@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- reads: deals@<hammer>/frp/frp.malloy
--- sourceEntityId: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71
--- compiler key: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71 (the sourceEntityId)
+-- sourceEntityId: 1d7f72199aa61f2a4f38c88db8e5480f92c6a43245608891c1d8930ebbf38c38
+-- compiler key: 1d7f72199aa61f2a4f38c88db8e5480f92c6a43245608891c1d8930ebbf38c38 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -98,22 +95,21 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM __stage0 as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage0 as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
--- build SQL with every other planned source built:
-SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM built.deals as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
+   base."total" as "total"
+FROM __stage1 as base
 
 -- ==== source z
 -- sourceID: z@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- reads: deals@<hammer>/frp/frp.malloy
--- sourceEntityId: 7fb062ba34fdf1e0f477bf692648688cde2a49d50e1465ea3cb238400364d387
--- compiler key: 7fb062ba34fdf1e0f477bf692648688cde2a49d50e1465ea3cb238400364d387 (the sourceEntityId)
+-- sourceEntityId: b3177b3c9718d37d54498323512198c38afa2c49aa79d6f4055e0dc7583ef092
+-- compiler key: b3177b3c9718d37d54498323512198c38afa2c49aa79d6f4055e0dc7583ef092 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -123,22 +119,21 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total",
+     COUNT(1) as "n"
+  FROM __stage0 as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM __stage0 as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
--- build SQL with every other planned source built:
-SELECT 
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM built.deals as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
+   base."total" as "total",
+   base."n" as "n"
+FROM __stage1 as base
 
 -- generated files
 
--- ==== <hammer>/frp/frp.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/frp/frp.malloy
 ##! experimental.persistence
 
 source: t is orders_pg.table('public.frp_deals')
@@ -164,56 +159,44 @@ source: z is deals -> { aggregate: total is amount.sum(), n is count() }
                        
 source: w is deals_wide -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_deals_t"
-source: deals__persist is deals
-
-#@ persist name="frp_w"
-source: w__persist is w
-
-#@ persist name="frp_x"
-source: x__persist is x
-
-#@ persist name="frp_y"
-source: y__persist is y
-
-#@ persist name="frp_z"
-source: z__persist is z
-
--- ==== <hammer>/frp/frp.malloy (text 2 of 2)
+-- ==== <hammer>/frp/frp.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: t is orders_pg.table('public.frp_deals')
+import { deals__mat__base is deals } from 'frp.malloy'
+import { w__mat__base is w } from 'frp.malloy'
+import { x__mat__base is x } from 'frp.malloy'
+import { y__mat__base is y } from 'frp.malloy'
+import { z__mat__base is z } from 'frp.malloy'
 
 #@ persist name="frp_deals_t"
-source: deals is t -> { select: * } extend {
-  where: not is_deleted
+source: deals__mat is deals__mat__base -> {
+  select:
+    amount,
+    deal_id,
+    is_deleted,
+    is_open
 }
 
-source: pipeline_now is deals extend { where: is_open }
-source: deals_alias is deals
-source: deals_wide is deals -> { select: * }
-
-                       
-source: x is pipeline_now -> { aggregate: total is amount.sum() }
-
-                       
-source: y is deals_alias -> { aggregate: total is amount.sum() }
-
-                       
-source: z is deals -> { aggregate: total is amount.sum(), n is count() }
-
-                       
-source: w is deals_wide -> { aggregate: total is amount.sum() }
-
 #@ persist name="frp_w"
-source: w__persist is w
+source: w__mat is w__mat__base -> {
+  select:
+    total
+}
 
 #@ persist name="frp_x"
-source: x__persist is x
+source: x__mat is x__mat__base -> {
+  select:
+    total
+}
 
 #@ persist name="frp_y"
-source: y__persist is y
+source: y__mat is y__mat__base -> {
+  select:
+    total
+}
 
 #@ persist name="frp_z"
-source: z__persist is z
+source: z__mat is z__mat__base -> {
+  select:
+    total,
+    n
+}

@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"high_value\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"high_value\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "fsc.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fsc_high_value\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"fsc_high_value\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "high_value"
       }
@@ -24,9 +24,41 @@
       }
     ],
     "kinds": {
-      "high_value@<hammer>/fsc/fsc.malloy": "persist"
+      "high_value@<hammer>/fsc/fsc.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "high_value@<hammer>/fsc/fsc.malloy": {
+        "buildSourceName": "high_value__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "fsc_high_value"
+        },
+        "sourceID": "high_value@<hammer>/fsc/fsc.malloy",
+        "sourceName": "high_value",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "high_value@<hammer>/fsc/fsc.malloy": {
@@ -76,13 +108,13 @@
         "freshness": null,
         "modelPath": "fsc.malloy",
         "name": "high_value",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8",
+        "sourceEntityId": "484f6da1d9ece2cb646ba5f83f42ce790bea2b0e6afe4acc1d697de576683418",
         "sourceID": "high_value@<hammer>/fsc/fsc.malloy",
-        "sql": "sha256:3beb10ad0745d80a"
+        "sql": "sha256:02716cbe575e45fc"
       }
     }
   }

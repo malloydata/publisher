@@ -2,21 +2,139 @@
   "internal": {
     "annotationFindings": [
       {
-        "code": "persist-not-materializable",
-        "message": "#@ persist source \"high_value\" is not a source Malloy can materialize: only a query or aggregate source builds, and a filtered pass-through, a table with only added fields, or an unbound parameterized source does not. Mark a table-shaped source `#(materialize)` instead, which stores a table-shaped source as well as a query-shaped one; or persist a query source over it, invoke a parameterized source with a bound argument, or remove the annotation",
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"high_value\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "pd.malloy",
-        "outcome": "malformed",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pd_high_value\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "high_value"
       }
     ],
-    "builds": [],
-    "kinds": {},
-    "materializePlans": {},
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "high_value@<hammer>/pd/pd.malloy": []
+        },
+        "order": [
+          "high_value@<hammer>/pd/pd.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "high_value@<hammer>/pd/pd.malloy": "materialize"
+    },
+    "materializePlans": {
+      "high_value@<hammer>/pd/pd.malloy": {
+        "buildSourceName": "high_value__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "pd_high_value"
+        },
+        "sourceID": "high_value@<hammer>/pd/pd.malloy",
+        "sourceName": "high_value",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
-    "sourceGateOutcomes": {},
-    "sourceModelPaths": {}
+    "sourceGateOutcomes": {
+      "high_value@<hammer>/pd/pd.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "high_value@<hammer>/pd/pd.malloy": "pd.malloy"
+    }
   },
   "rollupsKeepingGates": [],
-  "wirePlan": null
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "high_value@<hammer>/pd/pd.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "high_value@<hammer>/pd/pd.malloy": {
+        "annotationFields": {
+          "name": "pd_high_value"
+        },
+        "columns": [
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "pd.malloy",
+        "name": "high_value",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.pd_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "72a9288e167b052a716c54487991bbe273dd6bf4000ef8e0eff73fe7e238027c",
+        "sourceID": "high_value@<hammer>/pd/pd.malloy",
+        "sql": "sha256:420a49d161d75fb1"
+      }
+    }
+  }
 }

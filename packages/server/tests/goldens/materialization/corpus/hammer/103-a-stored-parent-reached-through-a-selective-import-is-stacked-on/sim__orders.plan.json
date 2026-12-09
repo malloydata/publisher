@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "orders.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"sim_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"sim_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "orders.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"sim_weekly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"sim_weekly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "weekly"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/sim/orders.malloy": [],
-          "weekly@<hammer>/sim/orders.malloy": [
-            "daily@<hammer>/sim/orders.malloy"
-          ]
+          "weekly@<hammer>/sim/orders.malloy": []
         },
         "order": [
           "daily@<hammer>/sim/orders.malloy",
@@ -38,10 +36,64 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/sim/orders.malloy": "persist",
-      "weekly@<hammer>/sim/orders.malloy": "persist"
+      "daily@<hammer>/sim/orders.malloy": "materialize",
+      "weekly@<hammer>/sim/orders.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/sim/orders.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "sim_daily"
+        },
+        "sourceID": "daily@<hammer>/sim/orders.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "weekly@<hammer>/sim/orders.malloy": {
+        "buildSourceName": "weekly__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "sim_weekly"
+        },
+        "sourceID": "weekly@<hammer>/sim/orders.malloy",
+        "sourceName": "weekly",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/sim/orders.malloy": {
@@ -70,9 +122,7 @@
               "sourceID": "daily@<hammer>/sim/orders.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/sim/orders.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "weekly@<hammer>/sim/orders.malloy"
             }
           ]
@@ -102,7 +152,7 @@
         "freshness": null,
         "modelPath": "orders.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -112,9 +162,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3",
+        "sourceEntityId": "92775dcbcbe6015e0e8c8ee339708c1fc6c9a01034b05c9ec2d04b2bfb34c7cd",
         "sourceID": "daily@<hammer>/sim/orders.malloy",
-        "sql": "sha256:c82ed3437e494633"
+        "sql": "sha256:956819d11c1d6aa0"
       },
       "weekly@<hammer>/sim/orders.malloy": {
         "annotationFields": {
@@ -131,7 +181,7 @@
         "freshness": null,
         "modelPath": "orders.malloy",
         "name": "weekly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -141,9 +191,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179",
+        "sourceEntityId": "c9aa520f5986ab5352ae9829c21c3815d61905cd74c583a55d2924604e5e6d46",
         "sourceID": "weekly@<hammer>/sim/orders.malloy",
-        "sql": "sha256:6a2fd2da4e6da0a6"
+        "sql": "sha256:27a3af25f04cd8b5"
       }
     }
   }

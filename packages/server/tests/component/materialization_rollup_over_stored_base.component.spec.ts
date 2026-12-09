@@ -528,7 +528,9 @@ describe("a database rollup over a database #@ persist base", () => {
          expect(rollup.dataAsOf).toBe(baseAnchor);
       });
 
-      it("rebuilds a carried upstream of unknown age that a rebuilt windowed #@ persist reads, so its anchor is true", async () => {
+      // `#@ persist` on a source is `#(materialize)`'s synonym: `summed`, an
+      // extension with its own line, builds over `daily`'s table.
+      it("rebuilds a carried upstream of unknown age that a rebuilt windowed #@ persist extension reads, so its anchor is true", async () => {
          const chained = (where: string) => `##! experimental.persistence
 source: raw is ${RAW}
 
@@ -536,7 +538,7 @@ source: raw is ${RAW}
 source: daily is raw -> { group_by: cat, sub; aggregate: total is amt.sum() }
 
 #@ persist freshness.window="1h"
-source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.sum() }
+source: summed is daily extend { ${where}dimension: big is total > 5 }
 `;
          await setUp(chained(""));
          const first = await build();

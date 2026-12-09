@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"events\": `name`, `refresh`, `watermark`, `merge_key`, `lookback` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"events\": `name`, `refresh`, `watermark`, `merge_key`, `lookback` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ivk.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivk_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\" lookback=\"3h\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ivk_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\" lookback=\"3h\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "events"
       }
@@ -24,9 +24,56 @@
       }
     ],
     "kinds": {
-      "events@<hammer>/ivk/ivk.malloy": "persist"
+      "events@<hammer>/ivk/ivk.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "events@<hammer>/ivk/ivk.malloy": {
+        "buildSourceName": "events__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "loaded_at",
+            "computed": false,
+            "dimension": "loaded_at"
+          }
+        ],
+        "mergeKeys": [
+          "id"
+        ],
+        "persist": {
+          "lookback": "3h",
+          "name": "ivk_rows",
+          "refresh": "incremental",
+          "watermark": "loaded_at"
+        },
+        "sourceID": "events@<hammer>/ivk/ivk.malloy",
+        "sourceName": "events",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "loaded_at",
+            "type": "TIMESTAMP"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "events@<hammer>/ivk/ivk.malloy": {
@@ -60,7 +107,9 @@
       "events@<hammer>/ivk/ivk.malloy": {
         "annotationFields": {
           "lookback": "3h",
-          "merge_key": "id",
+          "merge_key": [
+            "id"
+          ],
           "name": "ivk_rows",
           "refresh": "incremental",
           "watermark": "loaded_at"
@@ -84,7 +133,7 @@
         "freshness": null,
         "modelPath": "ivk.malloy",
         "name": "events",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -94,9 +143,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "00d5a52424c0fa84173b7772dff51f6ea77ea3ed9a9b291a0b223199379256ff",
+        "sourceEntityId": "971043329a9131e6578c410fb125de259201504002885200fa7e294bac74b2dd",
         "sourceID": "events@<hammer>/ivk/ivk.malloy",
-        "sql": "sha256:1a87a29530e15a60"
+        "sql": "sha256:2727616ef2e518fe"
       }
     }
   }

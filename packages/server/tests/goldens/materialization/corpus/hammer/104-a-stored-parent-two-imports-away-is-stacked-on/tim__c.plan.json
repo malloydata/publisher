@@ -4,30 +4,30 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "a.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"tim_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "b.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_weekly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"tim_weekly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "weekly"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "c.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_monthly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"tim_monthly\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "monthly"
       }
@@ -45,9 +45,7 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "weekly@<hammer>/tim/b.malloy": [
-            "daily@<hammer>/tim/a.malloy"
-          ]
+          "weekly@<hammer>/tim/b.malloy": []
         },
         "order": [
           "weekly@<hammer>/tim/b.malloy"
@@ -56,21 +54,108 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
+          "daily@<hammer>/tim/a.malloy": [],
           "monthly@<hammer>/tim/c.malloy": [
-            "weekly@<hammer>/tim/b.malloy"
+            "daily@<hammer>/tim/a.malloy"
           ]
         },
         "order": [
+          "daily@<hammer>/tim/a.malloy",
           "monthly@<hammer>/tim/c.malloy"
         ]
       }
     ],
     "kinds": {
-      "daily@<hammer>/tim/a.malloy": "persist",
-      "monthly@<hammer>/tim/c.malloy": "persist",
-      "weekly@<hammer>/tim/b.malloy": "persist"
+      "daily@<hammer>/tim/a.malloy": "materialize",
+      "monthly@<hammer>/tim/c.malloy": "materialize",
+      "weekly@<hammer>/tim/b.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/tim/a.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "tim_daily"
+        },
+        "sourceID": "daily@<hammer>/tim/a.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "monthly@<hammer>/tim/c.malloy": {
+        "buildSourceName": "monthly__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "tim_monthly"
+        },
+        "sourceID": "monthly@<hammer>/tim/c.malloy",
+        "sourceName": "monthly",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "weekly@<hammer>/tim/b.malloy": {
+        "buildSourceName": "weekly__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "weekly_total",
+            "computed": false,
+            "dimension": "weekly_total"
+          }
+        ],
+        "persist": {
+          "name": "tim_weekly"
+        },
+        "sourceID": "weekly@<hammer>/tim/b.malloy",
+        "sourceName": "weekly",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "weekly_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/tim/a.malloy": {
@@ -111,9 +196,7 @@
         "nodes": [
           [
             {
-              "dependsOn": [
-                "daily@<hammer>/tim/a.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "weekly@<hammer>/tim/b.malloy"
             }
           ]
@@ -124,8 +207,12 @@
         "nodes": [
           [
             {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/tim/a.malloy"
+            },
+            {
               "dependsOn": [
-                "weekly@<hammer>/tim/b.malloy"
+                "daily@<hammer>/tim/a.malloy"
               ],
               "sourceID": "monthly@<hammer>/tim/c.malloy"
             }
@@ -156,7 +243,7 @@
         "freshness": null,
         "modelPath": "a.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -166,9 +253,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "77d1ee2d60220500033e17b15b7fe81dd68320356a8d460ec224f14100d5b3a6",
+        "sourceEntityId": "341bbe6525570ea3b02dec1c10cb91840627ec5da86e1fed4559dd3263271458",
         "sourceID": "daily@<hammer>/tim/a.malloy",
-        "sql": "sha256:b0b541e8be2c1128"
+        "sql": "sha256:c77f0430510857da"
       },
       "monthly@<hammer>/tim/c.malloy": {
         "annotationFields": {
@@ -185,7 +272,7 @@
         "freshness": null,
         "modelPath": "c.malloy",
         "name": "monthly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -195,9 +282,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390",
+        "sourceEntityId": "9842dff641ded5cc37c32c2fff72a7ae3e8d06013e95c2d30b27dd5188e5d6b9",
         "sourceID": "monthly@<hammer>/tim/c.malloy",
-        "sql": "sha256:c9330dfadbf7e498"
+        "sql": "sha256:243ce551ef74190f"
       },
       "weekly@<hammer>/tim/b.malloy": {
         "annotationFields": {
@@ -218,7 +305,7 @@
         "freshness": null,
         "modelPath": "b.malloy",
         "name": "weekly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -228,9 +315,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53",
+        "sourceEntityId": "4b0ec554af1905888b26a4bd980cd535bf25e66dfa9dffc5484d45fad0be1505",
         "sourceID": "weekly@<hammer>/tim/b.malloy",
-        "sql": "sha256:7371af31d2a59bf8"
+        "sql": "sha256:ef46ee36c55d2833"
       }
     }
   }

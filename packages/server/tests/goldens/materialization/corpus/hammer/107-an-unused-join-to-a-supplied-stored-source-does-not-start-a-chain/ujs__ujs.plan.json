@@ -4,30 +4,30 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ujs.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujs_counts\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ujs_counts\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "counts"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ujs.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujs_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ujs_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "ujs.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujs_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ujs_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       }
@@ -38,10 +38,7 @@
         "dependsOn": {
           "counts@<hammer>/ujs/ujs.malloy": [],
           "daily@<hammer>/ujs/ujs.malloy": [],
-          "rollup@<hammer>/ujs/ujs.malloy": [
-            "counts@<hammer>/ujs/ujs.malloy",
-            "daily@<hammer>/ujs/ujs.malloy"
-          ]
+          "rollup@<hammer>/ujs/ujs.malloy": []
         },
         "order": [
           "counts@<hammer>/ujs/ujs.malloy",
@@ -51,11 +48,96 @@
       }
     ],
     "kinds": {
-      "counts@<hammer>/ujs/ujs.malloy": "persist",
-      "daily@<hammer>/ujs/ujs.malloy": "persist",
-      "rollup@<hammer>/ujs/ujs.malloy": "persist"
+      "counts@<hammer>/ujs/ujs.malloy": "materialize",
+      "daily@<hammer>/ujs/ujs.malloy": "materialize",
+      "rollup@<hammer>/ujs/ujs.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "counts@<hammer>/ujs/ujs.malloy": {
+        "buildSourceName": "counts__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          }
+        ],
+        "persist": {
+          "name": "ujs_counts"
+        },
+        "sourceID": "counts@<hammer>/ujs/ujs.malloy",
+        "sourceName": "counts",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "daily@<hammer>/ujs/ujs.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "ujs_daily"
+        },
+        "sourceID": "daily@<hammer>/ujs/ujs.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/ujs/ujs.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "ujs_rollup"
+        },
+        "sourceID": "rollup@<hammer>/ujs/ujs.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "counts@<hammer>/ujs/ujs.malloy": {
@@ -93,10 +175,7 @@
               "sourceID": "daily@<hammer>/ujs/ujs.malloy"
             },
             {
-              "dependsOn": [
-                "counts@<hammer>/ujs/ujs.malloy",
-                "daily@<hammer>/ujs/ujs.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/ujs/ujs.malloy"
             }
           ]
@@ -126,7 +205,7 @@
         "freshness": null,
         "modelPath": "ujs.malloy",
         "name": "counts",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -136,9 +215,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "add3bd758b374145f2c876a893a6a62fd7612b92707396f89bffcd6a343089c3",
+        "sourceEntityId": "f2ee6d10954c318b614795a53c9d5d3ad58a9ab489026d2b3d8edb0af3034d87",
         "sourceID": "counts@<hammer>/ujs/ujs.malloy",
-        "sql": "sha256:11344ba9b9bcd707"
+        "sql": "sha256:905182910d33a714"
       },
       "daily@<hammer>/ujs/ujs.malloy": {
         "annotationFields": {
@@ -159,7 +238,7 @@
         "freshness": null,
         "modelPath": "ujs.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -169,9 +248,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "6e9338a16903017e0cadcd9b6a07830981604ce9ed265c03e631eb990310418d",
+        "sourceEntityId": "80f5c3a205651512f1842600b3de7a66ee1078cb997f65b4831c984d73f375fe",
         "sourceID": "daily@<hammer>/ujs/ujs.malloy",
-        "sql": "sha256:d92a1768b121c843"
+        "sql": "sha256:1e3b2de8dfe64a04"
       },
       "rollup@<hammer>/ujs/ujs.malloy": {
         "annotationFields": {
@@ -188,7 +267,7 @@
         "freshness": null,
         "modelPath": "ujs.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -198,9 +277,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9508c458098dd2677d0ad4064fe96e9f4d9d6f2166d5a287821d6faf3a1fcb05",
+        "sourceEntityId": "4ce79bc17eba7b7b390a3f1c9e22911376c5c4640bf1ab94e0fb26b2389aabaf",
         "sourceID": "rollup@<hammer>/ujs/ujs.malloy",
-        "sql": "sha256:509bd4a53e2791ea"
+        "sql": "sha256:e75a7d2849eb8055"
       }
     }
   }

@@ -5,8 +5,8 @@
 -- ==== source nested
 -- sourceID: nested@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732
--- compiler key: 4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732 (the sourceEntityId)
+-- sourceEntityId: 2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c
+-- compiler key: 2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT
@@ -33,20 +33,26 @@ WITH __stage0 AS (
   CROSS JOIN (SELECT UNNEST(GENERATE_SERIES(0,1,1)) as group_set  ) as group_set
   GROUP BY 1,2,4
 )
-SELECT
-  "region__0" as "region",
-  MAX(CASE WHEN group_set=0 THEN "total__0" END) as "total",
-  COALESCE(LIST({
-    "status": "status__1", 
-    "n": "n__1"}  ORDER BY  "n__1" DESC NULLS LAST) FILTER (WHERE group_set=1),[]) as "by_status"
-FROM __stage0
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
+, __stage1 AS (
+  SELECT
+    "region__0" as "region",
+    MAX(CASE WHEN group_set=0 THEN "total__0" END) as "total",
+    COALESCE(LIST({
+      "status": "status__1", 
+      "n": "n__1"}  ORDER BY  "n__1" DESC NULLS LAST) FILTER (WHERE group_set=1),[]) as "by_status"
+  FROM __stage0
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
+SELECT 
+   base."region" as "region",
+   base."total" as "total",
+   base."by_status" as "by_status"
+FROM __stage1 as base
 
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -60,5 +66,14 @@ source: nested is orders_raw -> {
   }
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { nested__mat__base is nested } from 'm.malloy'
+
 #@ persist name="nested"
-source: nested__persist is nested
+source: nested__mat is nested__mat__base -> {
+  select:
+    region,
+    total,
+    by_status
+}

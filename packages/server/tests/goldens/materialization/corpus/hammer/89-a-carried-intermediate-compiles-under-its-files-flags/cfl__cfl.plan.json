@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "cfl.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cfl_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cfl_daily\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "cfl.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cfl_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"cfl_rollup\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "rollup"
       }
@@ -27,9 +27,7 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/cfl/cfl.malloy": [],
-          "rollup@<hammer>/cfl/cfl.malloy": [
-            "daily@<hammer>/cfl/cfl.malloy"
-          ]
+          "rollup@<hammer>/cfl/cfl.malloy": []
         },
         "order": [
           "daily@<hammer>/cfl/cfl.malloy",
@@ -38,10 +36,73 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/cfl/cfl.malloy": "persist",
-      "rollup@<hammer>/cfl/cfl.malloy": "persist"
+      "daily@<hammer>/cfl/cfl.malloy": "materialize",
+      "rollup@<hammer>/cfl/cfl.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/cfl/cfl.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          }
+        ],
+        "persist": {
+          "name": "cfl_daily"
+        },
+        "sourceID": "daily@<hammer>/cfl/cfl.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/cfl/cfl.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "cfl_rollup"
+        },
+        "sourceID": "rollup@<hammer>/cfl/cfl.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/cfl/cfl.malloy": {
@@ -70,9 +131,7 @@
               "sourceID": "daily@<hammer>/cfl/cfl.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/cfl/cfl.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/cfl/cfl.malloy"
             }
           ]
@@ -106,7 +165,7 @@
         "freshness": null,
         "modelPath": "cfl.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -116,9 +175,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "2ea78588915bc00b4efb8b94868a14ed503d2ea5d2ed0dedcd37042ca14f5ba5",
+        "sourceEntityId": "7808db9352ce51694d7a142a4bf233694e526837eb568b108dee18ae7d5f0246",
         "sourceID": "daily@<hammer>/cfl/cfl.malloy",
-        "sql": "sha256:d9e6cc0541fe31ea"
+        "sql": "sha256:f8ea6a34cfc79bcc"
       },
       "rollup@<hammer>/cfl/cfl.malloy": {
         "annotationFields": {
@@ -135,7 +194,7 @@
         "freshness": null,
         "modelPath": "cfl.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -145,9 +204,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "198f637e0b29e9e18bec81e49117c69565ea81f82c50615107a9f02920d90db2",
+        "sourceEntityId": "d5531c1bc29a8ff72bf2e4f63cc50179a38d582a15989c5dfa0cd532cf51aca1",
         "sourceID": "rollup@<hammer>/cfl/cfl.malloy",
-        "sql": "sha256:7bb39cf77d48a1b7"
+        "sql": "sha256:3bc8863eaa66818e"
       }
     }
   }

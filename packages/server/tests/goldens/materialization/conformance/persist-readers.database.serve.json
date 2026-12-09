@@ -13,7 +13,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"summary\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"summary\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "subject": "summary"
       }
     ]
@@ -59,7 +59,17 @@
       "equalToLive": true,
       "malloy": "run: summary_fresh -> { group_by: region; aggregate: grand }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "declineCode": "served_copy_opt_out",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "OPTED_OUT",
+            "sourceName": "summary",
+            "tableId": "1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e"
+          }
+        ],
         "notConsidered": [],
         "query": {
           "filteredBy": [],
@@ -121,7 +131,17 @@
       "equalToLive": true,
       "malloy": "run: summary_fresh_rollup -> { group_by: region; aggregate: t is g.sum() }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "declineCode": "served_copy_opt_out",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "OPTED_OUT",
+            "sourceName": "summary",
+            "tableId": "1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e"
+          }
+        ],
         "notConsidered": [],
         "query": {
           "filteredBy": [],
@@ -186,10 +206,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "summary",
-            "tableId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da"
+            "tableId": "1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e"
           }
         ],
         "notConsidered": [],
@@ -208,8 +228,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da",
+          "origin": "materialize",
+          "tableId": "1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e",
           "tableSql": "sha256:673810cd0b4ec5cc",
           "tier": "database",
           "via": "served_copy"

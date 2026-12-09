@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
         "model": "tsp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tsp_orders_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"tsp_orders_t\"` in place of the `#@ persist` line. Nothing rebuilds: it is the line this one is already read as",
         "route": "@",
         "subject": "orders"
       }
@@ -24,9 +24,109 @@
       }
     ],
     "kinds": {
-      "orders@<hammer>/tsp/tsp.malloy": "persist"
+      "orders@<hammer>/tsp/tsp.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "orders@<hammer>/tsp/tsp.malloy": {
+        "buildSourceName": "orders__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 11
+            },
+            "start": {
+              "character": 8,
+              "line": 9
+            }
+          },
+          "url": "<hammer>/tsp/tsp.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/tsp/tsp.malloy"
+          }
+        ],
+        "persist": {
+          "name": "tsp_orders_t"
+        },
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 10
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 10
+                  }
+                },
+                "url": "<hammer>/tsp/tsp.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 10
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 10
+                  }
+                },
+                "url": "<hammer>/tsp/tsp.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "orders@<hammer>/tsp/tsp.malloy",
+        "sourceName": "orders",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "orders@<hammer>/tsp/tsp.malloy": {
@@ -80,13 +180,13 @@
         "freshness": null,
         "modelPath": "tsp.malloy",
         "name": "orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56",
+        "sourceEntityId": "0b90ad49dc296f57936aa9f120a3712bc5b2338b710d3e1092d55721b930a6db",
         "sourceID": "orders@<hammer>/tsp/tsp.malloy",
-        "sql": "sha256:f3b1330a0aa4163e",
+        "sql": "sha256:955402c238511975",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",
