@@ -668,21 +668,22 @@ function makeWorkerUrlReader(
             fileURLToPath(url),
          );
          if (modelPath === undefined) return contents;
+         // The text the load scanned, which alone its rewrite was made from.
+         const scanned =
+            !bound || bound.get(modelPath) === extractTextDigest(contents);
          // A declaration the load did not bind is never compiled, whatever
          // way the compile reached its file: refused as a compile error,
          // or, in text that does not parse, left to its own syntax errors.
-         if (
-            bound &&
-            declaresExtract(contents) &&
-            bound.get(modelPath) !== extractTextDigest(contents) &&
-            !hasSyntaxError(contents)
-         ) {
+         if (!scanned && declaresExtract(contents)) {
+            if (hasSyntaxError(contents)) return contents;
             throw new ModelCompilationError({
                message: unboundExtractMessage(modelPath),
             });
          }
          const rewritten = rewrites.get(modelPath);
-         if (rewritten === undefined) return contents;
+         // Text changed since the scan compiles as itself, never as the
+         // rewrite of the text it replaced.
+         if (rewritten === undefined || !scanned) return contents;
          originals.set(url.toString(), contents);
          return rewritten;
       },

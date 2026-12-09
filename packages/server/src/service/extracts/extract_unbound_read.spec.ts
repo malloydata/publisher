@@ -23,7 +23,7 @@ import { Environment } from "../environment";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { createModelRuntime, makeHydrationRuntime } from "../model_runtime";
 import { ExtractBinder } from "./extract_binding";
-import { NO_EXTRACTS } from "./extract_scan";
+import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 
 const DECLARING = `#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;
 const REFUSED =
@@ -152,6 +152,48 @@ describe("a file holding an extract note the load did not bind", () => {
          }
       });
    }
+
+   it("F-52: a file changed since the load scanned it compiles as itself, never as the rewrite of the text it replaced", async () => {
+      const note = `#(extract) into="duckdb.x"\n`;
+      const scannedText = `${note}query: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;
+      const at = scannedText.indexOf("SELECT 1");
+      // The text on disk once the scan has read it: the same note, and a
+      // syntax error.
+      const broken = `${note}query: q is duckdb.sql("SELECT 1 AS a") -> { where: a > 0 group_by: a aggregate: n is count() as bad }\n`;
+      let packageDir = "";
+      const scan = spyOn(ExtractBinder.prototype, "scan").mockImplementation(
+         async function (this: { pkg: { packagePath: string } }) {
+            packageDir = this.pkg.packagePath;
+            await fs.writeFile(path.join(packageDir, "v.malloy"), broken);
+            return {
+               declarations: [],
+               findings: [],
+               texts: new Map([["v.malloy", scannedText]]),
+               rewrites: new Map([
+                  [
+                     "v.malloy",
+                     [
+                        {
+                           start: at,
+                           end: at + "SELECT 1".length,
+                           text: "SELECT 2",
+                        },
+                     ],
+                  ],
+               ]),
+            } as unknown as ExtractScan;
+         },
+      );
+      try {
+         const answer = await refusalOf({ "v.malloy": scannedText });
+         expect(answer.status).toBe(424);
+         expect(answer.json.message).toContain(
+            "Unsupported keyword 'as'. Use 'is' to name something",
+         );
+      } finally {
+         scan.mockRestore();
+      }
+   });
 
    it("refuses it in a model compiled on the main thread, reached through the package's realpath", async () => {
       const pkgDir = path.join(linkDir, "pkg");
