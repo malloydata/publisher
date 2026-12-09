@@ -108,7 +108,7 @@ Publishing is out of scope for open-source v1. Self-hosters move a finished mode
 
 **Describe what you're doing, not which step you're on.** The user doesn't have the skill files open. Say "I'll propose which tables to include and how they relate" not "Steps 3 and 4." Say "Now I'll write the source files" not "Moving to Step 5." Explain the purpose of each phase in plain language before doing it.
 
-**Present choices as A/B/C.** When asking the user to choose, use lettered options with one-line descriptions. Mark your recommendation.
+**Ask with the host's question tool.** When asking the user to choose, use the host's structured question tool when it has one (Claude Code's AskUserQuestion, for example): one question per decision, your recommendation first and marked. Without one, use lettered options with one-line descriptions, the recommendation marked.
 
 **Complete all workflow steps.** Once modeling begins, complete through Review and propose Curate. A field without documentation is not finished. If you lose track, re-read the model and your notes. **Every source you write gets a source-level `#(doc)` description and a stated grain (`primary_key:` or "one row per ..."), including intermediate steps such as a de-duplication or clean-up source. Or fold the clean-up into the one source it feeds, so there is nothing undescribed left in the package.** Build a report (a dashboard or a notebook) only when the user asks for one.
 
