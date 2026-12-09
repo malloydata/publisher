@@ -4,9 +4,9 @@
 # Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
 # Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
 #
-# CodeRabbit reviews a pull request on its own once, when it opens ready or is marked
-# ready (a draft counts from then), and then pauses: comment `@coderabbitai review` (new
-# commits) or `@coderabbitai full review` (the whole pull request) for another.
+# CodeRabbit reviews a pull request on its own when it opens ready or is marked ready (a
+# draft counts from then), and again on every push. Comment `@coderabbitai full review`
+# to review the whole pull request again.
 
 language: en-US
 
@@ -17,9 +17,10 @@ tone_instructions: >-
   introduced, made worse or pre-existing. Cite file and line; give the failure and the fix.
 
 reviews:
-  # chill, not quiet: quiet posts only Critical and Major findings inline, and a real
-  # bug is often rated Minor.
-  profile: chill
+  # assertive: every finding is posted inline, whatever its severity. chill moves
+  # lower-priority findings into collapsed sections, and quiet posts only Critical and
+  # Major inline.
+  profile: assertive
 
   # A summary that opens with a verdict, so the outcome is clear at a glance (REVIEW.md,
   # "The summary"). The PR description is the author's: the title and body drive the
@@ -75,17 +76,15 @@ reviews:
     enabled: false
   fail_commit_status: false
 
-  # A pull request into the default branch is reviewed once, when it opens ready or is
-  # marked ready, and then automatic reviews pause until someone asks. With
-  # `auto_incremental_review: false` CodeRabbit reviews only the first open, so a
-  # pull request opened as a draft (skipped) and marked ready later was never reviewed;
-  # marking it ready counts as a push. Pausing after one reviewed push keeps it to one
-  # automatic review per pull request.
+  # A pull request into the default branch is reviewed when it opens ready or is marked
+  # ready, and again on every push, without pausing. (With `auto_incremental_review:
+  # false` CodeRabbit reviews only the first open, so a pull request opened as a draft
+  # and marked ready later was never reviewed.)
   auto_review:
     enabled: true
     drafts: false
     auto_incremental_review: true
-    auto_pause_after_reviewed_commits: 1
+    auto_pause_after_reviewed_commits: 0
 
   # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
   # the whole review with "Consumption pre-merge execution is not available yet". The
@@ -121,8 +120,9 @@ reviews:
   path_instructions:
     - path: "**"
       instructions: >-
-        Follow REVIEW.md: a label and origin on every comment, what is worth a comment, the
-        always-check rules and what not to report. Publisher runs as a local server, a
+        Follow REVIEW.md: a label and origin on every comment, and the always-check rules.
+        Post every finding as an inline comment on the line it concerns, including nits and
+        follow-ups; the summary does not replace inline comments. Publisher runs as a local server, a
         standalone deployment behind a gateway, and a worker driven by a control plane such
         as Credible's; name the mode a finding affects. The Malloy language, compiler,
         dialects and database connections are upstream in malloydata/malloy. AGENTS.md files
