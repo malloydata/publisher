@@ -869,6 +869,40 @@ run: doubled -> { group_by: twice }
          });
       });
 
+      it("returns SQL only for a run: in the caller's own text", async () => {
+         // A notebook's cells are a model the caller's text extends. A run:
+         // of a query a cell names is the caller's, and a fragment that only
+         // declares runs nothing of theirs, though a cell ends with a run:.
+         await writeNotebook(
+            "named.malloynb",
+            `>>>malloy
+import "base.malloy"
+query: cell_q is base_source -> { group_by: id, aggregate: cell_marker is c }
+>>>malloy
+run: base_source -> { aggregate: saved_run_marker is c }
+`,
+         );
+         const ran = await compile(
+            "named.malloynb",
+            "run: cell_q",
+            "append",
+            true,
+         );
+         expect(ran.problems.filter((p) => p.severity === "error")).toEqual([]);
+         expect(ran.sql).toContain("cell_marker");
+
+         const declared = await compile(
+            "named.malloynb",
+            "query: mine is base_source -> { aggregate: mine_marker is c }",
+            "append",
+            true,
+         );
+         expect(
+            declared.problems.filter((p) => p.severity === "error"),
+         ).toEqual([]);
+         expect(declared.sql).toBeUndefined();
+      });
+
       it("refuses a notebook the load refuses with the load's own reason", async () => {
          // Not a Malloy compile error: the cells compile, and the load then
          // refuses a sql() that reads a gated source.

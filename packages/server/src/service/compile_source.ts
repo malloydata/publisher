@@ -9,7 +9,6 @@ import {
 import { noteOpenersIn } from "./extracts/extract_scan";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
-   DocumentLocation,
    GivenValue,
    LogMessage,
    Model as MalloyModel,
@@ -1464,23 +1463,22 @@ async function assertViewCallAsServed(ctx: CompileContext): Promise<void> {
 
 /**
  * Whether the compiled text's final `run:` is one the caller wrote. At
- * "append" the compiled file is the saved model followed by the caller's
- * text, so the final query is the caller's only when it starts inside their
- * region. With no region ("file", "package"), the whole text is theirs.
+ * "append" the compiled file is the saved model (or a notebook's cells)
+ * followed by the caller's text, so the final query is theirs exactly when
+ * their own text has a `run:`. That is decided from their text, not from
+ * the compiled query's location: Malloy places a reference to a saved query
+ * (`run: saved_q`, `run: saved_q + { limit: 1 }`) at the saved definition,
+ * and a notebook's extended model does not list the cells' queries. With no
+ * region ("file", "package"), the whole text is theirs.
  */
 function finalQueryIsCallers(
-   queryList: readonly { location?: DocumentLocation }[] | undefined,
+   queryList: readonly unknown[] | undefined,
    region: CallerRegion | undefined,
 ): boolean {
-   const last = queryList?.[queryList.length - 1];
-   if (!last) return false;
-   if (region?.kind !== "span") return true;
-   const at = last.location;
-   return (
-      at !== undefined &&
-      at.url === region.url &&
-      at.range.start.line >= region.fromLine
-   );
+   if (region?.kind === "span") {
+      return lastRunStatementText(region.text) !== undefined;
+   }
+   return (queryList?.length ?? 0) > 0;
 }
 
 async function compileVirtualFile(
