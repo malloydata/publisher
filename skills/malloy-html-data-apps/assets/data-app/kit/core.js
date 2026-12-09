@@ -1,8 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 //
-// The kit's plumbing: an element builder, queries (one request per distinct text, at most four in flight, cached for
-// the session), what Publisher said about each answer, the model's own docs, d3 loading, and theme and mode.
+// The kit's plumbing: an element builder, queries (one request per distinct text and givens, at most four in flight,
+// cached for the session), what Publisher said about each answer, the model's own docs, d3 loading, and theme and mode.
 
 import { config } from './state.js'
 
@@ -139,12 +139,21 @@ function pump() {
     })
   }
 }
+/** The givens every query sends: the config's `givens`, an object or a function returning one. A gated source reads
+ *  them; the kit's own filters stay literals. Answers are cached per givens, so a page that changes them draws again
+ *  rather than reusing another caller's rows. */
+function givensNow() {
+  const g = typeof config?.givens === 'function' ? config.givens() : config?.givens
+  return g && Object.keys(g).length ? g : null
+}
 export function query(q) {
-  if (!cache.has(q)) {
+  const givens = givensNow()
+  const key = givens ? `${JSON.stringify(givens)}\n${q}` : q
+  if (!cache.has(key)) {
     const p = new Promise((resolve, reject) => {
       const meta = {}
       queue.push(() =>
-        Publisher.query(config.model, q, { meta }).then((rows) => {
+        Publisher.query(config.model, q, givens ? { meta, givens } : { meta }).then((rows) => {
           // A runtime older than `meta` leaves it empty: then nothing is known about where the answer came from.
           if (Object.keys(meta).length) answered.set(q, { servedFrom: meta.servedFrom ?? null, ms: meta.executionTimeMs ?? null, path: meta.path ?? null })
           resolve(rows)
@@ -152,10 +161,10 @@ export function query(q) {
       )
       pump()
     })
-    p.catch(() => cache.delete(q))
-    cache.set(q, p)
+    p.catch(() => cache.delete(key))
+    cache.set(key, p)
   }
-  return cache.get(q)
+  return cache.get(key)
 }
 
 /** d3, loaded once beside the first queries rather than ahead of them; nothing draws before it is in. */

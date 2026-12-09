@@ -136,6 +136,8 @@ measure: s is avg(score::number)         measure: s is avg(nullif(score, 'NA')::
 
 Chain `nullif` for multiple sentinels: `nullif(nullif(score, 'NA'), '')::number`. Sample the column's values first (`run: source -> { group_by: score; limit: 20 }`) to see which sentinels it uses.
 
+**A `number` cast to `string` keeps a decimal on DuckDB**: `cast(cast(substr(x, 5, 4) as number) - 1 as string)` is `"2023.0"`. Cast to an integer type first: `cast(substr(x, 5, 4)::"BIGINT" - 1 as string)` is `"2023"`.
+
 ## Boolean Columns: No Quotes
 
 ```malloy

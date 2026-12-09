@@ -170,6 +170,13 @@ dataApp({
 - **`sources`**: where the data comes from (`name`, `by`, `what`, `license`, `url`). Every block's info mark lists
   them, or the ones it names in its own `sources: ['eia']`; the footer credits them; `aboutPage()` lists them with
   their licences. An app on public data has `sources` and an About page.
+- **`givens`** (kit 1.1.0 and later): the givens every query sends, for a source gated by `#(authorize)` or
+  `#(access_filter)`. An object (`{ STATES: ['US-NY'] }`), or a function that returns one when the page lets a
+  reader pick (a persona on a local server). Without it, every query on a gated source answers 403. Answers are
+  cached per givens. When they change, reload the page (`location.reload()`): the filter menus and the data's date
+  span are read once at start, and a redraw would keep the old caller's values in them. The kit's own filters
+  still write literals, not givens. Behind a gateway, the gateway sets `#(secure)` givens and ignores what the page
+  sends (`reference/runtime.md`).
 - **`search`**: an entity a reader looks up by name more often than they browse to it (a customer, a hospital, a
   ZIP code). The masthead gets a search box over its names; picking one opens its page.
 - **`articles`** (`{ title, outlet, date, url }`): the stories an app made from the news responds to. `news()` lists

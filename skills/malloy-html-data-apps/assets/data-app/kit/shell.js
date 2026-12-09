@@ -33,7 +33,7 @@ import { MOTION } from './draw.js'
  * })
  */
 /** The kit's version, as kit.js describes it. */
-export const KIT_VERSION = '1.0.0'
+export const KIT_VERSION = '1.1.0'
 
 export async function dataApp(cfg) {
   S.configure(cfg)
