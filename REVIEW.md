@@ -91,7 +91,7 @@ Each rule starts with what the diff changes.
   the old version.
 - **A migration is added** → forward-only, a new file, never an edit to a shipped one
   ([docs/migrations.md](docs/migrations.md)).
-- **Behavior changes** → docs, skills, changesets and code comments outside the diff that
+- **Behavior changes** → docs, skills and code comments outside the diff that
   describe it are still true.
 
 ## Look closely
@@ -112,7 +112,7 @@ Each rule starts with what the diff changes.
 ## Do not report
 
 - What CI enforces: formatting, lint (including raw `process.env` reads), types, the title and
-  changeset level, DCO sign-off, the generated settings and annotation references, migration
+  changeset level (changesets and release notes are not reviewed), DCO sign-off, the generated settings and annotation references, migration
   checksums, the skills bundle, the error table's completeness, the never-log rule in
   materialization and query serving, and the main-thread budget.
 - Generated files: the REST clients and `src/api.ts` are built at build time and never in a diff.

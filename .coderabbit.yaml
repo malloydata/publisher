@@ -32,7 +32,7 @@ reviews:
     blocking comments; or "Needs a closer look" naming the question the review could not
     answer. Then short bullets: what the pull request does, in two sentences; the count of
     each label and how many are pre-existing; the run modes and public surfaces it
-    touches; whether it is breaking, with its `!` title, changeset and deprecation path;
+    touches; whether it is breaking, with its `!` title and deprecation path;
     decisions that are hard to undo; anything done notably well; and, when the
     `@malloydata/*` version changes, a short "Malloy upgrade" list of what changed between
     the two versions that could affect packages. List checks to run only
@@ -96,7 +96,11 @@ reviews:
     - "!packages/server/src/service/skills/skills_bundle.json"
     - "!packages/server/src/mcp/tools/docs_search/malloy_docs_index.json"
     - "!packages/server/tests/goldens/**"
-    - "!changelog/RELEASE_NOTES.md"
+    # Release output: changesets, release notes and changelogs are written for the release
+    # and checked by the Release workflow, not reviewed here.
+    - "!.changeset/**"
+    - "!changelog/**"
+    - "!**/CHANGELOG.md"
     - "!**/*.parquet"
     - "!**/*.xlsx"
     - "!**/*.gif"
@@ -168,7 +172,7 @@ reviews:
         the SDK and CLI clients are generated from it at build time. Resources live under
         `/environments`; flag a new `/projects` path. Flag a removed or renamed endpoint,
         field or parameter, a changed default, or a changed status for a succeeding request,
-        without a `!` title and changeset. `api-doc.v1.yaml` is the planned v1 API, not
+        without a `!` title. `api-doc.v1.yaml` is the planned v1 API, not
         served yet.
     - path: "packages/server/src/{controller/**,routes/**,server*.ts}"
       instructions: >-
@@ -238,11 +242,6 @@ reviews:
         A workflow on `pull_request_target` or `workflow_run` holds a write token: flag one
         that checks out or runs a pull request's code. Flag broad `permissions:` and a
         third-party action not pinned to a full commit SHA.
-    - path: ".changeset/**"
-      instructions: >-
-        A changeset's note is user-facing release text: flag one that says something the
-        code does not do. The Release check enforces the level (patch, or minor with a `!`
-        title).
     - path: "{**/*.spec.*,**/*.test.*,**/tests/**,e2e/**,hammer/**,packages/server/k6-tests/**}"
       instructions: >-
         Test and benchmark code, which does not ship. Flag a test that cannot fail, passes
