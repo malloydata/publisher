@@ -4079,19 +4079,28 @@ export class Model {
       // and `imports` are keyed by file, not by source, and are kept.
       const runsPublished = (query: unknown) =>
          runReadsPublished(query, published);
+      // Identities are `<declared name>@<file>`: an export renamed on import
+      // (`orders is internal_orders`) is published as the source it declares.
+      const publishedIds = new Set<string>();
+      for (const name of published) {
+         const id = (
+            this.modelDef.contents?.[name] as { sourceID?: unknown } | undefined
+         )?.sourceID;
+         if (typeof id === "string") publishedIds.add(id);
+      }
       return {
          ...this.modelDef,
          contents: Object.fromEntries(
             Object.entries(this.modelDef.contents ?? {})
                .filter(([name]) => published.has(name))
-               .map(([name, def]) => [name, scrubHiddenIds(def, published)]),
+               .map(([name, def]) => [name, scrubHiddenIds(def, publishedIds)]),
          ),
          exports: (this.modelDef.exports ?? []).filter((name) =>
             published.has(name),
          ),
          sourceRegistry: Object.fromEntries(
             Object.entries(this.modelDef.sourceRegistry ?? {}).filter(([key]) =>
-               published.has(parseSourceID(key)?.name ?? key),
+               publishedIds.has(key),
             ),
          ),
          queryList: (this.modelDef.queryList ?? []).filter(runsPublished),

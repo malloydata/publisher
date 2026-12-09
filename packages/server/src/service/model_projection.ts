@@ -1,8 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { parseSourceID } from "./source_id";
-
 /** Whether a top-level `run:` reads a source named in `published`. */
 export function runReadsPublished(
    query: unknown,
@@ -22,7 +20,8 @@ export function runReadsPublished(
 const SOURCE_IDENTITY_KEYS = new Set(["extends", "sourceID", "referenceID"]);
 
 /**
- * A copy of `def` without identities of sources outside `published`. A
+ * A copy of `def` without identities (`name@file`) of sources outside
+ * `publishedIds`. A
  * published source built on a hidden one (`source: pub is hidden extend
  * {...}`) records `extends: "hidden@file"`, and a join records the joined
  * source's identity even when the join is renamed.
@@ -32,9 +31,12 @@ const SOURCE_IDENTITY_KEYS = new Set(["extends", "sourceID", "referenceID"]);
  * down to what the published source's field paths need, the join's own name
  * and the names and types of the fields reached through it.
  */
-export function scrubHiddenIds<T>(def: T, published: ReadonlySet<string>): T {
+export function scrubHiddenIds<T>(
+   def: T,
+   publishedIds: ReadonlySet<string>,
+): T {
    const hidden = (id: unknown) =>
-      typeof id === "string" && !published.has(parseSourceID(id)?.name ?? id);
+      typeof id === "string" && !publishedIds.has(id);
    const walk = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(walk);
       if (!value || typeof value !== "object") return value;
