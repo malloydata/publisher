@@ -52,6 +52,7 @@ function wording(
    part: WireRefusedPart,
    file: string,
    name: string | undefined,
+   cause: LoadFindingCause,
 ): { message: string; why: string } {
    const what =
       part.scope === "model" ? file : `${partName(part, name)} in ${file}`;
@@ -105,6 +106,12 @@ function wording(
             why: `Its parts depend on each other in a chain longer than a load follows. Fix what no longer compiles, or publish a version that does not read it. ${reload}`,
          };
       default:
+         if (cause === "model_text") {
+            return {
+               message: `${what} does not compile`,
+               why: "Its text does not compile against its databases. Fix it and publish again.",
+            };
+         }
          return {
             message:
                part.tableColumn !== undefined
@@ -159,7 +166,7 @@ function partFindings(
                       : { sourceName: name }),
               };
       const subject = name ?? modelPath;
-      const { message, why } = wording(part, modelPath, name);
+      const { message, why } = wording(part, modelPath, name, cause);
       return {
          id: loadFindingId({
             environment: context.environment,

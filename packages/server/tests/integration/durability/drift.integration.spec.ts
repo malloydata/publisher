@@ -11,16 +11,13 @@
  * stopped, `amount` is dropped from the .duckdb file, and the server is
  * restarted on the same root without `--initialize-storage`.
  *
- *  - drift-ready: the boot still reaches PUBLISHER_READY, with the one
- *    failure counted in load_errors and listed in /status loadErrors, and
- *    readiness is 200: a model gone stale is not a reason to take the server
- *    out of rotation.
- *  - drift-query: a query on the dropped column answers 424, and the message
- *    names the file, the line and the field.
- *  - drift-siblings: KNOWN FAILURE. One broken model fails the whole package,
- *    so a query on a model that never read the column answers 424 too. The
- *    test asserts the target (the siblings keep serving) and is skipped
- *    unless DURABILITY_KNOWN_FAILURES=1.
+ *  - drift-ready: the boot still reaches PUBLISHER_READY with no load
+ *    error (the version loaded, with a part refused), /status lists it under
+ *    `degraded` with the refused source's finding, and readiness is 200.
+ *  - drift-query: a query on the source that read the dropped column answers
+ *    409 SOURCE_UNAVAILABLE naming the source and its file, with the caller's
+ *    finding and never its operator detail.
+ *  - drift-siblings: models that never read the column keep serving.
  *
  * A control boots the same root with nothing dropped, to show load_errors=0
  * and 200s are what the same steps report when nothing drifted.
@@ -43,9 +40,6 @@ import {
 
 const ENV = "drift";
 const PKG = "driftpkg";
-
-const knownFailure =
-   process.env.DURABILITY_KNOWN_FAILURES === "1" ? it : it.skip;
 
 const SETUP_SQL = `CREATE TABLE IF NOT EXISTS orders AS SELECT * FROM (VALUES (1,'US',100),(2,'EU',50),(3,'US',25)) t(id, region, amount);
 CREATE TABLE IF NOT EXISTS customers AS SELECT * FROM (VALUES (1,'ada'),(2,'bo')) t(id, name);
@@ -180,41 +174,45 @@ describe("drift: a column a model uses is dropped from the data", () => {
       }
    });
 
-   it("drift-ready: the boot is ready with load_errors=1, /status lists the package, readiness is 200", async () => {
-      expect(loadErrors(drifted.ready)).toBe(1);
+   it("drift-ready: the boot is ready with no load error, /status lists the version as degraded, readiness is 200", async () => {
+      expect(loadErrors(drifted.ready)).toBe(0);
       const status = await get(server!, "/api/v0/status");
       expect(status.status).toBe(200);
       expect(status.body.operationalState).toBe("serving");
-      expect(status.body.loadErrors).toEqual([
-         expect.objectContaining({ environment: ENV, package: PKG }),
+      expect(status.body.loadErrors).toBeUndefined();
+      expect(status.body.degraded).toEqual([
+         expect.objectContaining({
+            environment: ENV,
+            package: PKG,
+            versionId: "1.0.0",
+            codes: ["load-compile-failed"],
+         }),
       ]);
-      expect(status.body.loadErrors[0].message).toContain("amount");
+      const [finding] = status.body.degraded[0].findings;
+      expect(finding).toMatchObject({
+         scope: "source",
+         cause: "origin",
+         location: { file: "orders.malloy", sourceName: "orders" },
+         detail: { tableColumn: "amount" },
+      });
       expect((await get(server!, "/health/readiness")).status).toBe(200);
    });
 
-   it("drift-query: a query on the dropped column answers 424 naming the file, the line and the field", async () => {
-      const res = await run(server!, "droppedColumn");
-      expect(res.status).toBe(424);
-      expect(res.body.message).toContain("FILE: orders.malloy");
-      expect(res.body.message).toMatch(/line \d+:/);
-      expect(res.body.message).toContain("amount");
+   it("drift-query: a query on the source that read the dropped column answers 409 SOURCE_UNAVAILABLE, without operator detail", async () => {
+      for (const which of ["droppedColumn", "sameModelOtherField"] as const) {
+         const res = await run(server!, which);
+         expect(res.status).toBe(409);
+         expect(res.body.reason).toBe("SOURCE_UNAVAILABLE");
+         expect(res.body.message).toContain(
+            "source orders in orders.malloy cannot answer",
+         );
+         expect(res.body.finding.code).toBe("load-compile-failed");
+         expect(res.body.finding.detail).toBeUndefined();
+      }
    });
 
-   it("drift-query: another field of the same model answers the same 424, since the model itself no longer compiles", async () => {
-      const res = await run(server!, "sameModelOtherField");
-      expect(res.status).toBe(424);
-      expect(res.body.message).toContain("FILE: orders.malloy");
-      expect(res.body.message).toContain("amount");
+   it("drift-siblings: models that never read the dropped column keep serving", async () => {
+      expect((await run(server!, "siblingSameTable")).status).toBe(200);
+      expect((await run(server!, "siblingOtherTable")).status).toBe(200);
    });
-
-   // The package is one unit of loading, so the one model that no longer
-   // compiles takes the others down with it. The target is that a model that
-   // never read the column keeps serving.
-   knownFailure(
-      "drift-siblings (known failure, #2273): models that never read the dropped column keep serving",
-      async () => {
-         expect((await run(server!, "siblingSameTable")).status).toBe(200);
-         expect((await run(server!, "siblingOtherTable")).status).toBe(200);
-      },
-   );
 });

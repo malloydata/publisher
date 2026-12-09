@@ -3473,8 +3473,12 @@ export class Environment {
                      options?.strict === true,
                      options?.strict !== undefined,
                   ),
-               ).catch((error: unknown) => {
-                  this.noteLoadRefusal(packageName, version.versionId, error);
+               ).catch(async (error: unknown) => {
+                  await this.noteLoadRefusal(
+                     packageName,
+                     version.versionId,
+                     error,
+                  );
                   throw error;
                }),
             columnRecordOf: async (loaded) =>
@@ -6764,15 +6768,29 @@ export class Environment {
    }
 
    /**
-    * A version whose tolerant load left nothing it may serve is absent, and
-    * `/status` names it under `loadErrors` with its findings.
+    * A version whose tolerant load left nothing it may serve is absent. When
+    * it is the package's `latest` (what a request naming no version reaches),
+    * `/status` names the package under `loadErrors` with its findings, which
+    * reads as absent; an older version refused while `latest` serves is
+    * only logged, so the package never reads as absent while it serves.
     */
-   private noteLoadRefusal(
+   private async noteLoadRefusal(
       packageName: string,
       versionId: string,
       error: unknown,
-   ): void {
+   ): Promise<void> {
       if (!(error instanceof LoadRefusedError)) return;
+      const latest = await this.versionService
+         ?.latestOf(packageName)
+         .catch(() => undefined);
+      if (latest !== versionId) {
+         logger.warn("A package version that is not latest did not load", {
+            packageName,
+            versionId,
+            codes: error.findings.map((f) => f.code),
+         });
+         return;
+      }
       this.loadRefusals.set(packageName, {
          versionId,
          findings: error.findings,

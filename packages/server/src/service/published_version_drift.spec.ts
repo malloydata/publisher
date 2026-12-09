@@ -66,13 +66,17 @@ function source(
    return dir;
 }
 
-function publish(location: string) {
+function publish(location: string, strict?: boolean) {
    return env.getVersionService()!.publish(
       PKG,
       async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
-      { sourceLocation: location, promotion: "on-publish" },
+      {
+         sourceLocation: location,
+         promotion: "on-publish",
+         ...(strict !== undefined ? { strict } : {}),
+      },
    );
 }
 
@@ -172,6 +176,24 @@ describe("a published version whose data changes under it", () => {
    });
 });
 
+describe("a refused version that is not latest", () => {
+   it("never reads as absent on loadErrors while latest serves", async () => {
+      const { loaded: old } = await publish(source("1.0.0", WITH_REGION));
+      await publish(source("2.0.0", WITH_REGION));
+      rewriteVersionData(old, "x\n1\n");
+      await expect(
+         env.getVersionService()!.recheck(PKG, "1.0.0"),
+      ).rejects.toThrow("every model in it is refused");
+      expect(packageLoadProblems("testEnv", env)).toEqual([]);
+      expect(
+         await count(
+            await env.getPackage(parsePackageName(PKG), false),
+            "names",
+         ),
+      ).toBe(2);
+   });
+});
+
 describe("publishing a new version", () => {
    it("is strict: any finding rejects it, with every finding", async () => {
       const error = await publish(source("1.0.0", WITHOUT_REGION)).catch(
@@ -197,6 +219,21 @@ describe("publishing a new version", () => {
                loaded.getLoadFindings().map((f) => [f.code, f.cause]),
             ).toEqual([["load-compile-failed", "model_text"]]);
             expect(await count(loaded, "names")).toBe(2);
+         },
+      );
+   });
+
+   it("takes a request's strict over the setting, either way", async () => {
+      const { loaded } = await publish(source("1.0.0", WITHOUT_REGION), false);
+      expect(loaded.getLoadFindings().map((f) => f.code)).toEqual([
+         "load-compile-failed",
+      ]);
+      await withSettings(
+         { env: { PUBLISHER_STRICT_PUBLISH: "false" } },
+         async () => {
+            await expect(
+               publish(source("2.0.0", WITHOUT_REGION), true),
+            ).rejects.toBeInstanceOf(ModelCompilationError);
          },
       );
    });

@@ -112,16 +112,15 @@ function tableAt(
    return match ? { connection: match[1], table: match[3] } : {};
 }
 
-/** The text a problem's range covers, when it is a single name. */
+/** The name a problem's range starts with (`amount` of `amount.sum()`). */
 function nameAt(text: string, problem: LogMessage): string | undefined {
    const at = problem.at;
    if (!at) return undefined;
    const from = offsetAt(text, at.range.start);
    const to = offsetAt(text, at.range.end);
-   const name = from >= 0 && to > from ? text.slice(from, to) : "";
-   return /^`?[\p{L}_][\p{L}\p{N}_]*`?$/u.test(name)
-      ? name.replace(/`/g, "")
-      : undefined;
+   const covered = from >= 0 && to > from ? text.slice(from, to) : "";
+   const name = covered.match(/^`?([\p{L}_][\p{L}\p{N}_]*)`?/u)?.[1];
+   return name;
 }
 
 /** The part a whole-file refusal reports, from the problem that decided it. */
@@ -404,7 +403,10 @@ function classify(
    if (problem.code === "failed-to-fetch-table-schema") {
       return { ...base, code: tableCode(problem), ...tableAt(text, problem) };
    }
-   if (problem.code === "field-not-found") {
+   if (
+      problem.code === "field-not-found" ||
+      problem.code === "aggregate-source-not-found"
+   ) {
       const column = nameAt(text, problem);
       return column !== undefined ? { ...base, tableColumn: column } : base;
    }

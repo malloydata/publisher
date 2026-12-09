@@ -34,6 +34,17 @@ import {
 import { IMPORT_OUTSIDE_PACKAGE_MESSAGE } from "../../../src/utils";
 import { pollFor, TERMINAL_STATUSES } from "../materialization/polling";
 
+/**
+ * A response body with each load finding's `id` and `detectedAt` blanked: the
+ * id hashes the package's name and the time is the load's, so two refusals
+ * that say the same thing differ in neither by where a link pointed.
+ */
+function stable(text: string): string {
+   return text
+      .replace(/"id":"[0-9a-f]{16}"/g, '"id":"<id>"')
+      .replace(/"detectedAt":"[^"]+"/g, '"detectedAt":"<at>"');
+}
+
 const ENV_NAME = "import-confinement-env";
 
 let env: (RestE2EEnv & { stop(): Promise<void> }) | undefined;
@@ -72,7 +83,7 @@ async function publishing(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name, location }),
    });
-   return { status: res.status, text: await res.text() };
+   return { status: res.status, text: stable(await res.text()) };
 }
 
 async function publish(name: string, location: string): Promise<number> {
@@ -141,7 +152,7 @@ async function compile(
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
    });
-   return `${res.status} ${await res.text()}`;
+   return `${res.status} ${stable(await res.text())}`;
 }
 
 /** `text` with every spelling of `paths` taken out, to compare two refusals. */
@@ -347,7 +358,10 @@ describe("a sibling package", () => {
          `import "../legacy-secret/x.malloy"\nsource: s is secret\n`,
       );
       const res = await fetch(api(`/legacy?reload=true`));
-      expectRefusedImport({ status: res.status, text: await res.text() });
+      expectRefusedImport({
+         status: res.status,
+         text: stable(await res.text()),
+      });
       expect(
          await answerOf(
             "legacy",
@@ -508,7 +522,7 @@ describe("an absolute link beside the version root, with no ..", () => {
             const list = await (
                await fetch(api(`/${folder}/data-apps`))
             ).text();
-            return `${res.status} ${await res.text()} | ${list}`;
+            return `${res.status} ${stable(await res.text())} | ${list}`;
          },
       );
       // Published, but the page is refused and no data app is listed.
@@ -911,7 +925,7 @@ describe("the data probe of a package's files", () => {
       fs.writeFileSync(path.join(dir, "bad.parquet"), "not a parquet file");
       expect(await publish("probe", dir)).toBe(200);
       const res = await fetch(api("/probe/databases"));
-      const text = await res.text();
+      const text = stable(await res.text());
       expect(res.status).toBe(200);
       expect(text).toContain("own.csv");
       expect(text).not.toContain("SECRETCOLUMN");
@@ -1083,7 +1097,7 @@ describe("the remaining lookups through an author's link answer the same whateve
          const res = await fetch(
             `${baseUrl}/environments/${ENV_NAME}/packages/${folder}/leak.html`,
          );
-         const body = await res.text();
+         const body = stable(await res.text());
          expect(body).not.toContain("SECRETPAGE");
          answers.push(`${res.status} ${body.replaceAll(folder, "<pkg>")}`);
          const list = await (await fetch(api(`/${folder}/data-apps`))).text();
@@ -1178,7 +1192,7 @@ describe("a public/ that is itself a link", () => {
    /** What serving `file` and listing the data apps answer, masked. */
    async function answer(folder: string, file: string): Promise<string> {
       const res = await page(folder, file);
-      const body = await res.text();
+      const body = stable(await res.text());
       const list = await (await fetch(api(`/${folder}/data-apps`))).text();
       expect(body).not.toContain("SECRETPUBLIC");
       expect(list).not.toContain("secret.html");
@@ -1235,7 +1249,7 @@ describe("a public/ that is itself a link", () => {
       fs.symlinkSync("/", path.join(dir, "public"));
       expect(await publish("plroot", dir)).toBe(200);
       const res = await page("plroot", "etc/hosts");
-      const body = await res.text();
+      const body = stable(await res.text());
       expect(res.status).toBe(403);
       expect(body).not.toContain("localhost");
    });
@@ -1249,7 +1263,7 @@ describe("a public/ that is itself a link", () => {
       expect(await publish("plweb", dir)).toBe(200);
       const res = await page("plweb", "index.html");
       expect(res.status).toBe(200);
-      expect(await res.text()).toContain("own");
+      expect(stable(await res.text())).toContain("own");
       expect(await (await fetch(api("/plweb/data-apps"))).text()).toContain(
          "index.html",
       );
