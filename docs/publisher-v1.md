@@ -1022,8 +1022,8 @@ Two facts shape it:
 - **`severity: "error"` is not a refusal.** It is still only a `Package.warnings` entry, and the package loads.
 
 #### H0: fix now, because it silently drops a declared filter
-- [x] **A malformed `#(filter)` drops every filter on its source, required ones included.** Fixed: a malformed note is dropped alone and reported as `filter-annotation-invalid`; the well-formed notes beside it still apply, and a malformed `required` or `implicit` note makes the source refuse its queries (`required_filter`, 400) rather than answer without it. Was: `parseFilters` throws on the first bad note, `source_extraction.ts:420` catches it, and the source gets no entry in `filterMap` (`model.ts:767`), so the well-formed `required` filters beside the bad one stop applying. On the worker load path nothing is logged (`model_projection.ts:43`); the only signal is the generic `deprecated-filter-annotation`. `#(filter)` is documented as not a security boundary, but this silently changes results. Interim fix: refuse a malformed `#(filter)` at publish, or drop only the bad annotation and keep the rest, with a coded warning.
-- [ ] **Block-form `#|(filter) … required` is ignored without a word** (now warned: `filter-annotation-not-read`, for a note written between `source:` and the source's name; still not read, which is the decision left open), because only `blockNotes` are read (`source_extraction.ts:208`). Same handling.
+- [x] **A malformed `#(filter)` drops every filter on its source, required ones included.** Fixed: a malformed note is dropped alone and reported as `filter-unparseable`, `filter-unknown-key` or `filter-invalid`; the well-formed notes beside it still apply, and a malformed `required` or `implicit` note makes the source refuse its queries (`required_filter`, 400) rather than answer without it, except a query that sets `bypassFilters: true`, which skips filter validation (`model_serving.ts`). Was: `parseFilters` throws on the first bad note, `source_extraction.ts:420` catches it, and the source gets no entry in `filterMap` (`model.ts:767`), so the well-formed `required` filters beside the bad one stop applying. On the worker load path nothing is logged (`model_projection.ts:43`); the only signal is the generic `deprecated-filter-annotation`. `#(filter)` is documented as not a security boundary, but this silently changes results. Interim fix: refuse a malformed `#(filter)` at publish, or drop only the bad annotation and keep the rest, with a coded warning.
+- [ ] **Block-form `#|(filter) … required` is ignored without a word** (now warned: `filter-invalid`, for a block-form note and for a note written between `source:` and the source's name; still not read, which is the decision left open), because only `blockNotes` are read (`source_extraction.ts:208`). Same handling.
 
 #### H1: access and gates
 | Input | Today | Plan |
@@ -1178,8 +1178,10 @@ Annotations live in users' model files, so each gets the same treatment: in step
 
 | Annotation | Replace with | Today |
 |---|---|---|
-| `#(filter)` (source) | `given:` | Warned (`deprecated-filter-annotation`), counted (`filter_annotation`) |
-| `##(filters)` (model; configured a notebook's filter panel) | givens | The panel is gone (`docs/givens.md`). Reader in `annotations.ts`. No warning. |
+| `#(filter)` (source) | `given:` | Warned (`deprecated-filter-annotation`), counted (`filter_annotation`). In the route registry; a malformed or misplaced note warns `filter-unparseable`, `filter-unknown-key` or `filter-invalid` (enforcement `warn`). |
+| `##(filters)` (model; configured a notebook's filter panel) | givens | The panel is gone (`docs/givens.md`). No server reader; Credible's report view reads it through the SDK. Warned (`deprecated-filters`). |
+| `#(agent-hidden)` (source, model) | `index.malloy` curation, where 404 by name is acceptable | Still read. Warned (`deprecated-agent-hidden`). |
+| `##(text)` (model) | `##(markdown)` | Retired: fails the load (`text-retired`), with the rewrite. |
 | `#(index_values …)` | `#(index)` | Fails the load (`index-invalid`), as does any spelling of `#(index)` but the exact one, a bare word, an unknown key and another note on its line. |
 | `# artifact` on a `query:` (the original dashboard form) | `## artifact { layout="grid" tiles=["<query>"] }` | Read as a grid report; the spec calls it deprecated. No warning or metric. |
 | `dashboard_columns=N` in the artifact tag | `## artifact { … } dashboard { columns=N }` | Read with a hint. Goes with the query-level form. |

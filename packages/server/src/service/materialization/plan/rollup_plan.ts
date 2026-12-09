@@ -113,8 +113,8 @@ import {
    DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
    ROLLUP_NAMESPACE_DEPRECATED_CODE,
    ROLLUP_NOT_BUILT_CODE,
-   ROLLUP_ROUTE_KEYS,
    routeOfNote,
+   unreadRouteKeys,
    type PackageAnnotationFinding,
    type RefusalKey,
 } from "../../annotation_reader";
@@ -493,7 +493,13 @@ function readDeclaration(
       );
    }
    const keys = [...tag.entries()].map(([k]) => k);
-   const unknown = keys.filter((k) => !ROLLUP_ROUTE_KEYS.has(k));
+   // The `freshness` group is read below, by the freshness grammar.
+   const unknown = unreadRouteKeys(tag, ROLLUP_ROUTE, {
+      countDeleted: true,
+      countOldForms: true,
+   })
+      .filter((key) => key.group === undefined)
+      .map(({ path }) => path);
    if (unknown.length > 0) {
       return refuse(
          "rollup-unknown-key",

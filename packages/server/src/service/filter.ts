@@ -11,8 +11,15 @@
  * based on the provided filter values and the declared filter definitions.
  */
 
-import { editDistance } from "./annotation_reader";
+import type { DocumentLocation } from "@malloydata/malloy";
+import {
+   editDistance,
+   payloadsOnRoute,
+   type AnnotationFinding,
+   type Placement,
+} from "./annotation_reader";
 import { escapeString, quotedIdentifier } from "./malloy_text";
+import { parseBounded } from "./motly";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -159,6 +166,149 @@ export function parseFilterAnnotation(
       implicit,
       required,
    };
+}
+
+/** The route a filter is declared on: `#(filter)`. */
+export const FILTER_ROUTE = "filter";
+
+/**
+ * Whether a note declares a filter the query path reads: written
+ * `#(filter)`, exactly. What a note means is this module's tokenizer's
+ * answer, never another parser's; the registry decides only where a note may
+ * sit and what its findings are coded.
+ */
+export function isFilterNote(text: string): boolean {
+   return text.trim().startsWith(FILTER_ANNOTATION_PREFIX);
+}
+
+/** A `#(filter)` note whose payload the tag parser cannot read. */
+export const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
+/** A key `#(filter)` does not read. */
+export const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
+/** A `#(filter)` note with a missing or bad value, or where nothing reads it. */
+export const FILTER_INVALID_CODE = "filter-invalid";
+
+/** Why a `#(filter)` note cannot be read, coded by the registry's codes. */
+export interface FilterNoteProblem {
+   code: typeof FILTER_UNKNOWN_KEY_CODE | typeof FILTER_INVALID_CODE;
+   message: string;
+}
+
+/**
+ * The problem {@link parseFilterAnnotation} finds in a note, coded: an
+ * unknown parameter or flag is `filter-unknown-key`, anything else
+ * `filter-invalid`. `undefined` for a note it reads, or one on another
+ * route.
+ */
+export function filterNoteProblem(
+   annotation: string,
+): FilterNoteProblem | undefined {
+   try {
+      parseFilterAnnotation(annotation);
+      return undefined;
+   } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+         code: /^Unknown filter (parameter|flag)/.test(message)
+            ? FILTER_UNKNOWN_KEY_CODE
+            : FILTER_INVALID_CODE,
+         message,
+      };
+   }
+}
+
+/** How a placement is named in a filter finding. */
+const PLACED_ON: Readonly<Record<Placement, string>> = {
+   model: "the model file",
+   source: "a source",
+   query: "a named query",
+   given: "a given",
+   dimension: "a field",
+   measure: "a field",
+   view: "a view",
+   join: "a join",
+};
+
+/**
+ * The registry's findings on one `#(filter)` note: written anywhere but a
+ * source, `filter-invalid` (the JSON form on a field named as the notebook
+ * filter-bar setting it is); on a source, the problem
+ * {@link filterNoteProblem} finds, `filter-unknown-key` or `filter-invalid`,
+ * or, for a note read as written that the tag parser cannot read,
+ * `filter-unparseable`. Each is malformed, and the route's `enforcement` decides
+ * whether it fails the load or warns.
+ */
+export function filterNoteFindings(
+   text: string,
+   placement: Placement | undefined,
+   at?: DocumentLocation,
+): AnnotationFinding[] {
+   const trimmed = text.trim();
+   const written = trimmed.split(/\r?\n/, 1)[0] ?? "";
+   const where = at ? { at } : {};
+   if (placement !== undefined && placement !== "source") {
+      const [payload = ""] = payloadsOnRoute([trimmed], FILTER_ROUTE);
+      const filterBar = payload.trim().startsWith("{");
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: FILTER_INVALID_CODE,
+            message: filterBar
+               ? `\`${written}\` on ${PLACED_ON[placement]} is a notebook filter-bar setting, which Publisher does not read`
+               : `\`${written}\` is on ${PLACED_ON[placement]}, where nothing reads it: a filter is declared above a \`source:\` statement`,
+            rewrite: filterBar
+               ? "convert the notebook to a report, with a `given:` for each filter bound on the report's tiles (docs/reports.md, docs/givens.md)"
+               : "declare a `given:` instead (docs/givens.md), or move the note above the `source:` statement",
+            ...where,
+         },
+      ];
+   }
+   // On the route, but in a spelling the query path does not read (a block
+   // `#|(filter) … |#`, `#[filter]`): nothing applies it.
+   if (!isFilterNote(trimmed)) {
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: FILTER_INVALID_CODE,
+            message: `\`${written}\` is not read: only a \`#(filter)\` line is, so this filter does not apply`,
+            rewrite:
+               "declare a `given:` instead (docs/givens.md), or write the filter as a `#(filter) dimension=… type=…` line",
+            ...where,
+         },
+      ];
+   }
+   const problem = filterNoteProblem(trimmed);
+   if (problem) {
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: problem.code,
+            message: `\`${written}\`: ${problem.message}`,
+            rewrite:
+               "declare a `given:` instead (docs/givens.md), or write `#(filter) dimension=… type=…`",
+            ...where,
+         },
+      ];
+   }
+   // Read as written; spelling advice where the tag parser, which a later
+   // release may read the route with, cannot read it.
+   const [payload = ""] = payloadsOnRoute([trimmed], FILTER_ROUTE);
+   const { messages } = parseBounded([`# ${payload}`]);
+   if (messages.length === 0) return [];
+   return [
+      {
+         route: FILTER_ROUTE,
+         outcome: "malformed",
+         code: FILTER_UNPARSEABLE_CODE,
+         message: `\`${written}\` is read as written, but is not tag properties (${messages[0]})`,
+         rewrite:
+            'declare a `given:` instead (docs/givens.md), or quote the value, as `dimension="a.b"`',
+         ...where,
+      },
+   ];
 }
 
 /** The annotation chain a source's `#(filter)` notes are read from. */

@@ -92,7 +92,13 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
-import { invalidCodes, parseCodes } from "./service/annotation_placement";
+import {
+   deprecatedRouteCodes,
+   invalidCodes,
+   ownedTagCodes,
+   parseCodes,
+} from "./service/annotation_placement";
+import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/annotation_reader";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -992,7 +998,7 @@ const CODE_FAMILY =
 
 /** The producers of the findings the metric counts: the readers, the `#(column)` and index checks and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:annotation_reader|annotation_near_miss|column_note|dbmeta_note|index_note)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:annotation_reader|annotation_near_miss|column_note|dbmeta_note|index_note|filter)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1045,6 +1051,12 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
       invalidCodes(),
    "service/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
+   "service/annotation_reader.ts: `deprecated-${word}`":
+      deprecatedRouteCodes().filter((c) => c.startsWith("deprecated-")),
+   "service/annotation_reader.ts: `${word}-retired`":
+      deprecatedRouteCodes().filter((c) => c.endsWith("-retired")),
+   'service/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
+      ownedTagCodes().filter((c) => c !== GIVEN_CONTROL_UNKNOWN_KEY_CODE),
 };
 
 /** The words after a listed code's family, for a template outside the producers. */

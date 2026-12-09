@@ -97,7 +97,7 @@ import {
    type NotebookReaderError,
 } from "./notebook";
 import {
-   FILTER_ANNOTATION_PREFIX,
+   isFilterNote,
    type FilterDefinition,
    type InvalidFilterNote,
    parseFilterNotes,
@@ -710,7 +710,7 @@ export class Model {
          const own = entry.annotations?.blockNotes ?? [];
          const declares = own.some(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
                this.declaredHere(note.at.url),
          );
@@ -733,9 +733,9 @@ export class Model {
       ) =>
          notes.filter(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
       for (const entry of Object.values(this.modelDef.contents)) {
          if (!isSourceDef(entry)) continue;
@@ -761,6 +761,15 @@ export class Model {
     * paths: a suffix match on {@link modelPath} would take
     * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
     */
+   /**
+    * Whether a note at `url` is this file's own: written in the file, or in
+    * one of its `.malloynb` cells, each compiled as an `internal://`
+    * document, as the annotation scan reads it (`authoredNotes`).
+    */
+   private declaresNote(url: string): boolean {
+      return this.declaredHere(url) || url.startsWith("internal://");
+   }
+
    private declaredHere(url: string): boolean {
       if (this.modelFile === undefined) return false;
       try {
