@@ -39,8 +39,7 @@
  * - A finding the extract's own rules raise on the note names the
  *   declaration as its author wrote it (`#@ persist storage="lake"`, at its
  *   line), never the `#(extract)` nobody wrote.
- * - A `#(rollup) storage=` or `#@ preaggregate storage=` over a source that
- *   is not rewritten drops `storage=`, with a warning: it becomes a
+ * - A `#(rollup) storage=` over a source that is not rewritten drops `storage=`, with a warning: it becomes a
  *   database-tier rollup in its base's warehouse.
  *
  * A declaration it cannot convert is a finding, and every finding fails the
@@ -67,11 +66,7 @@ import {
    QUERY_METADATA_INVALID_CODE,
    queryMetadataValueProblem,
 } from "../materialization/domain/query_metadata_group";
-import {
-   declaresRoute,
-   routeDeletesKey,
-   sigilLineOpens,
-} from "../annotation_reader";
+import { declaresRoute, routeDeletesKey } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
 export interface StorageNote {
@@ -880,13 +875,9 @@ function replaceNote(file: StorageFile, note: StorageNote, text: string) {
 const ROLLUP_STORAGE =
    /\s*\bstorage\s*=\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s)\]}[{"']+)/;
 
-/** Whether `note` declares a rollup: `#(rollup)`, `#(preaggregate)` or `#@ preaggregate`. */
+/** Whether `note` declares a `#(rollup)`. */
 function isRollupNote(note: StorageNote): boolean {
-   return (
-      sigilLineOpens(note.text, "@", "preaggregate") ||
-      onRoute(note, "rollup") ||
-      onRoute(note, "preaggregate")
-   );
+   return onRoute(note, "rollup");
 }
 
 /** Rewrite every `storage=` declaration in `files` (see the module comment). */

@@ -99,8 +99,8 @@ class TableAnnotations(unittest.TestCase):
         self.assertEqual(got["refused"], [
             "`#@ persist` on source `old`: it belongs on a view or a named query. "
             "Fix: `#(materialize)` on the source.",
-            "`#@ preaggregate` on measure `n`: it is the old name, read as `#(rollup)` with a "
-            "warning. Fix: `#(rollup) grain=[...]`."])
+            "`#@ preaggregate` on measure `n`: it is retired, and fails the load. "
+            "Fix: `#(rollup) grain=[...]`."])
         self.assertEqual(got["legacy"], [])
 
     def test_an_old_form_the_model_already_had_is_reported_not_refused(self):
@@ -109,6 +109,44 @@ class TableAnnotations(unittest.TestCase):
         self.assertEqual(got["refused"], [])
         self.assertEqual(len(got["legacy"]), 1)
         self.assertIn("`#@ persist` on source `old`", got["legacy"][0])
+
+    def test_a_note_is_read_on_the_route_malloy_reads_it_on(self):
+        model = ("#|(materialize)\n  name=\"b\"\n|#\nsource: blocked is bq.table('b')\n"
+                 "#[materialize]\nsource: bracketed is bq.table('c')\n"
+                 "#( materialize )\nsource: spaced is bq.table('d')\n"
+                 "#(doc) built with #(materialize) nightly\nsource: prose is bq.table('e')\n"
+                 "/*\n#(materialize)\n*/\nsource: commented is bq.table('f')\n"
+                 "#@ name=\"t\" persist\nquery: later is blocked -> { select: * }\n"
+                 "#@ persist\n#@ -persist\nquery: undone is blocked -> { select: * }\n"
+                 "source: m is bq.table('g') extend {\n  #(preaggregate) grain=[\"d\"]\n"
+                 "  measure: n is count()\n}\n")
+        got = [(a["tag"], a["name"]) for a in rules.table_annotations(model)]
+        self.assertEqual(got, [("#(materialize)", "blocked"), ("#(materialize)", "bracketed"),
+                               ("#@ persist", "later"), ("#(preaggregate)", "n")])
+
+    def test_preaggregate_spelled_on_its_retired_route_is_refused(self):
+        got = rules.check_annotations("", "source: m is bq.table('g') extend {\n"
+                                          "  #(preaggregate) grain=[\"d\"]\n  measure: n is count()\n}\n")
+        self.assertEqual(got["refused"], [
+            "`#(preaggregate)` on measure `n`: it is retired, and fails the load. "
+            "Fix: `#(rollup) grain=[...]`."])
+
+    def test_storage_in_doc_prose_is_not_a_setting(self):
+        got = rules.check_annotations("", '#(materialize)\n#(doc) we dropped storage="lake"\n'
+                                          "source: s is t\n")
+        self.assertEqual(got["refused"], [])
+
+
+class RouteOf(unittest.TestCase):
+    def test_the_prefix_is_read_as_malloy_reads_it(self):
+        cases = {"# bar_chart": ("", "bar_chart"), "#(doc) a b": ("doc", "a b"),
+                 "#[doc] x": ("doc", "x"), "#<doc> x": ("doc", "x"), "#{doc} x": ("doc", "x"),
+                 "#|(doc)": ("doc", ""), "##(doc) x": ("doc", "x"), "#@ persist": ("@", "persist"),
+                 "#|@ persist": ("@", "persist"), '#" doc': ('"', "doc"),
+                 "#(doc)x": (None, ""), "#@persist": (None, ""), "#( doc )": (None, "doc )"),
+                 "#word": (None, ""), "#()": (None, ""), "#": ("", "")}
+        for text, want in cases.items():
+            self.assertEqual(rules.route_of(text), want, text)
 
 
 if __name__ == "__main__":

@@ -912,14 +912,13 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
 
 /**
  * The routes that declare a stored table or an extract: any `#@` note (the
- * `persist` and `preaggregate` directives, or a deletion of one), and the
- * bracketed routes in every spelling Malloy routes.
+ * `persist` directive, or a deletion of it), and the bracketed routes in
+ * every spelling Malloy routes.
  */
 const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
    "@",
    "materialize",
    "rollup",
-   "preaggregate",
    "extract",
 ]);
 

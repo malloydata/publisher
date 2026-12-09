@@ -1135,9 +1135,9 @@ export class ModelServing {
       // After the gate, so a denied caller gets its 403 rather than a 400 about
       // a value; before prepare, which is where Malloy would parse it.
       this.host.assertFilterGivens(givens);
-      // No post-hoc gate check is possible on a serve-shape or v1
-      // `#@ preaggregate` runnable (it carries no annotations): their
-      // correctness rests entirely on `queryEntryPointHasRowLevelGate`. The
+      // No post-hoc gate check is possible on a serve-shape runnable (it
+      // carries no annotations): its correctness rests entirely on
+      // `queryEntryPointHasRowLevelGate`. The
       // served copy, a persisted view and a `#(rollup)` rollup are the
       // exceptions (R3): each keeps the author's gates on the run target's
       // own `sourceID`, and `govern()` above grafted and proved them on its

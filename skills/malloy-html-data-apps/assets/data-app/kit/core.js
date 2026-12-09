@@ -53,14 +53,16 @@ export function modelDocs() {
         if (!m) return null
         const docs = new Map()
         const infos = (m?.sourceInfos || []).map((raw) => (typeof raw === 'string' ? JSON.parse(raw) : raw))
-        const lines = (anns) => (anns || []).map((a) => a.value.trim()).filter((v) => v.startsWith('#(doc)'))
+        // A doc note in every spelling Malloy routes: #(doc), #[doc], a block #|(doc) … |#, and #".
+        const DOC = /^#\|?(?:[([{<]doc[)\]}>]|")(?:\s+|$)/
+        const lines = (anns) => (anns || []).map((a) => a.value.trim()).filter((v) => DOC.test(v)).map((v) => v.replace(DOC, ''))
         // A doc can run over several #(doc) lines. A source that extends another lists the parent's lines first, and
         // nothing marks them: drop a leading run equal to another source's whole doc (or the same field's in another
         // source), then join what is left.
         const own = (ls, others) => {
           let cut = 0
           for (const o of others) if (o.length > cut && o.length < ls.length && o.every((x, i) => ls[i] === x)) cut = o.length
-          return ls.slice(cut).map((v) => v.replace(/^#\(doc\)\s*/, '')).join(' ').trim() || undefined
+          return ls.slice(cut).join(' ').trim() || undefined
         }
         const srcLines = infos.map((si) => lines(si.annotations))
         const fieldLines = new Map()

@@ -115,6 +115,9 @@ const KEPT: Record<string, number> = {
    // registry on purpose and decides no route of an author's note.
    "service/authorize.ts": 4,
    "service/index_note.ts": 7,
+   // The retired-preaggregate scan: a glued, spaced or cased spelling
+   // fails the load, so it reads wider than the registry.
+   "service/retired_preaggregate.ts": 3,
    // The registry itself.
    "service/annotation_reader.ts": 12,
    // The extract prefilter, and the spans of notes for text surgery.
@@ -133,9 +136,9 @@ const KEPT: Record<string, number> = {
    "service/report_manifest.ts": 1,
    // Test helpers that rewrite fixture text.
    "test_helpers/conformance/answer_difference.ts": 1,
-   "test_helpers/conformance/plan_diff.ts": 5,
-   "test_helpers/conformance/plan_diff_twins.ts": 4,
-   "test_helpers/conformance/plan_snapshot.ts": 4,
+   "test_helpers/conformance/plan_diff.ts": 1,
+   "test_helpers/conformance/plan_diff_twins.ts": 1,
+   "test_helpers/conformance/plan_snapshot.ts": 2,
    "test_helpers/persist_corpus.ts": 2,
    "test_helpers/authorize_fixture.ts": 1,
 };

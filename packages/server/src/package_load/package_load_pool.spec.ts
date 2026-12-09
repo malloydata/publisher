@@ -501,7 +501,7 @@ describe("PackageLoadPool (main-thread work budget)", () => {
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
   # bar_chart
   view: by_category is { group_by: category; aggregate: total }
@@ -824,7 +824,7 @@ source: t is base -> { group_by: a }
          `##! experimental { persistence composite_sources }
 
 source: orders is duckdb.table('limit_t') extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -860,7 +860,7 @@ source: orders is duckdb.table('limit_t') extend {
          `##! experimental { persistence composite_sources }
 
 source: orders is duckdb.table('shared_t') extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
