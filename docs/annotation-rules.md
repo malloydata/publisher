@@ -43,6 +43,7 @@ one line in its registry entry.
 | A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`) | warns, or fails the load |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
+| `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
 | A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `dbt`, `ingest`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
 | `# persist` and `# preaggregate` (a bare tag for a `#@` directive) | `materialization-near-miss` | fails the load |
 | A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-invalid` | fails the load |

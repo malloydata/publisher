@@ -93,6 +93,7 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-unknown-grain",
    "rollup-not-mergeable",
    "rollup-not-a-measure",
+   "rollup-retired-key",
    "preaggregate-retired",
    "materialization-near-miss",
    // A note on an owned route where it does not attach, written before a

@@ -700,7 +700,7 @@ export const MATERIALIZE_KEYS: ReadonlySet<string> = new Set([
  * destination, or a `name=` whose container places it in the source's own
  * warehouse), and its `freshness` group, as on `#@ persist`. A closed set:
  * any other key is malformed, and the retired `namespace=` is
- * `rollup-invalid`, with the `name=` to write.
+ * `rollup-retired-key`, with the `name=` to write.
  */
 export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
    "grain",
@@ -941,9 +941,15 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["measure"],
       grammar:
-         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.",
+         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
+      // Read in any case (plan/rollup_plan.ts, rollup_note.ts), which names
+      // the exact `name=` for the rollup's grain.
+      retiredKeys: {
+         namespace:
+            'write name="<namespace>.by_<grain>" in its place; the table is renamed, rebuilt once under the new name, and the old one dropped once the new one serves',
+      },
    },
    // `#(rollup)`'s retired spelling, registered so every note on it, and
    // every `#@ preaggregate` line, fails the load as `preaggregate-retired`
@@ -1109,6 +1115,8 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
 export const MATERIALIZE_INVALID_CODE = "materialize-invalid";
 export const PERSIST_INVALID_CODE = "persist-invalid";
 export const ROLLUP_INVALID_CODE = "rollup-invalid";
+/** The retired `namespace=` on `#(rollup)`, in any case. */
+export const ROLLUP_RETIRED_KEY_CODE = "rollup-retired-key";
 export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";
 export const PERSIST_QUERY_INVALID_CODE = "persist-query-invalid";
 export const PERSIST_VIEW_UNPARSEABLE_CODE = "persist-view-unparseable";

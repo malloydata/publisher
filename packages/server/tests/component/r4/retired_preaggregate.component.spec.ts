@@ -203,7 +203,7 @@ describe("the retired rollup spellings, as a package loads them", () => {
          const failure = (await loadFailure(note)) ?? "";
          expect([note, failure]).toEqual([
             note,
-            expect.stringContaining("[rollup-invalid]"),
+            expect.stringContaining("[rollup-retired-key]"),
          ]);
          expect(failure).toContain('has namespace="main", which is retired');
       }
