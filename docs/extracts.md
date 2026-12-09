@@ -352,7 +352,9 @@ all. Readers' own gates apply when they read the extract.
 
 `query_metadata` labels the reads an extract's build makes against its origin, as it does on
 `#(materialize)`: each property a plain name (a letter or underscore, then letters, digits and
-underscores) with a string value, written dotted or as a block.
+underscores) with a string value, quoted or a bare word, written dotted or as a block. A number, a
+boolean or a date (`query_metadata.cost_center=42`, `query_metadata.billable=@true`) is not a
+string: quote it (`query_metadata.cost_center="42"`).
 
 ```malloy
 #(extract) into="credible.orders" query_metadata.team="growth" query_metadata.tier="gold"
@@ -363,8 +365,8 @@ These properties are the most specific declared layer: over the source's own `#@
 the file's `## query_metadata` and the package's `queryMetadata`, property by property, with the
 connection's enforced layer and the run's context still winning
 ([query-metadata.md](query-metadata.md)). They label the declaring package's own build only. A
-`query_metadata` with no properties, a value on `query_metadata` itself, a nested property, a list
-or a name that is not plain fails the load (`extract-invalid`), with the problem `#(materialize)`
+`query_metadata` with no properties, a value on `query_metadata` itself, a nested property, a list,
+a value that is not a string or a name that is not plain fails the load (`extract-invalid`), with the problem `#(materialize)`
 reports for it.
 
 ## Origins
@@ -705,7 +707,9 @@ its place. On a view or a named query `storage=` already fails the load, as
   `#(extract)` note as `query_metadata.<name>="…"`, and ride its extract's origin reads as a
   hand-written one's do ([Labelling its origin reads](#labelling-its-origin-reads)). The camelCase
   `queryMetadata` is read as `query_metadata`, with a `storage-rewritten-key` warning; a declaration
-  that writes both fails the load (`extract-invalid`). What `#(extract)` cannot read (a value on
+  that writes both fails the load (`extract-invalid`). A number, a boolean or a date is carried as
+  the string it reads as (`query_metadata.cost_center="42"`), with a `storage-rewritten-key`
+  warning. What `#(extract)` cannot read (a value on
   `query_metadata` itself, a nested property, a list, a name that is not plain) is dropped with a
   `storage-rewritten-key` warning.
 - **Naming the declaration.** A finding the extract's own rules raise on a rewritten declaration

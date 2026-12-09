@@ -7,3 +7,7 @@ Stricter `#(extract)` keys, and follow-up fixes to extracts and stored tables
 **[change] A key written under an `#(extract)` key that takes one value fails the load.** `refresh.extra="x"`, or any key written under `into=`, `refresh=`, `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` or `freshness.max=`, was read silently and did nothing. It now fails the load as `extract-unknown-key`, naming the key as written: `refresh.extra= is not read on #(extract): refresh= takes one value, not keys of its own`.
 
 **What to do.** Remove the key the message names. A package that loaded before and now fails has such a key; nothing it did changes when it is removed.
+
+**[change] A `query_metadata` value must be a string.** On `#(materialize)` and `#(extract)`, `query_metadata.cost_center=42`, `query_metadata.billable=@true` or a date was carried as text with no warning. Query metadata is a bag of string properties, so a number, a boolean or a date now fails the load as `materialize-invalid` or `extract-invalid`: ``query_metadata.cost_center` must be a plain name with a string value``. A quoted value or a bare word is read as before. A retired `storage=` declaration rewritten to `#(extract)` carries such a value as the string it reads as (`query_metadata.cost_center="42"`), with a `storage-rewritten-key` warning.
+
+**What to do.** Quote the value: `query_metadata.cost_center="42"`.

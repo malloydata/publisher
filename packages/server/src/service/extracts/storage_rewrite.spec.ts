@@ -914,7 +914,11 @@ ${rows}
          ],
          [
             "query_metadata.n=5",
-            { note: "query_metadata.n=5", queryMetadata: { n: "5" } },
+            {
+               note: 'query_metadata.n="5"',
+               queryMetadata: { n: "5" },
+               warned: ["query_metadata.n, a number,"],
+            },
          ],
          ['query_metadata.`a-b`="x"', { warned: ['query_metadata.a-b="x"'] }],
          ['query_metadata="x"', { warned: ['query_metadata="x"'] }],

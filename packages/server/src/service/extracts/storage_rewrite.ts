@@ -755,6 +755,12 @@ function extractNote(
             } else if (!PLAIN_PROPERTY.test(k)) {
                drop(w, [key, k], child, DROPPED.metadataName);
             } else {
+               if (child.scalarType() !== "string") {
+                  keyChanges.push({
+                     line: w.line,
+                     text: `${w.inPersist ? "persist." : ""}${key}.${k}, a ${child.scalarType()}, is carried onto its extract as query_metadata.${k}=${quoted(text)}, the string query metadata holds: write it so`,
+                  });
+               }
                carry(w, `query_metadata.${k}`, child);
             }
          }
@@ -815,8 +821,9 @@ function extractNote(
       parts.push(`${key}=${v}`);
    }
    for (const path of carried.keys()) {
-      if (path.startsWith("query_metadata.")) {
-         parts.push(`${path}=${value(path)}`);
+      const text = carried.get(path)?.node.text();
+      if (path.startsWith("query_metadata.") && text !== undefined) {
+         parts.push(`${path}=${quoted(text)}`);
       }
    }
    return {
