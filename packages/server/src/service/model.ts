@@ -13,6 +13,7 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
+import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -1797,6 +1798,26 @@ export class Model {
     * Undefined when Malloy attached no location; callers then fall back to
     * this model's own export closure (fail closed).
     */
+   /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= {
+         indexed: indexedFieldsOf(this.sourceInfos ?? []),
+         declaredAt: (name) => {
+            const def = this.modelDef?.contents?.[name] as
+               | { location?: { url?: string } }
+               | undefined;
+            return def?.location?.url;
+         },
+      };
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
+
    public definitionIdentity(
       name: string | undefined,
       view?: string,

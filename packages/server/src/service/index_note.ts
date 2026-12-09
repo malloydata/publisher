@@ -352,8 +352,8 @@ function keyFindings(
  * `#(index)`.
  */
 export interface IndexPolicy {
-   refresh?: string;
-   freshness?: { window?: string; fallback?: string };
+   refresh?: "full" | "incremental";
+   freshness?: { window?: string; fallback?: "live" | "stale_ok" };
 }
 
 /** Where a field line read from the API's text is placed: its location is not carried. */
@@ -381,9 +381,12 @@ export function indexPolicyOf(
       notes: notes.map((text) => ({ text, at: FIELD_NOTE })),
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
    const { tag } = parseRouteTag(annotations, "index");
-   const refresh = tag.text("refresh");
+   // The load's checks refuse any other value (`index-invalid`).
+   const refresh = tag.text("refresh") as IndexPolicy["refresh"];
    const window = tag.text("freshness", "window");
-   const fallback = tag.text("freshness", "fallback");
+   const fallback = tag.text("freshness", "fallback") as NonNullable<
+      IndexPolicy["freshness"]
+   >["fallback"];
    return {
       ...(refresh !== undefined && { refresh }),
       ...((window !== undefined || fallback !== undefined) && {

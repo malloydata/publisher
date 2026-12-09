@@ -315,6 +315,8 @@ The spec's nouns are the vocabulary, and the Console and the docs follow them:
 | index            | the discovery index `get_context` ranks against                                                         |
 | stale            | a version serving a model older than its content because the newer content failed to compile           |
 
+v0 names a few of these differently. A source's `materialization` says what a stored source is as `origin` on v0 and as `kind` here (`persist`, `materialize` or `extract`), by the rule that `origin` is provenance and `kind` what a thing is; its other fields, and `AnnotatedField`, `IndexPolicy`, `FieldRollup` and `ExtractInto`, are the same on both.
+
 ## API explorer (planned)
 
 Once v1 ships, the running server will host the interactive **Swagger UI** and both OpenAPI 3.1 specs. Today it serves

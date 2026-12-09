@@ -4,10 +4,12 @@
 /**
  * The facts a compiled model's sources carry from their annotations, so a
  * host reads them rather than parsing annotation text: each dimension's
- * `#(index)` (read by the registry's reader, `indexPolicyOf`), and how the
- * package's build plan stores each source and measure. The storage facts are
- * read from the plan `GET …/build-plan` serves, never from the annotations,
- * so the two always agree, however the plan comes to store a source.
+ * `#(index)` policy (`indexPolicyOf`), and how the package's build plan
+ * stores each source and measure. The storage facts are read from the plan
+ * `GET …/build-plan` serves, never from the annotations, so the two always
+ * agree, however the plan comes to store a source. A source is matched to
+ * the plan entries of the file that declares it, so a source a model imports
+ * reports what its own file's entries say.
  */
 
 import type * as Malloy from "@malloydata/malloy-interfaces";
@@ -15,7 +17,6 @@ import type { components } from "../api";
 import { indexPolicyOf } from "./index_note";
 
 type CompiledModel = components["schemas"]["CompiledModel"];
-type Source = components["schemas"]["Source"];
 type BuildPlan = components["schemas"]["BuildPlan"];
 type PlanEntry = NonNullable<BuildPlan["sources"]>[string];
 type RefusedEntry = NonNullable<BuildPlan["refusedSources"]>[string];
@@ -23,76 +24,100 @@ type SourceMaterialization = components["schemas"]["SourceMaterialization"];
 type AnnotatedField = components["schemas"]["AnnotatedField"];
 type FieldRollup = components["schemas"]["FieldRollup"];
 
+/** What a compiled model's sources declare, computed once per compile. */
+export interface ModelAnnotationFacts {
+   /** Each source's `#(index)` dimensions, a joined one by its path. */
+   indexed: ReadonlyMap<string, AnnotatedField[]>;
+   /**
+    * Where `name` is declared: the location of its definition (a file URL),
+    * matched against the plan's package-relative `modelPath`s.
+    */
+   declaredAt(name: string): string | undefined;
+}
+
+/** Each source's `#(index)` dimensions, by source name. */
+export function indexedFieldsOf(
+   infos: readonly Malloy.SourceInfo[],
+): Map<string, AnnotatedField[]> {
+   const indexed = new Map<string, AnnotatedField[]>();
+   for (const info of infos) {
+      const fields = indexedDimensionsOf(info.schema?.fields ?? []);
+      if (fields.length > 0) indexed.set(info.name, fields);
+   }
+   return indexed;
+}
+
 /** `model` with each source's `materialization` and `annotatedFields`. */
 export function withAnnotationFacts(
    model: CompiledModel,
+   facts: ModelAnnotationFacts,
    plan: BuildPlan | undefined,
 ): CompiledModel {
    if (!model.sources?.length) return model;
-   const entries = Object.values(plan?.sources ?? {}).filter(
-      (entry) => entry.modelPath === model.path,
-   );
-   const overExtracts = new Set(
-      Object.values(plan?.refusedSources ?? {})
-         .filter((refused) => readsExtractCopy(refused, model.path))
-         .map((refused) => refused.name),
-   );
-   const infos = new Map<string, Malloy.SourceInfo>();
-   for (const text of model.sourceInfos ?? []) {
-      const info = JSON.parse(text) as Malloy.SourceInfo;
-      infos.set(info.name, info);
-   }
+   const entries = Object.values(plan?.sources ?? {});
+   const refused = Object.values(plan?.refusedSources ?? {});
    return {
       ...model,
-      sources: model.sources.map((source) =>
-         withSourceFacts(
-            source,
-            infos.get(source.name ?? ""),
-            entries,
-            overExtracts,
-         ),
-      ),
-   };
-}
-
-function withSourceFacts(
-   source: Source,
-   info: Malloy.SourceInfo | undefined,
-   entries: readonly PlanEntry[],
-   overExtracts: ReadonlySet<string>,
-): Source {
-   const materialization: SourceMaterialization | undefined =
-      materializationOf(source.name, entries) ??
-      (overExtracts.has(source.name ?? "") ? { origin: "extract" } : undefined);
-   const annotatedFields = info
-      ? annotatedFieldsOf(
-           info.schema?.fields ?? [],
-           rollupsOf(source.name, entries),
-        )
-      : [];
-   return {
-      ...source,
-      ...(materialization && { materialization }),
-      ...(annotatedFields.length > 0 && { annotatedFields }),
+      sources: model.sources.map((source) => {
+         const name = source.name ?? "";
+         const declared = declaringPath(
+            facts.declaredAt(name),
+            [...entries, ...refused]
+               .filter((e) => e.name === name)
+               .map((e) => e.modelPath),
+         );
+         const own = <T extends { name: string; modelPath?: string }>(
+            list: readonly T[],
+         ) =>
+            declared === undefined
+               ? []
+               : list.filter((e) => e.modelPath === declared);
+         const materialization =
+            materializationOf(name, own(entries)) ??
+            refusedMaterializationOf(name, own(refused));
+         const annotatedFields = [
+            ...(facts.indexed.get(name) ?? []),
+            ...rollupFieldsOf(name, entries, facts.declaredAt(name)),
+         ];
+         return {
+            ...source,
+            ...(materialization && { materialization }),
+            ...(annotatedFields.length > 0 && { annotatedFields }),
+         };
+      }),
    };
 }
 
 /**
- * Whether the plan refuses `refused` as a stored source over an extract's
- * reader (`extract_reader_stored`): it has no table of its own, and its
- * queries are answered from the extract's copy, never live (its serve verdict
- * is `extract`).
+ * Which of `candidates` (package-relative paths) the definition at `url` is
+ * in: the longest one its path ends with, since the declaring file's own
+ * package-relative path is the longest suffix any entry can carry.
  */
-function readsExtractCopy(refused: RefusedEntry, modelPath?: string): boolean {
-   return (
-      refused.reason === "extract_reader_stored" &&
-      refused.modelPath === modelPath
-   );
+function declaringPath(
+   url: string | undefined,
+   candidates: readonly (string | undefined)[],
+): string | undefined {
+   if (url === undefined) return undefined;
+   let file: string;
+   try {
+      file = decodeURIComponent(new URL(url).pathname);
+   } catch {
+      file = url;
+   }
+   let best: string | undefined;
+   for (const candidate of candidates) {
+      if (candidate === undefined) continue;
+      if (file !== candidate && !file.endsWith(`/${candidate}`)) continue;
+      if (best === undefined || candidate.length > best.length) {
+         best = candidate;
+      }
+   }
+   return best;
 }
 
 /** The tier of the plan entry that stores `name` itself, when one does. */
 function materializationOf(
-   name: string | undefined,
+   name: string,
    entries: readonly PlanEntry[],
 ): SourceMaterialization | undefined {
    for (const entry of entries) {
@@ -117,54 +142,71 @@ function materializationOf(
    return undefined;
 }
 
-/** The rollups the plan builds over `base`, by the measure each stores. */
-function rollupsOf(
-   base: string | undefined,
+/**
+ * The tier of a source the plan refuses but never answers live: an extract
+ * refused for a finding (`extract_finding`), whose readers fail closed, and a
+ * stored source over an extract's reader (`extract_reader_stored`, serve
+ * verdict `extract`), answered from the extract's copy. Neither is built, so
+ * its `refresh` is `full`.
+ */
+function refusedMaterializationOf(
+   name: string,
+   refused: readonly RefusedEntry[],
+): SourceMaterialization | undefined {
+   const extract = refused.some(
+      (r) =>
+         r.name === name &&
+         (r.reason === "extract_finding" ||
+            r.reason === "extract_reader_stored"),
+   );
+   return extract ? { origin: "extract", refresh: "full" } : undefined;
+}
+
+/** Each measure of `base` the plan stores in a rollup, with its rollups. */
+function rollupFieldsOf(
+   base: string,
    entries: readonly PlanEntry[],
-): Map<string, FieldRollup[]> {
+   declaredAt: string | undefined,
+): AnnotatedField[] {
+   const rollups = entries.filter(
+      (entry) => entry.preaggregate?.baseSourceName === base,
+   );
+   const declared = declaringPath(
+      declaredAt,
+      rollups.map((e) => e.modelPath),
+   );
    const byMeasure = new Map<string, FieldRollup[]>();
-   for (const entry of entries) {
-      const rollup = entry.preaggregate;
-      if (!rollup || rollup.baseSourceName !== base) continue;
+   for (const entry of rollups) {
+      if (entry.modelPath !== declared) continue;
+      const rollup = entry.preaggregate!;
       for (const measure of rollup.measures) {
          const list = byMeasure.get(measure) ?? [];
          list.push({ grain: [...rollup.grainDimensions] });
          byMeasure.set(measure, list);
       }
    }
-   return byMeasure;
+   return [...byMeasure].map(([name, stored]) => ({
+      name,
+      kind: "measure",
+      rollups: stored,
+   }));
 }
 
-/**
- * Each field of `fields` with a fact: a dimension's `#(index)`, through joins
- * by join-qualified path, and a measure's rollups.
- */
-function annotatedFieldsOf(
+/** Each `#(index)` dimension of `fields`, through joins by join-qualified path. */
+function indexedDimensionsOf(
    fields: readonly Malloy.FieldInfo[],
-   rollups: ReadonlyMap<string, FieldRollup[]>,
    prefix = "",
 ): AnnotatedField[] {
    const out: AnnotatedField[] = [];
    for (const field of fields) {
       const name = `${prefix}${field.name}`;
       if (field.kind === "join") {
-         out.push(
-            ...annotatedFieldsOf(field.schema.fields, new Map(), `${name}.`),
-         );
+         out.push(...indexedDimensionsOf(field.schema.fields, `${name}.`));
       } else if (field.kind === "dimension") {
-         const policy = indexPolicyOf(
+         const indexPolicy = indexPolicyOf(
             (field.annotations ?? []).map((a) => a.value),
          );
-         if (policy) {
-            out.push({
-               name,
-               kind: "dimension",
-               index: { declared: true, policy },
-            });
-         }
-      } else if (field.kind === "measure") {
-         const stored = rollups.get(name);
-         if (stored) out.push({ name, kind: "measure", rollups: stored });
+         if (indexPolicy) out.push({ name, kind: "dimension", indexPolicy });
       }
    }
    return out;

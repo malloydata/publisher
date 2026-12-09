@@ -147,6 +147,7 @@ export class ModelController {
       ]);
       const withFacts = withAnnotationFacts(
          compiled,
+         model.annotationFacts(),
          p.isBuildPlanUnavailable() ? undefined : p.getServedBuildPlan(),
       );
       const shown = options.givens

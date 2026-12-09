@@ -1608,7 +1608,7 @@ An `#(index)` dimension's `indexFingerprint` on `…/entities` names its logical
 rebuild of a table beneath it does not change it: an index over `orders_live is orders extend { … }`
 keeps its fingerprint when `orders` is rebuilt with new rows. To re-embed only the indexes a run
 changed, read the build plan's `indexes`, one entry per fingerprinted dimension (what each
-dimension's note declares is its `indexPolicy` on `…/entities`, and its `index.policy` in
+dimension's note declares is its `indexPolicy` on `…/entities`, and on its entry in
 `annotatedFields` on `GET …/models/{path}`, present whether or not a fingerprint compiled):
 
 ```json

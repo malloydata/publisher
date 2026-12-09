@@ -9913,44 +9913,50 @@ components:
       type: object
       readOnly: true
       description: >-
-        How a source is stored: its entry in the package's build plan
-        (`GET …/build-plan`), read from that plan, so the two always agree.
-        Absent from a source served live: one the plan does not store, and
-        one it refuses for any reason but `extract_reader_stored`. A source
-        refused `extract_reader_stored` (its serve verdict `extract`) has no
-        table of its own and is answered from the copy of the extract it
-        reads, so it reports `origin: extract` with no `refresh`.
-      required: [origin]
+        How a source is stored, read from the package's build plan
+        (`GET …/build-plan`) so the two always agree: the plan entry of the
+        file that declares the source, so a source a model imports reports
+        its own file's entry. Absent exactly when the source is answered
+        live: the plan does not store it, or refuses it for a reason that
+        serves it live.
+      required: [origin, refresh]
       properties:
         origin:
           type: string
           enum: [persist, materialize, extract]
           description: >-
-            `persist` for a source whose plan entry says `origin: persist`
-            (`#@ persist`), `materialize` for `#(materialize)`, and `extract`
-            for a query-shaped source annotated `#(extract) into=` (its entry
-            carries `extract`), and for a stored source refused
-            `extract_reader_stored`, which is answered from the extract's copy.
-            A later release may add a value.
+            What the source is stored as. `persist` for a plan entry with
+            `origin: persist` (`#@ persist`), `materialize` for one with
+            `origin: materialize` (`#(materialize)`), and `extract` for a
+            query-shaped source annotated `#(extract) into=` (its entry
+            carries `extract`). `extract` also for two sources the plan
+            refuses but never answers live: an extract refused
+            `extract_finding`, whose readers fail closed, and a stored source
+            refused `extract_reader_stored` (serve verdict `extract`), which
+            is answered from the extract's copy. A later release may add a
+            value.
         refresh:
           type: string
           enum: [full, incremental]
           description: >-
-            The plan entry's `refresh`, with its null read as `full`. Absent
-            on a source with no plan entry of its own (refused
-            `extract_reader_stored`).
+            The plan entry's `refresh`, with its null read as `full`; `full`
+            for a refused source, which is not built.
 
     IndexPolicy:
       type: object
       readOnly: true
       description: >-
         What a dimension's `#(index)` note declares, each key present only
-        when the note writes it. Read by the same registry reader the load's
-        `#(index)` checks use, so a host need not parse the note itself.
+        when the note writes it; an empty object for a bare `#(index)`.
+        Present exactly when the dimension carries `#(index)`, whether or not
+        its value-index query compiled. Parsed on the registry's `index`
+        route, as the load's `#(index)` checks parse it, so a host need not
+        parse the note itself.
       properties:
         refresh:
           type: string
-          description: The note's `refresh=`, `full` or `incremental`.
+          enum: [full, incremental]
+          description: The note's `refresh=`.
         freshness:
           type: object
           description: The note's `freshness.*` keys.
@@ -9960,22 +9966,8 @@ components:
               description: The note's `freshness.window=`, such as `1d`.
             fallback:
               type: string
-              description: The note's `freshness.fallback=`, `live` or `stale_ok`.
-
-    IndexDeclaration:
-      type: object
-      readOnly: true
-      description: >-
-        A dimension's `#(index)`, present whenever the dimension carries the
-        note, whether or not its value-index query compiled (that query's
-        fingerprint is `EntityField.indexFingerprint` on `…/entities`).
-      required: [declared, policy]
-      properties:
-        declared:
-          type: boolean
-          description: Always true; the object is absent when the dimension declares no `#(index)`.
-        policy:
-          $ref: "#/components/schemas/IndexPolicy"
+              enum: [live, stale_ok]
+              description: The note's `freshness.fallback=`.
 
     FieldRollup:
       type: object
@@ -10008,8 +10000,8 @@ components:
         kind:
           type: string
           enum: [dimension, measure]
-        index:
-          $ref: "#/components/schemas/IndexDeclaration"
+        indexPolicy:
+          $ref: "#/components/schemas/IndexPolicy"
         rollups:
           type: array
           description: >-
