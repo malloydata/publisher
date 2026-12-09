@@ -38,7 +38,7 @@ function menuAt(btn, fill) {
   place(btn, menu)
   btn.setAttribute('aria-expanded', 'true')
   open = { btn, menu }
-  ;(menu.querySelector('input') || menu.querySelector('[aria-checked="true"]') || menu.querySelector('button'))?.focus()
+  ;(menu.querySelector('input') || menu.querySelector('[aria-checked="true"]') || menu.querySelector('button'))?.focus({ preventScroll: true })
   // Arrow keys move between the rows.
   menu.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
@@ -105,7 +105,7 @@ function filterMenu(menu, s) {
   }))
   q.oninput = paint
   paint()
-  q.focus()
+  q.focus({ preventScroll: true })
 }
 function valuesMenu(menu, s, f) {
   const values = S.known[f.key] || []
@@ -127,7 +127,7 @@ function valuesMenu(menu, s, f) {
   menu.replaceChildren(back, q, list, h('div', { class: 'menu__actions' }, h('button', { type: 'button', class: 'ghost ghost--small', text: 'Clear', onclick: () => (close(true), store.setFilter(f.key, [])) }), h('button', { type: 'button', class: 'ghost ghost--small ghost--accent', text: 'Done', onclick: () => close(true) })))
   q.oninput = paint
   paint()
-  q.focus()
+  q.focus({ preventScroll: true })
 }
 
 const chev = () => h('span', { class: 'pick__chev', 'aria-hidden': 'true' })
