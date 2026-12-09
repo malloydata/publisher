@@ -132,6 +132,18 @@ describe("the retired rollup spellings, as a package loads them", () => {
             '`#(Preaggregate ) grain=["status"]` is no longer read: `#(preaggregate)` is retired; `#(rollup)` takes the same keys',
          rewrite: '#(rollup) grain=["status"]',
       },
+      {
+         note: '#[preaggregate] grain=["status"]',
+         message:
+            '`#[preaggregate] grain=["status"]` is no longer read: `#(preaggregate)` is retired; `#(rollup)` takes the same keys',
+         rewrite: '#(rollup) grain=["status"]',
+      },
+      {
+         note: '#<preaggregate> grain=["status"]',
+         message:
+            '`#<preaggregate> grain=["status"]` is no longer read: `#(preaggregate)` is retired; `#(rollup)` takes the same keys',
+         rewrite: '#(rollup) grain=["status"]',
+      },
    ];
 
    for (const { note, message, rewrite } of cases) {
@@ -201,6 +213,21 @@ describe("the retired rollup spellings, as a package loads them", () => {
       expect(
          await loadFailure('#(rollup) grain=["status"] name="main.by_status"'),
       ).toBeUndefined();
+   });
+
+   it("fails a block note in either retired spelling", async () => {
+      for (const note of [
+         '#|(preaggregate) grain=["status"]\n  |#',
+         '#|@ preaggregate grain="status"\n  |#',
+      ]) {
+         const failure = (await loadFailure(note)) ?? "";
+         expect([note, failure]).toEqual([
+            note,
+            expect.stringContaining(
+               'write `#(rollup) grain=["status"]`. [rollup-invalid]',
+            ),
+         ]);
+      }
    });
 
    it("leaves #(rollup) as it was", async () => {

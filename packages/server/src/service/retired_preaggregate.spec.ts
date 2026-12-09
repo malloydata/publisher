@@ -133,6 +133,27 @@ describe("the retired rollup spellings", () => {
       }
    });
 
+   it("reads every bracket and block form the registry routes", () => {
+      for (const text of [
+         '#|(preaggregate) grain=["status"]\n|#',
+         '#[preaggregate] grain=["status"]',
+         '#<preaggregate> grain=["status"]',
+         '#{preaggregate} grain=["status"]',
+         '##(preaggregate) grain=["status"]',
+         '#[Preaggregate ] grain=["status"]',
+      ]) {
+         expect([text, isRetiredPreaggregate(text)]).toEqual([text, true]);
+         expect(line(text)).toContain('(rollup) grain=["status"]`');
+      }
+      for (const text of [
+         '#|@ preaggregate grain="status"\n|#',
+         '#|@\npreaggregate grain="status"\n|#',
+      ]) {
+         expect([text, isRetiredPreaggregate(text)]).toEqual([text, true]);
+         expect(line(text)).toContain('write `#(rollup) grain=["status"]`');
+      }
+   });
+
    it("never alters a quoted value", () => {
       expect(
          line('#@ preaggregate grain="a" name="a Preaggregate b"'),

@@ -38,6 +38,9 @@ import type {
 } from "@malloydata/motly-ts-parser/build/parser/src/ast";
 import {
    ROLLUP_INVALID_CODE,
+   payloadOfNote,
+   payloadsOnRoute,
+   publisherRouteOf,
    sigilLineOpens,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -53,8 +56,14 @@ const RETIRED = "preaggregate";
 /** The `#@` keys carried onto `#(rollup)` with their value as written. */
 const PLACEMENT_KEYS: ReadonlySet<string> = new Set(["name"]);
 
-/** A bracketed route at the start of a note: `#(name)`, spaced or not. */
-const BRACKETED_ROUTE = /^##?\(\s*([^()\s]*)\s*\)/;
+/**
+ * A bracketed route spaced inside its brackets (`#(Preaggregate )`), which
+ * the registry routes nowhere: read too, so it fails rather than goes unread.
+ */
+const SPACED_ROUTE = /^##?\|?\s*[([{<]\s*([A-Za-z_]\w*)\s*[)\]}>]/;
+
+/** A block note's closer, which its payload keeps. */
+const BLOCK_CLOSER = /\|##?\s*$/;
 
 /** A quoted string, removed before the fail-closed word scan. */
 const QUOTED = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
@@ -119,17 +128,38 @@ export function retiredPreaggregateFinding(
 /** `text` read as a retired spelling, or undefined when it is not one. */
 function readRetired(text: string): Retired | undefined {
    const trimmed = text.trimStart();
-   const route = BRACKETED_ROUTE.exec(trimmed);
-   if (route) {
-      if (route[1]?.toLowerCase() !== RETIRED) return undefined;
+   const level = trimmed.startsWith("##") ? "##" : "#";
+   // The route as the registry reads it: every bracket (`#(…)`, `#[…]`,
+   // `#<…>`, `#{…}`), a block note (`#|(…) … |#`), a glued payload.
+   const route = publisherRouteOf(trimmed);
+   if (route !== undefined && route !== "@") {
+      if (route.toLowerCase() !== RETIRED) return undefined;
+      const [payload = ""] = payloadsOnRoute([trimmed], route);
       return {
          form: "route",
-         level: trimmed.startsWith("##") ? "##" : "#",
-         written: statementsOf(trimmed.slice(route[0].length)),
+         level,
+         written: statementsOf(payload.replace(BLOCK_CLOSER, "")),
       };
    }
-   if (!sigilLineOpens(trimmed, "@")) return undefined;
-   const payload = trimmed.slice("#@".length);
+   if (route === undefined) {
+      const spaced = SPACED_ROUTE.exec(trimmed);
+      if (spaced) {
+         if (spaced[1]?.toLowerCase() !== RETIRED) return undefined;
+         return {
+            form: "route",
+            level,
+            written: statementsOf(
+               trimmed.slice(spaced[0].length).replace(BLOCK_CLOSER, ""),
+            ),
+         };
+      }
+   }
+   // `#@ …`, `#|@ … |#`, and `#@Preaggregate`, glued, which the registry
+   // routes nowhere.
+   if (route !== "@" && !sigilLineOpens(trimmed, "@")) return undefined;
+   const payload = (
+      route === "@" ? payloadOfNote(trimmed) : trimmed.slice("#@".length)
+   ).replace(BLOCK_CLOSER, "");
    if (!payload.toLowerCase().includes(RETIRED)) return undefined;
    const written = statementsOf(payload);
    if (written === undefined) {
