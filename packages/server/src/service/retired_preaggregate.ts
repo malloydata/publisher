@@ -123,7 +123,7 @@ function directiveRewrite(text: string): { why: string; rewrite: string } {
    const none =
       dropped.length === 0
          ? ""
-         : `; ${dropped.map((key) => `\`${key}\``).join(", ")} ${dropped.length === 1 ? "has" : "have"} no \`#(rollup)\` equivalent, so the rewrite leaves ${dropped.length === 1 ? "it" : "them"} out`;
+         : `; \`#(rollup)\` has no equivalent for ${dropped.join(", ")}, so the rewrite leaves ${dropped.length === 1 ? "it" : "them"} out`;
    return { why: `${retired}${none}`, rewrite: `write \`${line}\`` };
 }
 

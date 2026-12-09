@@ -124,7 +124,7 @@ describe("the retired rollup spellings, as a package loads them", () => {
          '#@ preaggregate grain="status, region" refresh="incremental"',
       );
       expect(failure).toContain(
-         "`refresh` has no `#(rollup)` equivalent, so the rewrite leaves it out",
+         "`#(rollup)` has no equivalent for refresh, so the rewrite leaves it out",
       );
       expect(rewriteOf(failure ?? "")).toBe(
          '#(rollup) grain=["status", "region"]',

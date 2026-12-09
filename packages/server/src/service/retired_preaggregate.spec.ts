@@ -53,10 +53,10 @@ describe("the retired rollup spellings", () => {
 
    it("names each key #(rollup) has no equivalent for, and leaves it out", () => {
       expect(line('#@ preaggregate grain="a" refresh="full"')).toContain(
-         '`refresh` has no `#(rollup)` equivalent, so the rewrite leaves it out; write `#(rollup) grain=["a"]`',
+         '`#(rollup)` has no equivalent for refresh, so the rewrite leaves it out; write `#(rollup) grain=["a"]`',
       );
       expect(line('#@ persist preaggregate grain="a" watermark="t"')).toContain(
-         '`persist`, `watermark` have no `#(rollup)` equivalent, so the rewrite leaves them out; write `#(rollup) grain=["a"]`',
+         '`#(rollup)` has no equivalent for persist, watermark, so the rewrite leaves them out; write `#(rollup) grain=["a"]`',
       );
    });
 
