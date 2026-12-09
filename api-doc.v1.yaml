@@ -10323,7 +10323,9 @@ components:
           description: The source's own `#(doc)` text, when it has any.
         agentHidden:
           type: boolean
-          description: The source, or the model file declaring it, carries `#(agent-hidden)`.
+          deprecated: true
+          description: Always false since 0.23.0, when `#(agent-hidden)` stopped having any effect; removed no earlier than
+            0.24.0.
         queryable:
           type: boolean
           description: Whether this server runs a query against the source directly. False for a source outside the package's

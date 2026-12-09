@@ -165,7 +165,9 @@ function routeSection(route: string, spec: RouteSpec): string {
    if (spec.replacedBy) {
       const deprecated =
          spec.deprecation === "warn"
-            ? "which warns while the route is still read"
+            ? spec.ignored
+               ? "which warns; nothing reads the route"
+               : "which warns while the route is still read"
             : "which fails the load";
       lines.push(
          `Deprecated${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
