@@ -1611,12 +1611,13 @@ paths:
         Creates a Malloy source from a SQL statement using the specified
         connection, resolved in the context of the named package.
 
-        On a connection the
-        package extracts into (`#(extract) into=`), every statement is
-        refused, whatever it names, and no SQL runs: 400 `reason`
-        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
-        through the package's models; the environment-scoped route reads the
-        database as it is.
+        The statement reads what the connection's credentials reach, as the
+        environment-scoped route does, on a connection the package extracts
+        into (`#(extract) into=`) too: Publisher hides none of its own
+        tables, stored or extracts. A declared target's name in `main` is
+        the database's own table there, not the extract, which is read
+        through the package's models. Who may call this route is the
+        gateway's to decide.
       parameters:
         - name: environmentName
           in: path
@@ -1685,12 +1686,13 @@ paths:
         environment-level sqlQuery endpoint, and to the same single-SELECT
         rule on a DuckDB-backed connection: any other statement answers 400.
 
-        On a connection the
-        package extracts into (`#(extract) into=`), every statement is
-        refused, whatever it names, and no SQL runs: 400 `reason`
-        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
-        through the package's models; the environment-scoped route reads the
-        database as it is.
+        The statement reads what the connection's credentials reach, as the
+        environment-scoped route does, on a connection the package extracts
+        into (`#(extract) into=`) too: Publisher hides none of its own
+        tables, stored or extracts. A declared target's name in `main` is
+        the database's own table there, not the extract, which is read
+        through the package's models. Who may call this route is the
+        gateway's to decide.
       parameters:
         - name: environmentName
           in: path
@@ -1780,12 +1782,13 @@ paths:
         Creates a temporary table from a SQL statement using the specified
         database connection, resolved in the context of the named package.
 
-        On a connection the
-        package extracts into (`#(extract) into=`), every statement is
-        refused, whatever it names, and no SQL runs: 400 `reason`
-        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
-        through the package's models; the environment-scoped route reads the
-        database as it is.
+        The statement reads what the connection's credentials reach, as the
+        environment-scoped route does, on a connection the package extracts
+        into (`#(extract) into=`) too: Publisher hides none of its own
+        tables, stored or extracts. A declared target's name in `main` is
+        the database's own table there, not the extract, which is read
+        through the package's models. Who may call this route is the
+        gateway's to decide.
       parameters:
         - name: environmentName
           in: path
@@ -2900,9 +2903,7 @@ paths:
         never live. A refinement of the call that the copy cannot answer is refused 400
         EXTRACT_REFINEMENT_REFUSED: one that does not compile against the copy, a `where:` on
         an output that is not a plain projection of a same-named source field, or a nest of a
-        view target or the view called on an extension of its source. A statement the query
-        runs on the extract-bound connection that reads past its extracts' scope is refused 400
-        EXTRACT_SQL_REFUSED.
+        view target or the view called on an extension of its source.
       parameters:
         - name: environmentName
           in: path
@@ -4875,13 +4876,12 @@ components:
             `group_by: d is ts.day`, say): the copy holds it in the build's
             zone. The message, and the body's `extract.field`, name the
             field. Not retried.
-          * EXTRACT_SQL_REFUSED: SQL on a connection the package extracts
-            into that the package may not run: a model query's statement
-            reading past its extracts' scope, or any statement on a
-            package-scoped raw-SQL route (`sqlQuery`, `sqlSource`,
-            `sqlTemporaryTable` in a package). Not retried. Its message names the tables
-            as the caller or model wrote them, never a bound physical name
-            (`<address>__g<n>`) or another package's table.
+          * EXTRACT_SQL_REFUSED: no longer returned. SQL on a managed
+            connection a package extracts into reads its `main`, its
+            `readableSchemas` and the destinations' `destinationSchema`,
+            read-only, at package scope as at environment scope. The
+            value stays for clients generated against it, until a later
+            breaking release removes it.
           * EXTRACT_TARGET_REFUSED: a package-scoped read of a declared
             extract target's table in `main` (its columns, collations or
             stats; `extract-target-introspection`), also through MCP
@@ -6980,7 +6980,8 @@ components:
             inline error at query time, or inert where it sits and silently
             ignored. Materialization
             findings: a `storage=` declaration rewritten into an extract
-            (`storage-rewritten`), a `#@ persist`
+            (`storage-rewritten`) and each key of it translated or dropped
+            (`storage-rewritten-key`), a `#@ persist`
             source that was not recognized as materializable, a `#@ persist`
             REFUSED by the compile-time eligibility gate (one entry per
             `BuildPlan.refusedSources` member, carrying that gate's own message),
@@ -11453,13 +11454,17 @@ components:
             data path the view's file allowlist is scoped the same way. SQL on
             the connection may name a listed schema's tables as it does
             `main`'s, its schema and table listings show the listed schemas
-            beside `main`, and every other schema stays refused. `main` is
+            beside `main`, and every other schema stays refused, but for the
+            schema each storage destination of the same environment over the
+            same catalog writes into (its `destinationSchema`), which the view
+            reads the same way, read-only: it holds Publisher's own stored
+            tables and extracts, which Publisher hides from no reader. `main` is
             implicit, and the request is refused with a 400 when it lists
             `memory`, `information_schema`, `pg_catalog`, `temp`, `system` or a
             name starting with `__ducklake_metadata_`, or a schema that a storage
             destination of the same environment on the same catalog builds into
-            (that destination's stored copies, gated sources' rows among them,
-            would be readable by name without their gate); the same pair in a
+            (a managed connection already reads that schema, read-only, as
+            the one its destinations write into); the same pair in a
             configured environment fails that environment's load at startup. A
             destination that shares the catalog and builds into `main` must set
             `destinationSchema`. Create a schema in the
@@ -12064,18 +12069,17 @@ components:
             query, means the query sets `timezone:` and reads
             a stored zone-dependent truncation of an extract that cannot be
             carried to read time; the message names the field.
-            EXTRACT_SQL_REFUSED, on a 400, means SQL on a
-            connection the package extracts into that the package may not run:
-            a model query's statement reading past its extracts' scope, or any
-            statement on a package-scoped raw-SQL route;
-            its message names the tables as the caller or model wrote them,
-            never a bound physical name (`<address>__g<n>`) or another
-            package's table. EXTRACT_TARGET_REFUSED, on a 400 (in
+            EXTRACT_SQL_REFUSED is no longer returned: SQL on a managed
+            connection a package extracts into reads its `main`, its
+            `readableSchemas` and the destinations' `destinationSchema`,
+            read-only; the value
+            stays for generated clients until a later breaking release
+            removes it. EXTRACT_TARGET_REFUSED, on a 400 (in
             development), means a package-scoped read of a declared target's
             table in `main` (columns, collations, stats), which is not the
             extract. EXTRACT_DESCRIBE_ORIGIN_REFUSED, on a 400 from the
             proxy describe route, means the connection is
-            DuckDB, DuckLake or MotherDuck, which the route never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED.  The EXTRACT_* messages name
+            DuckDB, DuckLake or MotherDuck, which the route never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED.  The EXTRACT_* messages name
             the target as the model writes it (`credible.orders`) and the
             extract's target, never a physical table.
 
@@ -15827,7 +15831,7 @@ components:
             Every replica computes the same one for a version.
         state:
           type: string
-          enum: [bound, awaiting_build, refused, expired]
+          enum: [bound, awaiting_build, refused, expired, catalog_unreadable]
           description: |
             What a reader of the target gets here now.
 
@@ -15861,6 +15865,13 @@ components:
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
+            * `catalog_unreadable`: the destination's catalog could not be read
+              here (a metadata read failed), and no generation was
+              served here before; `problem` names the error. What the catalog
+              holds is not known, so it is never reported as unbuilt. Readers
+              fail 503, to retry. A target that served a generation here before
+              stays `bound` to it while the catalog cannot be read, with
+              `problem` saying so.
 
             An open set: read a value you do not know as "not serving".
         physicalTableName:

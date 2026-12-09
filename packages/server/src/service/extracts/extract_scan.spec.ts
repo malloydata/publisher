@@ -418,7 +418,7 @@ query: c_extract is pg.table('public.t') -> { select: * }
       ]);
    });
 
-   it("refuses a .sql() source on a connection the package extracts into, at its definition's line", async () => {
+   it("finds nothing in a .sql() source on a connection the package extracts into", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": SHAPE,
@@ -428,15 +428,25 @@ source: s is credible.sql("SELECT 1 AS n")
 `,
          }),
       });
-      expect(scan.findings).toEqual([
-         {
-            code: "extract-raw-sql",
-            modelPath: "n.malloy",
-            line: 2,
-            message:
-               "A .sql() source on 'credible' is refused in a package that declares extracts into 'credible': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with credible.table() instead.",
-         },
-      ]);
+      expect(scan.findings).toEqual([]);
+   });
+
+   it("reads an extract's .sql() on the connection it extracts into as a read outside a chain", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `${SHAPE}
+#(extract) into="credible.c"
+query: c_extract is credible.sql("SELECT 1 AS n") -> { select: n }
+`,
+         }),
+      });
+      const chained = scan.declarations.find(
+         (d) => d.queryName === "c_extract",
+      );
+      expect(chained?.unchainedRead).toEqual({
+         connection: "credible",
+         shown: "credible.sql(…)",
+      });
    });
 
    it("reads a what-if's text in place of the file on disk", async () => {

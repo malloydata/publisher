@@ -170,6 +170,12 @@ export interface DestinationAttachMode {
     */
    managed?: boolean;
    /**
+    * For a managed connection: the schemas its environment's storage
+    * destinations over the same catalog write extracts into, which its
+    * storage secret reaches beside `main` and `readableSchemas`.
+    */
+   extractSchemas?: string[];
+   /**
     * First-attach settings, which DuckLake fixes in the catalog when it creates
     * it and ignores on a catalog that already exists. Only a catalog create
     * (the admin API's POST /catalogs) sets them.

@@ -15,7 +15,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { UnconfiguredConnectionError } from "../errors";
 import { ExtractBinder } from "../service/extracts/extract_binding";
-import { snapshotsChanging } from "../service/materialization/run/extract_catalog";
+import { snapshotsChangingTables } from "../service/materialization/run/extract_catalog";
 import { servedCopyConfig } from "../service/materialization/serve/served_copy_config";
 import { packageFiles } from "../service/materialization/text/package_files";
 import { overlayKeyOfPath } from "../service/overlay_key";
@@ -60,7 +60,7 @@ describe("a served copy's pass over a file holding an unbound extract note", () 
          { packageName: "p", packagePath: linkDir },
          {
             environmentName: "e",
-            snapshotsChanging,
+            snapshotsChangingTables,
             destinations: () => [],
             destinationConfig: () => packageConfig,
          },

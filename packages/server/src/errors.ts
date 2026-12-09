@@ -166,9 +166,9 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
-   // 400: SQL a query runs on a connection the package extracts into reads
-   // past what that connection's extracts may read; the query itself is
-   // wrong, and is not retried (docs/extracts.md).
+   // No longer returned: SQL on a managed connection a package extracts
+   // into reads its main, readableSchemas and the destinations'
+   // destinationSchema. Kept for clients generated against it.
    | "EXTRACT_SQL_REFUSED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
@@ -730,20 +730,6 @@ export class ExtractDescribeOriginRefusedError extends BadRequestError {
  * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`. `code` is
  * the kebab-case code a run's failure record carries (an open string).
  */
-/**
- * A statement a query runs on a connection the package extracts into,
- * refused before it ran: it reads past what that connection's extracts may
- * read (another package's extract, the catalog, a schema the managed
- * connection does not read, a session-disclosing function, anything but one
- * SELECT). 400 with `reason` `EXTRACT_SQL_REFUSED`; the message names what
- * it read. The package still loads; only the query is refused.
- */
-export class ExtractSqlRefusedError extends BadRequestError {
-   override get kind(): "extract_sql_refused" {
-      return "extract_sql_refused";
-   }
-}
-
 /**
  * A package-scoped read of a table's columns, collations or stats on a
  * connection the package extracts into, refused because the table is one of
@@ -2330,6 +2316,25 @@ export class ServiceUnavailableError extends Error {
    }
 }
 
+/**
+ * A query read an extract whose destination's catalog could not be read
+ * here, with no generation served here before to keep serving: what the
+ * catalog holds is not known, so the query is neither answered nor told
+ * the extract is unbuilt. A 503 to retry.
+ */
+export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
+   override get kind(): "extract_catalog_unreadable" {
+      return "extract_catalog_unreadable";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(message: string) {
+      super(message);
+      this.name = "ExtractCatalogUnreadableError";
+   }
+}
+
 /** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
 export function isRaisedRefusal(
    error: unknown,
@@ -2712,7 +2717,6 @@ type BadRequestKind =
    | "bad_request"
    | "table_ownership"
    | "build_instructions_invalid"
-   | "extract_sql_refused"
    | "extract_target_refused"
    | "extract_refinement_refused"
    | "extract_timezone_refused"
@@ -2738,6 +2742,7 @@ type ServiceUnavailableKind =
    | "database_busy"
    | "duckdb_instance_replacing"
    | "ducklake_catalog_unavailable"
+   | "extract_catalog_unreadable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -2752,7 +2757,6 @@ interface ErrorByKind {
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
-   extract_sql_refused: ExtractSqlRefusedError;
    extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
@@ -2824,6 +2828,7 @@ interface ErrorByKind {
    database_busy: DatabaseBusyError;
    duckdb_instance_replacing: DuckDBInstanceReplacingError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
+   extract_catalog_unreadable: ExtractCatalogUnreadableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2863,7 +2868,6 @@ const ERROR_CLASSES: {
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
-   extract_sql_refused: ExtractSqlRefusedError,
    extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
@@ -2935,6 +2939,7 @@ const ERROR_CLASSES: {
    database_busy: DatabaseBusyError,
    duckdb_instance_replacing: DuckDBInstanceReplacingError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
+   extract_catalog_unreadable: ExtractCatalogUnreadableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -3144,18 +3149,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient. The request's build instructions or body fail the same way until they change; the message names what is wrong.",
-         ],
-      },
-   },
-   extract_sql_refused: {
-      status: 400,
-      reason: "EXTRACT_SQL_REFUSED",
-      // Raised as a query runs or by a route, never while a model is set up.
-      mcpSetup: "resource",
-      mcp: {
-         advice: "fixed",
-         suggestions: [
-            "This is not transient. SQL on a connection the package extracts into is refused when a query's statement reads past what its extracts may read, and on a package-scoped raw-SQL route whatever it names; the message says which. Query the package's sources instead, read an extract through its target's .table(), or run raw SQL on the environment's connection, which reads the database as it is.",
          ],
       },
    },
@@ -3689,6 +3682,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   extract_catalog_unreadable: {
+      status: 503,
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now.",
          ],
       },
       mcpSetup: "resource",

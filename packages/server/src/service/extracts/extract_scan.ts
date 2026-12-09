@@ -63,6 +63,7 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
+import type { QueryMetadata } from "../query_metadata";
 import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
@@ -79,6 +80,7 @@ import {
    type StorageRewriteContext,
    type StorageRewritten,
    type StorageWarning,
+   keyLineOf,
 } from "./storage_rewrite";
 
 /** The route an extract is declared on: `#(extract)`. */
@@ -93,11 +95,6 @@ const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
  * address lower-cases it).
  */
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** `extract-raw-sql`'s message for author SQL (`what`) on a connection a package extracts into. */
-export function extractRawSqlMessage(what: string, connection: string): string {
-   return `${what} on '${connection}' is refused in a package that declares extracts into '${connection}': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with ${connection}.table() instead.`;
-}
 
 /** A definition a declaration reads, by name. */
 export interface ExtractAncestor {
@@ -131,6 +128,12 @@ export interface ExtractDeclaration {
     * and a finding that refuses it fails the package's load.
     */
    generatedFrom?: GeneratedFrom;
+   /**
+    * A generated extract's `query_metadata`, from the declaration it was
+    * generated from: its origin reads carry it. A hand-written `#(extract)`
+    * takes none.
+    */
+   queryMetadata?: QueryMetadata;
    /**
     * The names a query-shaped source target's access gates, and its
     * extension's given-reading `where:`, read: a generated extract refuses
@@ -240,11 +243,13 @@ export interface ExtractDeclaration {
     */
    tableReads?: { connection: string; path?: string }[];
    /**
-    * The first `.table()` the query and its ancestors read on a connection
-    * the package extracts into that names none of its extracts' targets: a
-    * DuckLake read outside a chain, which refuses the extract.
+    * The first read the query and its ancestors make on a connection the
+    * package extracts into that is not a `.table()` of one of its extracts'
+    * targets (another `.table()`, a `.sql()` or a `.virtual()`), as its
+    * author wrote it: a DuckLake read outside a chain, which refuses the
+    * extract.
     */
-   unchainedRead?: { connection: string; path: string };
+   unchainedRead?: { connection: string; shown: string };
    /**
     * A model that defines the query alone: the compiler flags of the files
     * it reads, its ancestors (each before what reads it), and the query.
@@ -1387,7 +1392,7 @@ export async function scanExtracts(
    const generated = new Map(
       (storage?.rewritten ?? []).map((r) => [
          `${r.modelPath}\u0000${r.line}`,
-         r.generatedFrom,
+         r,
       ]),
    );
 
@@ -2419,7 +2424,7 @@ function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
    /** The retired storage= declarations rewritten into extracts, by file and line. */
-   generated: ReadonlyMap<string, GeneratedFrom> = new Map(),
+   generated: ReadonlyMap<string, StorageRewritten> = new Map(),
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
@@ -2521,13 +2526,35 @@ function declarationsOf(
                message,
                line,
             });
+         const rewrite = generated.get(`${file.file.modelPath}\u0000${line}`);
+         /**
+          * A finding on the declaration about `message`, which starts with
+          * the key it is about: a hand-written one's at its definition,
+          * named `#(extract) on <q>`; a rewritten one's at the line of its
+          * note that writes that key, named as its author wrote it.
+          */
+         const declarationFinding = (
+            code: string,
+            q: string,
+            message: string,
+         ) => {
+            if (!rewrite) {
+               finding(code, `#(extract) on ${q}: ${message}`);
+               return;
+            }
+            const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
+            findings.push({
+               code,
+               modelPath: file.file.modelPath,
+               line: at,
+               message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
+            });
+         };
          // A rollup inside a hand-written extract: one inside a rewritten
          // storage= declaration is refused alone (readerStored).
          const stored =
             read.stored ??
-            (generated.has(`${file.file.modelPath}\u0000${line}`)
-               ? undefined
-               : innerRollupOf(file.file, def));
+            (rewrite ? undefined : innerRollupOf(file.file, def));
          if (stored) {
             finding(
                "extract-and-stored",
@@ -2537,9 +2564,10 @@ function declarationsOf(
          }
          const target = targetOf(file.file, def);
          if ("notQuery" in target) {
-            finding(
+            declarationFinding(
                "extract-not-query",
-               `#(extract) on source ${def.name}: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: ${def.name} is … -> { select: … }), never a table-shaped source`,
+               `source ${def.name}`,
+               `an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: ${def.name} is … -> { select: … }), never a table-shaped source`,
             );
             continue;
          }
@@ -2550,12 +2578,14 @@ function declarationsOf(
                code: "extract-unparseable",
                modelPath: file.file.modelPath,
                line: problem.line ?? line,
-               message: `#(extract) on ${q}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
+               message: `${rewrite ? `${rewrite.authored} on ${q}` : `#(extract) on ${q}`}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
             });
          }
          // A payload that does not parse has no keys to check.
          if (read.problems.length > 0) continue;
-         const declared = readDeclaration(read.tag, q, finding);
+         const declared = readDeclaration(read.tag, (code, message) =>
+            declarationFinding(code, q, message),
+         );
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
          // file's, the package's. An inherited value that is not a window
@@ -2572,9 +2602,10 @@ function declarationsOf(
             freshnessWindowSeconds(declared.freshnessMax)! <
                freshnessWindowSeconds(window)!
          ) {
-            finding(
+            declarationFinding(
                "extract-invalid",
-               `#(extract) on ${q}: freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
+               q,
+               `freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
             );
             continue;
          }
@@ -2675,9 +2706,7 @@ function declarationsOf(
                       def.name,
                    );
          }
-         const generatedFrom = generated.get(
-            `${file.file.modelPath}\u0000${line}`,
-         );
+         const generatedFrom = rewrite?.generatedFrom;
          const gateSource =
             target.kind === "view"
                ? sourceOf(def)
@@ -2698,6 +2727,9 @@ function declarationsOf(
                     generatedFrom,
                     gateReads: gateSource ? gateReadsOf(file, gateSource) : [],
                  }
+               : {}),
+            ...(rewrite?.queryMetadata
+               ? { queryMetadata: { ...rewrite.queryMetadata } }
                : {}),
             queryText,
             compileQueryName:
@@ -2771,35 +2803,16 @@ function declarationsOf(
    // its table in full for its connection's dialect, which the binding checks
    // (extract-table-unqualified). A `.sql()` origin is read by its SQL text,
    // which the address hashes. A connection the package extracts into is
-   // bound, and places a bare name in its catalog's main itself.
+   // bound, and places a bare name in its catalog's main itself; an extract
+   // reads it only as a chain, through another extract's target.
    const bound = new Set(declarations.map((d) => d.connection));
-   // Author SQL on a connection the package extracts into would run on the
-   // storage destination's session, which reads every package's tables.
-   // A .sql() in a statement that is not a definition is refused when it
-   // compiles, by the bound connection itself.
-   for (const file of files) {
-      for (const def of file.definitions) {
-         if (def.kind === "view") continue;
-         for (const r of referencesOf(file.file, def.node).reads) {
-            if (!bound.has(r.connection) || r.method === "table") continue;
-            findings.push({
-               code: "extract-raw-sql",
-               modelPath: file.file.modelPath,
-               line: (def.node.start?.line ?? 1) - 1,
-               message: extractRawSqlMessage(
-                  `A .${r.method}() source`,
-                  r.connection,
-               ),
-            });
-         }
-      }
-   }
    for (const [d, reads] of readsOf) {
       d.tableReads = reads.filter(
          (r) => r.method === "table" && !bound.has(r.connection),
       );
       const unchained = reads.find((r) => {
-         if (r.method !== "table" || !bound.has(r.connection)) return false;
+         if (!bound.has(r.connection)) return false;
+         if (r.method !== "table") return true;
          const named = extractTargetTableOf(r.connection, r.path ?? "");
          return !declarations.some(
             (u) =>
@@ -2810,7 +2823,11 @@ function declarationsOf(
       if (unchained) {
          d.unchainedRead = {
             connection: unchained.connection,
-            path: unchained.path ?? "",
+            // malloy-text: a refusal's message, naming the read as its author wrote it
+            shown:
+               unchained.method === "table"
+                  ? `${unchained.connection}.table('${unchained.path ?? ""}')`
+                  : `${unchained.connection}.${unchained.method}(…)`,
          };
       }
    }
@@ -3510,7 +3527,7 @@ function readExtractMergeKey(
 /** The declaration's keys, or undefined with a finding for each that is wrong. */
 function readDeclaration(
    tag: Tag,
-   queryName: string,
+   /** A finding on it, its message starting with the key it is about. */
    finding: (code: string, message: string) => void,
 ):
    | Pick<
@@ -3525,7 +3542,7 @@ function readDeclaration(
    let ok = true;
    const fail = (code: string, message: string) => {
       ok = false;
-      finding(code, `#(extract) on ${queryName}: ${message}`);
+      finding(code, message);
    };
    for (const [k] of tag.entries()) {
       if (!tag.has(k)) continue;

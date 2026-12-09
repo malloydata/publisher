@@ -20,8 +20,6 @@ export interface AuthorSqlInventory {
       connection: string;
       what: string;
       sql: string;
-      /** The nearest enclosing definition's place: its file URL and zero-based line. */
-      at?: { url: string; line: number };
    }[];
 }
 
@@ -42,14 +40,13 @@ export function authorSqlInventory(modelDef: unknown): AuthorSqlInventory {
       dialect: string | undefined,
       connection: string | undefined,
       depth: number,
-      at?: { url: string; line: number },
    ) => {
       if (depth > 400 || node === null || typeof node !== "object") return;
       if (seen.has(node)) return;
       seen.add(node);
       if (Array.isArray(node)) {
          for (const child of node) {
-            walk(child, dialect, connection, depth + 1, at);
+            walk(child, dialect, connection, depth + 1);
          }
          return;
       }
@@ -58,14 +55,6 @@ export function authorSqlInventory(modelDef: unknown): AuthorSqlInventory {
          typeof record.dialect === "string" ? record.dialect : dialect;
       const on =
          typeof record.connection === "string" ? record.connection : connection;
-      const location = record.location as
-         | { url?: unknown; range?: { start?: { line?: unknown } } }
-         | undefined;
-      const placed =
-         typeof location?.url === "string" &&
-         typeof location.range?.start?.line === "number"
-            ? { url: location.url, line: location.range.start.line }
-            : at;
       if (here === "duckdb") {
          if (
             record.type === "sql_select" &&
@@ -77,7 +66,6 @@ export function authorSqlInventory(modelDef: unknown): AuthorSqlInventory {
                   connection: on,
                   what: "A .sql() source",
                   sql: record.selectStr,
-                  ...(placed ? { at: placed } : {}),
                });
             }
          }
@@ -109,14 +97,13 @@ export function authorSqlInventory(modelDef: unknown): AuthorSqlInventory {
                   connection: on,
                   what: "A raw SQL expression",
                   sql: `SELECT ${fragments.join(" NULL ")}`,
-                  ...(placed ? { at: placed } : {}),
                });
             }
          }
       }
       for (const [key, child] of Object.entries(record)) {
          if (record.node === "function_call" && key === "overload") continue;
-         walk(child, here, on, depth + 1, placed);
+         walk(child, here, on, depth + 1);
       }
    };
    walk(modelDef, undefined, undefined, 0);

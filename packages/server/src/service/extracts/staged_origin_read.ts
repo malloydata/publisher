@@ -18,7 +18,7 @@
  * cannot hold and DuckDB reads as the same double. Each origin that registers a staged read is
  * characterized against its driver.
  *
- * Rows are written as they arrive, with the file's backpressure, so a large
+ * Rows are written in batches as they arrive, each write awaited, so a large
  * extract is never held in memory. They come from the origin connection's
  * own `runSQLStream`; an origin without one is refused, never read through
  * `runSQL`.
@@ -73,8 +73,16 @@ function jsonValue(_key: string, value: unknown): unknown {
 }
 
 /**
+ * How many characters of staged lines are written to the file at once. Each
+ * batch's write is awaited, which is the stage's backpressure: Bun's
+ * `fs.WriteStream` can leave a write pending with no `drain`, so a stage
+ * waiting on one never ends.
+ */
+const WRITE_BATCH_CHARS = 1024 ** 2;
+
+/**
  * Write `rows`, `columns`' values only, to `file` as newline-delimited JSON,
- * as they arrive. Returns how many it wrote. Only a value the row holds as
+ * in batches as they arrive. Returns how many it wrote. Only a value the row holds as
  * null or undefined is NULL: a row that lacks a column's key fails, since
  * the copy would hold a NULL the origin never had. Keys are read as the
  * row's own (a column named `__proto__`, `constructor` or `toString` is
@@ -87,9 +95,8 @@ export async function stageRows(
    signal?: AbortSignal,
    statfs: (dir: string) => Promise<fs.StatsFs> = fsp.statfs,
 ): Promise<number> {
-   const out = fs.createWriteStream(file, { encoding: "utf8", flags: "wx" });
-   const failed = new Promise<never>((_, reject) => out.once("error", reject));
-   failed.catch(() => undefined);
+   const out = await fsp.open(file, "wx");
+   let batch = "";
    let n = 0;
    let unchecked = 0;
    try {
@@ -113,24 +120,22 @@ export async function stageRows(
             unchecked = 0;
             await assertStagingSpace(path.dirname(file), statfs);
          }
-         if (!out.write(line)) {
-            await Promise.race([
-               new Promise<void>((r) => out.once("drain", () => r())),
-               failed,
-            ]);
+         batch += line;
+         if (batch.length >= WRITE_BATCH_CHARS) {
+            await out.writeFile(batch);
+            batch = "";
          }
          n++;
       }
       // A stream cut short by the abort ends quietly, as if it were whole.
       if (signal?.aborted) throw new Error("the build was cancelled");
-   } finally {
-      await Promise.race([
-         new Promise<void>((resolve, reject) =>
-            out.end((err?: Error | null) => (err ? reject(err) : resolve())),
-         ),
-         failed,
-      ]);
+      await out.writeFile(batch);
+   } catch (error) {
+      // The stage's own failure is what the build reports, not the close's.
+      await out.close().catch(() => undefined);
+      throw error;
    }
+   await out.close();
    return n;
 }
 

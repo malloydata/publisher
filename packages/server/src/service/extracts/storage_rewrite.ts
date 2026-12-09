@@ -26,10 +26,19 @@
  *   catalog, and the table `<file>__<target>__<4 hex of the model path>`, or
  *   `name=`'s leaf when one is declared.
  * - `freshness.window=`, `refresh=`, `watermark=`, `merge_key=` and
- *   `lookback=` carry over. `freshness.fallback=` and `query_metadata=` are
- *   not applied (an extract is never answered live), each named in the
- *   declaration's `storage-rewritten` warning, as is `#@ -persist` on a
- *   source built on it, which reads the copy.
+ *   `lookback=` carry over. A key the declaration's own route accepted in a
+ *   form `#(extract)` writes otherwise is translated when it has one
+ *   meaning: a `merge_key=` naming one column becomes a one-item list. A key
+ *   an extract does not read is dropped (`freshness.fallback=`: an extract
+ *   is never answered live). Each translation and drop is a
+ *   `storage-rewritten-key` warning. `query_metadata` (or its camelCase
+ *   spelling, translated) is carried beside the note, never in it, onto the
+ *   extract's origin reads: `#(extract)` takes no such key. `#@ -persist` on
+ *   a source built on it is not applied, named in the declaration's
+ *   `storage-rewritten` warning: it reads the copy.
+ * - A finding the extract's own rules raise on the note names the
+ *   declaration as its author wrote it (`#@ persist storage="lake"`, at its
+ *   line), never the `#(extract)` nobody wrote.
  * - A `#(rollup) storage=` or `#@ preaggregate storage=` over a source that
  *   is not rewritten drops `storage=`, with a warning: it becomes a
  *   database-tier rollup in its base's warehouse.
@@ -53,6 +62,7 @@ import {
    type Uncarried,
 } from "../governance/ir/source_root";
 import { readRoute, storageOf } from "../materialization/plan/declaration";
+import type { QueryMetadata } from "../query_metadata";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -157,6 +167,18 @@ export interface GeneratedFrom {
    viewName?: string;
 }
 
+/**
+ * The 0-based line of the note of `r` that writes top-level key `key`, the
+ * first that does; the line of its `storage=` when none does (a key the
+ * rewrite wrote itself, `into=`).
+ */
+export function keyLineOf(
+   r: Pick<StorageRewritten, "keyLines" | "annotationLine">,
+   key: string,
+): number {
+   return Object.hasOwn(r.keyLines, key) ? r.keyLines[key] : r.annotationLine;
+}
+
 /** One rewritten declaration. */
 export interface StorageRewritten {
    modelPath: string;
@@ -170,8 +192,16 @@ export interface StorageRewritten {
    into: string;
    /** The `#(extract)` note it is rewritten to: what its author writes in its place. */
    note: string;
+   /** The declaration as its author wrote it, for a message: `#@ persist storage="<dest>"`. */
+   authored: string;
+   /** 0-based line of its note that declares `storage=`. */
+   annotationLine: number;
+   /** The 0-based line of the note that writes each of its top-level keys, as parsed ({@link keyLineOf}). */
+   keyLines: Record<string, number>;
+   /** Its `query_metadata` properties, which its extract's origin reads carry. */
+   queryMetadata?: QueryMetadata;
    generatedFrom: GeneratedFrom;
-   /** What it declared that the extract does not apply, each a warning part. */
+   /** What its warning says of what it declared beside the note, each a part. */
    notApplied: string[];
    /**
     * Why its file's compile could not decide it: an origin it could not
@@ -212,19 +242,24 @@ export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
 /** What every `storage-rewritten` warning ends its own text with. */
 const FAILS_NEXT_RELEASE = "This fails the load in the next release.";
 
-/** The keys an extract carries over as written. */
-const CARRIED = ["refresh", "watermark", "merge_key", "lookback"] as const;
+/** The code of a key the rewrite translated or dropped. */
+export const STORAGE_REWRITTEN_KEY_CODE = "storage-rewritten-key";
 
-/** The keys the rewrite reads itself, and never carries. */
-const READ = new Set([
-   "persist",
+/**
+ * The keys whose value the rewrite reads (`storage=`, `name=`) or carries
+ * onto the extract as written, in the order the note writes them.
+ */
+const VALUE_KEYS = [
    "storage",
    "name",
-   "freshness",
-   "query_metadata",
-   "inline",
-   ...CARRIED,
-]);
+   "refresh",
+   "watermark",
+   "merge_key",
+   "lookback",
+] as const;
+
+/** The `freshness.*` keys an extract carries. */
+const CARRIED_FRESHNESS = ["window", "max"] as const;
 
 function annotationsOf(notes: StorageNote[]): Annotations {
    return new Annotations({
@@ -307,11 +342,8 @@ function storageDeclaration(def: StorageDefinition):
    | {
         annotation: "materialize" | "persist";
         route: string;
-        tag: Tag;
         /** Where its keys are: the tag itself, or `persist { … }` inside it. */
         at: (key: string, ...rest: string[]) => string | undefined;
-        /** The key's value as the style rule writes it ({@link written}). */
-        value: (key: string) => string | undefined;
         has: (key: string, ...rest: string[]) => boolean;
         destination: string;
      }
@@ -327,9 +359,7 @@ function storageDeclaration(def: StorageDefinition):
          return {
             annotation: "materialize",
             route: "materialize",
-            tag: materialize,
             at: (...path) => materialize.text(...path),
-            value: (key) => written(materialize.tag(key)),
             has: (...path) => materialize.has(...path),
             destination,
          };
@@ -354,10 +384,7 @@ function storageDeclaration(def: StorageDefinition):
          return {
             annotation: "persist",
             route: "@",
-            tag: persist,
             at,
-            value: (key) =>
-               written(persist.tag("persist", key) ?? persist.tag(key)),
             has,
             destination,
          };
@@ -549,58 +576,261 @@ function exampleRead(root: SourceRoot | undefined): string {
    return "<connection>.table('x')";
 }
 
-/** The keys of `tag` (and of its `persist { … }`) the rewrite does not read itself. */
-function otherKeys(tag: Tag, annotation: "materialize" | "persist"): string[] {
-   const keys = new Set<string>();
-   const read = (t: Tag | undefined) => {
-      if (!t) return;
-      for (const [k] of t.entries()) if (t.has(k) && !READ.has(k)) keys.add(k);
-   };
-   read(tag);
-   if (annotation === "persist") read(tag.tag("persist"));
-   return [...keys].sort();
+/** One top-level key as a declaration's note wrote it, `persist { … }` unwrapped. */
+interface WrittenKey {
+   key: string;
+   node: Tag;
+   /** 0-based line of the note that writes it. */
+   line: number;
+   /** Written inside `persist { … }`. */
+   inPersist: boolean;
 }
 
 /**
- * The `#(extract)` note a declaration is rewritten to, and what it does not
- * apply; or why it cannot be rewritten.
+ * Every top-level key `own` writes on `route`, each note parsed on its own
+ * so each key keeps its note's line. A `#@` note's `persist { … }` is
+ * unwrapped: its keys are the declaration's, marked as written inside it.
+ */
+function writtenKeys(own: readonly StorageNote[], route: string): WrittenKey[] {
+   const out: WrittenKey[] = [];
+   for (const n of own) {
+      const tag = routeTag([n], route);
+      if (!tag) continue;
+      const walk = (t: Tag, inPersist: boolean) => {
+         for (const [key, node] of t.entries()) {
+            if (!t.has(key)) {
+               // A deletion (`-refresh`) removes what an earlier note
+               // wrote there, as the tag parser reads the notes together.
+               for (let i = out.length - 1; i >= 0; i--) {
+                  if (out[i].key === key && out[i].inPersist === inPersist) {
+                     out.splice(i, 1);
+                  }
+               }
+               continue;
+            }
+            if (route === "@" && key === "persist" && !inPersist) {
+               // `persist`'s own value, if any, is a key nothing reads.
+               if (written(node) !== undefined) {
+                  out.push({ key, node, line: n.line, inPersist });
+               }
+               walk(node, true);
+               continue;
+            }
+            out.push({ key, node, line: n.line, inPersist });
+         }
+      };
+      walk(tag, false);
+   }
+   return out;
+}
+
+/** A path as written, with its value or `{ … }` when it has one: for a warning. */
+function shown(w: WrittenKey, path: string[], node: Tag): string {
+   const value = written(node);
+   const name = `${w.inPersist ? "persist." : ""}${path.join(".")}`;
+   return value !== undefined
+      ? `${name}=${value}`
+      : node.hasProperties()
+        ? `${name} { … }`
+        : name;
+}
+
+/**
+ * A `merge_key=` naming one column, in the one-item list form `#(extract)`
+ * writes, when the declaration wrote it otherwise (a string, or a name with
+ * space around it, which its own route trimmed); undefined when it is
+ * already in that form, or names more than one column, which an extract
+ * refuses as written.
+ */
+function oneItemMergeKey(node: Tag | undefined): string | undefined {
+   if (!node) return undefined;
+   const list = node.array();
+   const items = list ? list.map((i) => i.text()) : [node.text()];
+   if (items.length !== 1 || items[0] === undefined) return undefined;
+   const name = items[0].trim();
+   if (name.length === 0 || name.includes(",")) return undefined;
+   const canonical = `[${quoted(name)}]`;
+   return list && items[0] === name ? undefined : canonical;
+}
+
+/** A key the rewrite translated or dropped: the line of the note that wrote it, and what became of it. */
+interface KeyChange {
+   line: number;
+   text: string;
+}
+
+/** Why each kind of key is dropped. */
+const DROPPED = {
+   unread: "an extract does not read it, so remove it",
+   valueless: "it has no value, so give it one or remove it",
+   freshness:
+      "an extract takes only freshness.window= and freshness.max=, so remove it",
+   fallback: "an extract is never answered live, so remove it",
+   metadata:
+      'an extract\'s query metadata holds only name="value" properties, so write it as one',
+};
+
+/**
+ * The `#(extract)` note a declaration is rewritten to, what it does not
+ * apply, each key it translated or dropped, and the query metadata it
+ * carries beside the note; or why it cannot be rewritten.
+ *
+ * Only what an allow-list names is carried: the value of `refresh=`,
+ * `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` and
+ * `freshness.max=`, and each `name="value"` of `query_metadata`.
+ * `storage=` and `name=` are read for `into=`, and `inline=` refuses the
+ * rewrite. Every other path, at any depth, is dropped with a warning at its
+ * own line; a carried path written twice (in `persist { … }` and beside it,
+ * or in two notes) fails, naming each line.
  */
 function extractNote(
-   decl: NonNullable<ReturnType<typeof storageDeclaration>>,
+   keys: readonly WrittenKey[],
    into: string,
-): { note: string; notApplied: string[] } | { problem: string } {
-   if (decl.has("inline")) {
+):
+   | {
+        note: string;
+        notApplied: string[];
+        keyChanges: KeyChange[];
+        queryMetadata?: QueryMetadata;
+     }
+   | { problem: string; line?: number } {
+   if (keys.some((k) => k.key === "inline")) {
       return {
          problem:
             "its inline= has no extract form: drop inline= and join the source to an extract of its own, or drop storage=",
       };
    }
+   const keyChanges: KeyChange[] = [];
+   const drop = (w: WrittenKey, path: string[], node: Tag, why: string) =>
+      keyChanges.push({
+         line: w.line,
+         text: `${shown(w, path, node)} is dropped: ${why}`,
+      });
+   /** Each carried path, with every place it was written. */
+   const carried = new Map<string, { node: Tag; at: WrittenKey[] }>();
+   const carry = (w: WrittenKey, path: string, node: Tag) => {
+      const seen = carried.get(path);
+      if (seen) seen.at.push(w);
+      else carried.set(path, { node, at: [w] });
+   };
+   /** A key whose value is carried: its sub-keys are read by nothing. */
+   const valueKey = (w: WrittenKey, path: string[], node: Tag) => {
+      if (written(node) !== undefined) carry(w, path.join("."), node);
+      else if (!node.hasProperties()) drop(w, path, node, DROPPED.valueless);
+      for (const [k, child] of node.entries()) {
+         if (node.has(k)) drop(w, [...path, k], child, DROPPED.unread);
+      }
+   };
+   const spellings = new Set<WrittenKey>();
+   for (const w of keys) {
+      const { key, node } = w;
+      if ((VALUE_KEYS as readonly string[]).includes(key)) {
+         valueKey(w, [key], node);
+      } else if (key === "freshness") {
+         if (written(node) !== undefined) {
+            drop(w, [key], node, DROPPED.freshness);
+         }
+         for (const [k, child] of node.entries()) {
+            if (!node.has(k)) continue;
+            if ((CARRIED_FRESHNESS as readonly string[]).includes(k)) {
+               valueKey(w, [key, k], child);
+            } else {
+               drop(
+                  w,
+                  [key, k],
+                  child,
+                  k === "fallback" ? DROPPED.fallback : DROPPED.freshness,
+               );
+            }
+         }
+      } else if (key === "query_metadata" || key === "queryMetadata") {
+         spellings.add(w);
+         if (written(node) !== undefined)
+            drop(w, [key], node, DROPPED.metadata);
+         for (const [k, child] of node.entries()) {
+            if (!node.has(k)) continue;
+            const text =
+               child.array() === undefined && !child.hasProperties()
+                  ? child.text()
+                  : undefined;
+            if (text !== undefined) carry(w, `query_metadata.${k}`, child);
+            else drop(w, [key, k], child, DROPPED.metadata);
+         }
+      } else {
+         drop(w, [key], node, DROPPED.unread);
+      }
+   }
+   const lines = (at: readonly WrittenKey[]) =>
+      at
+         .map(
+            (w) => `${w.line + 1}${w.inPersist ? " (inside persist { })" : ""}`,
+         )
+         .join(" and ");
+   const camel = [...spellings].filter((w) => w.key === "queryMetadata");
+   const snake = [...spellings].filter((w) => w.key === "query_metadata");
+   if (camel.length > 0 && snake.length > 0) {
+      return {
+         line: camel[0].line,
+         problem: `it declares both query_metadata (line ${lines(snake)}) and queryMetadata (line ${lines(camel)}), so which labels its extract's reads carry cannot be decided: keep query_metadata`,
+      };
+   }
+   for (const [path, { at }] of carried) {
+      if (at.length > 1) {
+         return {
+            line: at[1].line,
+            problem: `it declares ${path} more than once (lines ${lines(at)}), so which one its extract carries cannot be decided: keep one`,
+         };
+      }
+   }
+   if (camel.length > 0) {
+      keyChanges.push({
+         line: camel[0].line,
+         text: "queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract's origin reads: write query_metadata",
+      });
+   }
+   const value = (path: string) => {
+      const node = carried.get(path)?.node;
+      return node ? written(node) : undefined;
+   };
    const parts = [`#(extract) into=${quoted(into)}`];
-   const window = decl.at("freshness", "window");
-   if (window !== undefined) parts.push(`freshness.window=${quoted(window)}`);
-   for (const key of CARRIED) {
-      const value = decl.value(key);
-      if (value !== undefined) parts.push(`${key}=${value}`);
+   for (const k of CARRIED_FRESHNESS) {
+      const v = value(`freshness.${k}`);
+      if (v !== undefined) parts.push(`freshness.${k}=${v}`);
    }
-   // Anything else is carried as written, so #(extract) refuses what it
-   // does not read (extract-unknown-key) rather than drop it unread.
-   for (const key of otherKeys(decl.tag, decl.annotation)) {
-      const value = decl.value(key);
-      parts.push(value !== undefined ? `${key}=${value}` : key);
+   for (const key of ["refresh", "watermark", "merge_key", "lookback"]) {
+      let v = value(key);
+      if (v === undefined) continue;
+      if (key === "merge_key") {
+         const list = oneItemMergeKey(carried.get(key)!.node);
+         if (list !== undefined) {
+            keyChanges.push({
+               line: carried.get(key)!.at[0].line,
+               text: `merge_key=${v} is carried onto its extract as merge_key=${list}, the list form #(extract) takes: write it so`,
+            });
+            v = list;
+         }
+      }
+      parts.push(`${key}=${v}`);
    }
+   const queryMetadata: QueryMetadata = {};
+   for (const [path, { node }] of carried) {
+      if (path.startsWith("query_metadata.")) {
+         queryMetadata[path.slice("query_metadata.".length)] = node.text()!;
+      }
+   }
+   const names = Object.keys(queryMetadata);
    const notApplied: string[] = [];
-   const fallback = decl.at("freshness", "fallback");
-   if (fallback !== undefined) {
+   if (names.length > 0) {
       notApplied.push(
-         `freshness.fallback="${fallback}" is not applied: an extract is never answered live`,
+         `its query_metadata (${names.join(", ")}) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata, or in a ## query_metadata line of its file where a server's extracts read one, when you write that note`,
       );
    }
-   if (decl.has("query_metadata")) {
-      notApplied.push(
-         "query_metadata= is not applied: an extract's build carries none",
-      );
-   }
-   return { note: parts.join(" "), notApplied };
+   return {
+      note: parts.join(" "),
+      notApplied,
+      keyChanges: keyChanges.sort((a, b) => a.line - b.line),
+      ...(names.length > 0 ? { queryMetadata } : {}),
+   };
 }
 
 /** `text`'s span blanked, its line breaks kept. */
@@ -785,16 +1015,43 @@ export function rewriteStorage(
          }
          const leaf = decl.at("name")?.split(".").pop();
          const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
-         const note = extractNote(decl, into);
-         if ("problem" in note) {
-            fail("extract-invalid", `${retired}, and ${note.problem}`);
-            continue;
-         }
          // The declaration's own notes on its route: the first becomes the
          // extract's, the rest are blanked.
          const own = [...def.blockNotes, ...def.notes].filter((n) =>
             onRoute(n, decl.route),
          );
+         const authored = `${decl.annotation === "persist" ? "#@ persist" : "#(materialize)"} storage="${decl.destination}"`;
+         const keys = writtenKeys(own, decl.route);
+         const keyLines: Record<string, number> = {};
+         for (const k of keys) {
+            if (!Object.hasOwn(keyLines, k.key)) keyLines[k.key] = k.line;
+         }
+         const annotationLine = keyLineOf(
+            { keyLines, annotationLine: own[0]?.line ?? def.line },
+            "storage",
+         );
+         const note = extractNote(keys, into);
+         if ("problem" in note) {
+            if (note.line === undefined) {
+               fail("extract-invalid", `${retired}, and ${note.problem}`);
+            } else {
+               result.findings.push({
+                  code: "extract-invalid",
+                  modelPath: file.modelPath,
+                  line: note.line,
+                  message: `${authored} on ${subject} (${file.modelPath}:${note.line + 1}): ${note.problem}`,
+               });
+            }
+            continue;
+         }
+         for (const change of note.keyChanges) {
+            result.warnings.push({
+               code: STORAGE_REWRITTEN_KEY_CODE,
+               modelPath: file.modelPath,
+               subject,
+               message: `${file.modelPath}:${change.line + 1}: [${STORAGE_REWRITTEN_KEY_CODE}] ${subject}: on ${authored}, ${change.text}.`,
+            });
+         }
          own.forEach((n, i) =>
             edit(
                file.modelPath,
@@ -822,6 +1079,12 @@ export function rewriteStorage(
             destination: decl.destination,
             into,
             note: note.note,
+            authored,
+            annotationLine,
+            keyLines,
+            ...(note.queryMetadata
+               ? { queryMetadata: note.queryMetadata }
+               : {}),
             generatedFrom: {
                modelPath: file.modelPath,
                annotation: decl.annotation,

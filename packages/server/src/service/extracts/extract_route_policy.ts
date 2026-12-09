@@ -4,36 +4,30 @@
 /**
  * The connection routes' policy for a package that declares extracts
  * (docs/extracts.md, "Readers are bound at load"): at package scope, a
- * connection the package extracts into never answers raw SQL, and never
- * shows a declared target in `main` as a table.
+ * connection the package extracts into never shows a declared target in
+ * `main` as a table.
  *
- * Those routes (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`, the table
- * listing and the table, collations and stats reads, and the MCP schema
- * search that calls them) run on the environment's connection, which reads
- * the managed database as it is: its `main.orders` is whatever table holds
- * that name there, never the package's extract. Answered under the
- * package's name, that would be the live answer an extract exists to
- * replace.
+ * Those routes (the table listing and the table, collations and stats
+ * reads, and the MCP schema search that calls them) run on the
+ * environment's connection, which reads the managed database as it is: its
+ * `main.orders` is whatever table holds that name there, never the
+ * package's extract. Answered under the package's name as the target's
+ * table, that would describe a table the package never reads in its place.
+ * So a declared target is not a table of such a connection at package
+ * scope: a listing leaves it out, and a read of its columns, collations or
+ * stats is refused (`extract-target-introspection`, 400
+ * `EXTRACT_TARGET_REFUSED`).
  *
- * - **Raw SQL is refused** on such a connection at package scope, whatever
- *   it names, and no SQL runs (`extract-raw-sql`, 400 `EXTRACT_SQL_REFUSED`).
- *   Refusing only statements that name a target would not hold: a view, a
- *   table function or a file read reaches a target's rows under another
- *   name. The models are the package's surface for its extracts; the
- *   environment-scoped routes stay for the database as it is.
- * - **A declared target is not a table** of such a connection at package
- *   scope: a listing leaves it out, and a read of its columns, collations or
- *   stats is refused (`extract-target-introspection`, 400
- *   `EXTRACT_TARGET_REFUSED`).
+ * Raw SQL is not held here: it reads what the connection's credentials
+ * reach, at either scope, Publisher's own tables included.
  *
- * Fails closed: declarations that cannot be read refuse both (503), and a
- * path that does not parse is refused when it could name a target.
+ * Fails closed: declarations that cannot be read refuse (503), and a path
+ * that does not parse is refused when it could name a target.
  *
  * Pure but for reading the package's declarations.
  */
 
 import {
-   ExtractSqlRefusedError,
    ExtractTargetRefusedError,
    ServiceUnavailableError,
 } from "../../errors";
@@ -65,27 +59,6 @@ export async function routeExtractTargets(
       );
    }
    return targets;
-}
-
-/**
- * Refuse raw SQL on `connection` at package `packageName`'s scope when the
- * package declares extracts into it (`targets` non-empty).
- */
-export function assertNoRawSqlOnBoundConnection(
-   targets: ReadonlySet<string>,
-   connection: string,
-   packageName: string,
-): void {
-   if (targets.size === 0) return;
-   const named = [...targets]
-      .sort()
-      .map((t) => `${connection}.${t}`)
-      .join(", ");
-   throw new ExtractSqlRefusedError(
-      `extract-raw-sql: raw SQL on ${connection} is refused in package ${packageName}, which declares extracts into it (${named}): ` +
-         `an extract is read only through the package's models, and ${connection}'s own tables of those names are not the extract. ` +
-         `Query it through a model, or run raw SQL on the environment's ${connection} connection, which reads the database as it is.`,
-   );
 }
 
 /**
