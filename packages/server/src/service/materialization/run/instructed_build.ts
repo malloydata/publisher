@@ -673,12 +673,6 @@ export class InstructedBuild {
                connection,
             ),
       );
-      await checkCarriedRollupKeys(
-         run,
-         persistSource,
-         connectionName,
-         connection,
-      );
    }
 
    /**
@@ -1785,74 +1779,6 @@ async function storedJoinOf(
 }
 
 /**
- * A rollup this run carries rather than builds, whose table's contract lacks
- * a key check its plan now holds (a join_one on its grain a later version
- * added, its address unchanged): each check it lacks, run alone over the
- * carried table's rows as a build's would be, and recorded in the carried
- * entry's contract. Without a verdict the join branch reads the key as
- * unknown and declines; nothing is rebuilt.
- */
-async function checkCarriedRollupKeys(
-   run: InstructedRun,
-   persistSource: PersistSource,
-   connectionName: string,
-   connection: MalloyConnection,
-): Promise<void> {
-   const { compiled } = run;
-   const { sourceID } = persistSource;
-   const table = compiled.tables[sourceID];
-   if (!table?.rollup) return;
-   let address: string;
-   try {
-      address = plannedAddressOf(
-         compiled,
-         sourceID,
-         persistSource,
-         table.target,
-      );
-   } catch {
-      return;
-   }
-   if (run.builtAddresses.has(address)) return;
-   const entry = run.entries[address];
-   const contract = parseContract(entry?.contract);
-   if (!entry?.physicalTableName || !contract) return;
-   const relative = relativeSourceIDOf(run);
-   const own = rollupKeyCheckOf(compiled, sourceID);
-   const expected = [
-      ...(own ? [contractKeyName("rollup", "", own.keyColumn)] : []),
-      ...rollupGrainJoinKeyChecksOf(compiled, sourceID)
-         .filter((c) => c.connectionName === connectionName)
-         .map((c) => contractKeyName("grain_join", c.join, c.keyColumn)),
-      ...rollupParentKeyChecksOf(compiled, sourceID).flatMap((c) => {
-         const subject = relative?.(c.sourceID);
-         return subject
-            ? [contractKeyName("parent", subject, c.keyColumn)]
-            : [];
-      }),
-   ];
-   const held = contract.keys ?? {};
-   if (expected.every((key) => key in held)) return;
-   const found = await checkRollupKeys(
-      compiled,
-      persistSource,
-      entry,
-      connection,
-      connectionName,
-      relative,
-   );
-   const missing = Object.fromEntries(
-      Object.entries(found).filter(([key]) => !(key in held)),
-   );
-   if (Object.keys(missing).length === 0) return;
-   logger.info("A carried #(rollup) table's key checks were run, not rebuilt", {
-      rollup: persistSource.name,
-      keys: Object.keys(missing),
-   });
-   run.entries[address] = entryWithKeys(entry, contract, missing);
-}
-
-/**
  * The key checks of a rollup just built, recorded against the table written:
  * its own (a join_one keyed on its grain) and its base's
  * primary key, both over the base's rows on the source's own connection, the
@@ -1901,12 +1827,11 @@ async function checkRollupKeys(
          },
          { rollup: persistSource.name, keyColumn: own.keyColumn },
       );
-      if (record) {
-         keys[contractKeyName("rollup", "", own.keyColumn)] = {
-            unique: record.unique,
-            level: "rollup",
-         };
-      }
+      // A check that could not run is recorded unverified, read as not
+      // passed: the table is not rebuilt again only to run it.
+      keys[contractKeyName("rollup", "", own.keyColumn)] = record
+         ? { unique: record.unique, level: "rollup" }
+         : { unique: false, unverified: true, level: "rollup" };
    }
    for (const check of groupsBaseRows
       ? rollupGrainJoinKeyChecksOf(compiled, sourceID)
@@ -1927,12 +1852,9 @@ async function checkRollupKeys(
             keyColumn: check.keyColumn,
          },
       );
-      if (record) {
-         keys[contractKeyName("grain_join", check.join, check.keyColumn)] = {
-            unique: record.unique,
-            level: "grain_join",
-         };
-      }
+      keys[contractKeyName("grain_join", check.join, check.keyColumn)] = record
+         ? { unique: record.unique, level: "grain_join" }
+         : { unique: false, unverified: true, level: "grain_join" };
    }
    const parents = await checkParentKeys(
       rollupParentKeyChecksOf(compiled, sourceID).filter(

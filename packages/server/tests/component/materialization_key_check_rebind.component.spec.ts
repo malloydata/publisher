@@ -628,7 +628,7 @@ source: flights is warehouse.table('public.flights') extend {
 );
 
 describe.skipIf(!url)(
-   "#9: a rollup carried from an earlier run, joined on its grain by a later version, is key-checked without a rebuild",
+   "#9: a rollup carried from an earlier run, joined on its grain by a later version, is rebuilt so its key check reads the rows it groups",
    () => {
       const CREW_ROLLUP = `source: crew is warehouse.table('public.crew') extend {
   primary_key: flight_id
@@ -655,7 +655,7 @@ ${join}  measure: flight_count is count()
             [
                FLIGHTS,
                `CREATE TABLE crew AS SELECT * FROM (VALUES
-                  (1, 3), (3, 2), (4, 5)) AS t(flight_id, size)`,
+                  (1, 3), (1, 4), (3, 2), (4, 5)) AS t(flight_id, size)`,
             ],
             false,
          );
@@ -673,6 +673,9 @@ ${join}  measure: flight_count is count()
                ?.physicalTableName;
          first = await f.build();
          expect(first.status).toBe("MANIFEST_FILE_READY");
+         // The table holds flight 1 twice over; the base is then cleaned. A
+         // check over today's base would pass and serve the old table's sum.
+         await f.warehouse("DELETE FROM crew WHERE flight_id = 1 AND size = 4");
          // The later version: flights joins crew on its grain.
          await f.editModel(flights("  join_one: crew with id\n"));
          second = await f.build();
@@ -682,11 +685,11 @@ ${join}  measure: flight_count is count()
          await f?.dispose();
       });
 
-      it("#9: carries the rollup's table, and records its key check in its contract", () => {
-         expect(crewTable(first)).toBeDefined();
-         expect(crewTable(second)).toBe(crewTable(first));
-         // Nothing rebuilt: every table carried.
-         expect(second.metadata).toMatchObject({ sourcesBuilt: 0 });
+      it("#9: rebuilds the rollup, never verifying the carried table over rows it did not group, and records its key check", () => {
+         // Rebuilt, not carried: the check reads the rows the rebuild groups.
+         expect(
+            (second.metadata as { sourcesBuilt?: number }).sourcesBuilt,
+         ).toBe(1);
          const crew = Object.values(
             (
                second.manifest as {
@@ -694,6 +697,7 @@ ${join}  measure: flight_count is count()
                      string,
                      {
                         sourceName?: string;
+                        builtAt?: string;
                         contract?: {
                            keys?: Record<string, { unique: boolean }>;
                         };
@@ -705,6 +709,7 @@ ${join}  measure: flight_count is count()
          expect(crew?.contract?.keys?.["rollup:flight_id"]).toMatchObject({
             unique: true,
          });
+         expect(crewTable(second)).toBeDefined();
       });
 
       it("#9: serves the join from the rollup, not declined for its count semantics", async () => {
