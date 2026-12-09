@@ -327,12 +327,29 @@ below. Existing `#(filter)` models still run, and this section is for migrating
 them.
 
 A package with a source that declares `#(filter)` lists that source in its
-package `warnings` (one warning per source), as it lists each `.malloynb`
-notebook, so a client can say on the package what is left to migrate.
+package `warnings` (one warning per source, `deprecated-filter-annotation`), as
+it lists each `.malloynb` notebook, so a client can say on the package what is
+left to migrate.
+
+`#(filter)` is read by the route registry ([annotation-reference.md](annotation-reference.md)):
+written above a `source:` statement, with the keys `name`, `dimension`, `type`,
+and the bare flags `implicit` and `required` (`required`, never `required=true`).
+Keys are matched as written, so `Dimension=` is an unknown key. A note that does
+not parse, sets another key, has a bad value or sits anywhere else warns
+`filter-unparseable`, `filter-unknown-key` or `filter-invalid`; the package still
+loads, and a later release may fail it.
+
+Two other spellings are not `#(filter)` at all. A field's JSON
+`#(filter) {"type": "Star"}` (or `"Retrieval"`, `"DateMinMax"`, `"Boolean"`) and a
+model file's `##(filters) ["source.dimension", …]` configured a notebook's filter
+bar, which Publisher no longer has. Each warns (`filter-invalid` on the field,
+`deprecated-filters` on the model). Converting the notebook to a [report](reports.md)
+replaces them: declare a `given:` for each filter, and the report renders it as
+a control bound on its tiles.
 
 The notebook's Filters panel is gone, so a model that relied on `#(filter)` or
 `##(filters)` annotations is no longer filterable from a notebook, and one with
-a `required` filter cannot be satisfied there at all. The annotations still work
+a `required` filter cannot be satisfied there at all. `#(filter)` still works
 everywhere else. `#(filter)` is not a security boundary against caller-authored query text or `bypassFilters`; use givens + `#(authorize)`. This is the UI half of the migration.
 
 There is no automatic conversion, because the two mechanisms are different

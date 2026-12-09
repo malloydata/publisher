@@ -28,11 +28,20 @@ Each row is one rule, with the code it reports and its outcome. `<route>` is the
 its name with `_` written `-` (`access-filter`), `persist` for `#@`, `rollup` for `#(preaggregate)`
 and `markdown` for its alias `#(text)`.
 
+Each route's findings fail the load unless the route's `enforcement` is `warn` (`PUBLISHER_ROUTES`
+in `annotation_reader.ts`), which reports the same codes as warnings while deployed packages still
+write the route: `#(filter)`, `#(agent-hidden)` and `##(filters)` today. A route deprecated as a
+whole (`replacedBy`) has its own switch, `deprecation`: `warn` reports `deprecated-<route>`, still
+read; `fail` fails the load as `<route>-retired`, with the rewrite. Moving a route to failing is
+one line in its registry entry.
+
 | Rule | Code | Outcome |
 |---|---|---|
 | A note on an owned route where the route does not attach (a `#(classification)` on a source, an `#(index)` on a measure, view or join) | `<route>-invalid` | fails the load |
 | A note on an owned route whose tag payload does not parse | `<route>-unparseable` | fails the load |
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
+| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`) | warns, or fails the load |
+| A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `dbt`, `ingest`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
 | `# persist` and `# preaggregate` (a bare tag for a `#@` directive) | `materialization-near-miss` | fails the load |
@@ -111,9 +120,13 @@ which spelling the Console's given control renders today.
   are checked: a bad fallback or window fails the load (`materialize-invalid`), and
   `## queryMetadata.*` is an old key form.
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
-- Not every route Publisher reads is in the registry: `agent-hidden` (retrieval's catalog) and
-  `filter` (deprecated) are read outside it, so the near-miss and bare-tag checks, which are built
-  from the registry, do not know them.
+- `#(agent-hidden)` is deprecated and warns. It hides a source from agent retrieval and the agent
+  catalog and leaves it queryable by name. `index.malloy` curation replaces it only where answering
+  404 by name is acceptable: a curated-out source is not queryable by name, and on a curated package
+  a source a notebook declares answers 404 too. It is not the same control.
+- The unknown-key findings on the `#` route's owned tags warn: failing the load on them is a later
+  decision, after a scan of deployed packages. The artifact tag's keys are the report lint's
+  (`does nothing in Publisher`), read from the registry, with no code yet.
 
 ## 2. Casing
 
@@ -215,9 +228,10 @@ column compares is `#(column)`'s, with its own codes.
 
 **Not yet.**
 
-- `filter-annotation-invalid`, on the deprecated `#(filter)` route, is a serving warning (`warn`, or
-  `error` when a malformed `required` or `implicit` note makes its source refuse queries), not a
-  load failure (`filter_note_warnings.ts`).
+- `filter-unparseable`, `filter-unknown-key` and `filter-invalid`, on the deprecated `#(filter)`
+  route, warn while the route's enforcement is `warn`. A malformed `required` or `implicit` note
+  also makes its source refuse queries, and a second `filter-invalid`, an `error` that does not fail
+  the load, says so (`filter_note_warnings.ts`).
 - "Retired" has two outcomes in this release. `partition=`, `sharing=`, `schedule=`,
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
   the load. `storage=` everywhere else is retired but loads, rewritten into an extract with a
