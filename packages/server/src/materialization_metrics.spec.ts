@@ -1017,7 +1017,6 @@ const PLAN_WARNING =
  */
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "persist-incremental-shared-address": SET_ASIDE,
-   "deprecated-filter-annotation": DEPRECATION,
    "deprecated-malloynb-notebook": DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,

@@ -1010,13 +1010,17 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       enforcement: "warn",
    },
    // Deprecated, still read (service/filter.ts): every source declaring one
-   // warns `deprecated-filter-annotation` with the rewrite to `given:`.
+   // warns `deprecated-filter` (deprecated/lints.ts) with the rewrite to
+   // `given:`.
    filter: {
       payload: "tag",
       attachesTo: ["source"],
       grammar:
          'Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement: `dimension` the dimension to filter, `type` one of `equal`, `in`, `like`, `greater_than`, `less_than`, `name` the filter\'s name (the dimension\'s, by default), and `implicit` and `required`, each a bare flag (`required`, never `required=true`). Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.',
       keys: new Set(["name", "dimension", "type", "implicit", "required"]),
+      replacedBy:
+         "declare a `given:` for each filter and read it in the source (docs/givens.md)",
+      deprecation: "warn",
       enforcement: "warn",
    },
    // Deprecated: a notebook's filter panel, which Publisher no longer has.

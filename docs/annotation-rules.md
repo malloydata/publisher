@@ -40,7 +40,7 @@ one line in its registry entry.
 | A note on an owned route where the route does not attach (a `#(classification)` on a source, an `#(index)` on a measure, view or join) | `<route>-invalid` | fails the load |
 | A note on an owned route whose tag payload does not parse | `<route>-unparseable` | fails the load |
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
-| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`) | warns, or fails the load |
+| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`) | warns, or fails the load |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `dbt`, `ingest`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |

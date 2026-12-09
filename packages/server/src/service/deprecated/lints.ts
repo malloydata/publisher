@@ -19,7 +19,11 @@ import {
    recordDeprecatedUsage,
    type DeprecatedFeature,
 } from "../../deprecated_usage_metrics";
-import { DEPRECATED_PREAGGREGATE_ANNOTATION_CODE } from "../annotation_reader";
+import {
+   DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
+   deprecatedRouteCode,
+} from "../annotation_reader";
+import { FILTER_ROUTE } from "../filter";
 import type { Model } from "../model";
 import { isMalloynbPath } from "./malloynb";
 
@@ -30,7 +34,7 @@ type ApiPackageWarning = NonNullable<
 /** `PackageWarning.code` of a `.malloynb` notebook's deprecated-format warning. */
 const DEPRECATED_MALLOYNB_NOTEBOOK = "deprecated-malloynb-notebook";
 /** `PackageWarning.code` of a source's deprecated `#(filter)` annotations warning. */
-const DEPRECATED_FILTER_ANNOTATION = "deprecated-filter-annotation";
+const DEPRECATED_FILTER = deprecatedRouteCode(FILTER_ROUTE);
 /** `PackageWarning.code` of a measure's deprecated `#@ preaggregate` warning. */
 const DEPRECATED_PREAGGREGATE_ANNOTATION =
    DEPRECATED_PREAGGREGATE_ANNOTATION_CODE;
@@ -65,7 +69,7 @@ const filterAnnotations: DeprecatedLint = (models) =>
       model.declaredFilterSourceNames().map((name) => ({
          model: modelPath,
          subject: name,
-         code: DEPRECATED_FILTER_ANNOTATION,
+         code: DEPRECATED_FILTER,
          severity: "warn" as const,
          message:
             `Source ${name} uses deprecated #(filter) annotations. Replace them ` +

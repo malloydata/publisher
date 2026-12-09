@@ -7478,7 +7478,7 @@ components:
             `malloynb-cell-check-failed`: a notebook whose cell check
             could not run, so a refused cell of it may have no warning;
             the cause is in the server log (one per notebook, `warn`).
-            `deprecated-filter-annotation`: a source declaring
+            `deprecated-filter`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
             `filter-unparseable`: a `#(filter)` annotation that is read

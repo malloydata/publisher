@@ -144,6 +144,7 @@ export const ANNOTATION_FINDING_CODES = [
    "deprecated-rollup-namespace",
    "deprecated-agent-hidden",
    "deprecated-filters",
+   "deprecated-filter",
    "annotation-near-miss",
    "annotation-malformed-route",
    "annotation-gate-near-miss",

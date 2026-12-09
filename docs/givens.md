@@ -327,7 +327,7 @@ below. Existing `#(filter)` models still run, and this section is for migrating
 them.
 
 A package with a source that declares `#(filter)` lists that source in its
-package `warnings` (one warning per source, `deprecated-filter-annotation`), as
+package `warnings` (one warning per source, `deprecated-filter`), as
 it lists each `.malloynb` notebook, so a client can say on the package what is
 left to migrate.
 
