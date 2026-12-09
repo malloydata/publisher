@@ -64,7 +64,11 @@ import {
 } from "./annotation_near_miss";
 import { findingSeverity, routeOfNote } from "./annotation_reader";
 import { readColumnNote } from "./column_note";
-import { assertNoCallerAuthorizeAnnotation, gateNearMissOf } from "./authorize";
+import {
+   assertNoCallerAuthorizeAnnotation,
+   gateGrammarRefusalsInText,
+   gateNearMissOf,
+} from "./authorize";
 import type { CallerRegion } from "./caller_joins";
 import { compileDocument, type CompiledDocument } from "./compile_document";
 import {
@@ -79,6 +83,7 @@ import {
 } from "./given";
 import { VersionRef } from "./identity";
 import { Model, RENDER_TAG_CODE } from "./model";
+import { extractCheckedModel } from "./model_load_checks";
 import { ModelPolicy } from "./model_policy";
 import { notebookLintProblems, reportedByDashboardLint } from "./notebook_lint";
 import {
@@ -468,6 +473,15 @@ function assertValidCompileRequest({
          assertNoCallerAuthorizeAnnotation(source);
       } catch (err) {
          recordAuthorizeGuardRejection("compile_source");
+         // The gate is not compiled here, but the load's grammar check reads
+         // the note's text alone, so a gate the load would refuse is named in
+         // the load's own words before the author saves it.
+         const refusals = gateGrammarRefusalsInText(source);
+         if (refusals.length > 0 && err instanceof BadRequestError) {
+            throw new BadRequestError(
+               `${refusals.join("\n")}\n\nThe load refuses this gate. ${err.message}`,
+            );
+         }
          throw err;
       }
    }
@@ -1633,6 +1647,14 @@ async function compileVirtualFile(
             code: PARAMETER_DEFAULT_NOT_LITERAL_CODE,
             message: d.message,
          })) as LogMessage[];
+      // The checks a load runs on each compiled model (model_load_checks.ts),
+      // so a file the reload refuses never compiles clean. For a whole file
+      // only: "package" gets them from the reload's own worker, and an
+      // appended fragment is not a model the load sees.
+      const loadCheckProblems =
+         scope === "file" && !base
+            ? await modelLoadCheckProblems(modelMaterializer, model)
+            : [];
       return {
          problems: tagProblems([
             ...model.problems,
@@ -1640,6 +1662,7 @@ async function compileVirtualFile(
             ...lintProblems,
             ...nearMissProblems,
             ...parameterDefaultProblems,
+            ...loadCheckProblems,
          ]),
          sql,
       };
@@ -1667,6 +1690,38 @@ async function compileVirtualFile(
                   : notebookLintProblems(modelName, fullSource, virtualUri)),
             ]),
          };
+      }
+      throw error;
+   }
+}
+
+/**
+ * What {@link extractCheckedModel} says of a model a load would compile: its
+ * refusal as an error, worded as the load words it, and its gate warnings as
+ * warnings with their codes.
+ */
+async function modelLoadCheckProblems(
+   materializer: ModelMaterializer,
+   model: MalloyModel,
+): Promise<LogMessage[]> {
+   try {
+      const { warnings } = await extractCheckedModel(
+         materializer,
+         model,
+         undefined,
+         { recordMetrics: false },
+      );
+      return warnings.map(
+         (w) =>
+            ({
+               severity: "warn",
+               code: w.code,
+               message: w.message,
+            }) as LogMessage,
+      );
+   } catch (error) {
+      if (error instanceof ModelCompilationError) {
+         return [{ severity: "error", message: error.message } as LogMessage];
       }
       throw error;
    }
