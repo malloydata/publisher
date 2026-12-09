@@ -73,7 +73,11 @@ function attachesLine(route: string, spec: RouteSpec): string {
       ? `${capitalize(listed(own.covers))}${own.topLevel ? ", among a source's own fields" : ""}`
       : "";
    const elsewhere = [
-      ...(own ? [`${ownWhere}: ${own.reports}`] : []),
+      ...(own
+         ? [
+              `${ownWhere}: ${own.reports}${spec.enforcement === "warn" ? ", which warns" : ""}`,
+           ]
+         : []),
       ...(generic
          ? [`Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}`]
          : []),
@@ -116,7 +120,7 @@ function parseLine(route: string, spec: RouteSpec): string | undefined {
    if (spec.payload !== "tag" || spec.reserved) return undefined;
    if (route === "" || route === "!") return "Malloy's own compile warning.";
    const own = OWN_PARSE_CHECKS[route];
-   if (own) return `${own.reports}, which fails the load.`;
+   if (own) return `${own.reports}, ${outcome(spec)}.`;
    const generic = unparseableCode(route);
    return parseCodes().includes(generic)
       ? `${code(generic)}, ${outcome(spec)}.`
@@ -164,7 +168,7 @@ function routeSection(route: string, spec: RouteSpec): string {
             ? "which warns while the route is still read"
             : "which fails the load";
       lines.push(
-         `Deprecated${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it where it attaches is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
+         `Deprecated${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
          "",
          `- **Attaches to:** ${attachesLine(route, spec)}`,
          `- **Payload:** ${spec.grammar}`,

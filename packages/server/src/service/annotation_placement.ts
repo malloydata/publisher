@@ -163,7 +163,7 @@ export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    filter: {
       covers: true,
       reports:
-         "`filter-unparseable`; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`",
+         "`filter-unparseable` for a note read as written that is not tag properties; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`",
    },
 };
 
@@ -202,7 +202,8 @@ function ownedRoute(text: string) {
    const route = publisherRouteOf(text.trimStart());
    if (route === undefined || route === "" || route === "!") return undefined;
    const spec = PUBLISHER_ROUTES[route];
-   if (!spec || spec.reserved) return undefined;
+   // A retired route has one finding, its own.
+   if (!spec || spec.reserved || spec.deprecation === "fail") return undefined;
    return { route, spec };
 }
 
@@ -242,9 +243,12 @@ export function deprecatedRouteFinding(
 ): AnnotationFinding | undefined {
    const route = deprecatedRouteOf(note.text);
    if (route === undefined) return undefined;
-   // Where the route does not attach, nothing reads it: that is the
-   // placement check's finding.
+   // A retired route's note fails wherever it is written. A deprecated one
+   // is reported where it attaches, where it is read; anywhere else, nothing
+   // reads it, and that is the placement check's finding.
+   const retired = PUBLISHER_ROUTES[route]?.deprecation === "fail";
    if (
+      !retired &&
       note.placement !== undefined &&
       !PUBLISHER_ROUTES[route]?.attachesTo.includes(note.placement)
    ) {
@@ -457,7 +461,13 @@ export function unparseableRouteFindings(
 /** Every `<route>-invalid` code {@link misplacedRouteFindings} can write. */
 export function placementCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) => {
-      if (spec.reserved || route === "" || route === "!") return [];
+      if (
+         spec.reserved ||
+         spec.deprecation === "fail" ||
+         route === "" ||
+         route === "!"
+      )
+         return [];
       const own = OWN_PLACEMENT_CHECKS[route];
       const ownCheck = own && !own.reads ? own.covers : [];
       const reported = EVERY_PLACEMENT.filter(
@@ -471,7 +481,13 @@ export function placementCodes(): string[] {
 /** Whether {@link statementRouteFindings} checks notes on `route`. */
 export function checksStatementNotes(route: string): boolean {
    const spec = PUBLISHER_ROUTES[route];
-   return spec !== undefined && !spec.reserved && route !== "" && route !== "!";
+   return (
+      spec !== undefined &&
+      !spec.reserved &&
+      spec.deprecation !== "fail" &&
+      route !== "" &&
+      route !== "!"
+   );
 }
 
 /**

@@ -169,13 +169,8 @@ source: orders is ${ROWS} extend { measure: n is count() }
          "filter-unknown-key",
       ],
       [
-         "a key in another case, matched as written",
-         "#(filter) Dimension=region type=in",
-         "filter-unknown-key",
-      ],
-      [
-         "a note that does not parse",
-         "#(filter) dimension=region type=in {",
+         "a note read as written that is not tag properties",
+         "#(filter) dimension=region.code type=in",
          "filter-unparseable",
       ],
    ])("warns on %s, and the package loads", async (_what, note, code) => {
@@ -210,6 +205,14 @@ source: orders is ${ROWS} extend { measure: n is count() }
       expect(found[0]!.message).toContain("notebook filter-bar setting");
       expect(found[0]!.message).toContain("docs/reports.md");
       expect(found[0]!.message).toContain("given:");
+   });
+
+   it("reads keys and flags in any case, with no finding", async () => {
+      write(
+         "models/orders.malloy",
+         `#(filter) Dimension=region TYPE=in Required\nsource: orders is ${ROWS} extend { measure: n is count() }\n`,
+      );
+      expect(await noteWarnings()).toEqual([]);
    });
 
    it("reports nothing on a valid note beyond its deprecation", async () => {

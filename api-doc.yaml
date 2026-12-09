@@ -7455,9 +7455,10 @@ components:
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
             `filter-unparseable`, `filter-unknown-key` and
-            `filter-invalid`: a `#(filter)` annotation that does not
-            parse, sets a key the route does not read (keys are matched
-            as written), or has a missing or bad value, or is written
+            `filter-invalid`: a `#(filter)` annotation read as written
+            that is not tag properties (spelling advice: quote the value),
+            one that sets a key the route does not read, has a missing
+            or bad value, or is written
             where nothing reads it (anywhere but above a `source:`
             statement, the JSON form on a field included, which is a
             notebook filter-bar setting); it is ignored and the source's

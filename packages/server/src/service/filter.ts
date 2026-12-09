@@ -4,10 +4,8 @@
 /**
  * Filter annotation parsing and query filter injection.
  *
- * Annotation format on a Malloy source, MOTLY tag properties on the
- * registry's `filter` route (`PUBLISHER_ROUTES.filter`):
+ * Annotation format on a Malloy source:
  *   #(filter) [name=NAME] dimension=DIMENSION_NAME type=[equal|in|like|greater_than|less_than] [implicit] [required]
- * `implicit` and `required` are bare flags. Keys are matched as written.
  *
  * At query time, Publisher injects `+ {where: <clause>}` into the Malloy query
  * based on the provided filter values and the declared filter definitions.
@@ -16,14 +14,12 @@
 import type { DocumentLocation } from "@malloydata/malloy";
 import {
    editDistance,
-   isOnRoute,
    payloadsOnRoute,
-   unreadRouteKeys,
    type AnnotationFinding,
    type Placement,
 } from "./annotation_reader";
-import { hasEnvReference, parseBounded } from "./motly";
 import { escapeString, quotedIdentifier } from "./malloy_text";
+import { parseBounded } from "./motly";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -97,15 +93,95 @@ export type FilterParams = Record<string, string | string[]>;
 
 export const FILTER_ANNOTATION_PREFIX = "#(filter)";
 
+/**
+ * Parse a single `#(filter)` annotation string into a definition.
+ * Returns `null` if the string is not a filter annotation.
+ * Throws on malformed annotations (missing required fields, bad type).
+ */
+export function parseFilterAnnotation(
+   annotation: string,
+): FilterDefinition | null {
+   const trimmed = annotation.trim();
+   if (!trimmed.startsWith(FILTER_ANNOTATION_PREFIX)) {
+      return null;
+   }
+
+   const body = trimmed.slice(FILTER_ANNOTATION_PREFIX.length).trim();
+   const tokens = tokenize(body);
+
+   let name: string | undefined;
+   let dimension: string | undefined;
+   let type: FilterType | undefined;
+   let implicit = false;
+   let required = false;
+
+   for (const token of tokens) {
+      if (token.includes("=")) {
+         const eqIndex = token.indexOf("=");
+         const key = token.slice(0, eqIndex).toLowerCase();
+         const value = token.slice(eqIndex + 1);
+         switch (key) {
+            case "name":
+               name = value;
+               break;
+            case "dimension":
+               dimension = value;
+               break;
+            case "type":
+               if (!VALID_FILTER_TYPES.has(value as FilterType)) {
+                  throw new Error(
+                     `Invalid filter type "${value}". Must be one of: ${[...VALID_FILTER_TYPES].join(", ")}`,
+                  );
+               }
+               type = value as FilterType;
+               break;
+            default:
+               throw new Error(`Unknown filter parameter "${key}"`);
+         }
+      } else {
+         const flag = token.toLowerCase();
+         if (flag === "implicit") {
+            implicit = true;
+         } else if (flag === "required") {
+            required = true;
+         } else {
+            throw new Error(`Unknown filter flag "${token}"`);
+         }
+      }
+   }
+
+   if (!dimension) {
+      throw new Error(
+         "filter annotation missing required 'dimension' parameter",
+      );
+   }
+   if (!type) {
+      throw new Error("filter annotation missing required 'type' parameter");
+   }
+
+   return {
+      name: name ?? dimension,
+      dimension,
+      type,
+      implicit,
+      required,
+   };
+}
+
 /** The route a filter is declared on: `#(filter)`. */
 export const FILTER_ROUTE = "filter";
 
-/** Whether a note declares a filter: it is on the `#(filter)` route, as the registry reads it. */
+/**
+ * Whether a note declares a filter the query path reads: written
+ * `#(filter)`, exactly. What a note means is this module's tokenizer's
+ * answer, never another parser's; the registry decides only where a note may
+ * sit and what its findings are coded.
+ */
 export function isFilterNote(text: string): boolean {
-   return isOnRoute(text.trim(), FILTER_ROUTE);
+   return text.trim().startsWith(FILTER_ANNOTATION_PREFIX);
 }
 
-/** A `#(filter)` note that does not parse. */
+/** A `#(filter)` note whose payload the tag parser cannot read. */
 export const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
 /** A key `#(filter)` does not read. */
 export const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
@@ -114,114 +190,31 @@ export const FILTER_INVALID_CODE = "filter-invalid";
 
 /** Why a `#(filter)` note cannot be read, coded by the registry's codes. */
 export interface FilterNoteProblem {
-   code:
-      | typeof FILTER_UNPARSEABLE_CODE
-      | typeof FILTER_UNKNOWN_KEY_CODE
-      | typeof FILTER_INVALID_CODE;
+   code: typeof FILTER_UNKNOWN_KEY_CODE | typeof FILTER_INVALID_CODE;
    message: string;
 }
 
 /**
- * A `#(filter)` note read through the registry: its definition, or every
- * problem that keeps it from one. `undefined` for a note on another route.
+ * The problem {@link parseFilterAnnotation} finds in a note, coded: an
+ * unknown parameter or flag is `filter-unknown-key`, anything else
+ * `filter-invalid`. `undefined` for a note it reads, or one on another
+ * route.
  */
-export function readFilterNote(
+export function filterNoteProblem(
    annotation: string,
-):
-   | { definition: FilterDefinition; problems: [] }
-   | { definition?: undefined; problems: FilterNoteProblem[] }
-   | undefined {
-   const text = annotation.trim();
-   if (!isFilterNote(text)) return undefined;
-   const fail = (code: FilterNoteProblem["code"], message: string) => ({
-      problems: [{ code, message }],
-   });
-   if (hasEnvReference(text)) {
-      return fail(
-         FILTER_INVALID_CODE,
-         "filter annotation reads the environment (`@env.`); write the value itself",
-      );
+): FilterNoteProblem | undefined {
+   try {
+      parseFilterAnnotation(annotation);
+      return undefined;
+   } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+         code: /^Unknown filter (parameter|flag)/.test(message)
+            ? FILTER_UNKNOWN_KEY_CODE
+            : FILTER_INVALID_CODE,
+         message,
+      };
    }
-   const [payload = ""] = payloadsOnRoute([text], FILTER_ROUTE);
-   const { tag, messages } = parseBounded([`# ${payload}`]);
-   if (!tag || messages.length > 0) {
-      return fail(
-         FILTER_UNPARSEABLE_CODE,
-         `filter annotation does not parse (${messages[0] ?? "unreadable"})`,
-      );
-   }
-   const problems: FilterNoteProblem[] = unreadRouteKeys(tag, FILTER_ROUTE, {
-      countOldForms: true,
-   }).map(({ path, near }) => ({
-      code: FILTER_UNKNOWN_KEY_CODE,
-      message: `${tag.tag(path)?.getEq() === undefined ? `Unknown filter flag "${path}"` : `Unknown filter parameter "${path}"`}${near ? ` (did you mean "${near}"?)` : ""}`,
-   }));
-   const flag = (key: "implicit" | "required"): boolean => {
-      if (!tag.has(key)) return false;
-      const value = tag.tag(key);
-      if (value?.getEq() !== undefined || value?.hasProperties()) {
-         problems.push({
-            code: FILTER_INVALID_CODE,
-            message: `"${key}" is a bare flag: write \`${key}\`, not \`${key}=…\``,
-         });
-      }
-      return true;
-   };
-   const implicit = flag("implicit");
-   const required = flag("required");
-   const name = tag.has("name") ? tag.text("name") : undefined;
-   if (tag.has("name") && !name) {
-      problems.push({
-         code: FILTER_INVALID_CODE,
-         message: "filter annotation 'name' parameter has no value",
-      });
-   }
-   const dimension = tag.text("dimension");
-   if (!dimension) {
-      problems.push({
-         code: FILTER_INVALID_CODE,
-         message: "filter annotation missing required 'dimension' parameter",
-      });
-   }
-   const typeText = tag.text("type");
-   if (!typeText) {
-      problems.push({
-         code: FILTER_INVALID_CODE,
-         message: "filter annotation missing required 'type' parameter",
-      });
-   } else if (!VALID_FILTER_TYPES.has(typeText as FilterType)) {
-      problems.push({
-         code: FILTER_INVALID_CODE,
-         message: `Invalid filter type "${typeText}". Must be one of: ${[...VALID_FILTER_TYPES].join(", ")}`,
-      });
-   }
-   if (problems.length > 0 || !dimension || !typeText) return { problems };
-   return {
-      definition: {
-         name: name ?? dimension,
-         dimension,
-         type: typeText as FilterType,
-         implicit,
-         required,
-      },
-      problems: [],
-   };
-}
-
-/**
- * Parse a single `#(filter)` annotation string into a definition.
- * Returns `null` if the string is not a filter annotation.
- * Throws on a malformed annotation, with its first problem.
- */
-export function parseFilterAnnotation(
-   annotation: string,
-): FilterDefinition | null {
-   const read = readFilterNote(annotation);
-   if (read === undefined) return null;
-   if (read.definition) return read.definition;
-   throw new Error(
-      read.problems[0]?.message ?? "filter annotation is malformed",
-   );
 }
 
 /** How a placement is named in a filter finding. */
@@ -239,9 +232,10 @@ const PLACED_ON: Readonly<Record<Placement, string>> = {
 /**
  * The registry's findings on one `#(filter)` note: written anywhere but a
  * source, `filter-invalid` (the JSON form on a field named as the notebook
- * filter-bar setting it is); on a source, each problem
- * {@link readFilterNote} finds, `filter-unparseable`, `filter-unknown-key` or
- * `filter-invalid`. Each is malformed, and the route's `enforcement` decides
+ * filter-bar setting it is); on a source, the problem
+ * {@link filterNoteProblem} finds, `filter-unknown-key` or `filter-invalid`,
+ * or, for a note read as written that the tag parser cannot read,
+ * `filter-unparseable`. Each is malformed, and the route's `enforcement` decides
  * whether it fails the load or warns.
  */
 export function filterNoteFindings(
@@ -270,17 +264,37 @@ export function filterNoteFindings(
          },
       ];
    }
-   const read = readFilterNote(trimmed);
-   if (!read || read.definition) return [];
-   return read.problems.map((problem) => ({
-      route: FILTER_ROUTE,
-      outcome: "malformed" as const,
-      code: problem.code,
-      message: `\`${written}\`: ${problem.message}`,
-      rewrite:
-         "declare a `given:` instead (docs/givens.md), or write `#(filter) dimension=… type=…`",
-      ...where,
-   }));
+   if (!isFilterNote(trimmed)) return [];
+   const problem = filterNoteProblem(trimmed);
+   if (problem) {
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: problem.code,
+            message: `\`${written}\`: ${problem.message}`,
+            rewrite:
+               "declare a `given:` instead (docs/givens.md), or write `#(filter) dimension=… type=…`",
+            ...where,
+         },
+      ];
+   }
+   // Read as written; spelling advice where the tag parser, which a later
+   // release may read the route with, cannot read it.
+   const [payload = ""] = payloadsOnRoute([trimmed], FILTER_ROUTE);
+   const { messages } = parseBounded([`# ${payload}`]);
+   if (messages.length === 0) return [];
+   return [
+      {
+         route: FILTER_ROUTE,
+         outcome: "malformed",
+         code: FILTER_UNPARSEABLE_CODE,
+         message: `\`${written}\` is read as written, but is not tag properties (${messages[0]})`,
+         rewrite:
+            'declare a `given:` instead (docs/givens.md), or quote the value, as `dimension="a.b"`',
+         ...where,
+      },
+   ];
 }
 
 /** The annotation chain a source's `#(filter)` notes are read from. */
@@ -374,22 +388,18 @@ function meansFlag(tokens: string[], flag: string): boolean {
 }
 
 function invalidNote(annotation: string, error: unknown): InvalidFilterNote {
-   const text = annotation.trim();
-   const [payload = ""] = payloadsOnRoute([text], FILTER_ROUTE);
-   // The note may not parse, so its intent is read word by word.
-   const words = payload.split(/[ \t]+/).filter(Boolean);
-   const { tag } = parseBounded([`# ${payload}`]);
+   const tokens = tokenize(
+      annotation.trim().slice(FILTER_ANNOTATION_PREFIX.length).trim(),
+   );
    const valueOf = (key: string): string | undefined => {
-      const read = tag?.text(key);
-      if (read) return read;
-      const word = words.find((w) => w.toLowerCase().startsWith(`${key}=`));
-      return word?.slice(key.length + 1).replace(/^["']|["']$/g, "");
+      const token = tokens.find((t) => t.toLowerCase().startsWith(`${key}=`));
+      return token === undefined ? undefined : token.slice(key.length + 1);
    };
    return {
-      annotation: text,
+      annotation: annotation.trim(),
       message: error instanceof Error ? error.message : String(error),
-      required: meansFlag(words, "required"),
-      implicit: meansFlag(words, "implicit"),
+      required: meansFlag(tokens, "required"),
+      implicit: meansFlag(tokens, "implicit"),
       name: valueOf("name") ?? valueOf("dimension"),
    };
 }
@@ -583,4 +593,42 @@ export class FilterValidationError extends Error {
       super(message);
       this.name = "FilterValidationError";
    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Split on whitespace, respecting quotes: `name="Foo Bar" dimension=status`. */
+function tokenize(input: string): string[] {
+   const tokens: string[] = [];
+   let current = "";
+   let inQuote = false;
+   let quoteChar = "";
+
+   for (const ch of input) {
+      if (inQuote) {
+         if (ch === quoteChar) {
+            inQuote = false;
+         } else {
+            current += ch;
+         }
+      } else if (ch === '"' || ch === "'") {
+         inQuote = true;
+         quoteChar = ch;
+      } else if (ch === " " || ch === "\t") {
+         if (current) {
+            tokens.push(current);
+            current = "";
+         }
+      } else {
+         current += ch;
+      }
+   }
+
+   if (current) {
+      tokens.push(current);
+   }
+
+   return tokens;
 }

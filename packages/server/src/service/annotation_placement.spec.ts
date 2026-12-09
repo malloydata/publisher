@@ -80,12 +80,14 @@ source: s2 is raw
 given: OTHER :: string
 `),
       ).toEqual([
+         // A retired route's own finding comes from the scan of each note,
+         // before the placement check's.
+         ["text-retired", "s2"],
          ["secure-invalid", undefined],
          ["index-invalid", "ORG"],
          ["authorize-invalid", "OTHER"],
          ["rollup-invalid", "q"],
          ["secure-invalid", "s"],
-         ["markdown-invalid", "s2"],
          ["materialize-invalid", "s.m"],
       ]);
    });

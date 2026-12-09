@@ -334,10 +334,11 @@ left to migrate.
 `#(filter)` is read by the route registry ([annotation-reference.md](annotation-reference.md)):
 written above a `source:` statement, with the keys `name`, `dimension`, `type`,
 and the bare flags `implicit` and `required` (`required`, never `required=true`).
-Keys are matched as written, so `Dimension=` is an unknown key. A note that does
-not parse, sets another key, has a bad value or sits anywhere else warns
-`filter-unparseable`, `filter-unknown-key` or `filter-invalid`; the package still
-loads, and a later release may fail it.
+Keys and flags are read in any case, as they always were. A note that sets
+another key, has a bad value or sits anywhere else warns `filter-unknown-key` or
+`filter-invalid`, and one read as written that is not tag properties
+(`dimension=a.b`) warns `filter-unparseable`; the package still loads, and a
+later release may fail it.
 
 Two other spellings are not `#(filter)` at all. A field's JSON
 `#(filter) {"type": "Star"}` (or `"Retrieval"`, `"DateMinMax"`, `"Boolean"`) and a

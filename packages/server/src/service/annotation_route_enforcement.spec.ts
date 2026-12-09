@@ -254,10 +254,14 @@ describe("##(text), retired", () => {
       expect(await findings(`##(markdown) "Some prose"\n${RAW}\n`)).toEqual([]);
    });
 
-   it("keeps the placement finding where it does not attach", async () => {
+   it("fails as text-retired wherever it is written", async () => {
       const out = await findings(`#(text) prose\n${RAW}\n`);
-      expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["markdown-invalid", "error"],
+      expect(out).toEqual([
+         expect.objectContaining({
+            code: "text-retired",
+            severity: "error",
+            rewrite: "write `#(markdown) prose`",
+         }),
       ]);
    });
 });
@@ -275,20 +279,16 @@ describe("#(filter), on the registry, warning", () => {
          "#(filter) dimension=a type=equal colour=red",
          "filter-unknown-key",
       ],
-      [
-         "a key in another case",
-         "#(filter) Dimension=a type=equal",
-         "filter-unknown-key",
-      ],
+
       ["a bad value", "#(filter) dimension=a type=between", "filter-invalid"],
       [
          "a flag given a value",
          "#(filter) dimension=a type=equal required=true",
-         "filter-invalid",
+         "filter-unknown-key",
       ],
       [
-         "a note that does not parse",
-         "#(filter) dimension=a type=equal {",
+         "a note read as written that is not tag properties",
+         "#(filter) dimension=a.b type=equal",
          "filter-unparseable",
       ],
    ])("warns on %s, never failing the load", async (_what, note, code) => {
