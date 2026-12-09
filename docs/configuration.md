@@ -970,7 +970,8 @@ can be observed and tuned in production. The most useful series for this work:
 `cap_type` says what to do about a 413: `rows` and `bytes` mean that cap was exceeded, so
 raising it is an option, while `unserializable` means the response could not be turned into JSON
 at all and no cap raise fixes it. `unserializable` is never emitted for `source: connection_sql`,
-which has no such guard on its own path.
+which has no such guard on its own path. The 413's body carries the same value as `capType`, so a
+caller can tell the caps apart without parsing the message.
 
 ## Core operation metrics, logs and traces
 

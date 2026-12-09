@@ -6,6 +6,7 @@ import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
+import type { QueryCapType } from "./query_cap_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
@@ -557,6 +558,8 @@ export interface ErrorDetailFields {
    extractFindings?: ExtractDeclarationFinding[];
    /** Query text that does not compile: the compiler's located problems. */
    problems?: ReturnType<typeof toQueryTextProblem>[];
+   /** A 413 for a result over a cap: which cap. */
+   capType?: QueryCapType;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -639,6 +642,8 @@ export function errorDetailFields(
       fields.extractFindings = [...extractFindings];
    }
    if (row.problems) fields.problems = row.problems(e);
+   const capType = row.capType?.(e);
+   if (capType !== undefined) fields.capType = capType;
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -2811,7 +2816,11 @@ export class PayloadTooLargeError extends Error {
       return "payload_too_large";
    }
 
-   constructor(message: string) {
+   constructor(
+      message: string,
+      /** Which result cap fired; absent for a request body over its limit. */
+      readonly capType?: QueryCapType,
+   ) {
       super(message);
       this.name = "PayloadTooLargeError";
    }
@@ -2827,7 +2836,7 @@ export class ResponseUnserializableError extends PayloadTooLargeError {
    }
 
    constructor(message: string) {
-      super(message);
+      super(message, "unserializable");
       // Explicit, so a bundler that mangles class names cannot make it log as its parent.
       this.name = "ResponseUnserializableError";
    }
@@ -3193,6 +3202,8 @@ export interface ErrorMapping<E> {
    extract?: (error: E) => ExtractUnavailableDetails | undefined;
    /** The HTTP body's `extractFindings`: a declaration refusal's findings. */
    extractFindings?: (error: E) => readonly ExtractDeclarationFinding[];
+   /** The HTTP body's `capType`, on a 413 for a result over a cap. */
+   capType?: (error: E) => QueryCapType | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -3243,6 +3254,7 @@ const BACK_PRESSURE = {
 
 const TOO_LARGE = {
    status: 413,
+   capType: (error: PayloadTooLargeError) => error.capType,
    mcp: {
       advice: "fixed",
       // The message already says to refine the query; this adds that it is

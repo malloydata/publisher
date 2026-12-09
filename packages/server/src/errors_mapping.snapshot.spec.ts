@@ -842,7 +842,11 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "PayloadTooLargeError",
-      () => new PayloadTooLargeError("result exceeds the byte cap"),
+      () => new PayloadTooLargeError("result exceeds the byte cap", "bytes"),
+   ],
+   [
+      "PayloadTooLargeError request body",
+      () => new PayloadTooLargeError("`files` holds 501 files"),
    ],
    [
       "ResponseUnserializableError",

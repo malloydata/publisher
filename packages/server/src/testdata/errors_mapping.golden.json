@@ -4812,7 +4812,8 @@
       "status": 413,
       "json": {
         "code": 413,
-        "message": "result exceeds the byte cap"
+        "message": "result exceeds the byte cap",
+        "capType": "bytes"
       },
       "logged": false,
       "logs": []
@@ -4823,10 +4824,46 @@
         "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
         "If it is already minimal, raise the configured cap named in the message."
       ],
+      "details": {
+        "capType": "bytes"
+      },
       "logs": []
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: result exceeds the byte cap",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "PayloadTooLargeError request body": {
+    "class": "PayloadTooLargeError",
+    "http": {
+      "status": 413,
+      "json": {
+        "code": 413,
+        "message": "`files` holds 501 files"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "`files` holds 501 files",
+      "suggestions": [
+        "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
+        "If it is already minimal, raise the configured cap named in the message."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: `files` holds 501 files",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -4845,7 +4882,8 @@
       "status": 413,
       "json": {
         "code": 413,
-        "message": "result cannot be serialized"
+        "message": "result cannot be serialized",
+        "capType": "unserializable"
       },
       "logged": false,
       "logs": []
@@ -4856,6 +4894,9 @@
         "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
         "Raising the byte cap will not help, because the response cannot be serialized at any cap. Shrink it instead: project fewer columns, add a LIMIT, or filter out the wide values."
       ],
+      "details": {
+        "capType": "unserializable"
+      },
       "logs": []
     },
     "mcpSetup": {

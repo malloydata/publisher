@@ -5072,10 +5072,11 @@ components:
         will not succeed. Raising the relevant cap is an option for the first
         two only. The rejection counter is exported as
         publisher_query_cap_exceeded_total{cap_type, source}, where cap_type is
-        rows, bytes, or unserializable.
+        rows, bytes, or unserializable; the body's `capType` names the same
+        cap.
         A compile request is also refused with 413 when its `files` overlay
         holds more than 500 files or 8 MiB of text;
-        the message names the bound.
+        the message names the bound, and the body carries no `capType`.
       content:
         application/json:
           schema:
@@ -11805,6 +11806,14 @@ components:
             With `reason: MATERIALIZATION_REFUSED`: the refusal's bounded
             reason, from the same open set as `RefusedSource.reason`. Absent
             otherwise.
+        capType:
+          type: string
+          description: >-
+            On a 413 for a query result over a cap: which cap. `rows`
+            (PUBLISHER_QUERY_MAX_ROWS), `bytes`
+            (PUBLISHER_QUERY_MAX_RESPONSE_BYTES) or `unserializable` (the
+            response could not be serialized at all, so no cap helps). An
+            open set: read an unrecognized value as absent. Absent otherwise.
         unbuiltReason:
           type: string
           description: >-
