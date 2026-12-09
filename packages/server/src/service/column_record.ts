@@ -92,6 +92,19 @@ function tablesOf(
 function relationKey(struct: FieldLike): string | undefined {
    if (typeof struct.connection !== "string") return undefined;
    if (struct.type === "table" && typeof struct.tablePath === "string") {
+      // An extract's reader is compiled to its target's address but named as
+      // the reader wrote it (`credible:orders`): keyed by that name, which
+      // survives a lost destination and every new generation.
+      const name = (struct as { name?: unknown }).name;
+      const prefix = `${struct.connection}:`;
+      if (
+         typeof name === "string" &&
+         name.startsWith(prefix) &&
+         struct.tablePath.startsWith(`${struct.connection}.`) &&
+         !struct.tablePath.endsWith(name.slice(prefix.length))
+      ) {
+         return name;
+      }
       return `${struct.connection}:${struct.tablePath}`;
    }
    const select = (struct as { selectStr?: unknown }).selectStr;
@@ -388,7 +401,27 @@ export function driftRefusals(
                   refusedName(ref) ?? (refused.has(ref) ? ref : undefined),
             )
             .find((n) => n !== undefined);
-         if (reads) dependent(reads, "query");
+         if (reads) {
+            dependent(reads, "query");
+            continue;
+         }
+         // An extract whose destination is lost: nothing can hold it.
+         const into = extractInto(def);
+         const lost = into
+            ? [...drift.lost].find(([key]) =>
+                 key.startsWith(`${into.connection}:`),
+              )
+            : undefined;
+         if (into && lost) {
+            refused.set(name, {
+               name,
+               keyword: "query",
+               code: lostTableCode(lost[1]),
+               connection: into.connection,
+               table: into.table,
+               ...(at ? { at } : {}),
+            });
+         }
          continue;
       }
       if (!Array.isArray((def as FieldLike).fields)) continue;
@@ -519,6 +552,30 @@ export function driftRefusals(
       });
    }
    return [...refused.values()];
+}
+
+/** The destination a query's `#(extract) into=` names, if it declares one. */
+function extractInto(
+   def: unknown,
+): { connection: string; table: string } | undefined {
+   const notes = (
+      def as {
+         annotations?: {
+            notes?: { text?: unknown }[];
+            blockNotes?: { text?: unknown }[];
+         };
+      }
+   ).annotations;
+   for (const note of [...(notes?.blockNotes ?? []), ...(notes?.notes ?? [])]) {
+      if (typeof note.text !== "string" || !isOnRoute(note.text, "extract")) {
+         continue;
+      }
+      const into = /\binto\s*=\s*"([^".]+)\.([^"]+)"/.exec(
+         payloadOfNote(note.text),
+      );
+      if (into) return { connection: into[1], table: into[2] };
+   }
+   return undefined;
 }
 
 /** What a named query reads: its run target's name or identity, and below it. */
