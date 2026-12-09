@@ -588,8 +588,8 @@
                "size": 10103
             },
             "scripts/serve.py": {
-               "digest": "sha256:2fdcf9a0776ecc44dc2c0b9badbb20af4404b624c0fe615d1d27d191fc916100",
-               "size": 41484
+               "digest": "sha256:0de39eba7413415a9f499b2ddbe33dd1e8998b6900d8a089aff4c0a619e819f4",
+               "size": 42090
             },
             "scripts/set_store.py": {
                "digest": "sha256:14d252949be2bb77153e259f41107f5ec66ffb852f927698de32d89323688a22",
