@@ -154,9 +154,18 @@ class AuditTest(unittest.TestCase):
             # harness argument, and a search for the word.
             tool_use(6, "Bash", {"command": 'R decide --why "not from held-out/ && x" && R status'}),
             tool_use(7, "Bash", {"command": "grep -rn held-out /repo/skills | head"}),
+            # Naming a harness script is not running it: in a comment, or in
+            # the name of a file written to.
+            tool_use(8, "Bash", {"command": "cat held-out/cases.jsonl # eval.py"}),
+            tool_use(9, "Bash", {"command": "cat held-out/cases.jsonl > notes-eval.py"}),
+            # Running it is: the script after python3, the wrapper, an env prefix.
+            tool_use(10, "Bash", {"command": "python3 -u ../scripts/eval.py run --set held-out"}),
+            tool_use(11, "Bash", {"command": "R_SET=s scripts/R status --held-out"}),
+            # python3 -c runs its own code, whatever it names.
+            tool_use(12, "Bash", {"command": "python3 -c 'open(\"held-out/cases.jsonl\")' eval.py"}),
         ])
         self.assertEqual([h["tool_use_id"] for h in self.hits()],
-                         [f"toolu_{i}" for i in (1, 2, 3, 4, 5)])
+                         [f"toolu_{i}" for i in (1, 2, 3, 4, 5, 8, 9, 12)])
 
     def test_show_values_counts_even_from_the_harness(self):
         self.write([tool_use(1, "Bash", {"command": "python3 verify_goldens.py --show-values"})])
@@ -300,7 +309,7 @@ class ConductorScopeTest(unittest.TestCase):
         # names the conductor, as a bare `R begin` does.
         self.write(self.main, begin(cmd="skills/eval-loop/scripts/R begin --task improve-quality --target t"))
         self.assertEqual(self.audit(), [])
-        self.assertFalse(key_audit.HARNESS.search("cat /x/R begin"))
+        self.assertFalse(key_audit.harness_command("cat /x/R begin"))
 
     def test_a_mark_in_a_non_harness_command_does_not_count(self):
         # `cat` of another agent's transcript shows its mark: that does not

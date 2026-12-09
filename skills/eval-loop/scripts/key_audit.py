@@ -99,8 +99,40 @@ KEY_PLACES = [
 ]
 # A harness command reads keys by design and prints only statuses. `scripts/R`
 # is the wrapper that runs record.py, called by its path.
-HARNESS = re.compile(r"(?:^|[;&|(]\s*|\s)(?:R|EVAL)\s+[a-z]|\bscripts/R\s+[a-z]|record\.py|eval\.py|run_baseline\.py|"
-                     r"verify_goldens\.py|derive_keys\.py|import_cases\.py|pull_set\.py|key_audit\.py")
+HARNESS_SCRIPTS = {"record.py", "eval.py", "run_baseline.py", "verify_goldens.py", "derive_keys.py",
+                   "import_cases.py", "pull_set.py", "key_audit.py"}
+HARNESS_WRAPPERS = {"R", "EVAL"}
+_PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?$")
+_ASSIGN = re.compile(r"[A-Za-z_]\w*=")
+
+
+def harness_command(part: str) -> bool:
+    """Is the harness this one shell command's command word? The first word
+    (after `VAR=value` and `env`), the script after `python3` or `python`,
+    or the R wrapper with a verb. Only then is it exempt: a command that
+    merely mentions a harness script, in a comment (`cat held-out/x # eval.py`)
+    or a file name (`> notes-eval.py`), is the command it is."""
+    import shlex
+    try:
+        words = shlex.split(part, comments=True)
+    except ValueError:
+        words = part.split()
+    i = 0
+    while i < len(words) and (_ASSIGN.match(words[i]) or words[i] == "env"):
+        i += 1
+    if i >= len(words):
+        return False
+    name = pathlib.PurePath(words[i].lstrip("(")).name
+    rest = words[i + 1:]
+    if name in HARNESS_WRAPPERS:
+        return bool(rest) and re.match(r"[a-z]", rest[0]) is not None
+    if _PYTHON.match(name):
+        script = next((w for w in rest if not w.startswith("-")), None)
+        # `python3 -c` and `python3 -m` run something else.
+        if script is None or any(w in ("-c", "-m") for w in rest[:rest.index(script)]):
+            return False
+        name = pathlib.PurePath(script).name
+    return name in HARNESS_SCRIPTS
 # A shell command that searches text: its first argument is a pattern, not a
 # place it reads, so a bare `held-out` there names nothing.
 SEARCH_CMDS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
@@ -269,7 +301,7 @@ def marks_received(f: pathlib.Path, marks: Iterable[str]) -> set[str]:
                 for b in tool_uses(e):
                     i = b.get("input") if isinstance(b.get("input"), dict) else {}
                     cmd = i.get("command")
-                    if isinstance(cmd, str) and HARNESS.search(cmd):
+                    if isinstance(cmd, str) and any(map(harness_command, shell_parts(cmd))):
                         shell.add(str(b.get("id")))
                 continue
             msg = e.get("message") or {}
@@ -388,7 +420,7 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                     parts = shell_parts(inp) if b.get("name") == "Bash" and cmd else [inp]
                     named = []
                     for part in parts:
-                        if (HARNESS.search(part) and "--show-values" not in part
+                        if (harness_command(part) and "--show-values" not in part
                                 and "$(" not in part and "`" not in part):
                             continue
                         named += [w for rx, w in KEY_PLACES if rx.search(part)]
