@@ -120,6 +120,7 @@ exports[`the package resource and its sub-resources GET …/entities reports the
           ],
           "sqlHash": "231faf770b8f8a79dd1e083d9dab0c8612c05911c85d1c5715413a6943e92d74",
         },
+        "indexPolicy": {},
         "kind": "dimension",
         "name": "region_label",
         "source": "orders",

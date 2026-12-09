@@ -5786,6 +5786,10 @@ components:
         indexFingerprint:
           $ref: "#/components/schemas/IndexFingerprint"
           readOnly: true
+        indexPolicy:
+          $ref: "#/components/schemas/IndexPolicy"
+          description: Present on a dimension or column that carries `#(index)`, whether or not `indexFingerprint` is, with
+            what its note declares.
         sourceName:
           type: string
           description: The runnable source to query the field from. For a join field it is the source declaring the join; when
@@ -6929,6 +6933,11 @@ components:
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
           items:
             $ref: "#/components/schemas/ExtractFix"
+        into:
+          $ref: "#/components/schemas/ExtractInto"
+          description: The target the extract's `into=` names, on every finding about a declared extract (a plan's refused
+            source, a run's failure, `/status`). Absent when the finding has no declared target, as on a describe request
+            that names none.
 
     ExtractFix:
       type: object
@@ -10212,9 +10221,143 @@ components:
           description: True when the model file exports the source (its Malloy `export` list, or every source of a file
             that declares none), so another file that imports the model, and a report over it, can name it. False for a
             source the file only imports or keeps to itself.
+        materialization:
+          $ref: "#/components/schemas/SourceMaterialization"
+        annotatedFields:
+          type: array
+          description: >-
+            The source's fields with a fact Publisher reads from their
+            annotations, its joined sources' dimensions included by
+            join-qualified path. Absent when none has one. Reported on the
+            model that declares the source.
+          items:
+            $ref: "#/components/schemas/AnnotatedField"
       required:
         - name
       readOnly: true
+
+    SourceMaterialization:
+      type: object
+      readOnly: true
+      description: >-
+        How the version's build plan (`GET …/build-plan`) stores the source
+        (v0's `SourceMaterialization`, its `origin` named `kind` here: what
+        a stored source is): PLANNED storage, read from the `BuildPlanEntry`
+        of the file that declares the source (a source a model imports
+        reports its own file's entry), so it always agrees with the plan. It
+        does not say a query is answered from a table: one not built yet,
+        one stale past its window whose fallback is `warehouse`, and one the
+        served copy cannot answer all answer from the warehouse while the
+        plan still stores the source. What answers is the source's serve
+        verdict (`serves` on the version status's materialization items) and
+        a query's `QueryPath`. Absent when the plan does not store the
+        source: it plans no table for it, or refuses it (`RefusedSource`)
+        for a reason that answers it from the warehouse. Also absent when
+        the plan is not available, so read the plan to tell that from a
+        source it does not store.
+      required: [kind, refresh]
+      properties:
+        kind:
+          type: string
+          enum: [persist, materialize, extract]
+          description: >-
+            What the source is stored as. `persist` for a `BuildPlanEntry`
+            with `kind: persist` (`#@ persist`), `materialize` for one with
+            `kind: materialize` (`#(materialize)`), and `extract` for a
+            query-shaped source annotated `#(extract) into=` (its entry
+            carries `extract`). `extract` also for two sources the plan
+            refuses but never answers from the warehouse: an extract refused
+            `extract_finding`, whose readers fail closed, and a stored source
+            refused `extract_reader_stored` (serve verdict `extract`), which
+            is answered from the extract's copy. A later release may add a
+            value.
+        refresh:
+          type: string
+          enum: [full, incremental]
+          description: >-
+            The `BuildPlanEntry`'s `refresh`, absent there meaning `full`;
+            `full` for a refused source, which is not built.
+
+    IndexPolicy:
+      type: object
+      readOnly: true
+      description: >-
+        What a dimension's `#(index)` note declares, each key present only
+        when the note writes it; an empty object for a bare `#(index)`.
+        Present exactly when the dimension carries `#(index)`, whether or not
+        its value-index query compiled. Parsed on the registry's `index`
+        route, as the load's `#(index)` checks parse it, so a host need not
+        parse the note itself.
+      properties:
+        refresh:
+          type: string
+          enum: [full, incremental]
+          description: The note's `refresh=`.
+        freshness:
+          type: object
+          description: The note's `freshness.*` keys.
+          properties:
+            window:
+              type: string
+              description: The note's `freshness.window=`, such as `1d`.
+            fallback:
+              type: string
+              enum: [live, stale_ok]
+              description: The note's `freshness.fallback=`.
+
+    FieldRollup:
+      type: object
+      readOnly: true
+      description: >-
+        One rollup the build plan stores a measure in: a `BuildPlanEntry`
+        with `kind: rollup` whose `rollup.measureNames` names it.
+      required: [grain]
+      properties:
+        grain:
+          type: array
+          items:
+            type: string
+          description: The entry's `rollup.grainDimensionNames`.
+
+    AnnotatedField:
+      type: object
+      readOnly: true
+      description: >-
+        One field of a source with a fact Publisher reads from its
+        annotations: a dimension's `#(index)`, or the rollups a measure is
+        stored in.
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+          description: >-
+            The field's name, or its join-qualified path (`account.region`)
+            when it is reached through a join.
+        kind:
+          type: string
+          enum: [dimension, measure]
+        indexPolicy:
+          $ref: "#/components/schemas/IndexPolicy"
+        rollups:
+          type: array
+          description: >-
+            Each rollup the build plan stores this measure in, one per grain.
+            Absent when the plan stores it in none.
+          items:
+            $ref: "#/components/schemas/FieldRollup"
+
+    ExtractInto:
+      type: object
+      readOnly: true
+      description: The target an extract's `#(extract) into=` names.
+      required: [connection, table]
+      properties:
+        connection:
+          type: string
+          description: The managed connection `into=` names.
+        table:
+          type: string
+          description: The table name `into=` names on it, as written.
 
     SourceEntities:
       type: object

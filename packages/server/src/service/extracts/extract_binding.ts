@@ -323,6 +323,14 @@ interface ExtractPackage {
    packagePath: string;
 }
 
+/** The target a declaration's `into=` names, as its findings carry it. */
+function intoOf(d: Pick<ExtractDeclaration, "connection" | "target">): {
+   connection: string;
+   table: string;
+} {
+   return { connection: d.connection, table: d.target };
+}
+
 /** A declaration that cannot be bound fails the load, with every finding. */
 export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
    constructor(findings: Parameters<typeof formatExtractFindings>[0]) {
@@ -336,6 +344,7 @@ export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
             ...(f.line !== undefined ? { line: f.line + 1 } : {}),
             message: redactCredentials(f.message),
             ...(f.connection !== undefined ? { connection: f.connection } : {}),
+            ...(f.into !== undefined ? { into: f.into } : {}),
             ...(f.detail !== undefined
                ? { detail: redactCredentials(f.detail) }
                : {}),
@@ -1407,6 +1416,7 @@ export class ExtractBoundConnection implements Connection {
             why: found.why ?? "",
             ...(found.detail !== undefined ? { detail: found.detail } : {}),
             fix: found.fix ?? [],
+            into: intoOf(declaration),
          });
          // The finding, and every finding of its kind: an origin's describe
          // may find several (a column each), and an author fixes them all
@@ -3348,6 +3358,7 @@ export class ExtractBinder {
             modelPath: r.modelPath,
             line: r.line,
             message: `${r.name} refines ${d.connection}.${d.target}, an extract's target, and does not compile against its stored copy: ${needs}`,
+            into: intoOf(d),
          });
       }
       if (findings.length > 0) throw new ExtractDeclarationError(findings);
@@ -3699,6 +3710,7 @@ export class ExtractBinder {
                        ? destinationUnknown(declared, d.connection)
                        : destinationUnconfigured(declared, d.connection),
                     connection: d.connection,
+                    into: intoOf(d),
                  },
          );
       }
@@ -3720,6 +3732,7 @@ export class ExtractBinder {
                modelPath: d.modelPath,
                line: d.at.line,
                message: originUnconfigured(d.queryName, c),
+               into: intoOf(d),
             });
          }
       }
@@ -3889,6 +3902,7 @@ export class ExtractBinder {
             modelPath: d.modelPath,
             line: d.at.line,
             message,
+            into: intoOf(d),
          });
       const into = new Set(scan.declarations.map((d) => d.connection));
       const managed = new Set(
@@ -4123,6 +4137,7 @@ export class ExtractBinder {
                ...(finding.detail !== undefined
                   ? { detail: finding.detail }
                   : {}),
+               into: intoOf(declaration),
             });
          }
       }
@@ -5161,6 +5176,7 @@ export class ExtractBinder {
             sourceID: `${d.queryName}@${d.modelPath}`,
             target: target.declared,
             connection: d.connection,
+            table: d.target,
             address: target.address,
             queryName: d.queryName,
             targetKind: d.targetKind,

@@ -163,6 +163,7 @@ describe.skipIf(!url)("extract builds", () => {
          sourceID: `${name}_extract@a.malloy`,
          target: `credible.${name}`,
          connection: "credible",
+         table: name,
          address,
          queryName: `${name}_extract`,
          modelPath: "a.malloy",

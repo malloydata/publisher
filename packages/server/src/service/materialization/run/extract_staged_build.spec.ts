@@ -81,6 +81,7 @@ function planned(name: string, type: string): PlannedExtract {
       sourceID: `${name}@a.malloy`,
       target: `credible.${name}`,
       connection: "credible",
+      table: `${name}`,
       address,
       queryName: name,
       modelPath: "a.malloy",

@@ -72,6 +72,7 @@ const SHARED = [
    "ExtractDescription",
    "ExtractDescribedColumn",
    "ExtractNotice",
+   "ExtractInto",
 ];
 
 /**
@@ -433,6 +434,7 @@ describe("the extracts contract", () => {
                "message",
                "why",
                "fix",
+               "into",
             ]),
          );
          expect(
