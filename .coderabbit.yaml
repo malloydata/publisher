@@ -28,21 +28,23 @@ reviews:
   high_level_summary: true
   high_level_summary_in_walkthrough: true
   high_level_summary_instructions: >-
-    Open with one line: the outcome and its reason. The outcome is one of: Looks good
-    (nothing needed; say briefly what makes it safe), Looks good once the must-fix comments
-    are addressed, Needs a maintainer's look (name the question the review could not answer
-    from the code, and where to look), or Needs changes before merge (something breaks, is
-    lost or leaks if it ships). Then, as short bullets: what the pull request does, in at
-    most two sentences; how many comments are Must fix before merging, Nit and Follow-up,
-    and how many of them are pre-existing on `main` rather than introduced or made worse;
-    whether it does what its title and description say; which ways Publisher runs it
-    affects (local, standalone, driven by a control plane) and which public surfaces it
-    touches (REST API, MCP tools, package format, settings, SDK, CLI, publisher.db);
-    whether it is breaking, and if so whether it has a `!` title, a changeset and a
-    deprecation path first; the decisions in it that are hard to undo (a migration, a
-    public name, a wire format, a new dependency); anything done notably well; and at most
-    four concrete checks a maintainer should run before approving, each naming a file or
-    command. No file-by-file restatement of the diff.
+    Open with one line, the outcome. When the review has no "Must fix before merging"
+    comment, the line is exactly "No blockers. Ship it." (any nits and follow-ups are
+    optional, so say how many there are after it). When it has one or more, the line is
+    "Needs changes before merge", with the count. When a question could not be answered
+    from the code, the line is "Needs a maintainer's look", naming the question and where
+    to look. Then, as short bullets: what the pull request does, in at most two sentences;
+    how many comments are Must fix before merging, Nit and Follow-up, and how many of them
+    are pre-existing on `main` rather than introduced or made worse; whether it does what
+    its title and description say; which ways Publisher runs it affects (local,
+    standalone, driven by a control plane) and which public surfaces it touches (REST API,
+    MCP tools, package format, settings, SDK, CLI, publisher.db); whether it is breaking,
+    and if so whether it has a `!` title, a changeset and a deprecation path first; the
+    decisions in it that are hard to undo (a migration, a public name, a wire format, a new
+    dependency); and anything done notably well. Add checks for a maintainer to run only
+    when the change needs one the review could not do itself (at most four, each naming a
+    file or command); a change with no blockers needs none. No file-by-file restatement of
+    the diff.
 
   in_progress_fortune: false
   poem: false

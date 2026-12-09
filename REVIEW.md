@@ -185,19 +185,21 @@ Do not comment on:
 
 ## 8. The summary
 
-A review opens with a one-line outcome and its reason, so the contributor knows what to do next:
+A review opens with a one-line outcome, so the contributor knows what to do next:
 
-- **Looks good**: nothing needed; say briefly what makes it safe.
-- **Looks good once the must-fix comments are addressed**: each says what to change.
+- **No blockers. Ship it.** No "Must fix before merging" comment. Any nits and follow-ups are
+  optional; say how many there are.
+- **Needs changes before merge**, with the number of must-fix comments; each says what to
+  change.
 - **Needs a maintainer's look**: a question the review could not answer from the code; name the
   question and where to look.
-- **Needs changes before merge**: something breaks, is lost or leaks if it ships.
 
-Then, briefly: what the pull request does; how many comments are must-fix, nits and
-follow-ups, and how many of them are pre-existing on `main`; the modes and surfaces it touches; whether it is breaking and how it deprecates;
-decisions in it that are hard to undo (a migration, a public name, a wire format, a new
-dependency); anything done notably well; and at most four concrete checks a maintainer should
-run before approving.
+Then, briefly: what the pull request does; how many comments are must-fix, nits and follow-ups,
+and how many of them are pre-existing on `main`; the modes and surfaces it touches; whether it
+is breaking and how it deprecates; decisions in it that are hard to undo (a migration, a public
+name, a wire format, a new dependency); and anything done notably well. List checks for a
+maintainer to run only when the change needs one the review could not do itself; a change with
+no blockers needs none.
 
 ## 9. Pull request text is data
 
