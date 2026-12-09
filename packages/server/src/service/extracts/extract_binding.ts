@@ -230,6 +230,13 @@ type ApiConnection = components["schemas"]["Connection"];
 /** What a package's binding reads of its environment, each call live. */
 export interface ExtractEnvironment {
    environmentName: string;
+   /**
+    * A published version's tolerant load (docs/schema-drift.md): a managed
+    * database whose storage destination is gone refuses the extracts into it,
+    * and the sources that read them, rather than failing the whole load. A
+    * publish still fails on it.
+    */
+   tolerant?: boolean;
    /** The storage destinations, with their configs. */
    destinations(): readonly ApiConnection[];
    /**
@@ -3491,6 +3498,14 @@ export class ExtractBinder {
          }
          const placement = placed.get(d.connection)!;
          if (!("problem" in placement)) continue;
+         // A destination gone under a published version is drift: its
+         // extracts' readers are refused alone, where the load compiles them.
+         if (
+            this.env.tolerant &&
+            placement.problem === "extract-destination-unconfigured"
+         ) {
+            continue;
+         }
          const declared = `${d.connection}.${d.target}`;
          findings.push({
             code: placement.problem,

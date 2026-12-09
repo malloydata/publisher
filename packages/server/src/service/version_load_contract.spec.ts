@@ -100,6 +100,12 @@ function controllers(env: Environment) {
    const store = {
       getEnvironment: async () => env,
       publisherConfigIsFrozen: false,
+      downloadPackageInto: async (
+         _env: string,
+         _pkg: string,
+         location: string,
+         target: string,
+      ) => fs.promises.cp(location, target, { recursive: true }),
    } as unknown as EnvironmentStore;
    return {
       packages: new PackageController(store, testRetrieval(store)),
@@ -189,6 +195,29 @@ describe("MCP reload_package's strict", () => {
             .getLoadFindings()
             .map((f) => f.code),
       ).toEqual(["load-compile-failed"]);
+   });
+});
+
+describe("a dry run's strict", () => {
+   it("strict=false reports the findings and the degraded outcome, and stores nothing", async () => {
+      const { env, root } = await newEnvironment();
+      const location = source(root, "id,name\n1,a\n2,b\n");
+      const { packages } = controllers(env);
+      const previewed = await packages.dryRunPackage(
+         "testEnv",
+         { name: PKG, location },
+         false,
+      );
+      expect(previewed.findings?.map((f) => [f.code, f.cause])).toEqual([
+         ["load-compile-failed", "model_text"],
+      ]);
+      expect(
+         (await env.getVersionService()!.listVersions(PKG)).versions,
+      ).toEqual([]);
+      // Absent or true, the preview is a strict publish's.
+      await expect(
+         packages.dryRunPackage("testEnv", { name: PKG, location }),
+      ).rejects.toBeInstanceOf(ModelCompilationError);
    });
 });
 

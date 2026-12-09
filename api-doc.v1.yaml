@@ -1087,6 +1087,7 @@ paths:
         `resource`, `revision` or timestamps since nothing is stored, or the current `Version` when it would make
         nothing. The load's warnings are on the version's status (`GET …/versions/{versionId}/status`), not its record."
       parameters:
+        - $ref: "#/components/parameters/strict"
         - $ref: "#/components/parameters/idempotencyKey"
         - $ref: "#/components/parameters/dryRun"
         - name: profile
@@ -1232,6 +1233,7 @@ paths:
         "504":
           $ref: "#/components/responses/GatewayTimeout"
       parameters:
+        - $ref: "#/components/parameters/strict"
         - $ref: "#/components/parameters/requestId"
 
 
@@ -1411,6 +1413,7 @@ paths:
         version, the server never binds its own runs' tables to it again); a bind failure leaves the previous binding and answers 424
         `MANIFEST_UNAVAILABLE`."
       parameters:
+        - $ref: "#/components/parameters/strict"
         - $ref: "#/components/parameters/ifMatch"
         - $ref: "#/components/parameters/requestId"
       requestBody:
@@ -1557,6 +1560,7 @@ paths:
         "504":
           $ref: "#/components/responses/GatewayTimeout"
       parameters:
+        - $ref: "#/components/parameters/strict"
         - $ref: "#/components/parameters/requestId"
 
 
@@ -4112,6 +4116,18 @@ components:
         each `/` literally and percent-encode only within a segment (a space as `%20`). The server decodes `%2F` within
         `{path}` as `/` and accepts both spellings, since most generated clients encode a path parameter whole; clients
         should send `/` literally. An action's `:verb` follows the last segment."
+    strict:
+      name: strict
+      in: query
+      required: false
+      schema:
+        type: boolean
+      description: "How strictly the version's load judges what no longer compiles against its databases
+        (docs/package-versions.md, Refused parts). `true`: any finding fails the load, with every finding. `false`:
+        only what drifted is refused, and the rest serves. Absent: a publish and its dry run follow `strictPublish`
+        (strict by default); a reload, load or manifest bind of a published version refuses only what drifted. A
+        manifest bind is never strict and refuses `true`. A load that refuses the version whole answers 422
+        `VERSION_LOAD_REFUSED`."
     dryRun:
       name: dryRun
       in: query

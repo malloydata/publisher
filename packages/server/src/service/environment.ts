@@ -3662,6 +3662,9 @@ export class Environment {
                versionId: version.versionId,
                extracts: {
                   ...this.extractEnvironment(),
+                  ...(!strict && settings.get("refuseOnDrift")
+                     ? { tolerant: true }
+                     : {}),
                   ...(manifest
                      ? {
                           entriesAtLoad: manifest.then(

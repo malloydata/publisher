@@ -73,7 +73,10 @@ const env = (
    connections: object[] = [managedConfig],
    describe: Describe = describing(),
    entriesAtLoad?: readonly ExtractManifestEntry[],
+   tolerant?: boolean,
+   withDestination = true,
 ): ExtractEnvironment => ({
+   ...(tolerant ? { tolerant } : {}),
    ...(entriesAtLoad ? { entriesAtLoad: Promise.resolve(entriesAtLoad) } : {}),
    environmentName: "e",
    snapshotsChanging,
@@ -83,7 +86,7 @@ const env = (
          fromStage: 0,
          namedMeasures: true,
       }),
-   destinations: () => [lakeConfig as never],
+   destinations: () => (withDestination ? [lakeConfig as never] : []),
    connections: () => connections as never,
    describe,
    destinationConfig: () => destinations,
@@ -115,12 +118,22 @@ function binderFor(
       originDown?: boolean;
       /** The origin connection, in place of the shared one. */
       pg?: Connection;
+      /** A published version's tolerant load. */
+      tolerant?: boolean;
+      /** The storage destination is gone from the environment. */
+      noDestination?: boolean;
    } = {},
 ): ExtractBinder {
    const dir = typeof files === "string" ? files : packageDir(files);
    return new ExtractBinder(
       { packageName: path.basename(dir), packagePath: dir },
-      env(options.connections, options.describe, options.entriesAtLoad),
+      env(
+         options.connections,
+         options.describe,
+         options.entriesAtLoad,
+         options.tolerant,
+         !options.noDestination,
+      ),
       async (n) => {
          if (n === "credible") return managed;
          if (n === "pg" && options.originDown) {
@@ -1816,6 +1829,41 @@ source: activity_columns is activity include { except: window_count }
       ).toContain(
          "m.malloy:2: [extract-destination-unconfigured] lake has no managed DuckLake connection over its catalog: add one",
       );
+   });
+});
+
+describe("a published version whose managed database lost its destination", () => {
+   it("loads, refusing only the extract's readers where they compile, with the target named", async () => {
+      const dir = packageDir({
+         "m.malloy": [
+            '#(extract) into="credible.orders"',
+            "query: orders_extract is pg.table('main.src_orders_r') -> { select: id, name }",
+            "source: orders is credible.table('orders')",
+            "",
+         ].join("\n"),
+      });
+      const binder = binderFor(dir, { noDestination: true, tolerant: true });
+      await binder.adopt(await binder.scan());
+      const answer = await readerAnswer(binder, dir, "m.malloy", "orders");
+      expect(answer).not.toBe("answered");
+      expect(answer).toContain("extract-destination-unconfigured");
+   });
+
+   it("still fails a publish's (strict) load", async () => {
+      expect(
+         await loadError(
+            binderFor(
+               {
+                  "m.malloy": [
+                     '#(extract) into="credible.orders"',
+                     "query: orders_extract is pg.table('main.src_orders_r') -> { select: id, name }",
+                     "",
+                  ].join("\n"),
+               },
+               { noDestination: true },
+            ).scan(),
+         ),
+      ).toContain("[extract-destination-unconfigured]");
    });
 });
 

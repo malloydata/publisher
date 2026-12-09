@@ -87,7 +87,7 @@ function tableCode(problem: LogMessage): string {
       return "load-table-unreadable";
    }
    if (
-      /password authentication|authentication failed|could not connect|connection refused|ECONNREFUSED|database ".*" does not exist|unknown database|could not open/i.test(
+      /password authentication|authentication failed|could not connect|connection refused|ECONNREFUSED|database ".*" does not exist|unknown database|could not open|extract-destination-unconfigured/i.test(
          text,
       )
    ) {
