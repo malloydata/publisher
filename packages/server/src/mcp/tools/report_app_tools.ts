@@ -34,7 +34,7 @@ import { VersionRef } from "../../service/identity";
 import { settings } from "../../settings";
 import { SERVER_VERSION } from "../../version";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";
-import { instrumentTool, registerTool } from "../register_tool";
+import { registerTool } from "../register_tool";
 import type { RequestExtra } from "../request_extra";
 import { jsonResource, jsonToolError, type ToolResult } from "../tool_response";
 
@@ -473,20 +473,13 @@ export function registerReportAppTools(
       },
    );
 
-   mcpServer.registerTool(
+   // Through registerTool, like every tool, so a package URL holds it.
+   registerTool(
+      mcpServer,
       "show_report",
-      {
-         title: "Show a report",
-         description: SHOW_REPORT_DESCRIPTION,
-         inputSchema: showReportShape,
-         annotations: { readOnlyHint: true, openWorldHint: false },
-         _meta: {
-            ui: { resourceUri: REPORT_PANEL_URI },
-            // The key hosts read before `ui.resourceUri` existed.
-            "ui/resourceUri": REPORT_PANEL_URI,
-         },
-      },
-      instrumentTool("show_report", async (params): Promise<ToolResult> => {
+      SHOW_REPORT_DESCRIPTION,
+      showReportShape,
+      async (params): Promise<ToolResult> => {
          const {
             environmentName,
             packageName,
@@ -567,41 +560,48 @@ export function registerReportAppTools(
                ),
             );
          }
-      }) as never,
+      },
+      {
+         title: "Show a report",
+         annotations: { readOnlyHint: true, openWorldHint: false },
+         _meta: {
+            ui: { resourceUri: REPORT_PANEL_URI },
+            // The key hosts read before `ui.resourceUri` existed.
+            "ui/resourceUri": REPORT_PANEL_URI,
+         },
+      },
    );
 
-   mcpServer.registerTool(
+   registerTool(
+      mcpServer,
       "report_api",
+      REPORT_API_DESCRIPTION,
+      reportApiShape,
+      async (args, extra: RequestExtra): Promise<ToolResult> => {
+         const answer = await answerReportApi(
+            args as ReportApiArgs,
+            deps,
+            extra,
+         );
+         return {
+            isError: answer.status >= 400,
+            // Hosts pass `structuredContent` to the panel; the text is for a
+            // client that shows tool results.
+            content: [
+               {
+                  type: "text" as const,
+                  text: `${args.operation}: ${answer.status}`,
+               },
+            ],
+            structuredContent: answer as unknown as Record<string, unknown>,
+         };
+      },
       {
          title: "Report panel API",
-         description: REPORT_API_DESCRIPTION,
-         inputSchema: reportApiShape,
          annotations: { readOnlyHint: true, openWorldHint: false },
          _meta: {
             ui: { resourceUri: REPORT_PANEL_URI, visibility: ["app"] },
          },
       },
-      instrumentTool(
-         "report_api",
-         async (args, extra: RequestExtra): Promise<ToolResult> => {
-            const answer = await answerReportApi(
-               args as ReportApiArgs,
-               deps,
-               extra,
-            );
-            return {
-               isError: answer.status >= 400,
-               // Hosts pass `structuredContent` to the panel; the text is for a
-               // client that shows tool results.
-               content: [
-                  {
-                     type: "text" as const,
-                     text: `${args.operation}: ${answer.status}`,
-                  },
-               ],
-               structuredContent: answer as unknown as Record<string, unknown>,
-            };
-         },
-      ) as never,
    );
 }
