@@ -66,6 +66,8 @@ export interface PlannedExtract {
    target: string;
    /** The managed connection `into=` names. */
    connection: string;
+   /** The table name `into=` names on it, as written. */
+   table: string;
    /** `<name>__x<16 hex>`, lower case. */
    address: string;
    /** How its target is named: a named query's name, `s.v` for a view, `s` for a query-shaped source. */
@@ -512,7 +514,15 @@ export function extractFindingOf(
       message: refusal.message,
       why: refusal.why ?? "",
       fix: refusal.fix ?? [],
+      into: extractIntoOf(planned),
    };
+}
+
+/** The target an extract's `into=` names, as its findings carry it. */
+export function extractIntoOf(
+   planned: Pick<PlannedExtract, "connection" | "table">,
+): NonNullable<ExtractFinding["into"]> {
+   return { connection: planned.connection, table: planned.table };
 }
 
 /**

@@ -72,6 +72,7 @@ const SHARED = [
    "ExtractDescription",
    "ExtractDescribedColumn",
    "ExtractNotice",
+   "ExtractInto",
 ];
 
 /** A v1 component in v0's words: its table, destination, manifest and plan-entry names, and no `tableId`. */
@@ -411,7 +412,15 @@ describe("the extracts contract", () => {
 
       it(`${name}: findings, fixes and edits have their pinned shapes`, () => {
          expect(keys(schemas.ExtractFinding)).toEqual(
-            sorted(["code", "severity", "location", "message", "why", "fix"]),
+            sorted([
+               "code",
+               "severity",
+               "location",
+               "message",
+               "why",
+               "fix",
+               "into",
+            ]),
          );
          expect(
             keys(schemas.ExtractFinding.properties?.location ?? {}),

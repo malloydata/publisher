@@ -23,7 +23,7 @@
  * to dimensions only (annotation_placement.ts).
  */
 
-import type { DocumentLocation } from "@malloydata/malloy";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import {
    INDEX_KEY_PATHS,
@@ -34,6 +34,7 @@ import {
    payloadsOnRoute,
    publisherRouteOf,
    PUBLISHER_ROUTES,
+   readRouteTag,
    tagPayloadKeys,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -343,4 +344,53 @@ function keyFindings(
       );
    }
    return findings;
+}
+
+/**
+ * What a dimension's `#(index)` declares, as the API reports it
+ * (`index.policy` on the compile response, `indexPolicy` on `…/entities`):
+ * each key present only when the note writes it. Undefined when no line is
+ * `#(index)`.
+ */
+export interface IndexPolicy {
+   refresh?: string;
+   freshness?: { window?: string; fallback?: string };
+}
+
+/** Where a field line read from the API's text is placed: its location is not carried. */
+const FIELD_NOTE: DocumentLocation = {
+   url: "internal://index",
+   range: {
+      start: { line: 0, character: 0 },
+      end: { line: 0, character: 0 },
+   },
+};
+
+/**
+ * The policy a field's annotation lines declare on `#(index)`, read through
+ * the registry's route reader (`readRouteTag`), the same parse the load's
+ * index checks make. A note that fails those checks fails the load, so a
+ * loaded field's note reads cleanly.
+ */
+export function indexPolicyOf(
+   lines: readonly string[],
+): IndexPolicy | undefined {
+   const notes = lines.map((line) => line.trim()).filter(isIndexNote);
+   if (notes.length === 0) return undefined;
+   const annotations = new Annotations({
+      notes: notes.map((text) => ({ text, at: FIELD_NOTE })),
+   } as unknown as ConstructorParameters<typeof Annotations>[0]);
+   const { tag } = readRouteTag(annotations, "index");
+   const refresh = tag.text("refresh");
+   const window = tag.text("freshness", "window");
+   const fallback = tag.text("freshness", "fallback");
+   return {
+      ...(refresh !== undefined && { refresh }),
+      ...((window !== undefined || fallback !== undefined) && {
+         freshness: {
+            ...(window !== undefined && { window }),
+            ...(fallback !== undefined && { fallback }),
+         },
+      }),
+   };
 }

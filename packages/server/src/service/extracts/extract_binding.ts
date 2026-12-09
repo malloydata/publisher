@@ -1374,6 +1374,10 @@ export class ExtractBoundConnection implements Connection {
             message: found.message,
             why: found.why ?? "",
             fix: found.fix ?? [],
+            into: {
+               connection: declaration.connection,
+               table: declaration.target,
+            },
          });
          const state = states?.get(target.address);
          const upstream = this.args.upstreamRefusal(target.address);
@@ -5014,6 +5018,7 @@ export class ExtractBinder {
             sourceID: `${d.queryName}@${d.modelPath}`,
             target: target.declared,
             connection: d.connection,
+            table: d.target,
             address: target.address,
             queryName: d.queryName,
             targetKind: d.targetKind,

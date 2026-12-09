@@ -46,6 +46,7 @@ function buildController(
          ...model,
       }),
       getModelFileText,
+      isBuildPlanUnavailable: () => true,
    };
    const fakeEnv = { getPackage: sinon.stub().resolves(fakePackage) };
    const fakeStore = fakeOf<PackageLookup>({

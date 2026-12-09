@@ -1205,6 +1205,11 @@ previous table, one with none answers `EXTRACT_AWAITING_BUILD`, and the router r
 
 There are two classes, and only refusals are `ExtractFinding` objects.
 
+Every `ExtractFinding` about a declared extract (a plan's `refusedSources` entry, a run's
+`SourceFailure`, the extract's `/status`) carries `into`, the target its `into=` names, as
+`{connection, table}`, the table as written. A describe request's findings name no declared target
+and carry none.
+
 **Declaration findings fail the load** of the package. They are never `ExtractFinding`s: each is
 reported only as a line `<file>:<line>: [<code>] <message>`, with a 1-based line, under "The
 package's #(extract) declarations cannot be bound:", in the package's load error. The fix is the

@@ -5,6 +5,7 @@ import { components } from "../api";
 import { ModelNotFoundError } from "../errors";
 import { logger } from "../logger";
 import type { PackageLookup } from "../service/environment_ports";
+import { withAnnotationFacts } from "../service/annotation_facts";
 import { lockedForCaller } from "../service/discovery_lock";
 import type { GivenValue } from "@malloydata/malloy";
 import type { VersionRef } from "../service/identity";
@@ -144,9 +145,13 @@ export class ModelController {
                return undefined;
             }),
       ]);
+      const withFacts = withAnnotationFacts(
+         compiled,
+         p.isBuildPlanUnavailable() ? undefined : p.getServedBuildPlan(),
+      );
       const shown = options.givens
-         ? withoutLockedSources(compiled, options.givens)
-         : compiled;
+         ? withoutLockedSources(withFacts, options.givens)
+         : withFacts;
       return sourceText === undefined ? shown : { ...shown, sourceText };
    }
 }
