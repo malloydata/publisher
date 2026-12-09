@@ -527,16 +527,17 @@ async function writeManifests(
    tables: string[],
    dir: string,
 ): Promise<boolean> {
+   // `…/build-plan` serves the plan on every build the harness compares,
+   // the anchor baseline included; the package response's inline copy is
+   // off by default.
    const r = await call(
       "GET",
-      `${s.api}/environments/${p.env}/packages/${p.pkg}?versionId=${p.version}`,
+      `${s.api}/environments/${p.env}/packages/${p.pkg}/build-plan?versionId=${p.version}`,
    );
    if (r.status !== 200) return false;
-   const plan = (
-      JSON.parse(r.body) as {
-         buildPlan?: { sources?: Record<string, BuildPlanSource> };
-      }
-   ).buildPlan;
+   const plan = JSON.parse(r.body) as {
+      sources?: Record<string, BuildPlanSource>;
+   };
    const persisted = Object.values(plan?.sources ?? {})
       .map((src) => ({
          name: src.name ?? String(src.sourceID ?? "").split("@")[0],

@@ -129,7 +129,7 @@ describe("package_load_metrics", () => {
 
       for (const [name, outcome] of [
          ["publisher_package_reload_duration_ms", "success"],
-         ["publisher_package_install_duration_ms", "failure"],
+         ["publisher_package_install_duration_ms", "failed"],
       ]) {
          expect((await harness.collectAttributes(name)).length).toBe(1);
          expect((await harness.collectHistogram(name, { outcome })).count).toBe(

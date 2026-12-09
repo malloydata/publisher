@@ -166,7 +166,7 @@ depends on steps 2 and 3. The rule reads the file's model-level notes, the same 
 compiled, failed to compile, or is text handed to the compile check or the save.
 
 What layout changes is how tiles are placed, and nothing else. Linear renders them one column wide, top
-to bottom, and ignores `colspan` and `break` (with a `notebook-tile-layout-ignored` warning); grid places
+to bottom, and ignores `colspan` and `break` (with a `report-tile-layout-ignored` warning); grid places
 them by `columns`, `colspan` and `break`.
 
 ## Tiles
@@ -199,17 +199,17 @@ controls the tile answers to (its `+ { where: … }` **binding**, see
 is what lets one modelled view sit at different widths, under different labels, on different reports.
 
 - **Quote every query entry.** `"seasonal -> revenue_trend"` is a string; unquoted, the tag does not
-  parse and no tile is read (`notebook-artifact-unparsed`).
+  parse and no tile is read (`report-artifact-unparsed`).
 - **A bare name** (`tiles=["overview"]`) names a model-level `query:` in the file.
 - **A tile is one query expression.** A linear report whose tile holds anything more (an `import`, a
-  second statement, a definition) is not shown, and the package carries a `notebook-cells-unreadable`
+  second statement, a definition) is not shown, and the package carries a `report-cells-unreadable`
   error naming the tile. Put imports and definitions in the report file itself.
 - **A `run:` statement in a report that lists `tiles` is never shown**, and the lint says so
-  (`notebook-layout-run`): define a view, list it, and delete the `run:`.
+  (`report-layout-run`): define a view, list it, and delete the `run:`.
 - **A tile expression is a string in an annotation, so the Malloy compiler never checks it.** Rename a
   view and the report still compiles; the tile fails at package load, where the lint names it. To see
-  the lint before saving, compile at `scope: "package"`, which returns its findings with code
-  `dashboard-lint`, each at the severity a load gives it. `scope: "file"` does not run it.
+  the lint before saving, compile at `scope: "package"`, which returns its findings, each under its
+  own code ([Report findings](#report-findings)) and at the severity a load gives it. `scope: "file"` does not run it.
 
 What tiles buy: a broken tile shows its error in place instead of blanking the page, a control change
 re-runs only the tiles that reference it, and each tile gets its own row and byte budget. The control
@@ -487,7 +487,7 @@ source: category_tiles is order_items extend {
 
 - **`layout="linear"` is required here**, because the tag lists tiles (see [Which layout](#which-layout)).
 - `dashboard { columns }` has no effect on a linear report, and a `colspan`, `break` or `rowspan` on a tile
-  entry is ignored with a warning (`notebook-tile-layout-ignored`).
+  entry is ignored with a warning (`report-tile-layout-ignored`).
 - **Write prose that frames questions, not findings about today's data.** "Revenue spiked 23% in March"
   is stale the next time the data refreshes; "How is revenue trending?" is not.
 - **A linear report is the natural home for a cross-model analysis.** The file compiles with all its
@@ -920,13 +920,13 @@ that are otherwise silent: a control that never appears, a click that goes nowhe
   `rowspan` that is not a positive integer, a property on an entry other than its layout, a
   `dashboard_columns=` inside the tag (not read; the width goes in `dashboard { columns }`); on a linear report, a `colspan`,
   `break` or `rowspan`
-  (`notebook-tile-layout-ignored`) and a `run:` beside `tiles` (`notebook-layout-run`); any property inside
+  (`report-tile-layout-ignored`) and a `run:` beside `tiles` (`report-layout-run`); any property inside
   the artifact tag that Publisher does not read.
 - **Text tiles.** An entry with no block, a block written twice, a non-integer `colspan` or `rowspan`, an
   unknown property on the entry, and a named block no entry lists.
-- **The tag and the prose.** An artifact tag that does not parse (`notebook-artifact-unparsed`, error);
-  a `#(markdown)` note with no statement to take it (`notebook-markdown-attached-nowhere`, error); a
-  floating or unnamed `(markdown)` note that no text tile shows (`notebook-markdown-block-unnamed`); each
+- **The tag and the prose.** An artifact tag that does not parse (`report-artifact-unparsed`, error);
+  a `#(markdown)` note with no statement to take it (`report-markdown-attached-nowhere`, error); a
+  floating or unnamed `(markdown)` note that no text tile shows (`report-markdown-block-unnamed`); each
   naming the line and the fix.
 - **The layout.** A `layout=` other than `grid` or `linear` (`report-layout-unknown`, error); a tag that
   sets `kind=`, which is no longer read and makes no report (`report-kind-removed`, error, with the
@@ -952,9 +952,74 @@ that are otherwise silent: a control that never appears, a click that goes nowhe
 
 That is the shape of the list rather than the whole of it: the findings on the package page are the
 authoritative set. Findings carry a `severity`, but `warn` is the ordinary default, so read the text, not
-the count. One message changes what the rest of the list means: **"Dashboard lint stopped early, so this
-list is incomplete"**. A tag that does not parse is reported for **syntax** only, and no finding carries a
+the count. One message changes what the rest of the list means: **"Report lint stopped early, so this
+list is incomplete"** (`report-lint-incomplete`). A tag that does not parse is reported for **syntax** only, and no finding carries a
 position, so an empty result is not proof that a tag is well formed.
+
+### Report findings
+
+Every report finding names its own code, so a client branches on the code, never on the message. The set is open; a client treats a code it does not know like any other warning of its severity. `.malloynb` files report under their own `malloynb-…` codes and `deprecated-malloynb-notebook`.
+
+| Code | Severity | Means |
+|---|---|---|
+| `report-unreadable` | error | A file carries an artifact tag but could not be read, so no report is served at its path. |
+| `report-lint-incomplete` | warn | The lint stopped early, or did not run at a compile, so the list is incomplete: treat a missing finding as unknown, not clean. |
+| `report-artifact-unparsed` | error | The `## artifact` tag does not parse, so the file is not a report. |
+| `report-tiles-missing` | error | A grid tag declares no `tiles=`, or an empty one, so the file produces no report. |
+| `report-artifact-on-view` | error | `# artifact` sits on a view, where it is not read; the tag is read at model level only. |
+| `report-kind-removed` | error | The tag sets `kind=`, which is no longer read; write `layout=`. |
+| `report-cells-removed` | error | A linear tag lists no `tiles`, the retired cell format, so the file is not a report. |
+| `report-layout-unknown` | error | `layout=` is neither `grid` nor `linear`. |
+| `report-annotation-unparsed` | warn | A model-level annotation line on the report does not parse, or was refused, so it has no effect. |
+| `report-artifact-property-unknown` | warn | A property in the artifact tag that Publisher does not read. |
+| `report-tile-property-unread` | warn | A tile entry carries a property other than its layout (`row`, `col`, `colspan`, `rowspan`, `break`). |
+| `report-tile-position-invalid` | warn | An entry's `row`, `col`, `colspan` or `rowspan` is not a positive integer, so it is ignored. |
+| `report-view-colspan-invalid` | warn | A view's `# colspan` is not a positive integer, so the tile spans one column. |
+| `report-dashboard-columns-undeclared` | warn | A `colspan` on a report that declares no `## dashboard { columns=N }`, so it is clamped to the viewer's default width. |
+| `report-tile-colspan-clamped` | warn | A `colspan` wider than the report's columns, clamped to them. |
+| `report-dashboard-columns-invalid` | warn | `## dashboard { columns=… }` is not a positive integer; the grid falls back to the default. |
+| `report-dashboard-columns-wide` | warn | `## dashboard { columns=… }` is wider than the builder offers; the reader still renders it. |
+| `report-tile-past-edge` | warn | A placed tile runs past the grid's right edge. |
+| `report-tiles-overlap` | warn | Two placed tiles cover each other. |
+| `report-tile-unresolved` | error | A plain `source -> view` or bare-name tile names nothing in the file. |
+| `report-tile-kind-missing` | error | A tile names a `##|(markdown)` block but has no `kind="text"`, so it is read as a query. |
+| `report-tile-off-surface` | error | A tile reads a source the package surface does not publish, so it will not load. |
+| `report-tile-compile-failed` | error | At a compile, a tile of the submitted document does not compile. |
+| `report-text-block-missing` | warn | A text tile has no `##|(markdown)` block of its name, so it shows nothing. |
+| `report-text-block-duplicate` | warn | A `##|(markdown)` block is written twice; only the first is shown. |
+| `report-givens-not-imported` | warn | A tile filters by a given the file does not import, so no control is shown and it stays at its default. |
+| `report-givens-start-not-imported` | warn | `artifact { givens { … } }` sets a starting value for a given the file does not import. |
+| `report-givens-tag-unparsed` | error | A given's annotation does not parse, so it loses its label, control, range and suggest. |
+| `report-givens-suggest-incomplete` | error | A given's `suggest` names no `query=` or `source=` it can fetch options from. |
+| `report-givens-suggest-query-missing` | error | A given's `suggest` names a query the file does not define. |
+| `report-givens-suggest-source-not-imported` | error | A given's `suggest` query reads a source the file does not import, so the control offers no options. |
+| `report-givens-suggest-source-missing` | error | A given's `suggest` names a source the file does not define. |
+| `report-givens-suggest-dimension-missing` | error | A given's `suggest` names a dimension its source does not have. |
+| `report-givens-suggest-off-surface` | error | A given's `suggest` reads a source the package surface does not publish, so its list is empty. |
+| `report-givens-not-enabled` | warn | A `given:` in a file that does not enable `##! experimental.givens`. |
+| `report-drill-target-missing` | error | A `# drill` names no destination (`to=`). |
+| `report-drill-target-invalid` | error | A `# drill` destination is not a plain path from the package root. |
+| `report-drill-target-unknown` | error | A `# drill` destination is not a report in the package. |
+| `report-drill-self-given-missing` | error | A `# drill { to=self }` whose given no model in the package declares. |
+| `report-on-surface` | warn | A report that `index.malloy` imports, or that `explores` lists. |
+| `report-layout-run` | warn | A `run:` beside `tiles`, which is never shown. |
+| `report-tile-layout-ignored` | warn | A `colspan`, `break` or `rowspan` on a linear report's entry. |
+| `report-columns-ignored` | warn | `dashboard { columns }` other than 1 on a linear report, which is always one column. |
+| `report-description-below-artifact` | warn | A `##"` description below `## artifact`, which is the description only because nothing sits above the tag. |
+| `report-markdown-attached-nowhere` | error | A `#(markdown)` note with no statement to take it. |
+| `report-markdown-block-unnamed` | warn | A floating or unnamed `(markdown)` note no text tile shows. |
+| `report-markdown-block-named` | warn | A name on a `(markdown)` block attached to a statement, which means nothing. |
+| `report-markdown-block-unreferenced` | warn | A named `##|(markdown)` block no tile lists. |
+| `report-markdown-nested` | warn | A `(markdown)` note inside a statement, where nothing reads it. |
+| `report-markdown-opener` | warn | A block or note that is not on the `(markdown)` route, so it is not shown as prose. |
+| `report-markdown-opener-text` | error | Text after a `(markdown)` opener that is not one valid name. |
+| `report-block-opener-spacing` | warn | A note opener with no space after its route, which Malloy drops. |
+| `report-block-closed-early` | warn | A body line that starts with `\|##`, which closes the block early. |
+| `report-block-swallows-run` | warn | A block that runs over another block's opener, so a closer was probably missed. |
+| `report-unterminated-block` | warn | A block never closed, so it runs to the end of the file. |
+| `report-text-after-closer` | warn | Text after a block's closer, which is dropped. |
+| `report-heading-line` | warn | A `##`-prefixed line read as model tags, not prose. |
+| `index-is-not-a-report` | error | A tagged root `index.malloy`; the tag is ignored. |
 
 **A file that does not compile fails the package, rather than appearing as a broken report.** The reload
 answers `424` with the compile error and the previously compiled package keeps serving, so the listing
@@ -1253,7 +1318,7 @@ the sources the document's own definitions join, so a document that compiles als
 In a model with an `#(authorize)` gate, a definition whose base is hidden, hidden and locked, or absent answers
 the same generic 404 whether or not a tile uses it. A tile expression is checked for the constructs `append`
 refuses (`duckdb.table(…)` and the like) before anything compiles it, and refused with a 400; a tile that does
-not parse, or that names a view or a source that does not exist, is a `tile-does-not-compile` problem carrying
+not parse, or that names a view or a source that does not exist, is a `report-tile-compile-failed` problem carrying
 the reason and a fix, and the document still comes back. A cell that names a source both gated and hidden from
 the caller answers 404 for the whole request.
 

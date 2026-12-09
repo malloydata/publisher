@@ -72,12 +72,12 @@ function reloadedSummary(pkg: Package): {
 }
 
 /**
- * Which path a reload took. `in-place` recompiles the tree already on disk and
+ * Which path a reload took. `recompiled` recompiles the tree already on disk and
  * leaves it alone; `reinstalled` re-fetches from the package's install location,
  * which overwrites on-disk edits. `unchanged` answers for a published version,
  * which is immutable: nothing is recompiled or re-fetched.
  */
-export type PackageReloadMode = "in-place" | "reinstalled" | "unchanged";
+export type PackageReloadMode = "recompiled" | "reinstalled" | "unchanged";
 
 /**
  * The environment's version rules, or a 503 naming it. A publish from a
@@ -181,6 +181,7 @@ export class PackageController {
          // read that another reload could race.
          metadata = {
             ...reloaded.metadata,
+            reloadMode: reloaded.mode,
             servedRevision: reloaded.operational.servedRevision,
             sourceContentSha: reloaded.operational.sourceContentSha,
             ...(reloaded.materializationSummary && {
@@ -417,7 +418,7 @@ export class PackageController {
 
    /**
     * Reload a package and report which path ran: a reinstall overwrites
-    * on-disk edits and an in-place reload does not, so a caller surfacing the
+    * on-disk edits and a recompile does not, so a caller surfacing the
     * reload must be able to say which happened.
     */
    public async reloadPackage(
@@ -435,7 +436,7 @@ export class PackageController {
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {
-         recordPackageReload(trigger, "failure");
+         recordPackageReload(trigger, "failed");
          throw error;
       }
    }
@@ -528,7 +529,7 @@ export class PackageController {
       return {
          metadata: _package.getPackageMetadata(),
          operational: _package.getOperationalFields(),
-         mode: "in-place",
+         mode: "recompiled",
          ...reloadedSummary(_package),
       };
    }
@@ -708,9 +709,7 @@ export class PackageController {
          });
          if (
             answered.status >= 500 &&
-            !(error instanceof PackageAdmissionRefusedError) &&
-            // The environment is not ready, not the package broken.
-            !(error instanceof VersionRegistryUnboundError)
+            !(error instanceof PackageAdmissionRefusedError)
          ) {
             environment.recordPackageAddFailure(
                packageName,

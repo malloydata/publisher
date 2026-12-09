@@ -923,9 +923,9 @@ type TableKind = Exclude<StoredTableKind, "query">;
 export type TableOrigin = Exclude<StoredTableKind, "pair">;
 
 /**
- * Whether an `origin` names a rollup: `rollup`, or `preaggregate`, the word
- * releases before this one wrote, which a host may still echo back on a
- * manifest entry it stored.
+ * Whether an `origin` names a rollup: `rollup`, or `preaggregate`, which
+ * Publisher never writes but accepts on a manifest entry a host stored from
+ * an older release and echoes back.
  */
 export function isRollupOrigin(origin: string | null | undefined): boolean {
    return origin === "rollup" || origin === "preaggregate";

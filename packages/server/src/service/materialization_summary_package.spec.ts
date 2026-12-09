@@ -204,7 +204,7 @@ source: internal_orders is ${ROWS} -> { select: id }
       // Bound by this server's own run, the failure stands (an older table).
       expect(staging()?.state).toBe("failed");
       mz.markManifestBound("gs://bucket/manifest.json");
-      expect(staging()).toMatchObject({ state: "built", serves: "serves" });
+      expect(staging()).toMatchObject({ state: "bound", serves: "serves" });
    });
 
    it("reports a source whose last build failed, until a build of it lands", async () => {

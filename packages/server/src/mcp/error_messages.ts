@@ -5,6 +5,7 @@ import {
    AccessDeniedError,
    InvalidQueryRequestError,
    internalFailureText,
+   type ErrorDetailFields,
 } from "../errors";
 import { redactSecrets } from "../redaction";
 import {
@@ -18,6 +19,12 @@ export interface ErrorDetails {
    suggestions: string[];
    /** The `reason` the same error's REST body carries, for a client that branches on it. */
    reason?: string;
+   /**
+    * The fields the same error's REST body carries beside `reason`, under
+    * their v0 names (`refusalReason`, `unbuiltReason`, `extract`,
+    * `extractFindings`, `problems`). Absent when it carries none.
+    */
+   details?: ErrorDetailFields;
 }
 
 /**
@@ -228,7 +235,7 @@ function refineForMalloyText(
          const { query } = matched;
          return [
             `Suggestion: Named query '${query}' was not found. Verify its definition (e.g., \`query: ${query} is source_name -> { ... }\`) within the model '${modelIdentifier}'.`,
-            `Suggestion: Check the spelling of '${query}'. Ensure it's a named query (defined with \`query:\`), not a view. List them with get_context: pass search_targets [{"target_type": "view"}], which covers named queries too.`,
+            `Suggestion: Check the spelling of '${query}'. Ensure it's a named query (defined with \`query:\`), not a view. List them with get_context: pass search_targets [{"target_type": "query"}].`,
             ...generic,
          ];
       }

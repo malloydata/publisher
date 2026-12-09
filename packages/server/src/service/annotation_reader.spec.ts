@@ -8,6 +8,7 @@ import { Annotations } from "@malloydata/malloy";
 import {
    codedLine,
    codesOfLines,
+   deprecatedRouteCode,
    findingSeverity,
    isIndexFamilyNote,
    isIndexNote,
@@ -284,11 +285,13 @@ describe("the materialization v2 routes", () => {
          "storage",
       ]);
       // `#(preaggregate)` is its retired spelling: every note on it fails the
-      // load, with the rewrite to `#(rollup)`.
+      // load as `preaggregate-retired`, with the rewrite to `#(rollup)`.
       expect(PUBLISHER_ROUTES.preaggregate).toMatchObject({
          aliasOf: "rollup",
          retired: true,
+         deprecation: "fail",
       });
+      expect(deprecatedRouteCode("preaggregate")).toBe("preaggregate-retired");
       expect([...MATERIALIZE_V2_ROUTES].sort()).toEqual([
          "materialize",
          "rollup",

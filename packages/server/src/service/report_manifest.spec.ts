@@ -15,7 +15,6 @@ import {
    lintDrillTargets,
    lintGivenTags,
    lintSelfDrills,
-   isUnparsedReportTagFinding,
    lintUndiscoveredReport,
    motlyAnnotations,
    quoteFilterLiterals,
@@ -1567,15 +1566,12 @@ describe("service/report_manifest lint", () => {
          );
          expect(findings).toEqual([
             {
+               code: "report-artifact-unparsed",
                subject: "broken",
                severity: "error",
                message: expect.stringContaining("treated as a shared include"),
             },
          ]);
-         // Package reload and compile drop the notebook lint's copy of this
-         // finding by recognizing it, so the recognizer must match what the
-         // lint actually says, whatever the wording.
-         expect(isUnparsedReportTagFinding(findings[0].message)).toBe(true);
       });
 
       it("recognizes only the unparsed-tag finding as one", () => {
@@ -1588,7 +1584,7 @@ describe("service/report_manifest lint", () => {
             }),
          );
          expect(findings).toHaveLength(1);
-         expect(isUnparsedReportTagFinding(findings[0].message)).toBe(false);
+         expect(findings[0].code).toBe("report-tiles-missing");
       });
    });
 
@@ -1704,6 +1700,7 @@ describe("service/report_manifest lint", () => {
          ]);
          expect(findings).toEqual([
             {
+               code: "report-drill-self-given-missing",
                subject: "orders.warehouse",
                severity: "error",
                message: expect.stringContaining('a given "warehouse"'),

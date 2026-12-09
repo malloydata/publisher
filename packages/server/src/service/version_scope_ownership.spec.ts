@@ -146,7 +146,7 @@ describe("a publisher.json that is not a JSON object", () => {
       );
       expect(refused).toBeInstanceOf(PackageVersionError);
       expect((refused as PackageVersionError).reason).toBe(
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       expect((refused as Error).message).toContain("expected a JSON object");
    });

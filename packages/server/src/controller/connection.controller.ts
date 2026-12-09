@@ -1983,6 +1983,7 @@ export class ConnectionController {
             recordQueryCapExceeded("rows", "connection_sql");
             throw new PayloadTooLargeError(
                `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
+               "rows",
             );
          }
 

@@ -857,6 +857,22 @@ describe("get_context discovery tiers", () => {
       expect(payload.warnings).toBeUndefined();
    });
 
+   it("a package with sources but no named queries is not reported as a curation gap for a query target", async () => {
+      const handler = captureHandler({
+         getEnvironment: async () => envWith(async () => mockPackage),
+      });
+      const payload = parse(
+         await handler({
+            search_targets: [{ target_type: "query" }],
+            scopes: [{ environment: "malloy-samples", package: "ecommerce" }],
+         }),
+      );
+      expect(payload.sources).toEqual([]);
+      const warnings = (payload.warnings ?? []).join(" ");
+      expect(warnings).not.toContain("curation gap");
+      expect(warnings).toContain("publishes sources but no query matches");
+   });
+
    it("an unsearchable target type is not reported as a curation gap", async () => {
       // `dimensional_value` selects no kinds, so the listing is empty for a
       // reason that has nothing to do with curation -- and the package here
@@ -1985,7 +2001,7 @@ describe("get_context discovery under a lock (secure givens)", () => {
       );
       expect(payload.sources).toEqual([]);
       const warnings = payload.warnings.join(" ");
-      expect(warnings).toContain("curation gap");
+      expect(warnings).toContain("publishes sources but no dimension matches");
       expect(warnings).not.toContain("admits the givens");
    });
 
@@ -3068,6 +3084,67 @@ describe("get_context converged request shape", () => {
             )
             .sort(),
       ).toEqual(["customers", "orders"]);
+   });
+
+   it("a query target lists named queries alone", async () => {
+      const withQuery = () =>
+         captureConverged({
+            getEnvironment: async () =>
+               envWith(async () => ({
+                  listModels: async () => [{ path: "m.malloy" }],
+                  getModel: () => ({
+                     ...convergedModel,
+                     getSourceInfos: () => [
+                        {
+                           ...convergedModel.getSourceInfos()[0],
+                           schema: {
+                              fields: [
+                                 ...convergedModel.getSourceInfos()[0].schema
+                                    .fields,
+                                 {
+                                    kind: "view",
+                                    name: "revenue_by_category",
+                                    annotations: [
+                                       "#(doc) Revenue broken down by category.",
+                                    ],
+                                 },
+                              ],
+                           },
+                        },
+                        convergedModel.getSourceInfos()[1],
+                     ],
+                     getQueries: () => [
+                        {
+                           name: "revenue_rollup",
+                           sourceName: "orders",
+                           annotations: ["#(doc) Revenue rolled up."],
+                        },
+                     ],
+                  }),
+               })),
+         });
+      // Ranking a query target is engine.spec.ts's; this is the listing.
+      const queries = rankedEntities(
+         parse(
+            await withQuery()({
+               search_targets: [{ target_type: "query" }],
+               scopes: scope,
+            }),
+         ),
+      );
+      expect(queries.map((e) => `${e.entity_type}:${e.name}`)).toEqual([
+         "query:revenue_rollup",
+      ]);
+      // A view target keeps covering both.
+      const views = rankedEntities(
+         parse(
+            await withQuery()({
+               search_targets: [{ target_type: "view" }],
+               scopes: scope,
+            }),
+         ),
+      ).map((e) => e.name);
+      expect(views.sort()).toEqual(["revenue_by_category", "revenue_rollup"]);
    });
 
    it("narrows to one source when the scope names it", async () => {

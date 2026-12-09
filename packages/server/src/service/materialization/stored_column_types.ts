@@ -35,12 +35,6 @@ import { fromSubselect } from "./subselect";
 import type { Binding } from "./domain/binding";
 import type { StoredColumn } from "./domain/table_plans";
 
-/**
- * The `code` of the package warning, and of the build and serve log lines, for
- * a stored column whose type does not serve as its declared type.
- */
-export const STORED_COLUMN_TYPE_MISMATCH_CODE = "storage-column-type-mismatch";
-
 /** A column as Malloy declares it: its name and Malloy basic type. */
 export interface DeclaredColumn {
    name: string;

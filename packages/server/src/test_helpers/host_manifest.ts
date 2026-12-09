@@ -5,7 +5,7 @@
  * A manifest entry as a well-behaved host sends it. The bind compares each
  * bound database table's columns, as its warehouse holds them now, with the
  * types its build recorded, and leaves out a table whose entry records none
- * (`types_unrecorded`, docs/materialization.md): a colocated (database) entry
+ * (`contract_missing`, docs/materialization.md): a database entry
  * carries its `nativeSchema`, a `storage=` entry its `schema`. A fixture that
  * binds a host manifest builds its entries through here, so it binds as a
  * host must; a fixture whose point is a typeless entry builds it by hand.

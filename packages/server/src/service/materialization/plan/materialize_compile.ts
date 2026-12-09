@@ -1670,6 +1670,7 @@ function nextRound(
          {
             modelPath,
             sourceName: plan.sourceName,
+            count: 1,
             code: errorCodeOf(error),
             ...compileProblemFields(error),
          },
@@ -1714,10 +1715,11 @@ function nextRound(
       // refused, never built over the raw chain.
       reportPlanDiagnostic(
          "warn",
-         "extensions_not_over_parents",
+         "extension_not_over_parent",
          "Extension tables of a #(materialize) model did not compile over their parents' build sources; they are refused",
          {
             modelPath,
+            count: plans.filter((p) => p.buildsOver).length,
             code: errorCodeOf(error),
             ...compileProblemFields(error),
          },

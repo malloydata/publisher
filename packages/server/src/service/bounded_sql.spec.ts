@@ -44,10 +44,19 @@ import { managedTablesReadableOn } from "./same_catalog_tables";
 
 const ELEVEN = Array.from({ length: 11 }, (_, i) => i);
 
+// A file of its own per connection: every `:memory:` DuckDBConnection in a
+// process shares one instance (the share key leaves out the connection's
+// name), which outlives this file while any other spec holds a connection
+// to it. The schemas, the COLLATE NOCASE table and the databases attached
+// here would then be seen by later specs that read the instance's catalog.
+const DUCKDB_DIR = mkdtempSync(join(tmpdir(), "bounded-sql-"));
+let duckdbFiles = 0;
+afterAll(() => rmSync(DUCKDB_DIR, { recursive: true, force: true }));
+
 function duckdb(): DuckDBConnection {
    return new DuckDBConnection(
       `bounded_${Date.now()}_${Math.random()}`,
-      ":memory:",
+      join(DUCKDB_DIR, `${duckdbFiles++}.duckdb`),
    );
 }
 

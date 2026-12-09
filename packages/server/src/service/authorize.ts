@@ -829,6 +829,7 @@ export type RowLevelGateRejectionCause =
    // Non-fatal load warnings W1/W2 (`validateSourceLineGateGivenUsage`).
    | "source_line_gate_no_given_reference"
    | "source_line_gate_negated_membership"
+   | "source_line_gate_unchecked"
    // Fatal at load: the retired quoted-string form.
    | "legacy_string_gate"
    | "given_usage_unresolvable"
@@ -856,6 +857,7 @@ export const ROW_LEVEL_GATE_REJECTION_CAUSES =
       "entry_point_unexpressible",
       "source_line_gate_no_given_reference",
       "source_line_gate_negated_membership",
+      "source_line_gate_unchecked",
       "legacy_string_gate",
       "given_usage_unresolvable",
       "unclassifiable_condition",

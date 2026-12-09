@@ -167,7 +167,7 @@ function tileProblem(
    cause: "parse" | "compile",
 ): LogMessage {
    return {
-      code: "tile-does-not-compile",
+      code: "report-tile-compile-failed",
       severity: "error",
       message:
          `Tile "${expression}" ${cause === "parse" ? "could not be parsed" : "does not compile"}: ${reason.replace(/\.?\s*$/, ".")} ` +

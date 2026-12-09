@@ -99,6 +99,7 @@ import {
    ManifestEntry,
    RefusedSource,
    SourceFailure,
+   type SourceFailureCode,
    entryDestination,
 } from "../domain/types";
 import { sourceIncrementalRefresh } from "./incremental_build";
@@ -1361,7 +1362,8 @@ function settleRefusals(run: InstructedRun): {
 }
 
 /** `SourceFailure.code` of an instruction no planned source resolves to. */
-export const INSTRUCTION_UNRESOLVED_CODE = "instruction_unresolved";
+export const INSTRUCTION_UNRESOLVED_CODE: SourceFailureCode =
+   "instruction_unresolved";
 
 /**
  * Fail every instruction no source in the run's plan resolved to, so each

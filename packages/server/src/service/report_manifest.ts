@@ -1080,10 +1080,53 @@ export function buildReportManifest(
 }
 
 /**
+ * Every code a report's lint reports that this module produces
+ * (docs/reports.md, "Report findings"). The text lint's codes are
+ * `notebook_lint.ts`'s; the package's own (`report-unreadable`,
+ * `report-tile-off-surface`, `report-givens-suggest-off-surface`,
+ * `report-lint-incomplete`) are `package.ts`'s.
+ */
+export const REPORT_LINT_CODES = [
+   "report-annotation-unparsed",
+   "report-artifact-property-unknown",
+   "report-tile-property-unread",
+   "report-tile-position-invalid",
+   "report-dashboard-columns-undeclared",
+   "report-tile-colspan-clamped",
+   "report-text-block-missing",
+   "report-tile-past-edge",
+   "report-tiles-overlap",
+   "report-text-block-duplicate",
+   "report-view-colspan-invalid",
+   "report-dashboard-columns-invalid",
+   "report-dashboard-columns-wide",
+   "report-tile-kind-missing",
+   "report-tile-unresolved",
+   "report-givens-not-imported",
+   "report-givens-start-not-imported",
+   "report-givens-suggest-incomplete",
+   "report-givens-suggest-query-missing",
+   "report-givens-suggest-source-not-imported",
+   "report-givens-suggest-source-missing",
+   "report-givens-suggest-dimension-missing",
+   "report-givens-tag-unparsed",
+   "report-artifact-unparsed",
+   "report-tiles-missing",
+   "report-artifact-on-view",
+   "report-drill-target-missing",
+   "report-drill-target-invalid",
+   "report-drill-target-unknown",
+   "report-drill-self-given-missing",
+] as const;
+
+export type ReportLintCode = (typeof REPORT_LINT_CODES)[number];
+
+/**
  * One load-time lint finding, in the shape the package-warnings surface serves.
  * `model` is filled in by the caller, which knows the file.
  */
 export interface ReportLintFinding {
+   code: ReportLintCode;
    /**
     * What the finding is about: a dashboard slug, a tile, a dimension. For a
     * `# drill` finding, where the tag is declared (not `target`, which here
@@ -1119,8 +1162,11 @@ export function lintReport(
 ): ReportLintFinding[] {
    const findings: ReportLintFinding[] = [];
    const slug = manifest.name;
-   const add = (message: string, severity: "error" | "warn" = "warn") =>
-      findings.push({ subject: slug, message, severity });
+   const add = (
+      code: ReportLintCode,
+      message: string,
+      severity: "error" | "warn" = "warn",
+   ) => findings.push({ code, subject: slug, message, severity });
 
    // The file's own model-level notes: the tag and every line beside it.
    const ownTag = motlyTag(facts.modelAnnotations);
@@ -1133,6 +1179,7 @@ export function lintReport(
    // covers only files that produced no dashboard, so this path must say it.
    for (const message of new Set(motlyParseErrors(facts.modelAnnotations))) {
       add(
+         "report-annotation-unparsed",
          `Annotation ${describeParseFailure(message)}, so that line had no ` +
             `effect on this dashboard.`,
       );
@@ -1144,6 +1191,7 @@ export function lintReport(
    for (const property of Object.keys(artifactTag?.dict ?? {})) {
       if (ARTIFACT_PROPERTIES.has(property)) continue;
       add(
+         "report-artifact-property-unknown",
          `\`${property}\` in the artifact tag does nothing in Publisher` +
             (ARTIFACT_PROPERTY_REPLACEMENTS[property]
                ? `. ${ARTIFACT_PROPERTY_REPLACEMENTS[property]}`
@@ -1168,6 +1216,7 @@ export function lintReport(
          // malloy-text: markdown code formatting in a lint message, not Malloy
          const named = carried.map((property) => `\`${property}\``).join(", ");
          add(
+            "report-tile-property-unread",
             `\`${label}\` in \`tiles=[…]\` carries ${named}, which Publisher does not read: ` +
                `a tile's entry reads only \`row\`, \`col\`, \`colspan\`, \`rowspan\` and \`break\`.` +
                (kind === "text"
@@ -1184,6 +1233,7 @@ export function lintReport(
             positiveInteger(tagNumeric(entry, property)) === undefined
          ) {
             add(
+               "report-tile-position-invalid",
                `${property} on ${tile} in \`tiles=[…]\` must be a positive integer, so it is ignored.`,
             );
          }
@@ -1194,12 +1244,14 @@ export function lintReport(
          const columns = manifest.dashboardColumns;
          if (columns === undefined) {
             add(
+               "report-dashboard-columns-undeclared",
                `colspan=${colspan} on ${tile} needs a grid to span. This ` +
                   `report declares no # dashboard { columns=N }, so it lays out ` +
                   `at the viewer's default width and every colspan is clamped to it.`,
             );
          } else if (colspan > columns) {
             add(
+               "report-tile-colspan-clamped",
                `colspan=${colspan} on ${tile} exceeds the ${columns} columns ` +
                   `of this report and is clamped to ${columns}. Widen ` +
                   `# dashboard { columns=… } or lower the colspan.`,
@@ -1209,6 +1261,7 @@ export function lintReport(
       if (kind !== "text") continue;
       if (!textBlocks.some((block) => block.name === label)) {
          add(
+            "report-text-block-missing",
             `text tile \`${label}\` has no \`##|(markdown) ${label}\` block, so it shows nothing. ` +
                `Fix: write that block, with the text on the lines below its opener and \`|##\` after.`,
          );
@@ -1231,6 +1284,7 @@ export function lintReport(
       for (const tile of placed) {
          if (columns !== undefined && tile.col + tile.colspan - 1 > columns) {
             add(
+               "report-tile-past-edge",
                `\`${tile.name}\` at col=${tile.col} with colspan=${tile.colspan} runs past the ` +
                   `${columns} columns of this report. Move it left or narrow it.`,
             );
@@ -1246,6 +1300,7 @@ export function lintReport(
                y.row < x.row + x.rowspan;
             if (overlaps) {
                add(
+                  "report-tiles-overlap",
                   `\`${x.name}\` and \`${y.name}\` are placed over each other, so one is ` +
                      `drawn on top of the other. Move one, or change a colspan or rowspan.`,
                );
@@ -1270,6 +1325,7 @@ export function lintReport(
    for (const { name } of textBlocks) {
       if (seenBlocks.has(name)) {
          add(
+            "report-text-block-duplicate",
             `the \`##|(markdown) ${name}\` block is written twice, and only the first is shown. Fix: rename or delete the second.`,
          );
       }
@@ -1289,6 +1345,7 @@ export function lintReport(
       if (colspan === undefined) {
          const raw = tagText(tag, "colspan");
          add(
+            "report-view-colspan-invalid",
             `# colspan on "${tile}" must be a positive integer, got ` +
                `${raw === undefined ? "a value that could not be read" : JSON.stringify(raw)}. ` +
                `The tile spans one column.`,
@@ -1300,12 +1357,14 @@ export function lintReport(
       // narrow default. The default is the viewer's, so it is not named.
       if (columns === undefined) {
          add(
+            "report-dashboard-columns-undeclared",
             `# colspan=${colspan} on "${tile}" needs a grid to span. This ` +
                `dashboard declares no # dashboard { columns=N }, so it lays out ` +
                `at the viewer's default width and every colspan is clamped to it.`,
          );
       } else if (colspan > columns) {
          add(
+            "report-tile-colspan-clamped",
             `# colspan=${colspan} on "${tile}" exceeds the ${columns} columns ` +
                `of this dashboard and is clamped to ${columns}. Widen ` +
                `# dashboard { columns=… } or lower the colspan.`,
@@ -1322,12 +1381,14 @@ export function lintReport(
          // `tagText` is undefined for a bad literal; never print "undefined".
          const raw = tagText(columnsTag, "columns");
          add(
+            "report-dashboard-columns-invalid",
             `# dashboard { columns=… } must be a positive integer, got ` +
                `${raw === undefined ? "a value that could not be read" : JSON.stringify(raw)}. ` +
                `The grid falls back to the default.`,
          );
       } else if (width > MAX_BUILDER_COLUMNS) {
          add(
+            "report-dashboard-columns-wide",
             `# dashboard { columns=${width} } is wider than the builder offers (${MAX_BUILDER_COLUMNS}); the reader still renders it.`,
          );
       }
@@ -1347,6 +1408,7 @@ export function lintReport(
          textBlocks.some((block) => block.name === parts.name)
       ) {
          add(
+            "report-tile-kind-missing",
             `tile "${tile}" names the ##|(markdown) ${tile} block but has no kind="text", so it is read as a query. Fix: write "${tile}" { kind="text" }`,
             "error",
          );
@@ -1359,7 +1421,11 @@ export function lintReport(
                   ? `source "${parts.source}" has no view "${parts.view}"`
                   : `no source "${parts.source}" in this file`
                : `no query named "${parts.name}" in this file`;
-         add(`tile "${tile}" does not resolve: ${detail}.`, "error");
+         add(
+            "report-tile-unresolved",
+            `tile "${tile}" does not resolve: ${detail}.`,
+            "error",
+         );
       }
 
       // A given reached only through an import chain has no control and stays
@@ -1370,6 +1436,7 @@ export function lintReport(
       ).filter((name) => !facts.givens.has(name));
       for (const name of unbindable) {
          add(
+            "report-givens-not-imported",
             `tile "${tile}" filters by given "${name}", which this file does ` +
                `not import, so no control is shown for it and it stays at its ` +
                `default. Add it to an import in ${facts.modelPath}.`,
@@ -1384,6 +1451,7 @@ export function lintReport(
    for (const name of Object.keys(manifest.startingGivens ?? {})) {
       if (facts.givens.has(name)) continue;
       add(
+         "report-givens-start-not-imported",
          `'artifact { givens { ${name}=… } }' sets a starting value for given ` +
             `"${name}", which this file does not import, so the value is ` +
             `dropped at query time and the dashboard opens at the ` +
@@ -1408,6 +1476,7 @@ export function lintReport(
                  ? `source= alone names no column to read options from`
                  : `it names neither a query= nor a source=`;
             add(
+               "report-givens-suggest-incomplete",
                `given "${spec.name}" declares a suggest that cannot fetch ` +
                   `options: ${missing}. Use query=, source= with dimension=, ` +
                   `or query= with dimension=. No control options are offered ` +
@@ -1423,6 +1492,7 @@ export function lintReport(
          );
          if (!named) {
             add(
+               "report-givens-suggest-query-missing",
                `given "${spec.name}" suggests options from query ` +
                   `"${suggest.query}", which this file does not define.`,
                "error",
@@ -1435,6 +1505,7 @@ export function lintReport(
             // compiles and loads clean, but the picker answers "Undefined
             // source" the first time a reader opens it.
             add(
+               "report-givens-suggest-source-not-imported",
                `given "${spec.name}" suggests options from query ` +
                   `"${suggest.query}", which reads source ` +
                   `"${named.sourceName}" that this file does not import. The ` +
@@ -1449,6 +1520,7 @@ export function lintReport(
          const fields = facts.sourceFields.get(suggest.source);
          if (!fields) {
             add(
+               "report-givens-suggest-source-missing",
                `given "${spec.name}" suggests options from source ` +
                   `"${suggest.source}", which this file does not define.`,
                "error",
@@ -1458,6 +1530,7 @@ export function lintReport(
             !fields.has(suggest.dimension)
          ) {
             add(
+               "report-givens-suggest-dimension-missing",
                `given "${spec.name}" suggests options from ` +
                   `"${suggest.source} -> ${suggest.dimension}", but that ` +
                   `source has no field "${suggest.dimension}".`,
@@ -1492,22 +1565,9 @@ const TAG_DISCARDED =
 
 const TAG_UNPARSED_PREFIX = "Tag ";
 
-/** The one place {@link lintUndiscoveredReport}'s unparsed-tag message is
- *  built, so {@link isUnparsedReportTagFinding} reads the same pieces. */
+/** {@link lintUndiscoveredReport}'s message for a tag that does not parse. */
 function unparsedTagMessage(parseError: string): string {
    return `${TAG_UNPARSED_PREFIX}${describeParseFailure(parseError)}, ${TAG_DISCARDED}`;
-}
-
-/**
- * Whether a finding is {@link lintUndiscoveredReport}'s report of a tag that
- * does not parse, which the notebook lint also reports. Read from the message
- * because package warnings carry no code; it matches the constants
- * {@link unparsedTagMessage} builds from.
- */
-export function isUnparsedReportTagFinding(message: string): boolean {
-   return (
-      message.startsWith(TAG_UNPARSED_PREFIX) && message.endsWith(TAG_DISCARDED)
-   );
 }
 
 /**
@@ -1527,7 +1587,12 @@ export function lintUndiscoveredReport(
    );
    const findings: ReportLintFinding[] = Array.from(
       new Set(messages),
-      (message) => ({ subject, message, severity: "error" as const }),
+      (message) => ({
+         code: "report-artifact-unparsed" as const,
+         subject,
+         message,
+         severity: "error" as const,
+      }),
    );
    if (findings.length > 0) return findings;
 
@@ -1540,6 +1605,7 @@ export function lintUndiscoveredReport(
    );
    if (modelArtifact && factsReportTag(facts).status === "report") {
       findings.push({
+         code: "report-tiles-missing",
          subject,
          message:
             `${describeTilelessModelArtifact(modelArtifact)}, so this file ` +
@@ -1564,6 +1630,7 @@ function lintArtifactOnView(facts: ReportModelFacts): ReportLintFinding[] {
    for (const [view, annotations] of facts.viewAnnotations) {
       if (!routeGroup(motlyTag(annotations), "artifact")) continue;
       findings.push({
+         code: "report-artifact-on-view",
          subject,
          message:
             `'# artifact' on view '${view}' is not read: Publisher reads the ` +
@@ -1604,6 +1671,7 @@ export function lintGivenTags(
       for (const [name, declaration] of file.givens) {
          for (const message of motlyParseErrors(declaration.annotations)) {
             findings.set(`${name}|${message}`, {
+               code: "report-givens-tag-unparsed",
                subject: name,
                message:
                   `given "${name}" has an annotation that ` +
@@ -1680,6 +1748,7 @@ export function lintDrillTargets(
          const where = `${drill.source}.${drill.dimension}`;
          if (drill.to.length === 0) {
             findings.set(where, {
+               code: "report-drill-target-missing",
                subject: where,
                message: `# drill on ${where} names no destination (to=…).`,
                severity: "error",
@@ -1690,6 +1759,9 @@ export function lintDrillTargets(
             const resolved = resolveDrillDestination(destination, reportPaths);
             if (resolved.kind !== "unresolved") continue;
             findings.set(`${where}|${destination}`, {
+               code: resolved.malformed
+                  ? "report-drill-target-invalid"
+                  : "report-drill-target-unknown",
                subject: where,
                message: resolved.malformed
                   ? `# drill on ${where} targets "${destination}", which is not ` +
@@ -1747,6 +1819,7 @@ export function lintSelfDrills(
          if (surfaced.has(given.toLowerCase())) continue;
          const where = `${drill.source}.${drill.dimension}`;
          findings.set(where, {
+            code: "report-drill-self-given-missing",
             subject: where,
             message:
                `# drill on ${where} has to=self, but no model in this ` +

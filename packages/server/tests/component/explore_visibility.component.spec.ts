@@ -21,6 +21,7 @@
  */
 import { unrecordedAudit } from "../../src/service/access_record";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -803,59 +804,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
       }
    });
 
-   it("does not count a served notebook or dashboard among the models a broken surface refuses", async () => {
-      writeManifest({});
-      fs.mkdirSync(path.join(tempDir, "notebooks"));
-      fs.mkdirSync(path.join(tempDir, "dashboards"));
-      fs.writeFileSync(
-         path.join(tempDir, "orders.malloy"),
-         `source: orders is duckdb.sql("select 1 as id")\nexport { orders }`,
-      );
-      fs.writeFileSync(
-         path.join(tempDir, "notebooks/nb.malloy"),
-         `## artifact { layout="linear" tiles=[] }\nsource: nb is duckdb.sql("select 1 as id")\n`,
-      );
-      fs.writeFileSync(
-         path.join(tempDir, "dashboards/d.malloy"),
-         `## artifact { tiles=["dq -> v"] }\nsource: dq is duckdb.sql("select 1 as id") extend { view: v is { group_by: id } }\n`,
-      );
-      fs.writeFileSync(
-         path.join(tempDir, "index.malloy"),
-         `import "orders.malloy"\nexport { orders }`,
-      );
-      const { malloyConfig, duckdb } = duckdbMalloyConfig();
-      try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
-         fs.writeFileSync(
-            path.join(tempDir, "index.malloy"),
-            `import "orders.malloy"\nexport { ordrs }`,
-         );
-         await pkg.reloadAllModels({});
-         expect(pkg.getReportLayout("notebooks/nb.malloy")).toBe("linear");
-         expect(
-            pkg
-               .listReports()
-               .filter((r) => r.layout === "grid")
-               .map((r) => r.path),
-         ).toEqual(["dashboards/d.malloy"]);
-         expect(pkg.brokenSurfaceWarnings()[0].message).toContain(
-            "including the 1 that compiled",
-         );
-      } finally {
-         await duckdb.close();
-      }
-   });
-
-   it("explains itself when a broken index.malloy takes the whole package down", async () => {
-      // `reloadAllModels` DIRECTLY, which is the narrow path this warning is
-      // for: it installs a placeholder for the file that failed and does not
-      // go through Environment.loadPackage, so the package keeps serving with
-      // an empty surface and is never marked stale. Verified against a live
-      // server: first load fails the package outright (loadErrors), and every
-      // author-facing reload -- watcher, MCP reload_package, REST ?reload=true
-      // -- goes through loadPackage, which keeps the last good model and
-      // reports `stale: true` with the compile error. Only the materialization
-      // / manifest rebind paths land here.
+   it("never serves an index.malloy edit that breaks the surface: a bind keeps the surface, and the load refuses the edit", async () => {
       writeManifest({});
       fs.writeFileSync(
          path.join(tempDir, "orders.malloy"),
@@ -869,79 +818,20 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
-         expect(pkg.brokenSurfaceWarnings()).toEqual([]);
+         const listed = await listedModelPaths(pkg);
 
-         // Now break it the way an author does: a typo in the export list.
+         // A typo in the export list, the way an author breaks it.
          fs.writeFileSync(
             path.join(tempDir, "index.malloy"),
             `import "orders.malloy"\nexport { ordrs }`,
          );
-         await pkg.reloadAllModels({});
-
-         const warnings = pkg.brokenSurfaceWarnings();
-         expect(warnings.length).toBe(1);
-         expect(warnings[0].model).toBe("index.malloy");
-         // The point of the message: orders.malloy compiled fine and is still
-         // refused, and nothing else in the system says why.
-         expect(warnings[0].message).toContain(
-            "is this package's whole discovery surface and failed to compile",
-         );
-         expect(warnings[0].message).toContain("including the 1 that compiled");
-         // One message for the surface, not one per file on it.
-         expect(warnings.length).toBe(1);
-         expect(warnings[0].message).toContain("404");
-
-         // It must ride the API, not just the log: the operator sees the 404
-         // on orders.malloy, not the compile error on index.malloy.
-         expect(
-            (pkg.getPackageMetadata().warnings ?? []).some((w) =>
-               (w.message ?? "").includes("whole discovery surface"),
-            ),
-         ).toBe(true);
-
-         // Deliberately still fail-CLOSED: a typo must not expose what the
-         // author curated away.
-         expect(await listedModelPaths(pkg)).toEqual(["index.malloy"]);
-
-         // And it clears on the save that compiles.
-         fs.writeFileSync(
-            path.join(tempDir, "index.malloy"),
-            `import "orders.malloy"\nexport { orders }`,
-         );
-         await pkg.reloadAllModels({});
+         expect(await pkg.reloadAllModels({})).toBe(false);
          expect(pkg.brokenSurfaceWarnings()).toEqual([]);
-      } finally {
-         await duckdb.close();
-      }
-   });
-
-   it("reports a lost surface on an in-place reload, and only once", async () => {
-      // The materialization / manifest rebind paths reload the SAME Package
-      // rather than swapping in a new one, so the notice has to be raised here
-      // or it is never raised: a later full reload compares against a surface
-      // this reload has already cleared.
-      writeManifest({});
-      writeLayeredModels();
-
-      const { malloyConfig, duckdb } = duckdbMalloyConfig();
-      try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
-         const widened = () =>
-            (pkg.getPackageMetadata().warnings ?? []).find((w) =>
-               (w.message ?? "").includes("publishes no surface now"),
-            );
-         await pkg.reloadAllModels({});
-         expect(widened()).toBeUndefined();
-
-         fs.unlinkSync(path.join(tempDir, "index.malloy"));
-         await pkg.reloadAllModels({});
-         expect(pkg.getPackageMetadata().explores).toBeUndefined();
-         expect(widened()?.message).toContain(
-            'This package published "index.malloy" before the last reload',
+         expect(await listedModelPaths(pkg)).toEqual(listed);
+         await expectRefused(
+            Package.create("env", "pkg", tempDir, malloyConfig),
+            /ordrs/,
          );
-
-         await pkg.reloadAllModels({});
-         expect(widened()).toBeUndefined();
       } finally {
          await duckdb.close();
       }
@@ -1048,110 +938,26 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
                path.join(tempDir, "consumer.malloy"),
                `import "base.malloy"\nexport { base_source }`,
             );
-            await pkg.reloadAllModels({});
-            expect(pkg.emptyDiscoveryWarnings()).toEqual([]);
+            const exported = await Package.create(
+               "env",
+               "pkg",
+               tempDir,
+               malloyConfig,
+            );
+            expect(exported.emptyDiscoveryWarnings()).toEqual([]);
 
             fs.writeFileSync(
                path.join(tempDir, "consumer.malloy"),
                `import "base.malloy"\nrun: base_source -> { group_by: id }`,
             );
             writeManifest({ explores: ["base.malloy"] });
-            await pkg.reloadAllModels({});
-            expect(pkg.emptyDiscoveryWarnings()).toEqual([]);
-         } finally {
-            await duckdb.close();
-         }
-      });
-
-      it("reports a multi-file surface once, and counts only what compiled", async () => {
-         // Two broken files on one surface used to produce two messages, each
-         // claiming to BE the whole surface, and the collateral count included
-         // hidden models that had failed to compile on their own.
-         writeManifest({ explores: ["a.malloy", "b.malloy"] });
-         for (const name of ["a", "b"]) {
-            fs.writeFileSync(
-               path.join(tempDir, `${name}.malloy`),
-               `source: ${name}_src is duckdb.sql("select 1 as id")\nexport { ${name}_src }`,
-            );
-         }
-         fs.writeFileSync(
-            path.join(tempDir, "fine.malloy"),
-            `source: fine is duckdb.sql("select 1 as id")\nexport { fine }`,
-         );
-         fs.writeFileSync(
-            path.join(tempDir, "alsobroken.malloy"),
-            `source: ab is duckdb.sql("select 1 as id")\nexport { ab }`,
-         );
-
-         const { malloyConfig, duckdb } = duckdbMalloyConfig();
-         try {
-            const pkg = await Package.create(
+            const unlisted = await Package.create(
                "env",
                "pkg",
                tempDir,
                malloyConfig,
             );
-            for (const name of ["a", "b"]) {
-               fs.writeFileSync(
-                  path.join(tempDir, `${name}.malloy`),
-                  `source: ${name}_src is duckdb.sql("select 1 as id")\nexport { nope }`,
-               );
-            }
-            // A hidden model broken on its own account: it was not taken down by
-            // the surface, so it must not be counted as collateral.
-            fs.writeFileSync(
-               path.join(tempDir, "alsobroken.malloy"),
-               `source: ab is duckdb.sql("select 1 as id")\nexport { nope }`,
-            );
-            await pkg.reloadAllModels({});
-
-            const warnings = pkg.brokenSurfaceWarnings();
-            expect(warnings.length).toBe(1);
-            expect(warnings[0].message).toContain(
-               "Every model on this package's discovery surface",
-            );
-            expect(warnings[0].message).not.toContain(
-               "whole discovery surface",
-            );
-            // fine.malloy only: alsobroken.malloy is broken on its own.
-            expect(warnings[0].message).toContain(
-               "including the 1 that compiled",
-            );
-            // Both compile errors are named, so the author has both to fix.
-            expect(warnings[0].message).toContain("a.malloy:");
-            expect(warnings[0].message).toContain("b.malloy:");
-         } finally {
-            await duckdb.close();
-         }
-      });
-
-      it("stays quiet when only PART of the surface is broken", async () => {
-         // One broken file beside a working one still leaves a surface, and that
-         // file's own compile error is report enough.
-         writeManifest({ explores: ["good.malloy", "bad.malloy"] });
-         fs.writeFileSync(
-            path.join(tempDir, "good.malloy"),
-            `source: good is duckdb.sql("select 1 as id")\nexport { good }`,
-         );
-         fs.writeFileSync(
-            path.join(tempDir, "bad.malloy"),
-            `source: bad is duckdb.sql("select 1 as id")\nexport { bad }`,
-         );
-
-         const { malloyConfig, duckdb } = duckdbMalloyConfig();
-         try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
-            fs.writeFileSync(
-               path.join(tempDir, "bad.malloy"),
-               `source: bad is duckdb.sql("select 1 as id")\nexport { baad }`,
-            );
-            await pkg.reloadAllModels({});
-            expect(pkg.brokenSurfaceWarnings()).toEqual([]);
+            expect(unlisted.emptyDiscoveryWarnings()).toEqual([]);
          } finally {
             await duckdb.close();
          }

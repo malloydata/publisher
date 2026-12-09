@@ -73,7 +73,6 @@ describe("CompileController.compile", () => {
       expect(result.document).toEqual({
          layout: "grid",
          cells: [],
-         kind: "dashboard",
       });
    });
 });
