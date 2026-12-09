@@ -12,6 +12,10 @@ SPDX-License-Identifier: MIT
 > [security posture](security-posture.md). Facts about outside projects were checked on 2026-12-08
 > and carry their source in [Sources](#sources).
 >
+> **Decided:** the database credential is the access boundary. A BI credential reads the managed
+> tables its grants name, and Publisher's source gates take no part
+> ([section 9](#the-access-boundary)).
+>
 > **Open:** the questions in [section 13](#13-open-questions), each with a recommendation. Feedback
 > is most useful there.
 
@@ -37,16 +41,14 @@ without re-modelling them in the tool, and without a second copy in another ware
 - **Writes.** The endpoint is read-only. No DDL, no DML, no temporary tables a BI tool's extract
   feature would need beyond what a read-only session allows.
 - **Malloy semantics over SQL.** A BI user gets tables and their columns, not a source's measures,
-  joins or views; a source's gates reach the table only as predicates the sidecar enforces.
-  Serving the semantic model to BI tools is a different design.
+  joins or views. Serving the semantic model to BI tools is a different design.
 - **Tables in the author's own warehouse.** A `#(materialize)` table built in Snowflake, BigQuery or
   Postgres is already reachable by any BI tool with that warehouse's credentials. This design covers
   only the managed DuckLake catalog, which no BI tool can reach today.
-- **Origins.** Nothing here exposes the tables an extract or a stored source reads from. They
-  appear in this design only as what an exposed copy is traced back to, to compare it with gated
-  sources ([section 9](#which-tables)).
-- **A gated table read past its gate.** A gated table is served only with its gates enforced on
-  it ([section 6](#6-enforcement-inside-duckdb)).
+- **Origins.** Nothing here exposes the tables an extract or a stored source reads from.
+- **Malloy's source gates on BI reads.** `#(authorize)`, `#(access_filter)` and the other source
+  gates govern queries through Publisher. A BI read of a table is governed by the credential's
+  grants alone ([section 9](#the-access-boundary)).
 
 ## 2. What each BI tool needs
 
@@ -87,7 +89,7 @@ Neither is a substitute for running the tools against our own endpoint, which is
 | | Option | What it is | Reaches | Catalog emulation | Maintenance and licence | Credentials a BI user holds | Names a BI user sees |
 |---|---|---|---|---|---|---|---|
 | A | **Postgres-wire sidecar over DuckDB** (Duckgres-style) | A separate process that speaks Postgres wire, runs DuckDB, and attaches the managed catalog read-only | All four tools, desktop and cloud | Whatever the server implements (below) | Depends on the server chosen (below) | A per-user endpoint login; never the catalog's or the bucket's | Whatever the sidecar exposes: stable views |
-| B | **Direct DuckLake through the tool's DuckDB driver** | The BI tool's embedded DuckDB `ATTACH`es the catalog itself | Power BI Desktop, Tableau Desktop and Server; the cloud forms only through a gateway or Bridge; not Looker or Omni; no gate enforced | DuckDB's own; no Postgres emulation needed | The DuckDB drivers and MotherDuck's connectors (MotherDuck calls both connectors legacy) | The catalog's Postgres role and the bucket's key, on every desktop | Physical names, every schema the role can read |
+| B | **Direct DuckLake through the tool's DuckDB driver** | The BI tool's embedded DuckDB `ATTACH`es the catalog itself | Power BI Desktop, Tableau Desktop and Server; the cloud forms only through a gateway or Bridge; not Looker or Omni; no per-credential grant | DuckDB's own; no Postgres emulation needed | The DuckDB drivers and MotherDuck's connectors (MotherDuck calls both connectors legacy) | The catalog's Postgres role and the bucket's key, on every desktop | Physical names, every schema the role can read |
 | C | **pg_duckdb** | Real Postgres with DuckDB's engine as an extension | All four tools, as real Postgres | Real Postgres catalogs, but DuckLake tables are not in them (probe below) | `duckdb/pg_duckdb`, MIT, v1.2.2 (2026-11-23), active | A Postgres login | Postgres views we create |
 | D | **Quack** | DuckDB's own client-server protocol, shipped in DuckDB 2.0 | DuckDB clients only (CLI, Python, notebooks, DuckDB-Wasm) | Not applicable | DuckDB Labs, MIT; in DuckDB 2.0.0 (2026-10-21) and 2.0.1 (2026-11-20); supports querying DuckLake | A token; authorization allows everything unless the server's code replaces the callback, and there is no documented read-only mode | Whatever the server attaches |
 | E | **MotherDuck's Postgres endpoint** | A hosted Postgres endpoint over MotherDuck databases | Per its docs, Power BI, Tableau and Looker; Omni connects to MotherDuck natively | Its own | Hosted service | A MotherDuck token | Its databases |
@@ -142,10 +144,11 @@ discourages. It stays the fallback, with that gap stated.
 
 ## 4. Recommendation
 
-**Option A, with the gates enforced inside DuckDB on the table itself.** A read-only sidecar speaks
+**Option A, with each credential's grants enforced inside DuckDB.** A read-only sidecar speaks
 Postgres wire to BI tools, attaches the managed DuckLake catalog read-only, and serves each exposed
-table under its declared name. A gated table is not refused: it carries its gates, compiled to
-predicates, and the sidecar's DuckDB applies them to every statement before bind. The pieces:
+table a credential is granted under its declared name. The sidecar's DuckDB decides every statement
+before bind: a credential reads the tables and schemas its grants name, whole, and nothing else.
+Publisher's source gates take no part ([section 9](#the-access-boundary)). The pieces:
 
 - **An enforcement layer inside DuckDB**, a grammar extension on DuckDB 2.0's PEG parser that
   decides and rewrites each statement before it is bound. `hugr-lab/duckdb-acl` already does this
@@ -154,8 +157,7 @@ predicates, and the sidecar's DuckDB applies them to every statement before bind
 - **A storage boundary inside DuckDB**: one DuckDB instance per credential, its file access confined
   to the granted tables' generation folders, then locked ([section 7](#7-the-storage-boundary)).
 - **A policy document** that Publisher's facts produce: for each exposed table, its virtual name,
-  the physical generation it maps to, its compiled predicates, its columns and classes, and the
-  grants ([section 8](#8-the-policy-document)).
+  the physical generation it maps to, its columns and classes, and the grants ([section 8](#8-the-policy-document)).
 - **Fronts that only authenticate and bind.** Postgres wire for BI tools first; Quack and Arrow
   Flight SQL later. A front authenticates a credential and binds its connection to that credential's
   role before any client SQL runs. Enforcement does not depend on the front, so every front shares
@@ -165,11 +167,10 @@ predicates, and the sidecar's DuckDB applies them to every statement before bind
   fronts Publisher, so the sidecar authenticates its own connections
   ([open question 5](#13-open-questions)).
 
-**The fallback, until phase 0 proves the layer fails closed: refuse gated tables.** If the layer
-cannot be shown to refuse what it cannot decide (an unknown function, an unparsed statement, a
-statement on an unbound connection, a policy it cannot load), the first release serves only
-exposures no gated source overlaps, as this design first proposed, and enforcement waits for a layer
-that does.
+**Nothing ships until phase 0 proves the layer fails closed.** The grants are the whole boundary,
+so if the layer cannot be shown to refuse what it cannot decide (an unknown function, an unparsed
+statement, a statement on an unbound connection, a policy it cannot load), the sidecar waits for a
+layer that does.
 
 **The Postgres-wire server.** Duckgres was discontinued on 2026-10-08, and PostHog moved its
 warehouse off DuckDB. Its catalog emulation is still the most complete found, so the prototype uses
@@ -182,8 +183,8 @@ tool, and needs its per-session attach solved first ([section 3](#3-the-options)
 **Option B is the simplest and is not recommended as the product path.** Handing a BI user the
 catalog's Postgres role and the bucket's key puts both on every desktop that connects, shows every
 schema the role can read under physical names that change on every rebuild, cannot reach Looker or
-Omni, enforces no gate, and reaches the cloud tools only through gateways the customer runs. It
-stays documented as what an operator can already do by hand, with those costs stated.
+Omni, grants nothing per credential, and reaches the cloud tools only through gateways the
+customer runs. It stays documented as what an operator can already do by hand, with those costs stated.
 
 ## 5. How it fits together
 
@@ -200,8 +201,8 @@ Publisher workers ─per-version facts─▶ controller ─policy document─▶
 1. A package declares which of its extracts and stored tables are exposed. Each Publisher worker
    computes, per package version, the facts the policy needs ([section 8](#8-the-policy-document))
    and reports them with the build plan.
-2. A **controller** joins those facts across the tenant: which gated sources overlap which
-   exposures, what predicates each exposed table carries, which credentials hold which grants. In
+2. A **controller** joins those facts with the grants: which exposures are served, and which
+   credentials hold which grants. In
    the managed offering it is the Credible control plane, from its binding records; on a single node
    it is Publisher itself, over its own packages.
 3. The controller publishes the **policy document**, versioned. The sidecar long-polls it.
@@ -243,7 +244,8 @@ README, security model and settings:
 - a policy catalog of roles, grants and **virtual objects** mapped to physical ones (a virtual
   catalog, schema and table resolved to `phys.schema.table`);
 - **row-level predicates** on a table grant, with claims filled from the session by
-  `acl_claim('<name>')`, and **column masks**;
+  `acl_claim('<name>')`, and **column masks** (this design uses neither: a grant is a table or a
+  schema, read whole);
 - a **default-deny function gate**: a function or macro is refused unless a granted category holds
   it. `read_parquet` and the other readers, and `stats`, `pragma_*` and the `duckdb_*` listings it
   does not substitute, are in categories no role has until granted; `ducklake_*`, `query`, `quack_*`
@@ -294,52 +296,15 @@ locked", `SET search_path` succeeded, `CALL disable_peg_parser()` failed as an u
 `read_parquet` outside the folder failed with a permission error, and **`COPY … TO` a file inside
 the folder succeeded** ([section 7](#7-the-storage-boundary)).
 
-### Compiling gates
-
-A gate belongs to a source, not to the data, so an exposed table carries the gates of **every**
-gated source that reads the same data ([section 9](#9-which-tables-and-whose-gates)).
-
-- **`#(authorize)` is decided per credential, at grant time.** The controller evaluates each
-  overlapping source's `#(authorize)` with the credential's attributes as givens, through
-  Publisher's own compiler. A credential that any of them denies gets **no grant** for the table, so
-  it cannot see or read it, as Malloy would deny it; it is never given a predicate that silently
-  returns no rows where Malloy would refuse. Re-evaluated whenever the gates, the grant or the
-  attributes change.
-- **`#(access_filter)`, and a `where:` that reads a `#(secure)` given**, become a row predicate over
-  the stored table's own columns. Givens are not always scalars: a multi-valued given is a
-  `filter<string>` holding a Malloy filter expression such as `Footwear, Outerwear`
-  ([givens.md](givens.md)), so the predicate cannot be a fixed template over `acl_claim(…)`. It is
-  compiled **per credential by Publisher's own compiler**, with that credential's attribute values
-  as the givens, into the SQL Malloy would run, and the policy document carries that SQL as the
-  credential's row predicate for the table. A predicate over scalar givens only may instead be one
-  template with `acl_claim(…)`, when conformance shows the two agree.
-- A gate that does not compile to the table's columns (it reads a column the table does not store,
-  goes through a join the table does not inline, or calls something with no SQL form) **refuses that
-  exposure** (reason `gate_not_compilable`), and only that one.
-
-**Stricter than any one source.** With several overlapping gated sources, a credential reads the
-table only if every `#(authorize)` admits it, and then only the rows that **every** row predicate
-admits. That is stricter than querying any one of those sources through Malloy, by design: the table
-cannot tell which source a reader came through. The doc for an exposure lists the sources whose
-gates it carries, so a BI user who sees fewer rows than a Malloy query of one source knows why.
-
-**The predicate must mean exactly what the model means**: each given's type, the filter expression's
-syntax, `NULL` handling (a `NULL` given, a `NULL` column, an empty filter), string collation and
-case, and the time zone of a timestamp comparison. Conformance cases name, for each exposed table,
-**the gated source they compare against**: for each overlapping source and a grid of attribute
-values, the rows that source returns through Malloy with those givens; the sidecar must return
-exactly the intersection of those results, and a credential one source denies must have no grant
-([section 8](#conformance)).
-
 ### Metadata leaks
 
-Rewriting statements does not hide catalog metadata. Names, row counts and per-file min/max stay
-readable past the rewrite unless the functions that read them are refused, and per-file min/max can
-reveal a value a row predicate hides. duckdb-acl's own security model says `stats()` "reports the
-physical table's min/max and distinct count" over a row-filtered table, and keeps it out of every
-role's default. For a row-filtered exposed table the policy **denies** `stats()`, the DuckLake
-metadata functions and the `meta` listings it does not substitute, rather than documenting the
-leak. Phase 0 lists what binder errors and `EXPLAIN` reveal too.
+Rewriting statements does not hide catalog metadata. The names, row counts and per-file min/max of
+tables a credential is not granted stay readable past the rewrite unless the functions that read
+them are refused. duckdb-acl keeps `stats()` out of every role's default, and the policy **denies**
+`stats()`, the DuckLake metadata functions and the `meta` listings acl does not substitute to every
+credential, rather than documenting the leak. A granted table is read whole, so its own statistics
+tell the credential nothing it cannot already read. Phase 0 lists what binder errors and `EXPLAIN`
+reveal too.
 
 ## 7. The storage boundary
 
@@ -379,32 +344,20 @@ min/max) stays readable past the rewrite except where the functions are denied (
 Each Publisher worker reports, **per package version, with its build plan**, facts computable from
 that version alone:
 
-- each exposure's and each gated source's **origin relations**: connection identity plus the fully
-  qualified, resolved name (catalog, schema, table, after the connection's default schema, search
-  path and case folding), with the version's own copies (extracts, stored tables, rollups, chained
-  extracts) expanded to their origins and joins counted as reads; a read that cannot be resolved is
-  reported as undetermined;
-- whether each source is **gated, and why** (which `#(authorize)`, `#(access_filter)` or `where:` on
-  a `#(secure)` given);
-- the **compiled predicates** over each exposed table's columns, or why one does not compile;
+- each exposure's declared name, and the **physical generation and snapshot** its version is bound
+  to;
 - each exposed table's **columns, types and classes**;
 - **local refusal reasons** (not published, unclassified, a pair table, a contract change).
 
 ### What the controller computes
 
-A fleet has no worker holding every package, so the overlap is joined where the binding records are.
-The controller:
+No worker holds the grants, so the document is assembled where they are. The controller:
 
-- joins exposures to gated sources by origin relation, **across the tenant** (the organization):
-  every environment and package of the tenant, on every worker;
-- attaches to each exposed table the predicates of every overlapping gated source, or refuses the
-  exposure when one does not compile;
-- judges a package that **failed to load by its last good version's reads**; only a package that has
-  **never** loaded is treated as possibly gated over every connection it declares, refusing
-  exposures that share one;
+- gathers the exposures of the tenant (the organization): every environment and package, on every
+  worker;
 - resolves **grants** to credentials;
 - publishes the document, versioned, with each exposed table's virtual name, its physical generation
-  and snapshot, its predicates, its columns and classes, and the grants.
+  and snapshot, its columns and classes, and the grants.
 
 In the managed offering the controller is the Credible control plane. On a single node it is
 Publisher, over its own packages. The document is published as a **schema** (a JSON Schema in this
@@ -413,16 +366,15 @@ configurable, so the same sidecar runs under either.
 
 ### Conformance
 
-The cases live in this repo and run in both repos: given a set of per-version facts, the document a
-controller must produce; and for each compiled predicate, the Malloy-versus-sidecar row comparison
-above. A controller that is not Publisher passes the same cases.
+The cases live in this repo and run in both repos: given a set of per-version facts and grants, the
+document a controller must produce; and given a document, which statements a credential's instance
+answers and which it refuses. A controller that is not Publisher passes the same cases.
 
-## 9. Which tables and whose gates
+## 9. Who reads which tables
 
 ### Who may connect
 
-A named person or a named service account, each with its own credential and attributes (the givens a
-gateway would set for that person). No shared credential. The managed offering issues, rotates and
+A named person or a named service account, each with its own credential. No shared credential. The managed offering issues, rotates and
 revokes them from the identity provider; in open source the operator lists them in the sidecar's
 config as `${VAR}` secrets.
 
@@ -430,7 +382,26 @@ This differs from today's raw-SQL route, on purpose: a caller of that route hold
 own credentials, and the gateway decides who reaches it (closed
 [#2313](https://github.com/malloydata/publisher/pull/2313);
 [security posture](security-posture.md#operating-model-a-microservice-behind-your-gateway)). A BI
-user is an end user, with a credential that reads only granted tables, through their gates.
+user is an end user, with a credential that reads only granted tables.
+
+### The access boundary
+
+**Decided: the database credential is the access boundary.** A BI credential reads a managed table
+(a stored table or an extract's copy) when its grants name that table or its schema, and only then.
+Whoever issues the credential sets its grants: the operator in open source, the control plane in
+the managed offering. Publisher's `#(authorize)`, `#(access_filter)`, a `where:` on a `#(secure)`
+given and every other source gate govern queries through Publisher only. None is evaluated for a BI
+read, and none narrows the rows a BI read returns.
+
+This is the rule that already holds for the managed database
+([#2313](https://github.com/malloydata/publisher/pull/2313),
+[#2352](https://github.com/malloydata/publisher/pull/2352)): permission to the database is the
+boundary, and stored and extract tables are not hidden from anyone with access to it.
+
+**What this means for operators.** A table that holds gated data is readable, whole, by every
+credential granted it, whatever the gates on the sources that read it say. Grant credentials per
+schema or per table to match who may see that data. `#(authorize)` is not evaluated for BI reads, so
+the grant is the decision, and no gate in the model catches a grant made too wide.
 
 ### The network
 
@@ -445,24 +416,8 @@ transfer is billed as egress by the cloud the data path and the sidecar run in.
 
 ### Which tables
 
-A gate belongs to a source, not to the data. An ungated source that reads a gated extract's copy by
-table name, or a second ungated source over the same origin table as a gated one, would hand gated
-rows to a BI user if only the exposed source's own chain were checked. So an exposed table **carries
-the predicates of every gated source that reads the same data**, as the controller finds them.
-
-**Gated, defined.** A source is gated when a query entering it must satisfy something that depends
-on the caller: an `#(authorize)` or `#(access_filter)` on its `extend`/`->` chain, or a `where:` (on
-the chain, or in a joined source it reads) on a `#(secure)` given. A `where:` on a given that is not
-`#(secure)` does not count, since a caller may set it to anything.
-
-**Overlap, defined.** Two sources overlap when their origin relations meet: copies expanded to their
-origins on both sides and transitively, joins counted as reads (a gate never follows a join), names
-resolved and fully qualified, `.sql()` reduced to the tables its SQL names, by parse. A read that
-cannot be resolved, or one through a connection with no identity (a DuckDB connection with
-`setupSQL`), refuses the exposure. What this cannot see: another tenant's or another server's
-packages, the sources behind a `publisher` proxy (its identity is compared, the remote's sources are
-not), and views defined inside the warehouse. An operator whose gated data is reachable that way
-must not grant the exposure.
+An author may expose a source that carries gates. Its gates stay on Malloy queries and do not
+travel with the table; the grant decides who reads it.
 
 **Outcomes.** Every check is about whether a valid exposure can be served, so a failed one
 **refuses that exposure** and never fails the package load; the package carries a warning (sketch:
@@ -478,25 +433,22 @@ malformed `expose=` (`expose-invalid`) and two exposures that take one view name
    source: orders is pg.table('public.orders') -> { select: id, account_id, amount }
    ```
 
-2. **Every overlapping gate compiles** to the table's columns (else `gate_not_compilable`), and no
-   read is undetermined (`reads_undetermined`, `connection_unidentified`).
-3. **On the published surface** (`not_published`): a source that `index.malloy` or `explores` leaves
+2. **On the published surface** (`not_published`): a source that `index.malloy` or `explores` leaves
    off ([discovery-and-access.md](discovery-and-access.md)) cannot be exposed.
-4. **Classified** (`unclassified`): the load does not know the policy
+3. **Classified** (`unclassified`): the load does not know the policy
    ([classification.md](classification.md)), so the exposed source must declare `#(carries)`, which
    holds every field to its list. The document lists each column's classes for the grant.
-5. **Its column contract holds** (`contract_changed`; [section 11](#11-naming-and-consistency)).
-6. **Not a pair or multi-lane table** of an `inline=` join_many
+4. **Its column contract holds** (`contract_changed`; [section 11](#11-naming-and-consistency)).
+5. **Not a pair or multi-lane table** of an `inline=` join_many
    ([materialization.md](materialization.md#the-served-copy-materialization-v2)), which a BI user
    would count wrong.
-7. **Data inlining is 0** in its schema (`inlining_on`).
-8. **Granted.** `expose=true` is the author's offer; the operator's grant decides which credentials
+6. **Data inlining is 0** in its schema (`inlining_on`).
+7. **Granted.** `expose=true` is the author's offer; the operator's grant decides which credentials
    see it. A grant never overrides a refusal. Whether a grant names a package's exposures or a
    single source's table is open ([open question 12](#13-open-questions)); the rules above hold
    either way.
 
-**Withdrawal.** An exposure that stops being served (a new overlapping gate that does not compile, a
-failed check, a revoked grant, the author removing it) is withdrawn after one poll of the policy
+**Withdrawal.** An exposure that stops being served (a failed check, a revoked grant, the author removing it) is withdrawn after one poll of the policy
 document, without waiting for a credential's pin ([section 11](#11-naming-and-consistency)). The
 warning reaches the **grant's owner** (the operator or the control plane's grant record), not only
 the exposing package, since that owner's users are the ones whose reports break.
@@ -505,10 +457,8 @@ the exposing package, since that owner's users are the ones whose reports break.
 
 The sidecar writes one [access record](access-record.md) per statement it runs or refuses, in the
 same format: `event: access`, the credential's user as the caller, the tables read, `rowCount`,
-`durationMs`, an outcome for a refusal, and the existing `decision` values: `open` for a table no
-gate overlaps, `admitted` for one whose overlapping gates are only `#(authorize)` (decided at grant
-time), and `filtered` for one with a row predicate. `ungated` stays raw SQL's. Sketch: `route:
-"bi"`. Catalog queries are counted per session, not recorded one by one.
+`durationMs`, an outcome for a refusal, and `decision: ungated`, as raw SQL's, since no source gate
+runs on a BI read. Sketch: `route: "bi"`, with the grant that admitted the read. Catalog queries are counted per session, not recorded one by one.
 
 ### Limits on query cost
 
@@ -526,12 +476,14 @@ When this ships, [security-posture.md](security-posture.md) gains a section for 
 
 - it authenticates its own connections (SCRAM over TLS), the one Publisher component that does, and
   its port is usually internet-reachable;
-- gates are enforced in-process, by a grammar extension that rewrites a statement before bind; a
+- a credential's grants are the boundary: Publisher's source gates are not evaluated for BI reads,
+  so a table holding gated data is readable by every credential granted it;
+- grants are enforced in-process, by a grammar extension that decides a statement before bind; a
   connection the front has not bound is unrestricted, so only the front opens one;
 - the storage boundary is `allowed_directories` and a locked configuration in a per-credential
   instance, with no ambient cloud identity;
 - catalog metadata stays readable past the rewrite except where the functions are denied, and
-  row-filtered tables deny them;
+  every credential is denied them;
 - `#(carries)` is a review aid here as elsewhere, not an enforcement boundary.
 
 ## 10. Open source and the managed offering
@@ -541,7 +493,7 @@ operations in the managed offering.
 
 | Open-source Publisher | Managed offering |
 |---|---|
-| `expose=` and its checks; per-version facts with the build plan; compiling gates to predicates | Issuing, rotating and revoking per-user credentials, with attributes from the identity provider |
+| `expose=` and its checks; per-version facts with the build plan | Issuing, rotating and revoking per-user credentials from the identity provider |
 | The policy document's schema and the conformance cases | The controller across a tenant's fleet, from the control plane's binding records |
 | A single-node controller over its own packages | Grants managed in the control plane |
 | The sidecar: fronts, enforcement layer (fork or our own), per-credential instances, storage boundary, pins, limits, access record | The public endpoint: TLS, DNS, load balancing, connection draining; scaling sidecars per organization |
@@ -607,12 +559,12 @@ output fields under their Malloy names.
   cannot load, `COPY` and other writes), that acl's grammar is active on every connection opened
   after `lock_configuration` (the lock refuses `active_grammar_extensions` changes, and acl adds its
   grammar as each connection opens), that the lock holds the grammar and the file settings, and what
-  `stats()`, `EXPLAIN`, binder errors and the DuckLake metadata functions reveal about a
-  row-filtered table. Test each BI driver's whole startup handshake (`TimeZone`, `DateStyle`,
+  `stats()`, `EXPLAIN`, binder errors and the DuckLake metadata functions reveal about an
+  ungranted table. Test each BI driver's whole startup handshake (`TimeZone`, `DateStyle`,
   `extra_float_digits`, `search_path` or current schema, and whatever else it sends) against a
-  bound, locked instance, with the front answering the harmless ones. Run the predicate conformance
-  cases. Then decide: fork and pin duckdb-acl, or write our own grammar extension. Until this
-  passes, the fallback is to refuse gated tables.
+  bound, locked instance, with the front answering the harmless ones. Run the conformance cases.
+  Then decide: fork and pin duckdb-acl, or write our own grammar extension. Until this passes,
+  nothing ships.
 - *Do the tools work?* Duckgres unchanged, its catalog emulation on the layer's filtered listings
   and its `pg_catalog` macros granted explicitly (acl refuses a macro in no category), in front of
   that instance, with Power BI Desktop (Import and DirectQuery) and the Service, Tableau Desktop and
@@ -622,15 +574,13 @@ output fields under their Malloy names.
   Malloy, complete an Import of a large table within the limits, and record the catalog queries and
   the sessions a refresh opens.
 
-**Phase 1: facts, predicates and the document** (open source). `expose=`, the per-version facts with
-the build plan, gate compilation, the document's schema, the single-node controller, the conformance
-cases. Depends on extracts' binding ([extracts.md](extracts.md)) and the `/api/v1` surface
+**Phase 1: facts and the document** (open source). `expose=`, the per-version facts with the build
+plan, the document's schema, the single-node controller, the conformance cases. Depends on extracts' binding ([extracts.md](extracts.md)) and the `/api/v1` surface
 ([publisher-v1.md](publisher-v1.md)).
 
 **Phase 2: the sidecar** (open source). The production Postgres-wire front, the chosen enforcement
 layer, per-credential instances with the storage boundary, pins and their report, reclaim and expiry
-that honour pins, limits, the access record. Gated tables are served from here, with `#(authorize)`
-and row predicates both. Depends on phases 0 and 1.
+that honour pins, limits, the access record. Depends on phases 0 and 1.
 
 **Phase 3: the managed endpoint.** The tenant-wide controller in the control plane, credential
 issuance, grants, the public endpoint, BI on a catalog read replica, metering. Depends on phase 2.
@@ -642,10 +592,10 @@ on phase 2.
 ## 13. Open questions
 
 1. **Who may connect: people, service accounts, or both?** Recommendation: both, each with its own
-   credential and attributes; never a shared one.
-2. **Gated tables: enforce, or refuse?** Recommendation: enforce, with each exposed table carrying
-   the predicates of every overlapping gated source, and refuse only a gate that does not compile to
-   its columns; no operator override. Refuse every gated table until phase 0 proves fail-closed.
+   credential; never a shared one.
+2. **Do Malloy's source gates apply to BI reads?** Decided: no. The credential's table and schema
+   grants are the boundary, and `#(authorize)`, `#(access_filter)` and the other gates govern
+   queries through Publisher only ([section 9](#the-access-boundary)).
 3. **Opt-in?** Recommendation: twice, the author's `expose=true` and the operator's grant.
 4. **Postgres-wire base: a Duckgres fork, a pgwire server, or pg-gateway?** Recommendation: decide
    on phase 0; lean to a trimmed Duckgres fork for its catalog work, weighing that a Go fork adds a
