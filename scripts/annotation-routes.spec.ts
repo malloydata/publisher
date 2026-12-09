@@ -83,9 +83,21 @@ describe("annotation routes outside the compiler", () => {
         [
           "-c",
           "import json, sys, rules\n" +
-            "print(json.dumps([list(rules.route_of(t)) for t in json.load(sys.stdin)]))",
+            "corpus = json.loads(sys.stdin.buffer.read().decode('utf-8'))\n" +
+            "print(json.dumps([list(rules.route_of(t)) for t in corpus]))",
         ],
-        { cwd: scripts, input: JSON.stringify(CORPUS), encoding: "utf8" },
+        {
+          cwd: scripts,
+          input: JSON.stringify(CORPUS),
+          encoding: "utf8",
+          // Python decodes sys.stdin with the locale's code page, which is
+          // cp1252 on a Windows runner and UTF-8 almost everywhere else, so
+          // a text read of stdin turns the corpus's non-ASCII into mojibake
+          // on Windows only. Forcing that code page here makes every OS run
+          // the Windows path; the script above reads stdin's bytes as UTF-8.
+          // Its output needs no such care: json.dumps escapes non-ASCII.
+          env: { ...process.env, PYTHONIOENCODING: "cp1252" },
+        },
       );
       expect(run.stderr).toBe("");
       const got = (JSON.parse(run.stdout) as [string | null, string][]).map(
