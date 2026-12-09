@@ -125,6 +125,10 @@ query: rounded is orders -> {
   group_by: account_id, id, amt is amount::"numeric(20,6)"
   calculate: next_amt is round(lead(amt) { partition_by: account_id; order_by: id asc }, 2)
 }
+query: spread is orders -> {
+  group_by: account_id, id, amt is amount::"numeric(20,6)"
+  calculate: change is lead(amt) { order_by: id asc } - lag(amt) { order_by: id asc }
+}
 query: through_sql is pg.sql("""SELECT name AS n, cname AS c, ciname || '' AS e FROM orders""") -> { select: n, c, e }
 `;
 
@@ -409,6 +413,17 @@ describe.skipIf(!POSTGRES_URL)(
             '(round(lead(amt) { partition_by: account_id; order_by: id asc }, 2))::"numeric(38,9)"',
          );
          await compilesWith("rounded", "next_amt", expression);
+      });
+
+      it("names every window function a calculation calls", async () => {
+         const d = await describeQuery(reader, MODEL, "spread");
+         const [change] = findingsAt(d, "change");
+         expect(change.message).toContain(
+            "change is a calculation containing the window functions lead() and lag(),",
+         );
+         const expression = (change.fix[0].edits[0] as { expression: string })
+            .expression;
+         await compilesWith("spread", "change", expression);
       });
 
       it("refuses an unmapped type with a cast to text", async () => {

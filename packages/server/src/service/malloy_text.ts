@@ -263,16 +263,19 @@ export function annotationValue(value: string): string {
  * a block only on a closer at its opener's column, here the first, so every
  * body line but an empty one is indented two spaces: no body text can close
  * the note or be read as anything but the note. The indent is the body's
- * common indent, which Malloy strips, so the note reads back as its text.
+ * common indent, which Malloy strips, so the note reads back as its text. A
+ * body of whitespace alone has no common indent to strip, and no text that
+ * could close it, so it is written as it is.
  */
 export function noteSource(text: string): string {
    const block = /^(##?)\|/.exec(text);
    if (!block) return text.replace(/\r?\n$/, "");
    const [opener, ...body] = text.replace(/\r\n/g, "\n").split("\n");
    const closer = block[1] === "##" ? "|##" : "|#";
+   const indent = body.some((line) => /\S/.test(line)) ? "  " : "";
    return [
       opener,
-      ...body.map((line) => (line === "" ? "" : `  ${line}`)),
+      ...body.map((line) => (line === "" ? "" : `${indent}${line}`)),
       closer,
    ].join("\n");
 }

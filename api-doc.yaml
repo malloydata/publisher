@@ -16154,13 +16154,16 @@ components:
         calculation:
           type: object
           description: Present when the column is a window calculation (a `calculate:` output), whose numeric result the describe refuses with a cast of the whole calculation.
+          required: [functions]
           properties:
-            fn:
-              type: string
-              description: The window function the calculation calls (`lead`), when one is.
+            functions:
+              type: array
+              items:
+                type: string
+              description: The window functions the calculation calls (`lead`), each once, outermost first.
             wrapped:
               type: boolean
-              description: True when that call is inside another expression (`round(lead(x), 2)`).
+              description: True when the calculation is more than one call of one window function (`round(lead(x), 2)`, `lead(x) - lag(x)`).
 
     ExtractColumnRef:
       type: object

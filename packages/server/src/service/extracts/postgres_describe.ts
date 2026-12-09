@@ -567,11 +567,14 @@ const WINDOW_RESULT_FIX: OriginCast = {
 function windowWhat(
    calculation: NonNullable<ExtractDescribeColumn["calculation"]>,
 ): string {
-   if (calculation.fn === undefined) return "a window calculation's result";
-   const fn = `the window function ${calculation.fn}()`;
-   return calculation.wrapped
-      ? `a calculation containing ${fn}`
-      : `${fn}'s result`;
+   const calls = calculation.functions.map((f) => `${f}()`);
+   if (calls.length === 0) return "a window calculation's result";
+   if (!calculation.wrapped) return `the window function ${calls[0]}'s result`;
+   const named =
+      calls.length === 1
+         ? `the window function ${calls[0]}`
+         : `the window functions ${calls.slice(0, -1).join(", ")} and ${calls[calls.length - 1]}`;
+   return `a calculation containing ${named}`;
 }
 
 /** Aggregates that keep the scale of the column they read. */

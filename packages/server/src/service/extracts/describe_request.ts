@@ -92,7 +92,7 @@ function shape(v: unknown): ExtractDescribeColumn {
    const agg = s.aggregate as { fn?: unknown; operand?: unknown } | undefined;
    const operand = agg ? origin(agg.operand) : undefined;
    const calculation = s.calculation as
-      | { fn?: unknown; wrapped?: unknown }
+      | { functions?: unknown; wrapped?: unknown }
       | undefined;
    return {
       name: name(s.name, "a column's name"),
@@ -105,16 +105,20 @@ function shape(v: unknown): ExtractDescribeColumn {
          : {}),
       ...(calculation && typeof calculation === "object"
          ? {
-              calculation:
-                 typeof calculation.fn === "string" &&
-                 /^[a-z_]{1,40}$/.test(calculation.fn)
-                    ? {
-                         fn: calculation.fn,
-                         ...(calculation.wrapped === true
-                            ? { wrapped: true as const }
-                            : {}),
-                      }
-                    : {},
+              calculation: {
+                 functions: Array.isArray(calculation.functions)
+                    ? calculation.functions
+                         .filter(
+                            (f): f is string =>
+                               typeof f === "string" &&
+                               /^[a-z_]{1,40}$/.test(f),
+                         )
+                         .slice(0, 40)
+                    : [],
+                 ...(calculation.wrapped === true
+                    ? { wrapped: true as const }
+                    : {}),
+              },
            }
          : {}),
    };

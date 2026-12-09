@@ -47,10 +47,13 @@ export interface ExtractDescribeColumn {
    };
    /**
     * The window calculation (a `calculate:` output) the output is: the window
-    * function it calls (`lead`), when one is, and whether that call is inside
-    * another expression (`round(lead(x), 2)`).
+    * functions it calls (`lead`), and whether it is more than one call of
+    * one (`round(lead(x), 2)`, `lead(x) - lag(x)`).
     */
-   readonly calculation?: { readonly fn?: string; readonly wrapped?: true };
+   readonly calculation?: {
+      readonly functions: readonly string[];
+      readonly wrapped?: true;
+   };
 }
 
 interface IrNode {
@@ -254,23 +257,23 @@ function isWindowCall(e: {
    );
 }
 
-/** The first window function call in `e`, outermost first. */
-function windowCallIn(e: unknown, hops = 0): string | undefined {
-   if (!e || typeof e !== "object" || hops > MAX_HOPS) return undefined;
+/** The window functions `e` calls, each once, outermost first. */
+function windowCallsIn(e: unknown, found: string[] = [], hops = 0): string[] {
+   if (!e || typeof e !== "object" || hops > MAX_HOPS) return found;
    const n = e as { node?: unknown; name?: unknown; kids?: unknown };
-   if (isWindowCall(n)) return n.name;
-   for (const kid of Object.values(n.kids ?? {})) {
+   const kids = Object.values(n.kids ?? {});
+   if (isWindowCall(n) && !found.includes(n.name)) found.push(n.name);
+   for (const kid of kids) {
       for (const k of Array.isArray(kid) ? kid : [kid]) {
-         const found = windowCallIn(k, hops + 1);
-         if (found) return found;
+         windowCallsIn(k, found, hops + 1);
       }
    }
-   return undefined;
+   return found;
 }
 
 /**
- * A `calculate:` output's window calculation: the window function it calls,
- * and whether that call is inside another expression (`round(lead(x), 2)`).
+ * A `calculate:` output's window calculation: the window functions it calls,
+ * and whether it is more than one call of one (`round(lead(x), 2)`).
  */
 function calculationOf(
    field: IrField,
@@ -281,10 +284,11 @@ function calculationOf(
    ) {
       return undefined;
    }
-   const fn = windowCallIn(field.e);
-   if (fn === undefined) return {};
-   const head = isWindowCall((field.e ?? {}) as { node?: unknown });
-   return { fn, ...(head ? {} : { wrapped: true }) };
+   const functions = windowCallsIn(field.e);
+   const alone =
+      functions.length === 1 &&
+      isWindowCall((field.e ?? {}) as { node?: unknown });
+   return { functions, ...(alone ? {} : { wrapped: true as const }) };
 }
 
 interface Stage {

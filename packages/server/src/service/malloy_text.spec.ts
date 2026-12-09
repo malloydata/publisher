@@ -351,6 +351,8 @@ const HOSTILE_BODIES = [
    "trailing blank\n",
    "\nleading blank",
    "   \nwhitespace-only line above",
+   "   \n\t\n ",
+   " \n",
 ];
 
 /** `text`'s note on `id`, written by noteSource: the outputs and their notes. */
