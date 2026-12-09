@@ -7,7 +7,8 @@ SPDX-License-Identifier: MIT
 
 How a pull request here is reviewed, by a maintainer or by CodeRabbit, which reads this file
 as its review instructions. Most pull requests come from the community, so a review is for
-the contributor: it says what to change before merge and why, and nothing else.
+the contributor: it says what to change and why, separates what must change before merge
+from what is a suggestion, and leaves out what does not matter.
 
 ## 1. Read the pull request before the diff
 
@@ -57,8 +58,9 @@ higher minimum Node.js version is a break too; a change to something documented 
 
 ## 3. Correctness
 
-Each of these is a question to answer by reading the code, not a box to tick. Report one only
-when you can name what breaks if it ships.
+Each of these is a question to answer by reading the code, not a box to tick. A finding is
+must-fix when you can name what breaks if it ships; otherwise it is a suggestion, or not worth
+raising.
 
 - **The whole bug class.** A fix to an operation that happens in many places (quoting an
   identifier, escaping a path, mapping a type) covers every site: every dialect, every
@@ -153,7 +155,11 @@ produce, or on code the pull request did not change unless the change breaks it.
 
 ## 7. Writing a finding
 
-- One finding per comment: the case that fails, why, and the fix. Anchor it to a line.
+- Start with whether it is **must-fix** (something breaks, is lost, leaks or misleads if it
+  ships) or a **suggestion** (a simpler way, an existing helper, a better test, a cost worth
+  knowing) that the contributor may take or leave.
+- One finding per comment: the case that fails or the cost, why, and the fix. Anchor it to a
+  line.
 - A repeated pattern is named once, with the other places listed, not commented on each line.
 - Severity: Critical or Major only for lost or corrupted data, a leaked secret, a broken access
   or tenant boundary, or an unannounced breaking change. Everything else is Minor.
