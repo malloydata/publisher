@@ -12,7 +12,7 @@
  *    warehouse that folds case, and two persisted views that resolve to
  *    one table, each failing the load.
  *  - Rollups: two models' same-named bases rolled up at one grain, whose
- *    hashed names never meet (`rollup_name_collision` does not fire); a
+ *    hashed names never meet, so neither is refused; a
  *    `#(rollup)` whose partial column clashes with a field
  *    (`preaggregate-name-clash`); unmergeable measures, failing the load (v1
  *    and v2); a v1 rollup over a
@@ -245,8 +245,8 @@ scenario(
    ],
    {
       // A rollup's name carries a hash of its content, so two rollups of
-      // different content never share a table: rollup_name_collision has
-      // nothing to refuse, and each model reads its own rollup.
+      // different content never share a table: neither is refused, and each
+      // model reads its own rollup.
       "each rollup gets a table of its own, and none is refused": (l) => {
          const names = l.fixture.built.map((b) => b.name);
          expect(names).toHaveLength(2);

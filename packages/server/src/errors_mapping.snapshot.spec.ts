@@ -443,7 +443,7 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new MaterializationEligibilityError({
             message: "source reads a given",
-            reason: "given",
+            reason: "reads_given",
          }),
    ],
    [

@@ -257,7 +257,7 @@ with render metadata, that the renderer consumes, or `["sql"]` for the SQL that 
 `metadata.path` is the path report: what answered the query and why. `servedBy` names the table that answered, its
 `kind` (`source`, `view`, `query`, `rollup` or `extract`) and its `dataAsOf`, or `kind: live`. `considered` lists every materialized table the router tried, in order, each `used`
 or `skipped` with a `reason` from a closed list (`NOT_BUILT`, `NOT_SERVED`, `OPTED_OUT`, `MISSING_FIELD`,
-`SHAPE_MISMATCH`, `ROW_LEVEL_GATE`, `GRAIN_TOO_COARSE`, `TIME_ZONE`, `CROSS_CONNECTION`, `COUNT_SEMANTICS`,
+`SHAPE_MISMATCH`, `ROW_LEVEL_GATE`, `GRAIN_TOO_COARSE`, `TIME_ZONE`, `COUNT_SEMANTICS`,
 `COMPARISON_SEMANTICS`, `STALE`, `READ_FAILED`), the same values v0's path report gives. `notConsidered` names nearby tables
 the router does not try for this query (a sibling's, or one on a source extending it), nearest first. `joins` says
 how each join resolved (`inline`, `table` or `live`), and `warnings` carries the publish warnings on the

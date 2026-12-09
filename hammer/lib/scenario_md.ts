@@ -126,10 +126,9 @@ interface ManifestEntrySpec {
 /**
  * How a source that reads a persisted upstream computed its rows, as a scenario
  * states it and as the entry's `upstreamReuse` reports it: `reused` = read from
- * the upstream's stored table, `recomputed` = the upstream was recomputed from
- * its definition and inlined into this build.
+ * the upstream's stored table, the one value a build writes.
  */
-type UpstreamReuse = "reused" | "recomputed";
+type UpstreamReuse = "reused";
 
 // Server-facing steps carry an optional `env` (from `(env=…)`), selecting which
 // environment the step runs against; it defaults to PRIMARY_ENV. A publisher
@@ -142,7 +141,7 @@ type Step =
         env: string;
         pkg: string;
         bindings: { source: string; conn: string }[];
-        /** `expect upstreams: src -> reused|recomputed`, against the build's manifest. */
+        /** `expect upstreams: src -> reused`, against the build's manifest. */
         upstreams: { source: string; mode: UpstreamReuse }[];
         forceRefresh: boolean;
         reseed: boolean;
@@ -164,7 +163,7 @@ type Step =
            name: string;
            failed: boolean;
            /**
-            * `(reused)` / `(recomputed)`: how a source that reads a persisted
+            * `(reused)`: how a source that reads a persisted
             * upstream computed its rows, asserted against its entry's
             * `upstreamReuse`.
             */
@@ -1544,11 +1543,9 @@ function requireExpectTable(body: string[], header: string): Table {
  * `entries` carrying the physical name it was headed for, and a check reading only
  * that name cannot tell the two apart.
  *
- * Per-source `reused` / `recomputed` — how a source that reads a persisted
- * upstream computed its rows, asserted against its entry's `upstreamReuse`.
- * Opt-in, because most sources read no persisted upstream and carry no such
- * field; a chained scenario states which path it expects, since both paths leave
- * a correct table and the rows alone cannot tell them apart.
+ * Per-source `reused` — a source that reads a persisted upstream read its
+ * table, asserted against its entry's `upstreamReuse`. Opt-in, because most
+ * sources read no persisted upstream and carry no such field.
  */
 function parseOrchestratedBody(body: string[]): {
    sources: {
@@ -1583,13 +1580,8 @@ function parseOrchestratedBody(body: string[]): {
          let upstreams: UpstreamReuse | undefined;
          for (const a of attrs) {
             if (a === "failed") failed = true;
-            else if (a === "reused" || a === "recomputed") {
-               if (upstreams)
-                  throw new Error(
-                     `## Build (orchestrated): "${a}" and "${upstreams}" on one source on "${line}"`,
-                  );
-               upstreams = a;
-            } else
+            else if (a === "reused") upstreams = a;
+            else
                throw new Error(
                   `## Build (orchestrated): unknown attribute "${a}" on "${line}"`,
                );
@@ -1675,7 +1667,7 @@ function parseBindings(body: string[]): { source: string; conn: string }[] {
 }
 
 /**
- * `expect upstreams: <source> -> reused|recomputed` lines: how a source that
+ * `expect upstreams: <source> -> reused` lines: how a source that
  * reads a persisted upstream computed its rows, asserted against the build's
  * manifest entry for it.
  */
@@ -1687,9 +1679,9 @@ function parseUpstreams(
       const m = raw.match(/expect\s+upstreams\s*:\s*(\S+)\s*->\s*(\S+)\s*$/i);
       if (!m) continue;
       const mode = m[2].toLowerCase();
-      if (mode !== "reused" && mode !== "recomputed")
+      if (mode !== "reused")
          throw new Error(
-            `expect upstreams: unknown mode "${m[2]}" (reused | recomputed) on "${raw.trim()}"`,
+            `expect upstreams: unknown mode "${m[2]}" (reused) on "${raw.trim()}"`,
          );
       out.push({ source: m[1], mode });
    }
@@ -2435,35 +2427,11 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                         {
                            physicalTableName?: string;
                            upstreamReuse?: string;
-                           upstreamRecomputeReason?: string;
                         }
                      >;
                      failures?: Record<string, { reason?: string }>;
                   } | null;
                   const entries = manifest?.entries ?? {};
-                  // On a build that succeeded, `cites:` reads the reasons the
-                  // build recorded for recomputing a persisted upstream rather
-                  // than reading its table — the one prose a successful run
-                  // carries.
-                  if (step.cites) {
-                     // The sources the scenario marked `(recomputed)`, when it
-                     // marked any; otherwise every entry.
-                     const marked = [...reuseEids.entries()]
-                        .filter(([, mode]) => mode === "recomputed")
-                        .map(([eid]) => eid);
-                     const reasons = (
-                        marked.length
-                           ? marked.map((eid) => entries[eid])
-                           : Object.values(entries)
-                     )
-                        .map((e) => e?.upstreamRecomputeReason ?? "")
-                        .join("\n");
-                     assert.includes(
-                        `recompute reason cites "${step.cites}"`,
-                        reasons.toLowerCase(),
-                        step.cites.toLowerCase(),
-                     );
-                  }
                   // A part-way failure still commits a manifest, and a failed
                   // source is MIRRORED into `entries` carrying the physical name
                   // it was headed for — a table that does not exist. The
@@ -2493,8 +2461,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                      if (reuse) {
                         // Asserted positively against the declared value, never
                         // by absence: an entry with no `upstreamReuse` is a
-                        // source that read no persisted upstream, and "nothing"
-                        // must not read as "recomputed".
+                        // source that read no persisted upstream.
                         assert.eq(
                            `built ${s.physicalTableName}: upstreams ${reuse}`,
                            entries[s.sourceEntityId]?.upstreamReuse ??

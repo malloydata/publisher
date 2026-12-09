@@ -392,13 +392,13 @@ describe("materialization_metrics", () => {
    });
 
    it("counts eligibility refusals", async () => {
-      recordEligibilityRefused("given");
+      recordEligibilityRefused("reads_given");
       recordEligibilityRefused("free_parameter");
 
       expect(
          await harness.collectCounter(
             "publisher_materialization_eligibility_refused_total",
-            { reason: "given" },
+            { reason: "reads_given" },
          ),
       ).toBe(1);
    });
@@ -593,7 +593,6 @@ describe("the routing and bind label vocabularies", () => {
          "ROW_LEVEL_GATE",
          "GRAIN_TOO_COARSE",
          "TIME_ZONE",
-         "CROSS_CONNECTION",
          "COUNT_SEMANTICS",
          "COMPARISON_SEMANTICS",
          "STALE",

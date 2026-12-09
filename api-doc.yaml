@@ -10583,11 +10583,6 @@ components:
             `NOT_SERVED` skip whose verdict is not known, and on a
             table the served copy declined for this query alone (its
             `detail` says why).
-
-
-            Retained, no longer produced (shipped in 0.14.0):
-            `served-copy-not-served`, now `served_copy`; `persist-opt-out`,
-            now the skip reason `OPTED_OUT`.
         detail:
           type: string
           description: >-
@@ -10714,7 +10709,6 @@ components:
         - ROW_LEVEL_GATE
         - GRAIN_TOO_COARSE
         - TIME_ZONE
-        - CROSS_CONNECTION
         - COUNT_SEMANTICS
         - COMPARISON_SEMANTICS
         - STALE
@@ -10760,9 +10754,7 @@ components:
         these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
         view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
         cover the query's groups or filters; `TIME_ZONE`, it was built in
-        another time zone than the query's; `CROSS_CONNECTION` (retained, no
-        longer produced: a stored table is read on its source's own
-        connection, so no join it keeps crosses connections); `COUNT_SEMANTICS`,
+        another time zone than the query's; `COUNT_SEMANTICS`,
         an aggregate the table cannot reproduce as the live query computes
         it; `STALE`, it is past its freshness window; `READ_FAILED`, it was
         chosen but reading it failed at run time and the query was answered
@@ -13340,22 +13332,12 @@ components:
           enum:
             [
               free_parameter,
-              given,
-              given_in_persisted_query,
               inherited_where_with_given,
-              partition_without_storage,
-              partition_column_unknown,
-              partition_column_not_public,
               merge_key_scope_unresolved,
-              preaggregate_over_dynamic_source,
               authorize,
-              not_duckdb_portable,
-              public_surface_unknown,
-              read_only_dialect,
               connection_cannot_hold_table,
               managed_author_sql,
               env_reference,
-              rollup_name_collision,
               empty_storage,
               table_name_collision,
               current_time,
@@ -13378,7 +13360,6 @@ components:
               join_not_in_grain,
               partial_name_collision,
               given_where_over_unstored_field,
-              unreadable_grain,
               upstream_unread,
               upstream_table_unusable,
               container_not_found,
@@ -13550,31 +13531,13 @@ components:
             `join_not_in_grain` (a measure that aggregates through a join its
             grain does not key, or through a fan-out join),
             `partial_name_collision` (a field already takes the name of the
-            measure's stored partial). `unreadable_grain` is retained, no
-            longer produced.
+            measure's stored partial).
 
 
-            Retained, no longer produced: `given` (replaced by the positional
-            given reasons above), `given_in_persisted_query` (shipped in
-            0.14.0: a `#@ persist` source's persisted query, or a
-            `#(materialize)` source, whose build reads a given; now
-            `reads_given`, the one name every mechanism gives the case),
-            `preaggregate_over_dynamic_source` (shipped in 0.14.0: a rollup
-            over a caller-scoped source, now `reads_given`,
-            `given_where_over_unstored_field` or `inherited_where_with_given`,
-            as every mechanism names the same case), `not_duckdb_portable`, the three `partition_*` reasons (`partition=` is a
-            retired key, which fails the publish and the load as
-            `persist-retired-key` or `materialize-retired-key`), `env_reference`
-            and `empty_storage` (invalid annotations, which fail the publish
-            and the load, so no served package reports them; the plan keeps
-            refusing such a source as a backstop, so a plan computed without
-            the load's check can still carry one), and `rollup_name_collision` (a rollup's generated
-            name digests its declaring source, so no two rollups share one).
-            `read_only_dialect` (shipped in 0.14.0: now
-            `connection_cannot_hold_table`).
-            `public_surface_unknown` is raised by the build-time narrowing of a
-            stored table to the source's public columns, never by a plan; it
-            shares the enum with the eligibility metric.
+            `env_reference` and `empty_storage` are invalid annotations, which
+            fail the publish and the load, so no served package reports them;
+            the plan keeps refusing such a source as a backstop, so a plan
+            computed without the load's check can still carry one.
         message:
           type: string
           description: >-
@@ -15214,7 +15177,7 @@ components:
             path.
         upstreamReuse:
           type: string
-          enum: [reused, recomputed]
+          enum: [reused]
           description: >-
             For a source that reads another persisted source, how this table's
             rows were computed from it. `reused`: every persisted upstream was
@@ -15230,17 +15193,6 @@ components:
             cannot read fails that build (a missing upstream, a moved table
             as `schema_incompatible`, a shape the destination cannot carry);
             neither reports `upstreamReuse`.
-
-
-            `recomputed`: retained, and no longer planned. No build is
-            planned to read a persisted upstream's definition rather than its
-            table: a persisted view, named query or rollup that cannot be
-            built over its upstream's table is refused at plan. The value
-            stays for the run's own check, which labels a build whose SQL
-            inlined an upstream it should have read (with
-            `upstreamRecomputeReason` naming it); a strict build refuses such
-            a build before writing it, so an entry is not expected to carry
-            it.
 
 
             Not a location: it does not name the table the rows came from
@@ -15283,13 +15235,6 @@ components:
             contract (built before this field existed, or whose capture
             failed) is never served from: it answers live, with serve verdict
             reason `contract_missing`, and the next build rebuilds it in full.
-        upstreamRecomputeReason:
-          type: string
-          description: >-
-            Why a persisted upstream was not read from its table, present only
-            when `upstreamReuse` is `recomputed`: which upstream, and the
-            compiler's or engine's own words for what could not be expressed
-            over it, redacted against the connections involved.
         dataAsOf:
           type: string
           format: date-time

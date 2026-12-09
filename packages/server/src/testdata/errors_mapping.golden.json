@@ -2468,7 +2468,7 @@
         "code": 422,
         "message": "source reads a given",
         "reason": "MATERIALIZATION_REFUSED",
-        "refusalReason": "given"
+        "refusalReason": "reads_given"
       },
       "logged": false,
       "logs": []
