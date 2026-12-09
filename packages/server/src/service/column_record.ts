@@ -119,6 +119,8 @@ export function columnChanges(
    text: string | undefined,
    record: ColumnRecord,
    collationChanged: ReadonlySet<string>,
+   /** Only the sources `modelPath` declares itself; false takes every source it holds. */
+   declaredOnly = true,
 ): ColumnChange[] {
    const statements = text !== undefined ? topLevelStatements(text) : undefined;
    const bases = text !== undefined ? buildDerivationBaseMap(text) : undefined;
@@ -146,6 +148,7 @@ export function columnChanges(
       const declaredAt = (source as { location?: { url?: string } }).location
          ?.url;
       if (
+         declaredOnly &&
          declaredAt !== undefined &&
          !decodeURI(declaredAt).endsWith(`/${modelPath}`)
       ) {

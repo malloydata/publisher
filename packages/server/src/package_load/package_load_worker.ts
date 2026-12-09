@@ -1140,14 +1140,26 @@ function jobRuntime(
 function buildRuntimeForModel(
    job: LoadPackageRequest,
    malloyConfig: MalloyConfig,
+   /** A tolerant load's refusal edits, by `urlKey`, read in place of their files. */
+   edits?: ReadonlyMap<string, string>,
 ): {
    runtime: Runtime;
    urlReader: HackyDataStylesAccumulator;
    textFor: (url: URL) => string | undefined;
    fileTexts: () => Map<string, string>;
 } {
+   const disk = makeWorkerUrlReader(job);
    const { reader, textFor, fileTexts } = captureReadText(
-      makeWorkerUrlReader(job),
+      edits
+         ? {
+              readURL: (url: URL) => {
+                 const edited = edits.get(urlKey(url.toString()));
+                 return edited !== undefined
+                    ? Promise.resolve(edited)
+                    : disk.readURL(url);
+              },
+           }
+         : disk,
    );
    const urlReader = new HackyDataStylesAccumulator(reader);
    const runtime = jobRuntime(job, malloyConfig, urlReader);
@@ -1537,7 +1549,11 @@ async function compileNotebookModel(
    const modelURL = pathToFileURL(fullPath);
    const importBaseURL = new URL(".", modelURL);
 
-   const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
+   const { runtime, urlReader } = buildRuntimeForModel(
+      job,
+      malloyConfig,
+      job.tolerant ? files.edits : undefined,
+   );
    const fileContents = await readPackageURL(job.packagePath, modelURL);
    files.notebookShas.set(
       urlKey(modelURL.href),
@@ -1639,7 +1655,15 @@ async function compileOneModel(
             : compiled;
       }
       if (modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
-         return await compileNotebookModel(job, malloyConfig, modelPath, files);
+         const notebook = await compileNotebookModel(
+            job,
+            malloyConfig,
+            modelPath,
+            files,
+         );
+         return job.tolerant?.columnRecord
+            ? refuseNotebookColumnChanges(job.tolerant, modelPath, notebook)
+            : notebook;
       }
       return {
          modelPath,
@@ -1740,6 +1764,44 @@ async function refuseColumnChanges(
 }
 
 /**
+ * A compiled notebook whose own sources read a column whose type changed
+ * since the version was published (or whose gate compares one whose type or
+ * collation changed) is refused whole: a notebook's cells are not
+ * statements refusal can remove one by one.
+ */
+function refuseNotebookColumnChanges(
+   bound: NonNullable<LoadPackageRequest["tolerant"]>,
+   modelPath: string,
+   notebook: SerializedModel,
+): SerializedModel {
+   if (!notebook.modelDef) return notebook;
+   const [change] = columnChanges(
+      modelPath,
+      notebook.modelDef,
+      undefined,
+      bound.columnRecord!,
+      new Set(bound.collationChanged ?? []),
+      false,
+   );
+   if (!change) return notebook;
+   return failedModel(
+      modelPath,
+      new Error(`${change.sourceName} reads ${change.column}, which changed`),
+      [
+         {
+            scope: "model",
+            code: change.code,
+            names: [],
+            connection: change.connection,
+            table: change.table,
+            tableColumn: change.column,
+            compilerMessage: `${change.sourceName} reads ${change.column}, which changed since the version was published`,
+         },
+      ],
+   );
+}
+
+/**
  * A tolerant load's answer to a model that did not compile: a `.malloy` file
  * has its failing statements removed and compiles again; what cannot be
  * reduced so (a notebook, an error outside every removable statement, the
@@ -1772,9 +1834,14 @@ async function refuseInModel(
       return { ...outcome.compiled, refused: outcome.parts };
    }
    load.refusedFiles.add(urlKey(modelURL.toString()));
+   const message = error instanceof Error ? error.message : String(error);
+   // A notebook that reads a name refusal removed from a file it imports.
+   const readsRefused = [...files.refusedNames].some((name) =>
+      message.includes(`'${name}'`),
+   );
    const whole = outcome ?? {
       scope: "model" as const,
-      code: "load-compile-failed",
+      code: readsRefused ? "load-import-refused" : "load-compile-failed",
       names: [],
       compilerMessage: error instanceof Error ? error.message : String(error),
    };
@@ -1855,9 +1922,13 @@ async function loadPackage(
    const compile = (modelPath: string): Promise<SerializedModel> => {
       let started = compiles.get(modelPath);
       if (!started) {
-         started = Promise.allSettled(
-            (waitsOn.get(modelPath) ?? []).map(compile),
-         ).then(() =>
+         // A tolerant load's notebook reads the package files as refusal
+         // left them, so it starts once every `.malloy` file has settled.
+         const waits =
+            job.tolerant && modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)
+               ? modelPaths.filter((m) => m.endsWith(MODEL_FILE_SUFFIX))
+               : (waitsOn.get(modelPath) ?? []);
+         started = Promise.allSettled(waits.map(compile)).then(() =>
             compileOneModel(job, malloyConfig, modelPath, load, files),
          );
          compiles.set(modelPath, started);

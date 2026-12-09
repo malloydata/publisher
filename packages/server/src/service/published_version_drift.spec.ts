@@ -341,6 +341,34 @@ describe("a column whose type changes under a published version", () => {
       expect(await count(rechecked, "names")).toBe(2);
    });
 
+   it.each([
+      [
+         "imports the refused source",
+         '>>>malloy\nimport "model.malloy"\n>>>malloy\nrun: orders -> { aggregate: c is count() }\n',
+         "load-import-refused",
+      ],
+      [
+         "declares its own source over the changed column",
+         ">>>malloy\nsource: mine is duckdb.table('data/t.csv') extend { dimension: r is region }\n>>>malloy\nrun: mine -> { aggregate: c is count() }\n",
+         "load-type-changed",
+      ],
+   ])("refuses a notebook that %s", async (_what, notebook, code) => {
+      const { loaded } = await publish(
+         source("1.0.0", WITH_REGION, MODEL, { "n.malloynb": notebook }),
+      );
+      expect(loaded.getLoadFindings()).toEqual([]);
+      rewriteVersionData(loaded, "id,name,region\n1,a,1\n2,b,2\n");
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      const finding = rechecked
+         .getLoadFindings()
+         .find((f) => f.location?.file === "n.malloynb");
+      expect(finding).toMatchObject({ scope: "model", code });
+      expect(
+         rechecked.getModel("n.malloynb")!.refusedModelError(),
+      ).toBeDefined();
+      expect(await count(rechecked, "names")).toBe(2);
+   });
+
    it("refuses a gated source whose gate compares it (load-gate-compare-changed)", async () => {
       const { loaded } = await publish(source("1.0.0", WITH_REGION, GATED));
       rewriteVersionData(loaded, "id,name,region\n1,a,1\n2,b,2\n");
