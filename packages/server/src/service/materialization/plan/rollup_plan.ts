@@ -2034,6 +2034,41 @@ export function rollupReadsGivenRefusal(
    };
 }
 
+/**
+ * The refusal of a planned rollup whose base's inherited `where:` the plan
+ * could not prove in the base's own file (rollup_inherited_where.ts): a
+ * query reads its table as a leaf, so it is not built, and its queries are
+ * answered live, which applies (or refuses) that `where:` itself.
+ */
+export function rollupInheritedWhereRefusal(
+   plan: {
+      baseSourceName: string;
+      grainDimensions: readonly string[];
+   },
+   source: { sourceID: string; name: string },
+   reason: string | undefined,
+): RollupRefusal {
+   return {
+      outcome: "unservable",
+      code: ROLLUP_NOT_BUILT_CODE,
+      message:
+         `${rollupLabel(plan)} is not built, so its measures are served ` +
+         "live: a `where:` the source inherits could not be proven to read, " +
+         "on it, the fields it was written against" +
+         (reason ? ` (reason: ${reason})` : "") +
+         ", and a rollup's table would apply it without the check live runs.",
+      sourceName: plan.baseSourceName,
+      // A row filter the build would apply, as every other mechanism names a
+      // row filter it cannot keep.
+      refused: refusalKey(
+         source.sourceID,
+         source.name,
+         "access_filter",
+         "database",
+      ),
+   };
+}
+
 /** A refusal as a package finding. */
 export function rollupRefusalFinding(
    refusal: RollupRefusal,

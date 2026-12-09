@@ -78,7 +78,12 @@
  * re-proves with) and each field they read is a grain dimension. Else it is
  * skipped `ROW_LEVEL_GATE`, with a detail that never names the gate. `govern()`
  * then grafts the gates on the variant's own scope; a denial there is a defect,
- * not a routing outcome. A join branch answers past a gate only over a rollup
+ * not a routing outcome, so the query is governed and answered live, and the
+ * skip reported (`rollup_access_unproven`, model_serving.ts). `govern()` reads
+ * a database rollup's table as a leaf: it does not walk into the build query
+ * the run never executes (`storedTableReads`), whose base's inherited `where:`
+ * the plan proved in the base's own file (plan/rollup_inherited_where.ts).
+ * A join branch answers past a gate only over a rollup
  * of an ungated joined source, its gate reading the query source's own plain
  * columns (`joinGateDecline`), redeclared in its declaring file with its gates
  * (`compileJoinGated`) and proven by `joinGraft`.
@@ -113,6 +118,7 @@ import type {
 } from "@malloydata/malloy";
 import * as path from "path";
 import { logger } from "../../../logger";
+import type { DocumentLocationLike } from "../../filter_binding_guard";
 import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
 import type { ModelConnectionInput } from "../../model_runtime";
@@ -150,7 +156,6 @@ import {
    generateRollupBuildFile,
    packageRelativeSourceID,
    liftsHiddenFields,
-   liftsInternalFields,
    readsBuildCopy,
    rollupBuildCopyName,
    rollupBuildCopyText,
@@ -217,7 +222,6 @@ import {
    writtenGatesOf,
 } from "./rollup_gates";
 import {
-   authorAlias,
    databaseRollupSource,
    flagLine,
    grainColumns,
@@ -297,6 +301,14 @@ interface RollupAnswer {
     * that answers reads its entry under that key too.
     */
    keyedTable?: KeyedTable;
+   /**
+    * For a database rollup read through the build manifest: where its build
+    * query was written, as the variant compiled it ({@link storedBuildQueryAt}).
+    * The run reads that query's table, never the query, so `govern()` treats
+    * it as a leaf (`FreshnessContext.storedTableReads`): the plan proved the
+    * base's inherited `where:` once, in the base's own file.
+    */
+   storedTableReads?: readonly DocumentLocationLike[];
    /**
     * Where `govern()` grafts the run target's gates on the variant: set
     * for every base variant, and for a join branch answered past an
@@ -1160,6 +1172,7 @@ export class RollupVariantServe {
             ? { databaseTableId: table.sourceEntityId }
             : {}),
          ...(table.keyedTable ? { keyedTable: table.keyedTable } : {}),
+         ...storedTableReadsOf(plan, variant.modelDef),
          ...(await this.joinGraft(q, runnable, variant)),
       };
    }
@@ -1383,6 +1396,9 @@ export class RollupVariantServe {
             ? {
                  databaseTablePath: databaseTable,
                  databaseTableId: table.sourceEntityId,
+                 // Its SQL reads the table (checked above), so the build
+                 // query is never run.
+                 ...storedTableReadsOf(plan, variant.modelDef),
               }
             : {}),
          ...(!table.virtualMap && table.keyedTable
@@ -1974,10 +1990,6 @@ ${gateText}${overRollup}`;
          copySuffix: ROLLUP_AUTHOR_COPY_SUFFIX,
          queryModelURL: ctx.queryModelURL,
          flags: flagLine(modelDef),
-         // Seen from the query model, where the governor looks for it.
-         ...(liftsInternalFields(plan)
-            ? { alsoExported: [authorAlias(plan)] }
-            : {}),
          declare: async ({
             gates,
             sourceName,
@@ -2009,24 +2021,6 @@ ${gateText}${overRollup}`;
                servedName,
                added.text,
             );
-            let baseFile: string | undefined;
-            try {
-               baseFile = base ? fileURLToPath(base.url) : undefined;
-            } catch {
-               baseFile = undefined;
-            }
-            const overlaid =
-               baseFile !== undefined &&
-               overlayKey(pathToFileURL(baseFile)) === overlayKey(declaringURL);
-            // A build source that lifts the base's internal fields reads
-            // it through an inline `include { public: * }`, which carries no
-            // sourceID, so the governor proves an inherited `where:` on it
-            // against the base's own declaration: that declaration is
-            // imported into this compile too, under authorAlias.
-            const author =
-               liftsInternalFields(plan) && baseFile
-                  ? `import { ${identifier(authorAlias(plan))} is ${identifier(plan.baseDeclaredName)} } from ${doubleQuotedString(overlaid ? copyName : (relativeImport(declaringURL, pathToFileURL(baseFile).href) ?? ""))}\n`
-                  : "";
             if (table.binding && ctx.reads) {
                const stored = storedRollupDeclaration(
                   read.plan,
@@ -2036,12 +2030,20 @@ ${gateText}${overRollup}`;
                   baseDef,
                   read.dropped,
                );
-               return `${author}${stored}
+               return `${stored}
 ${gates}${over}`;
             }
             // Database: the build source from the base's companion, so the
             // build manifest substitutes its table.
+            let baseFile: string | undefined;
+            try {
+               baseFile = base ? fileURLToPath(base.url) : undefined;
+            } catch {
+               baseFile = undefined;
+            }
             if (!companion || !baseFile) return { error: "no companion" };
+            const overlaid =
+               overlayKey(pathToFileURL(baseFile)) === overlayKey(declaringURL);
             const importPath = overlaid ? copyName : path.basename(baseFile);
             const text = generateRollupBuildFile([plan], importPath);
             if (!text) return { error: "no companion" };
@@ -2065,7 +2067,7 @@ ${gates}${over}`;
                   made.copy,
                );
             }
-            return `${author}${databaseRollupSource(read.plan, baseDef, servedName, relativeImport(declaringURL, companion.href), read.dropped)}
+            return `${databaseRollupSource(read.plan, baseDef, servedName, relativeImport(declaringURL, companion.href), read.dropped)}
 ${gates}${over}`;
          },
       });
@@ -2112,6 +2114,54 @@ ${gates}${over}`;
          return undefined;
       }
    }
+}
+
+/**
+ * Where `plan`'s build query was written, as `variantDef` compiled it: the
+ * query of a source in it written in the rollup's companion (the generated
+ * file beside its base's declaring file that holds the build source, alone).
+ * Undefined when none is found; the inherited-filter walk then descends into
+ * the build query as it does into any other.
+ */
+export function storedBuildQueryAt(
+   plan: Pick<RollupVariantPlan, "baseSourceID">,
+   variantDef: ModelDef | undefined,
+): DocumentLocationLike | undefined {
+   const declared = splitSourceID(plan.baseSourceID);
+   const companion = declared ? rollupCompanionURLOf(declared.url) : undefined;
+   if (!companion || !variantDef) return undefined;
+   const sameFile = (url: string): boolean => {
+      try {
+         return fileURLToPath(url) === fileURLToPath(companion);
+      } catch {
+         return false;
+      }
+   };
+   for (const value of Object.values(variantDef.contents ?? {})) {
+      const at = (
+         value as {
+            type?: string;
+            query?: { location?: DocumentLocationLike };
+         }
+      ).query?.location;
+      if (
+         (value as { type?: string }).type === "query_source" &&
+         at &&
+         sameFile(at.url)
+      ) {
+         return at;
+      }
+   }
+   return undefined;
+}
+
+/** {@link RollupAnswer.storedTableReads}, when its build query is found. */
+function storedTableReadsOf(
+   plan: Pick<RollupVariantPlan, "baseSourceID">,
+   variantDef: ModelDef | undefined,
+): { storedTableReads?: readonly DocumentLocationLike[] } {
+   const at = storedBuildQueryAt(plan, variantDef);
+   return at ? { storedTableReads: [at] } : {};
 }
 
 /**

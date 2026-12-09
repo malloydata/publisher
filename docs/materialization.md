@@ -1885,6 +1885,13 @@ with reason `ROW_LEVEL_GATE`, or `served_copy_access_unproven` with `NOT_SERVED`
 `publisher_query_answer_unproven_total{leg}` counts it, and the package carries a
 `materialization-answer-unproven` warning naming the source until it reloads.
 
+A rollup's table is read as a table: governance does not check the build query that made it, which
+the run never executes. That query applies every `where:` the rollup's base inherits, so the plan
+checks them instead, once, in the compile of the base's own file, as live checks them on every query.
+A rollup whose base fails that check is not built (`rollup-not-built`, reason `access_filter`), so a
+rollup never answers a query live refuses. A rollup read any other way, and any query source a query
+compiles inline, is checked in full as before.
+
 | Fact                            | The rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The row scope                   | For the served copy and a rollup: a `where:` the stored table re-applies at read reads only columns stored exactly (not a float or 128-bit integer its DuckLake catalog holds; the served copy's rule, a rollup judges its own grain) and compared as its source compares them. Skipped when the entry point is gated, where the gate's rules below decide, and when the query lists no stored columns to judge. |

@@ -1177,6 +1177,10 @@ export class ModelServing {
             // A rollup's variant writes again the given-reading terms its
             // build left out: re-proven on it.
             reprovesGivenTerms: answer.leg === "rollup",
+            // The build queries a routed answer reads as tables, never runs.
+            ...(answer.leg !== "live" && answer.answer.storedTableReads
+               ? { storedTableReads: answer.answer.storedTableReads }
+               : {}),
          },
       });
       const { runnable: governed, decision } = await governor.govern(
@@ -1618,6 +1622,8 @@ export class ModelServing {
             ...governRequest,
             graftScope: undefined,
             routedPastEntryPointGate: false,
+            // The live compile runs every query it names.
+            storedTableReads: undefined,
             boundary: undefined,
             // Checked on live already, unless the served copy answered:
             // then the retry, which runs live, is held to live's ceiling.
@@ -2160,6 +2166,7 @@ function governRequestOf(r: {
       | "callerQueryText"
       | "routedPastEntryPointGate"
       | "reprovesGivenTerms"
+      | "storedTableReads"
    >;
 }): GovernRequest {
    return {

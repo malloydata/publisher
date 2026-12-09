@@ -40,6 +40,7 @@ import type {
    VirtualMap,
 } from "@malloydata/malloy";
 import type { GraftScope } from "../../gate_classification";
+import type { DocumentLocationLike } from "../../filter_binding_guard";
 import type { ConsideredVariant } from "../../query_router";
 import {
    type Binding,
@@ -118,6 +119,13 @@ export interface LegAnswer {
    readonly rollupMember?: string;
    /** For a rollup answer: the `sourceID` of the source that declares it. */
    readonly rollupBaseSourceID?: string;
+   /**
+    * Where each query this answer reads as a stored table was written (a
+    * rollup's build query, which the run's build manifest substitutes):
+    * `govern()` does not walk into one. Set only by a leg whose compiled SQL
+    * reads that table.
+    */
+   readonly storedTableReads?: readonly DocumentLocationLike[];
    /**
     * A database table the answer reads that Malloy files under a key not its
     * address (sources of one build placed in two tables): the run's manifest
@@ -303,6 +311,9 @@ function rollupLeg(rollups: RollupVariantServe): Leg {
             graftScope: answer.graftScope,
             rollupMember: answer.rollupSourceName,
             rollupBaseSourceID: answer.rollupBaseSourceID,
+            ...(answer.storedTableReads
+               ? { storedTableReads: answer.storedTableReads }
+               : {}),
             ...(answer.keyedTable ? { keyedTable: answer.keyedTable } : {}),
          };
       },

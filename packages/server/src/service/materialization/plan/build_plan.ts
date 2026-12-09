@@ -178,9 +178,15 @@ import {
 } from "./persist_plan";
 import {
    rollupGateEnforcedAtRead,
+   rollupInheritedWhereRefusal,
    rollupReadsGivenRefusal,
    rollupRefusalFinding,
 } from "./rollup_plan";
+import {
+   packageFileCompiler,
+   unprovenInheritedWhere,
+   type UnprovenInheritedWhere,
+} from "./rollup_inherited_where";
 import {
    resolveConnectionTypes,
    resolveRemoteConnectionTypes,
@@ -625,6 +631,69 @@ function withoutGivenReadingTargets<
    };
 }
 
+/**
+ * `all` without each source `refuse` refuses (it records why), and without
+ * a target left with no source.
+ */
+function withoutTargetsOf<
+   T extends {
+      connections: {
+         targets: { sources: PersistSource[] }[];
+      }[];
+   },
+>(all: T, refuse: (source: PersistSource) => boolean): T {
+   return {
+      ...all,
+      connections: all.connections.map((c) => ({
+         ...c,
+         targets: c.targets
+            .map((t) => ({
+               ...t,
+               sources: t.sources.filter((s) => !refuse(s)),
+            }))
+            .filter((t) => t.sources.length > 0),
+      })),
+   };
+}
+
+/**
+ * Each planned rollup's base whose inherited `where:` the plan cannot prove
+ * in the compile of the file that declares it (`args.modelDef`: a rollup is
+ * planned only in its base's model), by the base's `sourceID`, with why
+ * (rollup_inherited_where.ts). The package's other files are compiled as
+ * the proof asks for them.
+ */
+async function unprovenRollupBases(
+   plans: readonly { baseSourceID: string }[],
+   args: {
+      packagePath: string;
+      getRuntime: SynthesizedRuntimeFactory;
+      modelDef: unknown;
+   },
+): Promise<Map<string, UnprovenInheritedWhere>> {
+   const unproven = new Map<string, UnprovenInheritedWhere>();
+   const files = GeneratedFiles.over(args.getRuntime);
+   // Each file compiled once, whichever base's proof asks for it first.
+   const compiled = new Map<string, Promise<ModelDef>>();
+   const compileFile = packageFileCompiler(args.packagePath, (url) => {
+      let def = compiled.get(url.href);
+      if (!def) {
+         def = files.compile(url).then((c) => modelDefOf(c.model));
+         compiled.set(url.href, def);
+      }
+      return def;
+   });
+   for (const baseSourceID of new Set(plans.map((p) => p.baseSourceID))) {
+      const why = await unprovenInheritedWhere(
+         baseSourceID,
+         args.modelDef as ModelDef,
+         compileFile,
+      );
+      if (why) unproven.set(baseSourceID, why);
+   }
+   return unproven;
+}
+
 /** The gate classification's deps over `model`'s givens, for `modelPath`. */
 function gateDepsFor(
    model: MalloyModel,
@@ -863,18 +932,36 @@ async function collectGeneratedRollups(
    const planByName = new Map(
       generated.plans.map((p) => [p.rollupSourceName, p]),
    );
-   const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
+   // A query reads a rollup's table, never its build over the base, so the
+   // base's inherited `where:` is proven here, once, in its own file.
+   const unproven = await unprovenRollupBases(generated.plans, args);
+   const targets = withoutTargetsOf(
+      withoutGivenReadingTargets(
+         await generated.runtime.getBuildTargets(generated.model),
+         (source) => {
+            const plan = planByName.get(source.name);
+            if (!plan) return;
+            addAnnotationFinding(
+               parts,
+               rollupRefusalFinding(
+                  rollupReadsGivenRefusal(plan, source),
+                  args.modelPath,
+               ),
+            );
+         },
+      ),
       (source) => {
          const plan = planByName.get(source.name);
-         if (!plan) return;
+         const why = plan && unproven.get(plan.baseSourceID);
+         if (!plan || !why) return false;
          addAnnotationFinding(
             parts,
             rollupRefusalFinding(
-               rollupReadsGivenRefusal(plan, source),
+               rollupInheritedWhereRefusal(plan, source, why.reason),
                args.modelPath,
             ),
          );
+         return true;
       },
    );
    const kept: { source: PersistSource; plan: RollupPlan }[] = [];

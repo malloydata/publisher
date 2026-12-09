@@ -306,6 +306,14 @@ export interface GovernRequest {
     * rows.
     */
    reprovesGivenTerms?: boolean;
+   /**
+    * Where each query `compiled.runnable` reads as a stored table was
+    * written (a rollup's build query, whose table the run's build manifest
+    * substitutes): the inherited-filter walk treats such a query source as a
+    * leaf (`FreshnessContext.storedTableReads`). Set only by a leg whose
+    * compiled SQL reads that table; never for the live compile.
+    */
+   storedTableReads?: readonly DocumentLocationLike[];
    /** See `authorizeAndBindRunnable`'s options. */
    bypassAlreadyNoted?: boolean;
    /**
@@ -780,6 +788,7 @@ export class QueryGovernor {
                   ? { runnable: live, region: request.callerRegion }
                   : undefined,
             bypassAlreadyNoted: request.bypassAlreadyNoted,
+            storedTableReads: request.storedTableReads,
          },
       );
       if (request.routedPastEntryPointGate && !request.bypassAuthorize) {
@@ -2801,8 +2810,11 @@ export class QueryGovernor {
           * audit line and counter tick, nothing else.
           */
          bypassAlreadyNoted?: boolean;
+         /** See {@link GovernRequest.storedTableReads}. */
+         storedTableReads?: readonly DocumentLocationLike[];
       },
    ): Promise<GovernedRunnable> {
+      const storedTableReads = options?.storedTableReads;
       // Bypass skips the gate walk but not the source-name resolution (the
       // audit trail) or the inherited-filter bind check: a misbound `where:` is
       // a wrong answer, not an authorization decision.
@@ -2818,6 +2830,7 @@ export class QueryGovernor {
             new Set(),
             "entry_point",
             options?.callerJoins?.region,
+            storedTableReads,
          );
          // Nothing was evaluated; the record names the gates the walk found
          // in force and skipped.
@@ -2899,6 +2912,7 @@ export class QueryGovernor {
          new Set(),
          rowLevel.length > 0 ? siteOf(rowLevel[0]) : undefined,
          options?.callerJoins?.region,
+         storedTableReads,
       );
       if (rowLevel.length === 0) return bound(runnable);
 
@@ -2927,6 +2941,7 @@ export class QueryGovernor {
          givens,
          options.recompile,
          options.callerJoins?.region,
+         storedTableReads,
       );
       return bound(recompiled);
    }
@@ -2951,6 +2966,7 @@ export class QueryGovernor {
          }>,
       ) => QueryMaterializer,
       region: CallerRegion | undefined,
+      storedTableReads: readonly DocumentLocationLike[] | undefined,
    ): Promise<QueryMaterializer> {
       const siteOf = (graft: RowLevelGraftEntry): AuthorizeGateSite =>
          graft.callerJoinPath ? "caller_join" : "entry_point";
@@ -2987,6 +3003,7 @@ export class QueryGovernor {
             new Set(rowLevel.map((r) => r.condition)),
             siteOf(rowLevel[0]),
             region,
+            storedTableReads,
          );
          this.rowLevelFilteredRunnables.set(recompiled, rowLevel);
          return recompiled;
@@ -3497,6 +3514,7 @@ export class QueryGovernor {
       alreadyProven: ReadonlySet<FilterCondition> = new Set(),
       site: AuthorizeGateSite = "entry_point",
       callerRegion?: CallerRegion,
+      storedTableReads?: readonly DocumentLocationLike[],
    ): Promise<void> {
       const {
          struct,
@@ -3529,6 +3547,7 @@ export class QueryGovernor {
                   callerRegion?.kind === "span"
                      ? callerRegion.savedUrl
                      : undefined,
+               ...(storedTableReads ? { storedTableReads } : {}),
             },
             this.siblingModelDefResolver,
             undefined,
