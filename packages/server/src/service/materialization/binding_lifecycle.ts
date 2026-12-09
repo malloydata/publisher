@@ -2030,7 +2030,7 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * A warning per bound table the bind could not read, while it is unread
-    * (`database-table-unread`).
+    * (`database-table-unreadable`).
     */
    databaseTableUnreadWarnings(): ApiPackageWarning[] {
       return warnings.databaseTableUnreadWarnings(

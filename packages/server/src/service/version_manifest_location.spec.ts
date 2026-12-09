@@ -165,7 +165,7 @@ async function total(pkg: Package): Promise<number> {
 async function storeTables(pkg: Package, unread = true): Promise<void> {
    const unreadWarnings = () =>
       (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code === "database-table-unread",
+         (w) => w.code === "database-table-unreadable",
       );
    expect(pkg.materialization().hasUnreadDatabaseTables()).toBe(unread);
    if (!unread) {
@@ -177,7 +177,7 @@ async function storeTables(pkg: Package, unread = true): Promise<void> {
    const [warning] = unread ? unreadWarnings() : [];
    if (unread)
       expect(warning).toMatchObject({
-         code: "database-table-unread",
+         code: "database-table-unreadable",
          severity: "warn",
          subject: "summary",
       });

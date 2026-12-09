@@ -982,9 +982,9 @@ function servedCopyProblemMessage(problem: ServedCopyProblem): string {
 }
 
 /** The code of the warning for a bound database table the bind could not read. */
-const DATABASE_TABLE_UNREAD_CODE = "database-table-unread";
+const DATABASE_TABLE_UNREADABLE_CODE = "database-table-unreadable";
 
-/** What a `database-table-unread` warning says of each reason. */
+/** What a `database-table-unreadable` warning says of each reason. */
 const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
    connection_failed: "its connection could not be opened",
    timed_out: "the catalog read timed out",
@@ -997,7 +997,7 @@ const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
 
 /**
  * One warning per bound table whose columns the bind could not read
- * (`database-table-unread`): its sources answer live until a read succeeds.
+ * (`database-table-unreadable`): its sources answer live until a read succeeds.
  * The reason is a fixed class, never the driver's text (the log has that).
  * Named by the table, and by the source a query names (a rollup's base), in
  * the model that declares it; `sourceEntityId` and `sourceName` name the
@@ -1025,7 +1025,7 @@ export function databaseTableUnreadWarnings(
       warnings.push({
          ...(source?.modelPath ? { model: source.modelPath } : {}),
          ...(name ? { subject: name } : {}),
-         code: DATABASE_TABLE_UNREAD_CODE,
+         code: DATABASE_TABLE_UNREADABLE_CODE,
          reason,
          // The unread table's own source, so a client routes it without
          // reading the message: `subject` is the source a query names (a

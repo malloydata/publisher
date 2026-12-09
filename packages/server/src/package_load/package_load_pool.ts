@@ -320,7 +320,7 @@ export interface LoadPackageJob {
    /**
     * Reads the catalog types of the tables a build reads, for the address
     * fingerprint (materialization's `readUpstreamSchemas`). Absent, every
-    * table reads as `unread: "no_catalog"`: a caller that compiles no
+    * table reads as `unread: "unparseable"`: a caller that compiles no
     * materialization (a dry run, a test) need not pass it.
     */
    upstreamSchemas?: UpstreamSchemaReader;
@@ -1439,7 +1439,7 @@ export class PackageLoadPool {
                Object.fromEntries(
                   tables.map((t) => [
                      upstreamTableKey(t),
-                     { unread: "no_catalog" } as UpstreamSchemaReading,
+                     { unread: "unparseable" } as UpstreamSchemaReading,
                   ]),
                ));
          const readings = await read({

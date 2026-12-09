@@ -197,6 +197,7 @@ import {
    FreshnessManifest,
    ManifestEntry,
    entryDestination,
+   isFailedRead,
 } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import type {
@@ -4069,7 +4070,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const reading = now[key];
          return (
             reading === undefined ||
-            ("unread" in reading && reading.unread === "read_failed")
+            ("unread" in reading && isFailedRead(reading.unread))
          );
       };
       // A source moves when a column its build SQL names changed or is

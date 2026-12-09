@@ -762,10 +762,13 @@ process has never read is not addressed by an unknown schema: each source whose 
 refused alone, with reason `upstream_unread` and a `*-not-built` warning naming the table, so it
 answers live, no run builds it, and a host's instruction for it is refused, until a reload (or a
 connection change's plan refresh) reads the catalog and plans it at its address, where a table
-already built for it serves again. A table the dialect gives no catalog to read folds `no_catalog`,
-one the catalog does not hold (a BigQuery wildcard table such as `events_*`) folds `not_found`, and an
-unqualified name the catalog holds in more than one schema folds `ambiguous`: each a stable value, so
-such a source is planned and built. A source whose tables cannot be known (an
+already built for it serves again. A table the dialect gives no catalog to read reads `unparseable`,
+one the catalog does not hold (a BigQuery wildcard table such as `events_*`) `not_found`, and an
+unqualified name the catalog holds in more than one schema `ambiguous`: each a stable value folded into
+the address, so such a source is planned and built. A manifest entry's `upstreamSchemas` records each
+table's reading, `unread` one of the `UnreadReason` values (the same set a
+`database-table-unreadable` warning's `reason` takes): `not_found`, `ambiguous`, `unparseable`, or
+the failed read, `connection_failed`, `timed_out`, `catalog_query_failed` or `not_read`. A source whose tables cannot be known (an
 `.sql()` source or a raw SQL expression in its lineage, so no `reads`) folds nothing: a column
 retyped under it is not seen, and is handled at the bind as below. Each build records what it
 read on its manifest entry (`upstreamSchemas`).
@@ -832,7 +835,8 @@ mechanism. A column the table holds as a naive timestamp declared `date`, or as 
 `boolean`, is not such a move: those are the types a build writes by design for a `date`
 truncation and a `boolean` flag, recorded in its contract. A table
 whose columns cannot be read at the bind (missing, unreadable, or slower than the bound) is answered
-live, with a `database-table-unread` package warning that names the table, a fixed reason (the
+live, with a `database-table-unreadable` package warning that names the table, a fixed reason (an
+`UnreadReason`; the
 driver's own text, secrets redacted, is in the log alone) and whether a retry is pending, and read
 again with backoff (after 1 second, doubling to at most a
 minute, ten times), and by any later poll of an unchanged manifest, until a read succeeds, when the

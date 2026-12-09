@@ -302,15 +302,24 @@ export type ObservedColumns =
         transient?: true;
      };
 
-/** Why the bind could not read a database table's columns. */
-export type UnreadReason =
-   | "connection_failed"
-   | "timed_out"
-   | "catalog_query_failed"
-   | "not_found"
-   | "ambiguous"
-   | "unparseable"
-   | "not_read";
+/**
+ * Why a table's columns could not be read, at plan time (an upstream table's
+ * reading) or at bind (a bound table): `components["schemas"]["UnreadReason"]`.
+ */
+export type UnreadReason = components["schemas"]["UnreadReason"];
+
+/**
+ * Whether `reason` is a failure to read the catalog, which a later read may
+ * not repeat, rather than what the catalog holds (`not_found`, `ambiguous`,
+ * `unparseable`), which is stable.
+ */
+export function isFailedRead(reason: UnreadReason): boolean {
+   return (
+      reason !== "not_found" &&
+      reason !== "ambiguous" &&
+      reason !== "unparseable"
+   );
+}
 
 /** Full (unfiltered) manifest map keyed by sourceEntityId. */
 export type FreshnessManifest = Record<string, FreshnessAwareManifestEntry>;

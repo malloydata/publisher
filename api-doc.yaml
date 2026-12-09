@@ -7830,7 +7830,7 @@ components:
             `reason` the kept table's `author_name`,
             `destination_missing` or `may_be_served`; `warn`; see
             docs/materialization.md).
-            `database-table-unread`: a bound table in a source's own
+            `database-table-unreadable`: a bound table in a source's own
             database whose columns could not be read when it was bound
             (missing, unreadable, slower than the read's bound, or named
             in more than one schema), so its queries are answered live
@@ -7878,8 +7878,8 @@ components:
             rather than on the message (whose wording may change): the
             refusal record's `reason` on a `*-not-built` warning; the served copy's reason on
             `served-copy-not-served`; `compile_failed` on
-            `model-recompile-failed`; the unread reason on
-            `database-table-unread`; the kept table's reason on
+            `model-recompile-failed`; the `UnreadReason` on
+            `database-table-unreadable`; the kept table's reason on
             `table-kept`; the serve verdict's reason on a
             `materialization-*` verdict warning; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
@@ -7890,7 +7890,7 @@ components:
           description: >-
             The content address (its manifest key) of the stored table a
             finding is about, so a client routes it without reading the
-            message: set on `database-table-unread`,
+            message: set on `database-table-unreadable`,
             where `subject` names the source a query names (a rollup's
             base) and this names the table's own source. Absent on every
             other finding.
@@ -7900,7 +7900,7 @@ components:
             The name of the source whose stored table a finding is about,
             beside `sourceEntityId`: for a rollup's table, the rollup's
             own source (`<base>__rollup__…`), not the base `subject`
-            names. Set on `database-table-unread` when the build plan
+            names. Set on `database-table-unreadable` when the build plan
             knows the table; absent otherwise.
         severity:
           type: string
@@ -13975,6 +13975,30 @@ components:
             `#(rollup)` annotations it was synthesized from, which is where
             an author would go to change it.
 
+    UnreadReason:
+      type: string
+      enum:
+        - not_found
+        - ambiguous
+        - unparseable
+        - connection_failed
+        - timed_out
+        - catalog_query_failed
+        - not_read
+      description: >-
+        Why a table's columns could not be read: an upstream table a build
+        reads, at plan time (`UpstreamTableSchema.unread`), or a bound
+        table, at bind (`reason` on a `database-table-unreadable`
+        warning). What the catalog holds, which is stable: `not_found` (the
+        catalog holds no such table: a BigQuery wildcard table, a table not
+        created yet), `ambiguous` (an unqualified name the catalog holds in
+        more than one schema), `unparseable` (the name is not one the
+        catalog can read: an unqualified BigQuery name, a path the catalog
+        cannot parse). A failed read, which a later read may not repeat:
+        `connection_failed` (the connection could not be opened),
+        `timed_out` (the read took longer than its bound),
+        `catalog_query_failed` (the catalog query failed), `not_read` (the
+        table was not read).
     UpstreamTableSchema:
       type: object
       required: [connectionName, table]
@@ -14009,18 +14033,14 @@ components:
               nativeType:
                 type: string
         unread:
-          type: string
-          enum: [no_catalog, not_found, ambiguous, read_failed]
+          $ref: "#/components/schemas/UnreadReason"
           description: >-
-            Why the table has no columns here. `no_catalog`: its dialect gives
-            this table no catalog to read (an unqualified BigQuery name, a path
-            the catalog cannot parse). `not_found`: the catalog holds no such
-            table (a BigQuery wildcard table, a table not created yet).
-            `ambiguous`: an unqualified name the catalog holds in more than one
-            schema. These three are stable and fold into the address.
-            `read_failed`: the catalog read failed and no earlier reading of
-            the table was known in this process; the plan refuses each source
-            that reads it (`upstream_unread`), so no address folds it.
+            Why the table has no columns here. `not_found`, `ambiguous` and
+            `unparseable` are stable and fold into the address. A failed read
+            (`connection_failed`, `timed_out`, `catalog_query_failed`,
+            `not_read`) means no earlier reading of the table was known in
+            this process; the plan refuses each source that reads it
+            (`upstream_unread`), so no address folds it.
     TableRead:
       type: object
       required: [connectionName, table]

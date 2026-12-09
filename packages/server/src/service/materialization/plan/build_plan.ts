@@ -25,7 +25,7 @@
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal_key";
-import type { RefusedReason } from "../domain/types";
+import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
@@ -3421,7 +3421,7 @@ const ANSWERED_FROM_EXTRACT =
 
 /**
  * The compiled plan less every source a table of whose `reads` has no
- * reading (`unread: "read_failed"`: its catalog read failed, after the
+ * reading (an `unread` failed read, {@link isFailedRead}: its catalog read failed, after the
  * reader's retries, and this process holds no earlier reading of it), each
  * refused alone as `upstream_unread` under its mechanism's `*-not-built`
  * warning naming the table. Its content address would fold an unknown
@@ -3431,7 +3431,7 @@ const ANSWERED_FROM_EXTRACT =
  * at its address. A table that is an extract's address is never read, since
  * no build writes it (a reader reads the extract's bound generation): a
  * source over it is never built, and is answered from the extract it reads.
- * A reading of what the catalog holds (`no_catalog`, `not_found`,
+ * A reading of what the catalog holds (`unparseable`, `not_found`,
  * `ambiguous`) is a stable fold and refuses nothing.
  */
 function upstreamUnread(
@@ -3445,7 +3445,7 @@ function upstreamUnread(
       const unread = (upstreamTablesOf(source) ?? []).filter((t) => {
          const reading = readings[upstreamTableKey(t)];
          return reading !== undefined && "unread" in reading
-            ? reading.unread === "read_failed"
+            ? isFailedRead(reading.unread)
             : false;
       });
       if (unread.length === 0) continue;
