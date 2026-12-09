@@ -7118,8 +7118,12 @@ components:
             record or an empty one) is taken from this load and named by a
             `warn` finding `baseline-from-first-load` on every load, until a
             placement sends a record holding it; a same-content placement
-            carrying a record settles that table and clears the finding. A
-            table an accepting publish recorded is never replaced. A
+            carrying a record settles that table and clears the finding. The
+            record is immutable once accepted (only a new publish changes
+            what a version is judged against): a placement sending a record
+            that disagrees with the accepted one gets a `column-record-conflict`
+            finding per differing column (`warn`, the accepted record kept),
+            and a strict one is refused (424). A
             `publisher.columns.json` in the package's tree is ignored
             (`column-record-ignored`).
           properties:

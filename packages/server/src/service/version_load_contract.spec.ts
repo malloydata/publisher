@@ -11,7 +11,7 @@
  * never through the version's tree, so a server that first loads the
  * version after the drift still judges against the accepted publish.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { PackageController } from "../controller/package.controller";
@@ -34,7 +34,7 @@ import { CARRIED_COLUMN_RECORD } from "./column_record";
 import { Environment } from "./environment";
 import { degradedEntry, type EnvironmentStore } from "./environment_store";
 import { parsePackageName, VersionRef } from "./identity";
-import type { Package } from "./package";
+import { Package } from "./package";
 
 const PKG = "sales";
 const STRINGS = "id,name,region\n1,a,x\n2,b,y\n";
@@ -623,5 +623,140 @@ describe("a version with no stored record", () => {
          "load-type-changed",
          "baseline-from-first-load",
       ]);
+   });
+});
+
+describe("a version with no stored record, loaded strictly", () => {
+   it("settles too: a strict reload takes its read as the baseline, reports it and stores it", async () => {
+      const { env, root, db } = await newEnvironment();
+      await publish(env, source(root, STRINGS));
+      await db.run("UPDATE versions SET column_record = NULL");
+      const { packages } = controllers(env);
+      const reloaded = await packages.getPackage(
+         "testEnv",
+         PKG,
+         true,
+         VersionRef.LATEST,
+         true,
+      );
+      expect(reloaded.findings?.map((f) => f.code)).toEqual([
+         "baseline-from-first-load",
+      ]);
+      const stored = await storedRecord(env);
+      expect(stored.firstLoad).toEqual(Object.keys(stored.types));
+   });
+});
+
+describe("a stored column record", () => {
+   it("is replaced only over the row a load read (compare-and-set)", async () => {
+      const { env, root, db } = await newEnvironment();
+      await publish(env, source(root, STRINGS));
+      const accepted = (await env.getVersionService()!.getVersion(PKG, "1.0.0"))
+         .columnRecord!;
+      const service = env.getVersionService()!;
+      // A load that read the row before it was settled writes nothing.
+      await service.storeColumnRecord(PKG, "1.0.0", '{"types":{}}', null);
+      expect((await service.getVersion(PKG, "1.0.0")).columnRecord).toBe(
+         accepted,
+      );
+      // Two loads that both read no record: the first to write wins.
+      await db.run("UPDATE versions SET column_record = NULL");
+      await Promise.all([
+         service.storeColumnRecord(PKG, "1.0.0", '{"types":{"a:x":{}}}', null),
+         service.storeColumnRecord(PKG, "1.0.0", '{"types":{"b:y":{}}}', null),
+      ]);
+      const settled = (await service.getVersion(PKG, "1.0.0")).columnRecord;
+      expect(['{"types":{"a:x":{}}}', '{"types":{"b:y":{}}}']).toContain(
+         settled!,
+      );
+      await service.storeColumnRecord(PKG, "1.0.0", accepted, null);
+      expect((await service.getVersion(PKG, "1.0.0")).columnRecord).toBe(
+         settled,
+      );
+   });
+
+   it("is immutable once accepted: a placement sending another reports column-record-conflict and keeps it; a strict one is refused", async () => {
+      const first = await newEnvironment();
+      const accepted = await (
+         await publish(first.env, source(first.root, STRINGS))
+      ).loaded.getColumnRecord();
+      const { env, root } = await newEnvironment();
+      const location = source(root, STRINGS);
+      await place(env, location, { columnRecord: accepted });
+      const [table] = Object.keys(accepted.types);
+      const other = {
+         types: { [table]: { ...accepted.types[table], region: "number" } },
+      };
+      const tolerant = await place(env, location, { columnRecord: other });
+      const conflict = tolerant
+         .getLoadFindings()
+         .filter((f) => f.code === "column-record-conflict");
+      expect(conflict.map((f) => [f.severity, f.detail?.tableColumn])).toEqual([
+         ["warn", "region"],
+      ]);
+      expect(await storedRecord(env)).toEqual(accepted);
+      const strict = await controllers(env)
+         .packages.addPackage(
+            "testEnv",
+            { name: PKG, location, columnRecord: other } as never,
+            true,
+         )
+         .catch((e: unknown) => e);
+      expect(strict).toBeInstanceOf(ModelCompilationError);
+      expect(
+         internalErrorToHttpError(strict as Error, { log: false }).status,
+      ).toBe(424);
+      expect(
+         (strict as ModelCompilationError).findings?.map((f) => f.code),
+      ).toEqual(["column-record-conflict"]);
+      expect(await storedRecord(env)).toEqual(accepted);
+   });
+});
+
+describe("a collation read", () => {
+   it("names only the tables the compiled model reads, never a record's keys", async () => {
+      const { env, root, db } = await newEnvironment();
+      await publish(env, source(root, STRINGS));
+      const record = JSON.parse(
+         (await env.getVersionService()!.getVersion(PKG, "1.0.0"))
+            .columnRecord!,
+      );
+      // A row naming a table, on a connection, the model never reads.
+      record.types["spyconn:public.t"] = { a: "string" };
+      record.collations = { "spyconn:public.t": { a: "C" } };
+      await db.run("UPDATE versions SET column_record = ?", [
+         JSON.stringify(record),
+      ]);
+      const looked: string[] = [];
+      const statics = Package as unknown as Record<
+         string,
+         (...args: unknown[]) => {
+            connections: { lookupConnection: (name: string) => unknown };
+         }
+      >;
+      const original = statics.buildPackageMalloyConfig.bind(Package);
+      const spy = spyOn(statics, "buildPackageMalloyConfig").mockImplementation(
+         (...args: unknown[]) => {
+            const config = original(...args);
+            const lookup = config.connections.lookupConnection.bind(
+               config.connections,
+            );
+            config.connections.lookupConnection = (name: string) => {
+               looked.push(name);
+               return lookup(name);
+            };
+            return config;
+         },
+      );
+      let built: number;
+      try {
+         await env.getVersionService()!.recheck(PKG, "1.0.0");
+      } finally {
+         built = spy.mock.calls.length;
+         spy.mockRestore();
+      }
+      // The load's own connection lookups pass through the spy.
+      expect(built).toBeGreaterThan(0);
+      expect(looked).not.toContain("spyconn");
    });
 });

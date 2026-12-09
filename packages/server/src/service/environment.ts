@@ -5,6 +5,7 @@ import type { LoadFinding } from "./load_findings";
 import {
    combineRecords,
    completeBaseline,
+   recordConflicts,
    treeCarriesColumnRecord,
    unknownTables,
    type ColumnRecord,
@@ -3619,13 +3620,14 @@ export class Environment {
       packageName: string,
       version: { versionId: string; columnRecord?: string | null },
       options: {
+         stored: ColumnRecord | undefined;
          compared: ColumnRecord | undefined;
          placed: ColumnRecord | undefined;
          strict: boolean;
          publishing: boolean;
       },
    ): Promise<void> {
-      const { compared, placed, strict, publishing } = options;
+      const { stored, compared, placed, strict, publishing } = options;
       const refuse = async (error: Error): Promise<never> => {
          await Environment.releasePackageConnections(
             loaded,
@@ -3648,6 +3650,31 @@ export class Environment {
             new BadRequestError(
                `\`columnRecord\` names ${unknown.length} table${unknown.length === 1 ? "" : "s"} version ${version.versionId} of ${packageName} does not read. Send the record its accepting publish returned, unchanged.`,
             ),
+         );
+      }
+      // A record once accepted never changes: a placement's that disagrees
+      // with it is reported, and refused under strict.
+      const conflicts = recordConflicts(stored, placed);
+      if (conflicts.length > 0) {
+         if (strict) {
+            const findings = loaded.recordConflictFindings(conflicts, "error");
+            const error = new ModelCompilationError({
+               message: `The column record sent with version ${version.versionId} of ${packageName} disagrees with the one its accepting publish recorded, on ${conflicts.length} column${conflicts.length === 1 ? "" : "s"}.`,
+            });
+            error.findings = findings;
+            await refuse(error);
+         }
+         loaded.noteRecordConflicts(
+            loaded.recordConflictFindings(conflicts, "warn"),
+         );
+         logger.warn(
+            "A placement's column record disagrees with the accepted one, which is kept (column-record-conflict)",
+            {
+               code: "column-record-conflict",
+               packageName,
+               versionId: version.versionId,
+               columns: conflicts,
+            },
          );
       }
       const refused = loaded.getRefusalFindings();
@@ -3677,10 +3704,17 @@ export class Environment {
             },
          );
       }
-      const stored = JSON.stringify(baseline);
-      if (!publishing && stored !== version.columnRecord) {
+      const settled = JSON.stringify(baseline);
+      if (!publishing && settled !== version.columnRecord) {
+         // Only over the row this load read: a load holding a stale row
+         // never overwrites a record another settled meanwhile.
          await this.versionService
-            ?.storeColumnRecord(packageName, version.versionId, stored)
+            ?.storeColumnRecord(
+               packageName,
+               version.versionId,
+               settled,
+               version.columnRecord ?? null,
+            )
             .catch((error: unknown) =>
                logger.warn("Could not store a version's column record", {
                   packageName,
@@ -3734,12 +3768,10 @@ export class Environment {
       }
       // What the load compares against: the stored record, with a table it
       // holds only from an earlier load filled from what a host sent.
-      const compared = combineRecords(
-         version.columnRecord
-            ? (JSON.parse(version.columnRecord) as ColumnRecord)
-            : undefined,
-         placed,
-      );
+      const storedRecord = version.columnRecord
+         ? (JSON.parse(version.columnRecord) as ColumnRecord)
+         : undefined;
+      const compared = combineRecords(storedRecord, placed);
       // A record in play is always compared: tolerantly, and a strict load
       // then fails on any part the comparison refuses.
       const tolerantLoad =
@@ -3816,14 +3848,14 @@ export class Environment {
          );
          this.attachDeploymentFacts(loaded);
          if (carriesRecord) loaded.noteIgnoredColumnRecord();
-         if (publishing || tolerantLoad) {
-            await this.settleBaseline(loaded, packageName, version, {
-               compared,
-               placed,
-               strict,
-               publishing,
-            });
-         }
+         // Every load of a version settles its baseline, strict or not.
+         await this.settleBaseline(loaded, packageName, version, {
+            stored: storedRecord,
+            compared,
+            placed,
+            strict,
+            publishing,
+         });
          // The version's serving state lives on its registry row, not in its
          // immutable publisher.json: where it came from, which version it is,
          // and the manifest it is bound to.

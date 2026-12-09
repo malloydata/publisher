@@ -464,15 +464,17 @@ export class VersionRepository {
       packageName: string,
       versionId: string,
       columnRecord: string,
+      expected: string | null,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET column_record = ?, updated_at = ? WHERE ${KEY}`,
+         `UPDATE versions SET column_record = ?, updated_at = ? WHERE ${KEY} AND column_record IS NOT DISTINCT FROM ?`,
          [
             columnRecord,
             new Date().toISOString(),
             environmentId,
             packageName,
             versionId,
+            expected,
          ],
       );
    }

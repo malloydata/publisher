@@ -138,6 +138,7 @@ import {
 import { REFUSAL_BOUND } from "../package_load/source_refusal";
 import {
    collationDrift,
+   type RecordConflict,
    columnRecordOf,
    gatedTables,
    readCollations,
@@ -2327,9 +2328,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public getLoadFindings(): LoadFinding[] {
       const extracts = this.refusedExtractFindings();
-      const baseline = this.firstLoadTables.map((table) =>
-         this.baselineFinding(table),
-      );
+      const baseline = [
+         ...this.recordConflicts,
+         ...this.firstLoadTables.map((table) => this.baselineFinding(table)),
+      ];
       return extracts.length > 0 || baseline.length > 0
          ? [...this.loadFindings, ...extracts, ...baseline]
          : this.loadFindings;
@@ -2370,6 +2372,55 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public noteBaselineFromFirstLoad(tables: readonly string[]): void {
       this.firstLoadTables = [...tables];
+   }
+
+   /** The `column-record-conflict` findings this copy's placement reported. */
+   private recordConflicts: LoadFinding[] = [];
+
+   /** Report where a placement's record disagreed with the accepted one, which is kept. */
+   public noteRecordConflicts(findings: LoadFinding[]): void {
+      this.recordConflicts = findings;
+   }
+
+   /**
+    * One `column-record-conflict` finding per column a placement's record
+    * gives differently from the record the version's accepting publish
+    * took. `warn` on a tolerant placement, which keeps the accepted record;
+    * a strict placement is refused with them.
+    */
+   public recordConflictFindings(
+      conflicts: readonly RecordConflict[],
+      severity: "error" | "warn",
+   ): LoadFinding[] {
+      const code = "column-record-conflict";
+      return conflicts.map(({ table, column }) => {
+         const [connection, ...rest] = table.split(":");
+         return {
+            id: loadFindingId({
+               environment: this.environmentName,
+               package: this.packageName,
+               versionId: this.getVersionId(),
+               scope: "package",
+               code,
+               subject: `${table}.${column}`,
+               connection,
+            }),
+            scope: "package" as const,
+            cause: "origin" as const,
+            code,
+            severity,
+            message:
+               "The column record this placement sent disagrees with the one the version's accepting publish recorded, which is kept: a version's record never changes once accepted.",
+            why: "The host sent a record other than the one this version's accepting publish returned. Send that record unchanged; to change what a version is judged against, publish a new version.",
+            phase: "load" as const,
+            detectedAt: this.loadedAt,
+            detail: {
+               connection,
+               table: rest.join(":"),
+               tableColumn: column,
+            },
+         };
+      });
    }
 
    private baselineFinding(table: string): LoadFinding {

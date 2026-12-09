@@ -292,11 +292,14 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          packageName: string,
          versionId: string,
          columnRecord: string,
+         expected: string | null,
       ) => {
          const row = versions.get(
             versionKey(environmentId, packageName, versionId),
          );
-         if (row) row.columnRecord = columnRecord;
+         if (row && (row.columnRecord ?? null) === expected) {
+            row.columnRecord = columnRecord;
+         }
       },
       setVersionRestoreStatus: async (
          environmentId: string,

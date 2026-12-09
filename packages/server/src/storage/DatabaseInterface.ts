@@ -178,15 +178,16 @@ export interface ResourceRepository {
       versionId: string,
    ): Promise<void>;
    /**
-    * Replace a version's column record (`Version.columnRecord`): the baseline
-    * a load settled, when a load took a table from its own read or a
-    * placement's record filled one.
+    * Replace a version's column record (`Version.columnRecord`), the baseline
+    * a load settled, only while the row still holds `expected` (null: none):
+    * a load that read a row since changed writes nothing.
     */
    setVersionColumnRecord(
       environmentId: string,
       packageName: string,
       versionId: string,
       columnRecord: string,
+      expected: string | null,
    ): Promise<void>;
    /** Record, or clear with null, why a version's folder is not fetched again. */
    setVersionRestoreStatus(

@@ -1711,17 +1711,23 @@ export class VersionService<P = unknown> {
       });
    }
 
-   /** Store a version's column record: the baseline a load settled. */
+   /**
+    * Store a version's column record, the baseline a load settled, only over
+    * the record that load read (compare-and-set).
+    */
    async storeColumnRecord(
       packageName: string,
       versionId: string,
       columnRecord: string,
+      /** The record the row must still hold (null: none), else nothing is written. */
+      expected: string | null,
    ): Promise<void> {
       await this.registry.setVersionColumnRecord(
          this.environmentId,
          packageName,
          versionId,
          columnRecord,
+         expected,
       );
    }
 

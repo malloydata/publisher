@@ -576,6 +576,53 @@ export function combineRecords(
    };
 }
 
+/** A column whose entry a placement's record gives differently from the accepted one. */
+export interface RecordConflict {
+   table: string;
+   column: string;
+}
+
+/**
+ * Where a placement's record disagrees with the record an accepting publish
+ * took, which is immutable: each column of a table both hold whose type or
+ * collation differs, or which only one of them holds. The stored record is
+ * kept; the disagreement is reported (`column-record-conflict`), never
+ * dropped silently.
+ */
+export function recordConflicts(
+   stored: ColumnRecord | undefined,
+   placed: ColumnRecord | undefined,
+): RecordConflict[] {
+   if (!stored || !placed) return [];
+   const storedFirst = new Set(stored.firstLoad ?? []);
+   const conflicts: RecordConflict[] = [];
+   const seen = new Set<string>();
+   for (const kind of ["types", "collations"] as const) {
+      for (const [table, theirs] of Object.entries(placed[kind] ?? {})) {
+         const ours = stored[kind]?.[table];
+         if (!ours || storedFirst.has(table)) continue;
+         const mine = ours as Record<string, unknown>;
+         const sent = theirs as Record<string, unknown>;
+         for (const column of new Set([
+            ...Object.keys(mine),
+            ...Object.keys(sent),
+         ])) {
+            const key = columnKey(table, column);
+            if (seen.has(key)) continue;
+            if (
+               !(column in mine) ||
+               !(column in sent) ||
+               mine[column] !== sent[column]
+            ) {
+               seen.add(key);
+               conflicts.push({ table, column });
+            }
+         }
+      }
+   }
+   return conflicts;
+}
+
 /**
  * The baseline a load stores: `compared` ({@link combineRecords}), with each
  * table the compiled model reads that it holds no types or no collations

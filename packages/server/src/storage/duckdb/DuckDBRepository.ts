@@ -140,6 +140,7 @@ export function createDuckDBRepository(
          packageName,
          versionId,
          columnRecord,
+         expected,
       ) =>
          writing(() =>
             versions.setColumnRecord(
@@ -147,6 +148,7 @@ export function createDuckDBRepository(
                packageName,
                versionId,
                columnRecord,
+               expected,
             ),
          ),
       setVersionRestoreStatus: (

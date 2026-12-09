@@ -1159,7 +1159,10 @@ paths:
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying
             fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `MANIFEST_UNAVAILABLE`,
-            `PACKAGE_FETCH_FAILED`."
+            `PACKAGE_FETCH_FAILED`, `COLUMN_RECORD_REFUSED` (a strict publish whose `columnRecord` disagrees with what
+            it reads, or with the record already accepted for the version; `details.problems` lists each finding,
+            `load-type-changed`, `load-gate-compare-changed` or `column-record-conflict`). A load refused whole is 422
+            `VERSION_LOAD_REFUSED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -4127,7 +4130,7 @@ components:
         only what drifted is refused, and the rest serves. Absent: a publish and its dry run follow `strictPublish`
         (strict by default); a reload, load or manifest bind of a published version refuses only what drifted. A
         manifest bind is never strict and refuses `true`. A load that refuses the version whole answers 422
-        `VERSION_LOAD_REFUSED`."
+        `VERSION_LOAD_REFUSED`; a strict publish whose `columnRecord` disagrees answers 424 `COLUMN_RECORD_REFUSED`."
     dryRun:
       name: dryRun
       in: query
@@ -6145,7 +6148,10 @@ components:
         enters, joins or reads. `details` is the refusing finding as a `Problem`. The same query succeeds once the cause
         is fixed and the version reloads; a router does not rerun it elsewhere. VERSION_LOAD_REFUSED (422) means a load
         (a publish, a placement, a reload, a version check) refused its version whole (its `index.malloy`, or its own
-        text); `details.problems` lists its findings. It is never 404, which reads as a server that declined the load."
+        text); `details.problems` lists its findings. It is never 404, which reads as a server that declined the load.
+        COLUMN_RECORD_REFUSED (424) means a strict publish was sent a `columnRecord` that disagrees with what it reads
+        or with the record already accepted for the version, which never changes; `details.problems` lists the
+        findings."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6162,6 +6168,7 @@ components:
         - MODEL_UNAVAILABLE
         - SOURCE_UNAVAILABLE
         - VERSION_LOAD_REFUSED
+        - COLUMN_RECORD_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY
@@ -10876,7 +10883,9 @@ components:
             that is not `<connection>:<table>`, or names a table the version does not read, answers 400, and is never
             run. Each table read that the record holds nothing for is taken from the load, listed in `firstLoad` and
             reported as the `warn` finding `baseline-from-first-load`, until a placement (the same content again
-            included) sends a record holding it. A `publisher.columns.json` in the package's tree is never read as
+            included) sends a record holding it. Immutable once accepted: only a new publish changes what a version
+            is judged against, and a record that disagrees with the accepted one gets a `column-record-conflict`
+            finding per differing column (`warn`; a strict publish answers 424). A `publisher.columns.json` in the package's tree is never read as
             one (package warning `column-record-ignored`)."
         gitCommitSha:
           type: string
