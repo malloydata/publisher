@@ -65,4 +65,23 @@ describe("a sub-key under a carried #(extract) key", () => {
          });
       });
    }
+
+   it("fails the load the same way in a block note, written as a block of its own", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg(`#|(extract)
+  into="credible.a"
+  refresh="incremental" watermark="updated_at"
+  refresh { extra="x" }
+|#
+query: a_extract is pg.table('public.t') -> { select: id, updated_at }
+`),
+      });
+      expect(scan.declarations).toEqual([]);
+      expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-unknown-key",
+            "#(extract) on a_extract: refresh.extra= is not read on #(extract): refresh= takes one value, not keys of its own",
+         ],
+      ]);
+   });
 });
