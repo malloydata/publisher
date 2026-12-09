@@ -66,16 +66,16 @@ const GET_CONTEXT_DESCRIPTION = `Find the Malloy entities that answer a plain-En
 - No search_targets lists environments, packages, sources or fields, alphabetically. A search needs one package in scopes; with none, it searches the only one, or lists them and searches nothing.
 - Read warnings and any error/stale field before trusting a number or calling data absent.
 - Joins are all listed: empty means none. Never write a join in an answer: tell the user.
-- Read a source's doc first: it has grain and population rules.
+- Read a source's doc first: grain and population rules.
 - accessFilter/authorize mean gated; a deny-all source never appears.
 - Empty sources: nothing answered; see unresolved_targets.
 
 ## Parameters
-search_targets: {target_type, search_text, example_values}; target_type: source|dimension|measure|view|join|dimensional_value; no search_text enumerates it. dimensional_value: one value as typed; stored strings return in entities[].values (gated: needs givens). scopes: {environment, package} + optional model_path, source, entity_name. user_prompt: the question, for ranking. offset pages sources, entity_offset a scoped source's fields. include_code or entity_name returns code.
+search_targets: {target_type, search_text, example_values}; no search_text enumerates the type. dimensional_value: one value as typed; stored strings return in entities[].values (gated: givens). scopes: {environment, package} + optional model_path, source, entity_name. user_prompt: the question. offset pages sources, entity_offset a scoped source's fields. include_code or entity_name returns code.
 
 ## Response
-sources[], best first; a source repeats per model_path. source_info: resource_id -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = cut), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[], only the matched ones: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, entity_id, values[], matched_targets[]. No score: the order is the ranking.
-ranking, returned of total_available, next_offset / next_entity_offset (35,000-char pages), warnings[], clusters, unresolved_targets. retrieval "indexing": retry soon. Errors carry retrieval_reason.`;
+sources[], best first; a source repeats per model_path. source_info: resource_id -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = cut), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[], matched only: name, entity_type, data_type, classifications, relationship (fan-out), join_path, aliases, entity_id, values[], matched_targets[]. No score: the order is the ranking.
+ranking, returned of total_available, next_offset/next_entity_offset (35,000-char pages), warnings[], clusters, unresolved_targets. retrieval "indexing": retry soon. retrieval_reason: no-credential|provider-error|unavailable|invalid-givens|credential-withheld|vectors-rebuilding|vectors-rebuild-failed.`;
 
 /**
  * An error payload keeps the success shape's empty `sources: []`, so a caller
