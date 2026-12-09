@@ -16,7 +16,11 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
-import { enforced } from "./annotation_placement";
+import {
+   deprecatedRouteCode,
+   deprecatedRouteCodes,
+   enforced,
+} from "./annotation_placement";
 import { findingSeverity, PUBLISHER_ROUTES } from "./annotation_reader";
 import { testFileURL } from "../test_helpers/test_file_url";
 
@@ -112,5 +116,39 @@ describe("#(agent-hidden), deprecated", () => {
       expect(out.map((f) => [f.code, f.severity])).toEqual([
          ["deprecated-agent-hidden", "warn"],
       ]);
+   });
+});
+
+describe("##(filters), deprecated", () => {
+   it("is spelled by its enforcement: deprecated- while it warns", () => {
+      expect(PUBLISHER_ROUTES.filters?.enforcement).toBe("warn");
+      expect(deprecatedRouteCode("filters")).toBe("deprecated-filters");
+      expect(deprecatedRouteCodes()).toEqual([
+         "deprecated-agent-hidden",
+         "deprecated-filters",
+      ]);
+   });
+
+   it("warns with the given: rewrite", async () => {
+      const out = await findings(`##(filters) ["raw.a"]\n${RAW}\n`);
+      expect(out).toEqual([
+         expect.objectContaining({
+            code: "deprecated-filters",
+            severity: "warn",
+         }),
+      ]);
+      expect(out[0]?.rewrite).toContain("given:");
+   });
+
+   it("warns on a glued payload too", async () => {
+      const out = await findings(`##(filters)["raw.a"]\n${RAW}\n`);
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["deprecated-filters", "warn"],
+      ]);
+   });
+
+   it("is never suggested for a near miss", async () => {
+      const out = await findings(`#(filtres) x\n${RAW}\n`);
+      expect(out.map((f) => f.code)).not.toContain("deprecated-filters");
    });
 });

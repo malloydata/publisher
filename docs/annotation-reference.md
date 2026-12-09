@@ -76,6 +76,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(dbt)` | reserved | tag | none |
 | `#(doc)` | anywhere | prose | none |
 | `#(extract)` | source, query, view | tag | closed |
+| `#(filters)` | deprecated | list | none |
 | `#(index)` | dimension | tag | closed |
 | `#(index_values)` | retired | tag | none |
 | `#(ingest)` | reserved | tag | none |
@@ -167,6 +168,13 @@ Deprecated: any note on it is `deprecated-agent-hidden`, which warns (the route'
 - **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
 - **Does not parse:** `extract-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `extract-invalid`, which fails the load.
+
+### `#(filters)`
+
+Deprecated: any note on it is `deprecated-filters`, which warns (the route's enforcement is `warn`), with the rewrite: declare a `given:` for each filter and read it in the source, which every report renders as a control (docs/givens.md).
+
+- **Attaches to:** The model file (`##`).
+- **Payload:** Deprecated: a list of `"source.dimension"` names that configured a notebook's filter panel. Publisher reads nothing on it.
 
 ### `#(index)`
 

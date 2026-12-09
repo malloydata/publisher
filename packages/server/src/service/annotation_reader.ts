@@ -785,6 +785,17 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now",
       enforcement: "warn",
    },
+   // Deprecated: a notebook's filter panel, which Publisher no longer has.
+   // Publisher reads nothing on it.
+   filters: {
+      payload: "list",
+      attachesTo: ["model"],
+      grammar:
+         'Deprecated: a list of `"source.dimension"` names that configured a notebook\'s filter panel. Publisher reads nothing on it.',
+      replacedBy:
+         "declare a `given:` for each filter and read it in the source, which every report renders as a control (docs/givens.md)",
+      enforcement: "warn",
+   },
    test: RESERVED,
    dbt: RESERVED,
    ingest: RESERVED,
