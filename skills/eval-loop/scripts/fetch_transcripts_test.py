@@ -318,12 +318,12 @@ class AFailedFetchWritesNothing(unittest.TestCase):
         return code, list((d / "out").rglob("answerer.jsonl")), err.getvalue()
 
     def test_every_query_failing_exits_non_zero_and_writes_nothing(self):
-        code, written, err = self.fetch(lambda *a: ([], False, "HTTP 401"))
+        code, written, err = self.fetch(lambda *a, **k: ([], False, "HTTP 401"))
         self.assertEqual((code, written), (1, []))
         self.assertIn("HTTP 401", err)
 
     def test_a_page_cut_at_the_row_limit_exits_non_zero_and_writes_nothing(self):
-        code, written, err = self.fetch(lambda *a: ([{"request_id": "r1", "session_id": "s1"}], True, None))
+        code, written, err = self.fetch(lambda *a, **k: ([{"request_id": "r1", "session_id": "s1"}], True, None))
         self.assertEqual((code, written), (1, []))
         self.assertIn("row limit", err)
 
@@ -345,7 +345,7 @@ class AFailedFetchWritesNothing(unittest.TestCase):
         self.assertEqual(list(d.rglob("answerer.jsonl")), [])
 
     def test_a_clean_fetch_writes_its_transcript(self):
-        code, written, _ = self.fetch(lambda *a: ([{"request_id": "r1", "session_id": "s1", "tool": "execute_query"}],
+        code, written, _ = self.fetch(lambda *a, **k: ([{"request_id": "r1", "session_id": "s1", "tool": "execute_query"}],
                                                      False, None))
         self.assertEqual((code, len(written)), (0, 1))
 

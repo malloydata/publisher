@@ -69,15 +69,21 @@ class Target:
 def payload_rows(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], bool] | None:
     """Rows out of one `execute_query` result body, and whether a limit cut it.
 
-    Two shapes arrive. Publisher returns `{"result": [...]}` (sometimes with
-    the list JSON-encoded). A hosted server may return `columnar-v1`: column names once,
-    then positional rows, plus `_limit_hit`.
+    Three shapes arrive. Publisher returns `{"result": [...]}` (sometimes with
+    the list JSON-encoded), with `queryRowLimit` and `queryRowLimitSource`
+    saying whether its default row limit cut it. A hosted server may return
+    `columnar-v1`: column names once, then positional rows, plus `_limit_hit`;
+    or a flat `{"rows": [...]}`. Any of them may carry `_rows_truncated`,
+    which also means cut.
     """
+    marked = bool(payload.get("_rows_truncated"))
     if payload.get("_format") == "columnar-v1":
         block = payload.get("rows") or {}
         cols = block.get("columns") or []
         rows = [dict(zip(cols, r)) for r in block.get("rows") or []]
-        return rows, bool(payload.get("_limit_hit"))
+        return rows, bool(payload.get("_limit_hit")) or marked
+    if isinstance(payload.get("rows"), list) and "result" not in payload:
+        return payload["rows"], bool(payload.get("_limit_hit")) or marked
     rows = payload.get("result")
     if isinstance(rows, str):
         try:
@@ -85,7 +91,11 @@ def payload_rows(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], bool] |
         except json.JSONDecodeError:
             return None
     if isinstance(rows, list):
-        return rows, False
+        # Publisher's default row limit, when a query sets none of its own.
+        lim = payload.get("queryRowLimit")
+        capped = (payload.get("queryRowLimitSource") == "server_default"
+                  and isinstance(lim, int) and len(rows) >= lim)
+        return rows, capped or marked or bool(payload.get("_limit_hit"))
     return None
 
 
@@ -125,9 +135,12 @@ NO_RESULT = "no execute_query result in the transcript: the call never happened"
 
 
 def query(target: Target, package: str, model_path: str, malloy: str, *,
-          version: str | None = None
+          version: str | None = None, limit: int | None = None
           ) -> tuple[list[dict[str, Any]], bool, str | None]:
-    """One Malloy query against `package`. Returns (rows, cut, error)."""
+    """One Malloy query against `package`. Returns (rows, cut, error).
+
+    `limit` is the `limit:` the query sets itself: a result of exactly that
+    many rows may have been cut, so it is returned as cut too."""
     args: dict[str, Any] = {"organization": target.organization,
                             "environment": target.environment,
                             "package": package, "model_path": model_path,
@@ -146,6 +159,8 @@ def query(target: Target, package: str, model_path: str, malloy: str, *,
          "--mcp-config", str(cfg), "--allowedTools", tool],
         cwd=str(target.workdir), timeout=target.timeout)
     rows, cut, err = result_from_transcript(events)
+    if limit is not None and len(rows) >= limit:
+        cut = True
     if err == NO_RESULT:
         seen = ("no transcript from claude -p" if not events
                 else "claude -p replied without calling execute_query")

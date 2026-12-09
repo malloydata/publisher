@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 import sys
 import tempfile
 import unittest
@@ -69,6 +70,32 @@ class RowsFromTranscript(unittest.TestCase):
                 "rows": {"columns": ["a"], "rows": [[1]]}, "_limit_hit": True}
         _rows, cut, _err = hq.result_from_transcript(self.transcript(json.dumps(body)))
         self.assertTrue(cut)
+
+    def test_every_way_a_result_says_it_was_cut_is_read(self):
+        for body in ({"result": [{"a": 1}], "_rows_truncated": True},
+                     {"result": json.dumps([{"a": 1}, {"a": 2}]), "queryRowLimit": 2,
+                      "queryRowLimitSource": "server_default"},
+                     {"rows": [{"a": 1}], "_rows_truncated": True}):
+            with self.subTest(body=body):
+                _rows, cut, err = hq.result_from_transcript(self.transcript(json.dumps(body)))
+                self.assertEqual((cut, err), (True, None))
+        # A query's own limit is a complete answer; a default not reached cut nothing.
+        for body in ({"result": [{"a": 1}], "queryRowLimit": 1, "queryRowLimitSource": "query"},
+                     {"result": [{"a": 1}], "queryRowLimit": 9, "queryRowLimitSource": "server_default"}):
+            self.assertFalse(hq.result_from_transcript(self.transcript(json.dumps(body)))[1])
+
+    def test_a_flat_rows_body_is_read(self):
+        rows, cut, err = hq.result_from_transcript(self.transcript(json.dumps({"rows": [{"a": 1}]})))
+        self.assertEqual((rows, cut, err), ([{"a": 1}], False, None))
+
+    def test_a_fetch_that_returns_exactly_its_limit_is_cut(self):
+        events = self.transcript(json.dumps({"result": [{"a": 1}, {"a": 2}]}))
+        target = hq.Target(mcp_url="u", server="s", organization="o", environment="e",
+                           workdir=pathlib.Path(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, target.workdir, ignore_errors=True)
+        with mock.patch.object(hq, "run_cli", return_value=(events, "", "", 1, 1.0)):
+            self.assertTrue(hq.query(target, "p", "m.malloy", "run: x", limit=2)[1])
+            self.assertFalse(hq.query(target, "p", "m.malloy", "run: x", limit=3)[1])
 
     def test_a_deferred_tool_reference_before_the_result_is_skipped(self):
         # The CLI may load the tool first; that result block carries no rows.

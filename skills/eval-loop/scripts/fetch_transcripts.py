@@ -134,18 +134,18 @@ def fetch_rows(a: argparse.Namespace, source: str, field: str,
     """One source's rows for every listed id, over the hosted MCP."""
     if not ids:
         return []
-    return run_query(a, source, rows_query(source, field, ids, a.row_limit))
+    return run_query(a, source, rows_query(source, field, ids, a.row_limit), a.row_limit)
 
 
 def run_query(a: argparse.Namespace, source: str,
-              query: str) -> list[dict[str, Any]]:
+              query: str, limit: int | None = None) -> list[dict[str, Any]]:
     """One Malloy query against the logs package, through `hosted_query`."""
     target = hosted_query.Target(
         mcp_url=a.mcp_url, server=a.hosted_mcp_server,
         organization=a.logs_organization, environment=a.logs_environment,
         workdir=a.out, model=a.model, timeout=a.timeout)
     rows, cut, err = hosted_query.query(target, a.logs_package,
-                                        a.logs_model_path, query)
+                                        a.logs_model_path, query, limit=limit)
     # Each problem is kept on `a`, and main() writes nothing when there is one:
     # a transcript built from a failed or cut query is not the turn it names.
     problems = a.__dict__.setdefault("fetch_problems", [])
@@ -468,12 +468,12 @@ def fetch_windows(a: argparse.Namespace, ids: list[str]
     start = _malloy_ts(min(times) - 1)
     end = _malloy_ts(max(times) + a.window_max_minutes * 60 + 1)
     searches = normalise(run_query(a, a.source_get_context, window_query(
-        a.source_get_context, emails, start, end, None, a.row_limit)),
+        a.source_get_context, emails, start, end, None, a.row_limit), a.row_limit),
         GET_CONTEXT_COLUMNS)
     surface = (f"surface = '{_literal(a.window_surface)}'"
                if a.window_surface else None)
     queries = normalise(run_query(a, a.source_queries, window_query(
-        a.source_queries, emails, start, end, surface, a.row_limit)),
+        a.source_queries, emails, start, end, surface, a.row_limit), a.row_limit),
         TOOL_COLUMNS)
     out = {}
     for anchor in anchors:
