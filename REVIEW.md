@@ -55,7 +55,7 @@ Publisher runs three ways, and a change keeps each one working:
 | Mode | What it means for a change |
 |---|---|
 | Local (`npx`, the CLI, an author's laptop) | Uses the author's own credentials; no gateway, no orchestrator; the first run builds everything |
-| Standalone (Docker, Compose, Kubernetes behind the operator's gateway) | Its own scheduler drives materialization; the operator restarts it from the `/status` probe |
+| Standalone (Docker, Compose, Kubernetes behind the operator's gateway) | Its own scheduler drives materialization. The orchestrator restarts it on `/health/liveness` (`?strict=true` where one server serves one deployment, so a connection down until a restart restarts it too) and routes traffic on `/health/readiness`; Docker and Compose mark it unhealthy without restarting it ([docs/deployment.md](docs/deployment.md), "Which liveness probe") |
 | Driven by a control plane, such as Credible's | The host pushes environments and connections over the API, drives builds and reads `/status` and build plans; the standalone scheduler stays off |
 
 When a comment applies to only one mode, say which. A change aimed at one mode that changes
