@@ -12,6 +12,7 @@
 
 import {
    EVERY_PLACEMENT,
+   ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
    routeCodeWord,
    routeSpelling,
@@ -122,6 +123,32 @@ function parseLine(route: string, spec: RouteSpec): string | undefined {
       : undefined;
 }
 
+/** The tags Publisher owns on the `#` route, each with where it attaches and its keys. */
+function ownedTagLines(spec: RouteSpec): string[] {
+   const owned = Object.entries(spec.ownedTags ?? {}).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+   );
+   if (owned.length === 0) return [];
+   const lines = [
+      `- **Tags Publisher owns** (on a given, every key: any other is ${code("given-control-unknown-key")}):`,
+   ];
+   for (const [name, tag] of owned) {
+      const outcomeWords =
+         tag.enforcement === "warn" ? "which warns" : "which fails the load";
+      const keys = !tag.keys
+         ? tag.attachesTo.includes("given")
+            ? "it takes a value"
+            : "its keys are the author's own names"
+         : tag.ownKeyCheck
+           ? `keys ${[...tag.keys].sort().map(code).join(", ")}; any other is ${tag.ownKeyCheck}`
+           : `keys ${[...tag.keys].sort().map(code).join(", ")}; any other is ${code(ownedTagUnknownKeyCode(name))}, ${outcomeWords}`;
+      lines.push(
+         `  - ${code(name)}, on ${listed(tag.attachesTo)}: ${tag.grammar} ${capitalize(keys)}.`,
+      );
+   }
+   return lines;
+}
+
 /** One route's section. */
 function routeSection(route: string, spec: RouteSpec): string {
    const lines = [`### ${heading(route)}`, ""];
@@ -154,6 +181,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    );
    const parse = parseLine(route, spec);
    if (parse) lines.push(`- **Does not parse:** ${parse}`);
+   lines.push(...ownedTagLines(spec));
    if (checksStatementNotes(route)) {
       lines.push(
          `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, ${outcome(spec)}.`,

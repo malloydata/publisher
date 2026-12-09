@@ -468,7 +468,148 @@ export interface RouteSpec {
     * warns, `<route>-retired` once it fails the load ({@link enforcement}).
     */
    replacedBy?: string;
+   /**
+    * On the `#` route: the tags Publisher owns there, by top-level key, each
+    * where it attaches. Malloy's render tags on the route stay Malloy's.
+    */
+   ownedTags?: Readonly<Record<string, OwnedTag>>;
 }
+
+/**
+ * A MOTLY tag Publisher owns on the `#` route where it attaches: `## artifact
+ * { … }` on the model, `# drill { … }` on a field, `# label="…"` on a given.
+ */
+export interface OwnedTag {
+   /** Where Publisher reads it. Anywhere else, the tag is Malloy's, or nothing's. */
+   attachesTo: readonly Placement[];
+   /**
+    * Its properties' closed key set: any other is `<tag>-unknown-key`
+    * ({@link ownedTagUnknownKeyCode}). Absent, its properties are the author's
+    * own names (`givens { REGION=… }`), or it takes a value and no properties.
+    */
+   keys?: ReadonlySet<string>;
+   /**
+    * Its own reader checks its keys, against {@link keys}: what it reports.
+    * The registry's key check leaves the tag to it.
+    */
+   ownKeyCheck?: string;
+   /** A key its own reader reports, which the key check leaves to it. */
+   reportedElsewhere?: Readonly<Record<string, string>>;
+   /** What to write for a key that lands in the tag by mistake. */
+   hints?: Readonly<Record<string, string>>;
+   /** What it holds, in a sentence: the reference page shows it. */
+   grammar: string;
+   /**
+    * Whether an unknown key fails the load or warns. Every owned tag warns
+    * today: a package that loads must not stop loading on a key nothing read.
+    */
+   enforcement: "warn" | "fail";
+}
+
+/** The `#` route's owned tags ({@link RouteSpec.ownedTags}). */
+const OWNED_TAGS: Readonly<Record<string, OwnedTag>> = {
+   artifact: {
+      attachesTo: ["model"],
+      keys: new Set(["title", "tiles", "givens", "autorun", "layout"]),
+      reportedElsewhere: { kind: "`report-kind-removed`" },
+      hints: {
+         dashboard:
+            "The grid width is a sibling of the artifact tag, not a property of it: close the artifact braces first, as `## artifact { … } dashboard { columns=N }`.",
+         dashboard_columns:
+            "The grid width is written beside the artifact tag: `## artifact { … } dashboard { columns=N }`.",
+      },
+      ownKeyCheck: "the report lint's `does nothing in Publisher` warning",
+      grammar:
+         "A report: `layout` `grid` or `linear`, `title`, `tiles` the list of tiles, `givens` starting values, `autorun`.",
+      enforcement: "warn",
+   },
+   dashboard: {
+      attachesTo: ["model"],
+      keys: new Set(["columns"]),
+      grammar:
+         "A grid report's width, beside the artifact tag: `## dashboard { columns=N }`. On a query or a view, `# dashboard` is Malloy's render tag.",
+      enforcement: "warn",
+   },
+   drill: {
+      attachesTo: ["dimension", "measure", "view", "query"],
+      keys: new Set(["to", "given"]),
+      grammar:
+         "Report click-through: `to` the report or reports to open, `given` the given the clicked value sets.",
+      enforcement: "warn",
+   },
+   givens: {
+      attachesTo: ["model"],
+      grammar:
+         "Starting values for a report's controls, keyed by given name: `## givens { REGION=f'US' }`.",
+      enforcement: "warn",
+   },
+   query_metadata: {
+      attachesTo: ["model"],
+      grammar:
+         'Properties written into every query this file runs, keyed by property name: `## query_metadata.team="growth"`.',
+      enforcement: "warn",
+   },
+   label: {
+      attachesTo: ["given"],
+      grammar: "A given's control label.",
+      enforcement: "warn",
+   },
+   description: {
+      attachesTo: ["given"],
+      grammar: "A given's help text.",
+      enforcement: "warn",
+   },
+   control: {
+      attachesTo: ["given"],
+      grammar: "A given's control: `select` or `multiselect`.",
+      enforcement: "warn",
+   },
+   range_min: {
+      attachesTo: ["given"],
+      grammar: "A numeric given's lowest value.",
+      enforcement: "warn",
+   },
+   range_max: {
+      attachesTo: ["given"],
+      grammar: "A numeric given's highest value.",
+      enforcement: "warn",
+   },
+   suggest: {
+      attachesTo: ["given"],
+      keys: new Set(["query", "source", "dimension"]),
+      grammar:
+         "Where a given's control finds its options: a `query`, or a `source` and a `dimension`.",
+      enforcement: "warn",
+   },
+};
+
+/**
+ * The code of an unknown key on an owned tag: `given-control-unknown-key`
+ * on a given, where every key of the `#` tag is Publisher's, and
+ * `<tag>-unknown-key` elsewhere (`drill-unknown-key`).
+ */
+export function ownedTagUnknownKeyCode(tag: string): string {
+   const owned = OWNED_TAGS[tag];
+   return owned?.attachesTo.every((p) => p === "given")
+      ? "given-control-unknown-key"
+      : `${tag.replaceAll("_", "-")}-unknown-key`;
+}
+
+/** The owned tags that attach to `placement`, by name. */
+export function ownedTagsAt(placement: Placement): [string, OwnedTag][] {
+   return Object.entries(OWNED_TAGS).filter(([, tag]) =>
+      tag.attachesTo.includes(placement),
+   );
+}
+
+/**
+ * The top-level keys Publisher owns on a query's result: the owned tags that
+ * attach anywhere but a given, which the renderer reports as unknown render
+ * tags because it does not read them.
+ */
+export const OWNED_RESULT_TAGS: readonly string[] = Object.entries(OWNED_TAGS)
+   .filter(([, tag]) => tag.attachesTo.some((p) => p !== "given"))
+   .map(([name]) => name);
 
 /**
  * The `#@` persistence route's keys. `persist` and its directives, and the
@@ -808,7 +949,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    "": {
       payload: "tag",
       attachesTo: EVERY_PLACEMENT,
-      grammar: "Malloy's MOTLY tags, read by the renderer and by Publisher.",
+      grammar:
+         "Malloy's MOTLY tags, read by the renderer, and the tags Publisher owns where they attach (below). On a given every key is Publisher's.",
+      ownedTags: OWNED_TAGS,
    },
 };
 

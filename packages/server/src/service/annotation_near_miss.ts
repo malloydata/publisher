@@ -74,6 +74,7 @@ import {
    enforced,
    invalidCode,
    misplacedRouteFindings,
+   ownedTagFindings,
    readsAsAgentHidden,
    statementRouteFindings,
    unparseableRouteFindings,
@@ -537,6 +538,7 @@ export function annotationNearMisses(
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
+      ...ownedTagFindings(notes.filter((note) => !note.unread)),
       ...statementRouteFindings(notes.filter((note) => !note.unread)),
       ...oldKeyFormFindings(notes.filter((note) => !note.unread)),
    ]);

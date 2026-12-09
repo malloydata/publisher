@@ -31,6 +31,9 @@ import {
    AGENT_HIDDEN_ROUTE,
    EVERY_PLACEMENT,
    marksAgentHidden,
+   nearestKey,
+   ownedTagsAt,
+   ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
    payloadsOnRoute,
    publisherRouteOf,
@@ -464,4 +467,100 @@ export function parseCodes(): string[] {
          : [unparseableCode(route)],
    );
    return [...new Set(codes)].sort();
+}
+
+/**
+ * An unknown-key finding for each key a note on the `#` route sets on a tag
+ * Publisher owns where the note sits (`OwnedTag`): a key of `# drill { … }`
+ * on a field other than `to` and `given`, and on a given, any top-level key
+ * that is not a control's. Malloy's own render tags are never checked. A note
+ * that does not parse is Malloy's compile warning, and one that reads the
+ * environment is dropped with its own warning; neither is checked here.
+ */
+export function ownedTagFindings(
+   notes: Iterable<PlacedNote & { output?: true }>,
+): AnnotationFinding[] {
+   const findings: AnnotationFinding[] = [];
+   for (const note of notes) {
+      // An output field's tag is a field's to its renderer.
+      const placement =
+         note.placement ?? (note.output ? "dimension" : undefined);
+      if (placement === undefined) continue;
+      const text = note.text.trimStart();
+      if (publisherRouteOf(text) !== "" || hasEnvReference(text)) continue;
+      const [payload = ""] = payloadsOnRoute([text], "");
+      const { tag, messages } = parseBounded([`# ${payload}`]);
+      if (!tag || messages.length > 0) continue;
+      const owned = ownedTagsAt(placement);
+      const finding = (
+         code: string,
+         enforcement: "warn" | "fail",
+         message: string,
+         rewrite: string,
+      ): AnnotationFinding => ({
+         route: "",
+         outcome: enforcement === "warn" ? "deprecated" : "malformed",
+         code,
+         message,
+         rewrite,
+         ...whereOf(note),
+      });
+      if (placement === "given") {
+         const controls = new Set(owned.map(([name]) => name));
+         for (const [key] of tag.entries()) {
+            if (!tag.has(key) || controls.has(key)) continue;
+            const near = nearestKey(key, controls);
+            findings.push(
+               finding(
+                  "given-control-unknown-key",
+                  "warn",
+                  `\`${key}=\` is not a key a given's \`#\` tag reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+                  `remove it: a given reads ${[...controls]
+                     .sort()
+                     .map((c) => `\`${c}\``)
+                     .join(", ")}`,
+               ),
+            );
+         }
+      }
+      for (const [name, spec] of owned) {
+         const keys = spec.keys;
+         const properties = tag.tag(name);
+         if (!keys || spec.ownKeyCheck || !properties) continue;
+         for (const [key] of properties.entries()) {
+            if (!properties.has(key) || keys.has(key)) continue;
+            if (
+               spec.reportedElsewhere &&
+               Object.hasOwn(spec.reportedElsewhere, key)
+            )
+               continue;
+            const near = nearestKey(key, keys);
+            const hint =
+               spec.hints && Object.hasOwn(spec.hints, key)
+                  ? spec.hints[key]
+                  : undefined;
+            findings.push(
+               finding(
+                  ownedTagUnknownKeyCode(name),
+                  spec.enforcement,
+                  `\`${name}.${key}=\` is not a key \`# ${name}\` reads, so it does nothing${near ? ` (did you mean \`${name}.${near}=\`?)` : ""}`,
+                  hint ??
+                     `remove it: \`# ${name}\` reads ${[...keys]
+                        .sort()
+                        .map((k) => `\`${k}\``)
+                        .join(", ")}`,
+               ),
+            );
+         }
+      }
+   }
+   return findings;
+}
+
+/** Every code {@link ownedTagFindings} can write. */
+export function ownedTagCodes(): string[] {
+   const codes = Object.entries(PUBLISHER_ROUTES[""]?.ownedTags ?? {})
+      .filter(([, tag]) => tag.keys !== undefined && !tag.ownKeyCheck)
+      .map(([name]) => ownedTagUnknownKeyCode(name));
+   return [...new Set([...codes, "given-control-unknown-key"])].sort();
 }

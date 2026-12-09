@@ -257,9 +257,21 @@ An older spelling of `#(markdown)`, read as it is. Its codes are spelled `markdo
 ### `#` (a MOTLY tag)
 
 - **Attaches to:** Anywhere.
-- **Payload:** Malloy's MOTLY tags, read by the renderer and by Publisher.
+- **Payload:** Malloy's MOTLY tags, read by the renderer, and the tags Publisher owns where they attach (below). On a given every key is Publisher's.
 - **Keys:** Open: any key is read as written.
 - **Does not parse:** Malloy's own compile warning.
+- **Tags Publisher owns** (on a given, every key: any other is `given-control-unknown-key`):
+  - `artifact`, on the model file (`##`): A report: `layout` `grid` or `linear`, `title`, `tiles` the list of tiles, `givens` starting values, `autorun`. Keys `autorun`, `givens`, `layout`, `tiles`, `title`; any other is the report lint's `does nothing in Publisher` warning.
+  - `control`, on a given: A given's control: `select` or `multiselect`. It takes a value.
+  - `dashboard`, on the model file (`##`): A grid report's width, beside the artifact tag: `## dashboard { columns=N }`. On a query or a view, `# dashboard` is Malloy's render tag. Keys `columns`; any other is `dashboard-unknown-key`, which warns.
+  - `description`, on a given: A given's help text. It takes a value.
+  - `drill`, on a dimension, a measure, a view or a named query: Report click-through: `to` the report or reports to open, `given` the given the clicked value sets. Keys `given`, `to`; any other is `drill-unknown-key`, which warns.
+  - `givens`, on the model file (`##`): Starting values for a report's controls, keyed by given name: `## givens { REGION=f'US' }`. Its keys are the author's own names.
+  - `label`, on a given: A given's control label. It takes a value.
+  - `query_metadata`, on the model file (`##`): Properties written into every query this file runs, keyed by property name: `## query_metadata.team="growth"`. Its keys are the author's own names.
+  - `range_max`, on a given: A numeric given's highest value. It takes a value.
+  - `range_min`, on a given: A numeric given's lowest value. It takes a value.
+  - `suggest`, on a given: Where a given's control finds its options: a `query`, or a `source` and a `dimension`. Keys `dimension`, `query`, `source`; any other is `given-control-unknown-key`, which warns.
 
 ### `#!`
 

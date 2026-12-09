@@ -152,3 +152,86 @@ describe("##(filters), deprecated", () => {
       expect(out.map((f) => f.code)).not.toContain("deprecated-filters");
    });
 });
+
+describe("the `#` route's owned tags", () => {
+   const GIVEN = `##! experimental.givens\n`;
+
+   it("leaves a given's control keys alone", async () => {
+      const out = await findings(
+         `${GIVEN}given:\n  # label="Region" description="Pick one" control="select" range_min=0 range_max=9 suggest { source="raw" dimension="a" }\n  REGION :: string is 'x'\n${RAW}\n`,
+      );
+      expect(out).toEqual([]);
+   });
+
+   it("warns given-control-unknown-key on a misspelled control", async () => {
+      const out = await findings(
+         `${GIVEN}given:\n  # lable="Region"\n  REGION :: string is 'x'\n${RAW}\n`,
+      );
+      expect(out).toEqual([
+         expect.objectContaining({
+            code: "given-control-unknown-key",
+            severity: "warn",
+            subject: "REGION",
+         }),
+      ]);
+   });
+
+   it("warns given-control-unknown-key on a key suggest does not read", async () => {
+      const out = await findings(
+         `${GIVEN}given:\n  # suggest { sorce="raw" dimension="a" }\n  REGION :: string is 'x'\n${RAW}\n`,
+      );
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["given-control-unknown-key", "warn"],
+      ]);
+   });
+
+   it("warns drill-unknown-key on a field's drill, and leaves to= and given= alone", async () => {
+      const out = await findings(
+         `${RAW} extend {\n  # drill { to="r" given="G" too="x" }\n  dimension: c is a\n}\n`,
+      );
+      expect(out).toEqual([
+         expect.objectContaining({
+            code: "drill-unknown-key",
+            severity: "warn",
+            subject: "raw.c",
+         }),
+      ]);
+   });
+
+   it("warns dashboard-unknown-key on the model's grid tag only", async () => {
+      expect(
+         (await findings(`## dashboard { colums=3 }\n${RAW}\n`)).map((f) => [
+            f.code,
+            f.severity,
+         ]),
+      ).toEqual([["dashboard-unknown-key", "warn"]]);
+      // On a view, `# dashboard` is Malloy's render tag.
+      expect(
+         await findings(
+            `${RAW} extend {\n  # dashboard { colums=3 }\n  view: v is { group_by: a }\n}\n`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("leaves Malloy's render tags alone, and the author's own names under givens and query_metadata", async () => {
+      const out = await findings(
+         `## givens { REGION="x" } query_metadata.team="growth"\n${RAW} extend {\n  # label="A" bar_chart\n  view: v is { group_by: a }\n}\n`,
+      );
+      expect(out).toEqual([]);
+   });
+
+   it("leaves the artifact tag's keys to the report lint", async () => {
+      expect(
+         await findings(
+            `## artifact { layout="grid" tiles=[] tittle="x" }\n${RAW}\n`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("never fails the load", async () => {
+      expect(PUBLISHER_ROUTES[""]?.ownedTags).toBeDefined();
+      for (const tag of Object.values(PUBLISHER_ROUTES[""]?.ownedTags ?? {})) {
+         expect(tag.enforcement).toBe("warn");
+      }
+   });
+});
