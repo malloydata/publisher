@@ -25,7 +25,8 @@ target, where they can, publish versions instead.
 
 Where the variant comes from:
 - default: a copy of the package directory as it is now, uncommitted edits
-  included. Files over 1 MB (data) are linked, not copied.
+  included. Files over 1 MB (data) are linked, not copied, except a database
+  file a server writes (.duckdb and the like), which is always copied.
 - `--from <ref>`: a git worktree of that commit. Files git ignores in the main
   package (data that is never committed) are linked in.
 - `--dir <path>`: that directory, as it is.
@@ -60,6 +61,10 @@ import config  # noqa: E402
 import publish  # noqa: E402
 
 LINK_OVER_BYTES = 1_000_000
+# Database files a server opens for writing (DuckDB keeps its WAL beside the
+# file). A hard link shares the original's bytes, so the experiment's server
+# would write into the user's database: these are always copied.
+WRITTEN_DB_SUFFIXES = (".duckdb", ".ddb", ".db", ".sqlite", ".sqlite3", ".wal")
 
 
 def home(cfg: config.Config) -> pathlib.Path:
@@ -94,8 +99,12 @@ def link(path: pathlib.Path, out: pathlib.Path) -> None:
     a link that leaves the package directory ("file system operations are
     disabled"), so an experiment whose data was symlinked failed to load. A
     hard link is a real file in the copy. Only data is this large, and data is
-    never edited, so sharing the inode with the original is safe. Across
-    filesystems, where no hard link can be made, the file is copied."""
+    never edited, so sharing the inode with the original is safe. A database
+    file a server writes (WRITTEN_DB_SUFFIXES) is the exception: it is copied.
+    Across filesystems, where no hard link can be made, the file is copied."""
+    if path.name.lower().endswith(WRITTEN_DB_SUFFIXES):
+        shutil.copy2(path, out)
+        return
     try:
         os.link(path.resolve(), out)
     except OSError:
