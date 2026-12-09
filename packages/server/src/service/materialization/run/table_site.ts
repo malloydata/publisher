@@ -20,6 +20,7 @@ import { onWritableConnection } from "./managed_build";
 import { withDestinationSession } from "./materialization_build_session";
 import { pathSegments } from "./table_mark_sql";
 import { STORAGE_DIALECT } from "../domain/dialect";
+import { runSQLBounded } from "../../bounded_sql";
 
 /** A table's site, in its dialect. */
 export interface TableSite {
@@ -60,7 +61,7 @@ export function storageTableSite(
       dialect: STORAGE_DIALECT,
       segments: (name) =>
          pathSegments(storageTablePath(destinationName, name, schema)),
-      run: async (sql) => rowsOf(await session.runSQL(sql)),
+      run: async (sql) => rowsOf(await runSQLBounded(session, sql)),
    };
 }
 

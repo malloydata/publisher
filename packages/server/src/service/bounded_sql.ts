@@ -1,0 +1,77 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Reads Publisher runs for itself (catalog metadata, settings, a probe's
+ * rows), taken whole or refused.
+ *
+ * A Malloy connection's `runSQL` with no `rowLimit` returns at most the
+ * driver's default: 10 rows on DuckDB (so DuckLake and MotherDuck), BigQuery
+ * and Trino. A read past that came back cut short, without error, and a
+ * decision made on it saw only its first rows. Every such read passes a
+ * limit, and the ESLint rule in packages/server/eslint.config.mjs refuses a
+ * `runSQL` whose rows are used without one.
+ */
+
+/** The most rows an internal read takes unless its caller names another. */
+export const INTERNAL_READ_ROW_LIMIT = 100_000;
+
+/** An internal read that returned more rows than its limit: never read in part. */
+export class InternalReadTooLargeError extends Error {
+   constructor(maxRows: number) {
+      super(
+         `An internal read returned more than ${maxRows} rows, more than Publisher reads at once; it was refused rather than read in part`,
+      );
+      this.name = "InternalReadTooLargeError";
+   }
+}
+
+/** The rows of a `runSQL` result: drivers return `{rows}` or a bare array. */
+export function rowsOf(result: unknown): Record<string, unknown>[] {
+   if (Array.isArray(result)) return result as Record<string, unknown>[];
+   const rows = (result as { rows?: unknown } | null | undefined)?.rows;
+   return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+}
+
+/**
+ * Run `sql` on `connection` and return its whole result, or throw
+ * {@link InternalReadTooLargeError} when it has more than `maxRows` rows.
+ * Asks the driver for one row past the limit, so a result that fills it
+ * is told from one that overflows it.
+ */
+export async function runSQLBounded<R>(
+   connection: {
+      runSQL(
+         sql: string,
+         options: { rowLimit: number; abortSignal?: AbortSignal },
+      ): Promise<R>;
+   },
+   sql: string,
+   {
+      maxRows = INTERNAL_READ_ROW_LIMIT,
+      ...options
+   }: { maxRows?: number; abortSignal?: AbortSignal } = {},
+): Promise<R> {
+   const result = await connection.runSQL(sql, {
+      ...options,
+      rowLimit: maxRows + 1,
+   });
+   if (rowsOf(result).length > maxRows) {
+      throw new InternalReadTooLargeError(maxRows);
+   }
+   return result;
+}
+
+/** {@link runSQLBounded}'s rows. */
+export async function boundedRows(
+   connection: {
+      runSQL(
+         sql: string,
+         options: { rowLimit: number; abortSignal?: AbortSignal },
+      ): Promise<unknown>;
+   },
+   sql: string,
+   options?: { maxRows?: number; abortSignal?: AbortSignal },
+): Promise<Record<string, unknown>[]> {
+   return rowsOf(await runSQLBounded(connection, sql, options));
+}

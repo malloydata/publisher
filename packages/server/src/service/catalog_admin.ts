@@ -95,6 +95,7 @@ import {
    quotedList,
    tableFileMissing,
 } from "./materialization/run/storage_table_load";
+import { runSQLBounded } from "./bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -2276,7 +2277,7 @@ async function rows(
    session: DuckDBConnection,
    sql: string,
 ): Promise<Record<string, unknown>[]> {
-   const result = (await session.runSQL(sql)) as unknown;
+   const result = (await runSQLBounded(session, sql)) as unknown;
    if (Array.isArray(result)) return result as Record<string, unknown>[];
    return ((result as { rows?: unknown[] })?.rows ?? []) as Record<
       string,

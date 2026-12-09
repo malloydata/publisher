@@ -643,6 +643,34 @@ const publisherPlugin = {
    },
 };
 
+// A `runSQL` call whose result is used (not a bare statement, not a
+// statement that only `.catch`es), and whose SQL is not one that returns no
+// rows, must name a `rowLimit`: with no arguments past the SQL, or an options
+// object with neither `rowLimit` nor a spread, it reads the driver's default.
+// Options passed by name are a caller's own, forwarded.
+const RUN_SQL_RESULT_USED =
+   "CallExpression[callee.property.name='runSQL']" +
+   ":not(ExpressionStatement > CallExpression)" +
+   ":not(ExpressionStatement > AwaitExpression > CallExpression)" +
+   ":not(ExpressionStatement > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
+   ":not(ExpressionStatement > AwaitExpression > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
+   ":not([arguments.0.value=/^(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK) /])" +
+   ":not([arguments.0.quasis.0.value.raw=/^(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK) /])";
+const UNBOUNDED_RUN_SQL_MESSAGE =
+   "This runSQL reads rows with no rowLimit, so DuckDB, BigQuery and Trino return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
+const UNBOUNDED_RUN_SQL = [
+   {
+      selector: `${RUN_SQL_RESULT_USED}[arguments.length<2]`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector:
+         `${RUN_SQL_RESULT_USED}[arguments.1.type='ObjectExpression']` +
+         ":not(:has(Property[key.name='rowLimit'])):not(:has(SpreadElement))",
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+];
+
 export default [
    {
       ignores: [
@@ -793,6 +821,21 @@ export default [
             "error",
             { allow: MATERIALIZATION_HISTORY_ALLOWLIST },
          ],
+      },
+   },
+   {
+      // A `runSQL` whose rows are used names its `rowLimit` (see
+      // src/service/bounded_sql.ts): with none, DuckDB, BigQuery and Trino
+      // return their first 10 rows, without error. Reached by
+      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt.
+      files: ["src/**/*.ts"],
+      ignores: [
+         "src/**/*.spec.ts",
+         "src/test_helpers/**",
+         "src/package_load/test_fixtures/**",
+      ],
+      rules: {
+         "no-restricted-syntax": ["error", ...UNBOUNDED_RUN_SQL],
       },
    },
    {
