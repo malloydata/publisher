@@ -59,7 +59,7 @@ const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pkg";
-const WARNING = "persist-incremental-merge-key-not-unique";
+const WARNING = "incremental-merge-key-not-unique";
 
 setDefaultTimeout(600_000);
 
@@ -373,16 +373,14 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
          });
 
          it("warns, naming the source and the failure, when the repeated-key check cannot run", async () => {
-            const failed = (
-               await warned("persist-incremental-check-failed")
-            ).filter((w) => w.subject === "events_json");
+            const failed = (await warned("incremental-check-failed")).filter(
+               (w) => w.subject === "events_json",
+            );
             expect(failed.length).toBe(1);
             expect(failed[0].message).toContain("42883");
             // No boundary was recorded: every refresh rebuilds, still warned.
             expect(refreshOf(await build(), "events_json")).toBe("full");
-            expect(
-               (await warned("persist-incremental-check-failed")).length,
-            ).toBe(1);
+            expect((await warned("incremental-check-failed")).length).toBe(1);
          });
 
          it("rebuilds a delta that repeats a key at one watermark (a tie), equal to live", async () => {
@@ -761,9 +759,9 @@ source: order_rows is orders -> {
       }) as never);
       try {
          expect(refreshOf(await build({ reseed: true }))).toBe("full");
-         const failed = (
-            await warned("persist-incremental-check-failed")
-         ).filter((w) => w.subject === "events");
+         const failed = (await warned("incremental-check-failed")).filter(
+            (w) => w.subject === "events",
+         );
          expect(failed.length).toBe(1);
          // No boundary was recorded: the next refresh rebuilds, still warned.
          await insert([[8, 5, 80]]);

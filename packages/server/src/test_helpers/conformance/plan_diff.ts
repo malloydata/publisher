@@ -1106,7 +1106,7 @@ function diffFindings(
          continue;
       }
       if (
-         f.code === "persist-incremental-shared-address" &&
+         f.code === "incremental-shared-address" &&
          sharedWithInheritedOnly(base, f, e1Addresses)
       ) {
          rows.push({

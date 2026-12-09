@@ -7747,7 +7747,7 @@ components:
             one Publisher reads (`warn`); `annotation-gate-near-miss`: a
             misspelled gate annotation (`#(authorise)`), which
             `compile_model` refuses.
-            `persist-incremental-no-merge-key`: an incremental source
+            `incremental-no-merge-key`: an incremental source
             with no `merge_key=`, so each refresh replaces its watermark
             range (`subject` the source; `warn`).
             `persist-reads-current-time`: a `#@ persist` source,
@@ -7763,11 +7763,11 @@ components:
             `where:`) reads the current time, or a view or named query
             declared with `#(materialize)` (`subject` the source, the
             view as `<source> -> <view>`, or the query; `warn`).
-            `persist-incremental-shared-address`: sources that compile to
+            `incremental-shared-address`: sources that compile to
             the same SQL on one connection, so they share one table and
             one boundary, where at least one is incremental (one per
             source; `warn`).
-            `persist-incremental-late-rows`: an incremental source whose
+            `incremental-late-rows`: an incremental source whose
             bound table a delta's late-row check found missing rows
             stamped just below where a delta started reading, which no
             later delta reads (its manifest entry's `lateRows`); it is
@@ -15382,7 +15382,7 @@ components:
             stopping its statement, and one that fails is
             logged and leaves what was carried. While the run's manifest is
             bound, the package also warns with code
-            `persist-incremental-late-rows`.
+            `incremental-late-rows`.
           properties:
             count:
               type: integer
@@ -15413,10 +15413,10 @@ components:
             rebuilds in full again. On Snowflake, whose merge carries no key
             guard, a delta that committed and left a key repeated reports it
             beside `refresh: delta`. It is the finding the package warning
-            `persist-incremental-merge-key-not-unique` names, carried here so
+            `incremental-merge-key-not-unique` names, carried here so
             a host reads it from the run, on any replica, rather than from a
             log. Absent when the key held, when the check could not run
-            (`persist-incremental-check-failed`), and for a source with no
+            (`incremental-check-failed`), and for a source with no
             `merge_key=`.
           properties:
             mergeKeys:

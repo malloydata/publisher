@@ -341,12 +341,12 @@ const CHECK_DOES: Record<IncrementalCheck, string> = {
  * The warnings for incremental sources whose checks the newest refreshes
  * did not pass, each kept until that check passes:
  *
- *  - `persist-incremental-merge-key-not-unique`: a refresh read one
+ *  - `incremental-merge-key-not-unique`: a refresh read one
  *    `merge_key=` value on more than one row of the source. No merge leaves
  *    its table equal to live, so the source is rebuilt in full, as it is on
  *    every refresh that reads a repeated key. Every delta reads the rows
  *    whose watermark is NULL, so a key repeated among them fails each one.
- *  - `persist-incremental-check-failed`: a check could not run (named with
+ *  - `incremental-check-failed`: a check could not run (named with
  *    its error's code, never its message), so the source is rebuilt in full
  *    on every refresh until it can, which would otherwise show only as a
  *    `refresh: full` on each run.

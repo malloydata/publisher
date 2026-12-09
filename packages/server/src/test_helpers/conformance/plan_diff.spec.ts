@@ -665,7 +665,7 @@ describe("diffPlans", () => {
 
    it("E3: the shared-address advisory gone with the inherited-only sharer", () => {
       const advisory = {
-         code: "persist-incremental-shared-address",
+         code: "incremental-shared-address",
          subject: "base",
          message: "shares its table",
          tier: "warn",
@@ -1804,7 +1804,7 @@ describe("each expected class holds to its definition", () => {
             },
             findings: [
                {
-                  code: "persist-incremental-shared-address",
+                  code: "incremental-shared-address",
                   subject: "z",
                   message: "unrelated",
                   tier: "warn",

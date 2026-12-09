@@ -789,14 +789,18 @@ export function lineageMatchColumns(lineage: {
    return [...new Set([...lineage.mergeKeys, ...(lineage.scopeColumns ?? [])])];
 }
 
-/** The text a merge's key guard fails with; {@link isMergeKeyGuardFailure} reads it. */
-export const MERGE_KEY_GUARD_MESSAGE = "incremental-merge-key-not-unique";
+/**
+ * The text a merge's key guard fails with; {@link isMergeKeyGuardFailure}
+ * reads it. Never a code: the warning a repeated key raises is
+ * `incremental-merge-key-not-unique`.
+ */
+export const MERGE_KEY_GUARD_MESSAGE = "__merge_key_guard";
 
 /**
- * The text a merge's key guard fails with for a NULL merge key, and the
- * code of the build failure it becomes ({@link MergeKeyNullError}).
+ * The text a merge's key guard fails with for a NULL merge key, which
+ * becomes a {@link MergeKeyNullError}. Never a code.
  */
-export const MERGE_KEY_NULL_MESSAGE = "incremental-merge-key-null";
+export const MERGE_KEY_NULL_MESSAGE = "__merge_key_null";
 
 /** Whether an error is a merge's key guard failing on a NULL merge key. */
 export function isMergeKeyNullFailure(err: unknown): boolean {
@@ -812,7 +816,7 @@ export function isMergeKeyNullFailure(err: unknown): boolean {
  */
 export class MergeKeyNullError extends Error {
    /** The SourceFailure `code`. */
-   readonly code = MERGE_KEY_NULL_MESSAGE;
+   readonly code = "incremental-merge-key-null";
 
    constructor(sourceName: string, mergeKeys: readonly string[]) {
       super(

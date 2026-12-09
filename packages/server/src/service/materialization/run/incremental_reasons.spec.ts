@@ -396,7 +396,7 @@ describe("incremental refresh fallback reasons", () => {
          .find(
             (c) =>
                (c.args[1] as { code?: string })?.code ===
-               "persist-incremental-merge-key-not-unique",
+               "incremental-merge-key-not-unique",
          );
       expect(logged?.args[1]).toMatchObject({
          sourceName: "daily",

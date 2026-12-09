@@ -994,7 +994,7 @@ describe("one served-copy outcome per source per compile", () => {
 // is `<family>-<words>`, written as a string literal or, where pinned, built
 // by a template.
 const CODE_FAMILY =
-   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column)";
+   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column|incremental)";
 
 /** The producers of the findings the metric counts: the readers, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
@@ -1016,21 +1016,22 @@ const PLAN_WARNING =
  * ANNOTATION_FINDING_CODES.
  */
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
-   "persist-incremental-shared-address": SET_ASIDE,
+   "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,
    "materialization-table-incompatible": SERVE_VERDICT,
    "materialization-summary": "the summary line `check` prints, not a warning",
-   "persist-incremental-late-rows": RUN_CHECK,
-   "persist-incremental-merge-key-not-unique": RUN_CHECK,
-   "persist-incremental-check-failed": RUN_CHECK,
+   "incremental-late-rows": RUN_CHECK,
+   "incremental-merge-key-not-unique": RUN_CHECK,
+   "incremental-check-failed": RUN_CHECK,
    "materialize-extension-generation-unproven": RUN_CHECK,
    "persist-reads-current-time": BOUND,
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   "incremental-merge-key-null": "a build failure's code, not a warning",
 };
 
 /**

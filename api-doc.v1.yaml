@@ -7835,7 +7835,7 @@ components:
                 source is rebuilt in full: a later delta or skip reports what earlier ones found, with its own findings
                 added to `count` and `to` moved up, so `count` is a lower bound. Absent when nothing was found since the
                 last full rebuild. Best-effort: not run for a pair table or a string watermark, and a check that fails or runs past 60 seconds leaves what was carried. While the manifest is
-                bound, the version warns with code `persist-incremental-late-rows`. The same field as v0's."
+                bound, the version warns with code `incremental-late-rows`. The same field as v0's."
               properties:
                 count:
                   type: integer
@@ -7859,7 +7859,7 @@ components:
                 the table rebuilt in full (`refreshed: full`), or a rebuilt table held a key twice, so no boundary was
                 recorded (`incremental` is absent) and the next refresh rebuilds in full again; on Snowflake, a delta
                 that committed and left a key repeated reports it beside `refreshed: delta`. The finding the version's
-                warning `persist-incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
+                warning `incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
                 replica. Absent when the key held, when the check could not run, and for a source with no `merge_key=`.
                 The same field as v0's."
               properties:
