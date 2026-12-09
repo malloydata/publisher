@@ -524,11 +524,28 @@ def gold_record(set_dir: pathlib.Path, qid: str) -> pathlib.Path:
     return sealed if not work.is_file() and sealed.is_file() else work
 
 
+def line_sha(line: str) -> str:
+    return hashlib.sha256(line.encode()).hexdigest()
+
+
+def unsealed_line(line: str, c: dict[str, Any], sealed: dict[str, dict[str, Any]]) -> str:
+    """A sealed working line as it read before it was sealed. The sealed
+    record keeps that line (`line`) and the sha of the line sealing wrote
+    (`sealedSha`): while the working line is still that one, the original
+    comes back byte for byte. A line edited since, or sealed before the
+    record kept it, is rebuilt from its fields."""
+    key = sealed.get(c.get("qid")) or {}
+    if isinstance(key.get("line"), str) and key.get("sealedSha") == line_sha(line):
+        return key["line"]
+    return json.dumps(unseal(c, sealed), ensure_ascii=False) + "\n"
+
+
 def cases_bytes(set_dir: pathlib.Path) -> bytes:
     """The bytes `dataset_sha` hashes for `cases.jsonl`: the file as it reads
-    with every sealed key back in place. Sealing a set written by
-    set_store.write_set does not change its version, and a held-out key
-    repair does."""
+    with every sealed key back in place. Sealing does not change a set's
+    version, whatever the layout of its lines, and a held-out key repair
+    does. A set sealed before the sealed record kept each original line
+    hashes as it did then."""
     f = set_dir / "cases.jsonl"
     if not f.is_file():
         return b""
@@ -539,7 +556,7 @@ def cases_bytes(set_dir: pathlib.Path) -> bytes:
     for line in f.read_text().splitlines(keepends=True):
         c = json.loads(line) if line.strip() else None
         if isinstance(c, dict) and c.get("keySealed"):
-            out.append(json.dumps(unseal(c, sealed), ensure_ascii=False) + "\n")
+            out.append(unsealed_line(line, c, sealed))
         else:
             out.append(line)
     return "".join(out).encode()
@@ -565,7 +582,7 @@ def seal_set(set_dir: pathlib.Path) -> int:
         if isinstance(c, dict) and c.get("qid") and c.get("keySealed") and not is_held_out(c):
             qid = c["qid"]
             if qid in old and not any(k in c for k in KEY_FIELDS):
-                lines.append(json.dumps(unseal(c, old), ensure_ascii=False) + "\n")
+                lines.append(unsealed_line(line, c, old))
                 released.add(qid)
                 moved += 1
                 rel = (old[qid].get("golden") or {}).get("path") \
@@ -599,14 +616,23 @@ def seal_set(set_dir: pathlib.Path) -> int:
                 dst = set_dir / SEALED / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 src.replace(dst)
+            original = line if line.endswith("\n") else line + "\n"
         elif c.get("keySealed") and qid in old:
             key = {k: old[qid][k] for k in KEY_FIELDS if k in old[qid]}
+            # Still the line sealing wrote: keep it, and the original it came from.
+            original = old[qid].get("line") if old[qid].get("sealedSha") == line_sha(line) else None
+            if original is not None:
+                sealed[qid] = old[qid]
+                lines.append(line)
+                continue
         else:
             lines.append(line)  # a held-out question with no key: nothing to seal
             continue
-        sealed[qid] = {"qid": qid, **key}
         rest = {k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}
-        lines.append(json.dumps({**rest, "keySealed": True}, ensure_ascii=False) + "\n")
+        new = json.dumps({**rest, "keySealed": True}, ensure_ascii=False) + "\n"
+        sealed[qid] = {"qid": qid, **key,
+                       **({"line": original, "sealedSha": line_sha(new)} if original else {})}
+        lines.append(new)
     gold, sgold = set_dir / "gold", set_dir / SEALED / "gold"
     for qid in sorted(held):
         g = gold / f"{qid}.json"

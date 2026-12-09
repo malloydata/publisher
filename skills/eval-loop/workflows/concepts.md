@@ -167,7 +167,9 @@ check would stop meaning anything.
 **Where the held-out keys are.** Not in the working copy. `pull_set.py`
 writes the set, and it and `R begin` move every holdout and test key, with
 its derivation record, into `<set>/held-out/`. A question moved from
-holdout or test to dev gets its key back on the next seal. The scripts that score,
+holdout or test to dev gets its key back on the next seal. Sealing does not
+change the set's version (`datasetSha`): the sealed record keeps each line as
+it was written, and the version is computed from those. The scripts that score,
 judge, check or store a key read them from there; their output is
 statuses, counts and question ids. On a laptop you and the scripts run as
 the same user, so the seal is a separate folder plus the key audit below,

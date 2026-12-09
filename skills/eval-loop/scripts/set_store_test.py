@@ -122,6 +122,23 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(set_store.ledger.seal_set(b), 0)
         self.assertEqual((b / "cases.jsonl").read_bytes(), before)
 
+    def test_sealing_a_hand_written_set_keeps_its_version(self):
+        d = self.tmp / "hand"
+        d.mkdir()
+        (d / "set.json").write_text('{"name": "s"}')
+        # Written by hand: spaced, keys in no particular order, non-ASCII escaped.
+        text = ('{ "qid":"d1", "split":"dev", "question":"caf\\u00e9?", "golden":{"value":1} }\n'
+                '{"golden": {"value": 2}, "question": "how many?", "split": "holdout", "qid": "h1"}\n')
+        (d / "cases.jsonl").write_text(text)
+        led = set_store.ledger
+        before = led.dataset_sha(d)
+        self.assertGreater(led.seal_set(d), 0)
+        self.assertNotIn('"value": 2', (d / "cases.jsonl").read_text())
+        self.assertEqual(led.cases_bytes(d), text.encode())
+        self.assertEqual(led.dataset_sha(d), before)
+        self.assertEqual(led.seal_set(d), 0)
+        self.assertEqual(led.dataset_sha(d), before)
+
     def test_a_held_out_question_moved_to_dev_gets_its_key_back(self):
         make_set(self.tmp / "a")
         (self.tmp / "a" / "gold" / "t-gap.json").write_text(json.dumps({"qid": "t-gap", "truthQuery": "run: g"}))
