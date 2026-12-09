@@ -836,6 +836,15 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
         self.assertIn("plans no table", str(e.exception))
 
 
+class ServerGrammar(unittest.TestCase):
+    def test_what_the_server_refuses_reads_as_not_mergeable(self):
+        kinds = sim.kinds_of({"p90": "percentile_cont(ms, 0.9)", "names": "string_agg_distinct(name)",
+                              "share": "count() / all(count())", "rest": "sum(x) - exclude(sum(x), y)",
+                              "total": "x.sum()"})
+        self.assertEqual({k: v is not None for k, v in kinds.items()},
+                         {"p90": True, "names": True, "share": True, "rest": True, "total": False})
+
+
 class DistinctCountRollups(unittest.TestCase):
     """With rollup_distinct_counts (Publisher #2140), a distinct count of a
     plain field is in reach of a rollup whose grain has that field."""

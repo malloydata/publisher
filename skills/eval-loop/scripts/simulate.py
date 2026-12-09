@@ -263,11 +263,16 @@ def measure_defs(text: str) -> dict[str, str]:
                 n = m.group(1)
                 defs[n] = f"{defs[n]}\n{expr}" if n in defs else expr
     return defs
+# What the server's rollup grammar refuses (NOT_MERGEABLE_AGGREGATES and
+# the ungrouped aggregates in packages/server/src/service/materialization/
+# plan/rollup_measure_grammar.ts). Keep the two lists the same.
 NOT_MERGEABLE = (
     (re.compile(r"\bcount\s*\(\s*[^)\s]"), "a distinct count (count(x))"),
     (re.compile(r"\.avg\s*\(|\bavg\s*\("), "an average"),
-    (re.compile(r"\b(percentile|median|stddev|variance|string_agg|count_distinct|"
-                r"approx_\w+)\s*\(", re.I), "an aggregate that cannot be added up"),
+    (re.compile(r"\b(percentile_cont|percentile|median|stddev|variance|string_agg_distinct|"
+                r"string_agg|count_distinct|approx_\w+)\s*\(", re.I),
+     "an aggregate that cannot be added up"),
+    (re.compile(r"\b(all|exclude)\s*\("), "an ungrouped aggregate (all or exclude)"),
 )
 
 
