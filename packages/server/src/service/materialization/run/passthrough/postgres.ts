@@ -17,8 +17,8 @@
  * DECIMAL(38, s) that holds every value it read: `s` the widest scale seen,
  * trailing zeros dropped, provided the widest integer part still fits in 38
  * digits. A column that does not fit (or holds `NaN` / `Infinity`) is stored as
- * that text, which the serve side's read plan answers live and reports under
- * `storage-column-type-mismatch`, rather than rounded.
+ * that text, which the serve side's read plan answers live, rather than
+ * rounded; the build logs it as `extract_numeric_kept_as_text`.
  *
  * Which columns: the ones the session describes as DOUBLE whose Postgres type
  * (a domain's base type) is `numeric`, read from a probe Postgres plans but
@@ -41,11 +41,11 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { logger } from "../../../../logger";
 import { escapeSQL } from "../../../duckdb_session_setup";
 import { quoteIdentifier } from "../../../quoting";
-import { STORED_COLUMN_TYPE_MISMATCH_CODE } from "../../stored_column_types";
 import { STORAGE_DIALECT } from "../../domain/dialect";
 import { errorCodeOf } from "../../../../error_code";
 import { fromSubselect } from "../../subselect";
 import { errMessage } from "../../../../utils";
+import { runSQLBounded } from "../../../bounded_sql";
 
 /** DuckDB's widest DECIMAL. */
 const DECIMAL_MAX_PRECISION = 38;
@@ -155,7 +155,7 @@ export async function postgresNumericColumns(
       `SELECT * FROM postgres_query('${escapeSQL(handle)}', '${escapeSQL(sql)}')`;
    try {
       const described = rowsOf(
-         await session.runSQL(`DESCRIBE (${passthrough(innerSQL)})`),
+         await runSQLBounded(session, `DESCRIBE (${passthrough(innerSQL)})`),
       ).map((r) => ({
          name: String(r.column_name),
          type: String(r.column_type),
@@ -175,15 +175,14 @@ export async function postgresNumericColumns(
             .join(", ")} ` +
          `FROM (SELECT 1) AS one LEFT JOIN ` +
          `(SELECT * ${fromSubselect(innerSQL, "b")} LIMIT 0) AS q ON true`;
-      const [types] = rowsOf(await session.runSQL(passthrough(probe)));
+      const [types] = rowsOf(await runSQLBounded(session, passthrough(probe)));
       const numeric = doubles.filter((_, i) => types?.[`t${i}`] === "numeric");
       return { columns, numeric, described };
    } catch (err) {
       logger.warn(
          "Could not read a Postgres extract build's column types; the build fails rather than store a numeric column as DOUBLE",
          {
-            code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-            // `code` is the warning's: the failure's code is secondary.
+            code: "extract_column_types_unread",
             causeCode: errorCodeOf(err),
          },
       );
@@ -229,7 +228,8 @@ export async function stageNumericColumns(
    };
    try {
       const [row] = rowsOf(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             `SELECT ${numericColumns.map(statsSelect).join(", ")} FROM ${stage}`,
          ),
       );
@@ -248,7 +248,7 @@ export async function stageNumericColumns(
          logger.warn(
             "Storage build kept Postgres numeric columns as text: no DECIMAL holds their values exactly, so queries reading them are answered live",
             {
-               code: STORED_COLUMN_TYPE_MISMATCH_CODE,
+               code: "extract_numeric_kept_as_text",
                physicalTableName: context.table,
                columns: kept.map((k) => ({
                   column: k.column,

@@ -21,10 +21,9 @@ export const STAGE_ZONE_SEED = [
     ) AS t(id, amount, category, ts)`,
 ];
 
-/** How a rollup is declared: `#(rollup)`, or the older `#@ preaggregate`. */
+/** How a rollup is declared. */
 export const ROUTES = {
    "#(rollup)": (grain: string) => `#(rollup) grain=["${grain}"]`,
-   "#@ preaggregate": (grain: string) => `#@ preaggregate grain="${grain}"`,
 };
 
 /** The model: `table` reads the seeded table. */

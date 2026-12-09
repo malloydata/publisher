@@ -27,8 +27,10 @@ import {
    ResultShapeError,
    ServiceUnavailableError,
    storageAccessFailure,
+   StoredDataMissingError,
 } from "../errors";
-import { redactStorageUrls } from "../pg_helpers";
+import { isMissingFile } from "../driver_errors";
+import { redactSecrets } from "../redaction";
 import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
@@ -49,6 +51,12 @@ import {
    type MeteredSource,
    type PendingStatementUsage,
 } from "./statement_usage";
+import { type StatementTiming } from "./statement_timing";
+import {
+   beginStorageRead,
+   storageReadStatsEnabled,
+   type StorageReadOutcome,
+} from "./storage_read";
 
 /**
  * How a run meters its statement: where a statement on a connection name is
@@ -80,6 +88,15 @@ export interface PreparedRun {
     * result, and on every path that does not get there.
     */
    usage?: PendingStatementUsage;
+   /**
+    * What the statement read from storage on the logged instances it ran on
+    * (storage_read.ts), when it was metered and `duckdb.storageReadStats` is
+    * on: the block, or why there is none. The caller records it only for a
+    * run that read an extract. It settles after the run
+    * resolves, since the log is read once the result is handed back, while
+    * the run still holds its session; never rejects.
+    */
+   storageRead?: Promise<StorageReadOutcome>;
 }
 
 /**
@@ -158,35 +175,65 @@ async function prepareAndRunUntraced(
    const source = usage
       ? safeSource(usage.source, prepared.connectionName)
       : undefined;
-   const execute = () =>
-      runnable.run({
+   // A metered run may read an extract, whose statements run on sessions of
+   // its storage destination (ExtractBoundConnection): measure what those
+   // sessions read. Only a hold on an instance whose read log is on is read;
+   // whether the run read an extract is known only after it, and decides
+   // whether the access record carries the result (model_serving.ts).
+   const ticket =
+      source && storageReadStatsEnabled() ? beginStorageRead() : undefined;
+   const execute = () => {
+      // Inside the run's timing, so each hold it takes is measured as it ends.
+      ticket?.watch();
+      return runnable.run({
          rowLimit,
          ...options,
          abortSignal: run.abortSignal,
          queryMetadata,
       });
-   if (usage && source) {
-      const metered = await meterStatement(
-         {
-            environment: usage.environment,
-            connection: source.connection,
-            surface: "serve",
-            package: usage.package,
-            catalog: source.catalog,
-         },
-         execute,
-         (r) => r.data.rowCount,
-      );
+   };
+   try {
+      let result: Result;
+      let pending: PendingStatementUsage | undefined;
+      let timing: StatementTiming | undefined;
+      if (usage && source) {
+         const metered = await meterStatement(
+            {
+               environment: usage.environment,
+               connection: source.connection,
+               surface: "serve",
+               package: usage.package,
+               catalog: source.catalog,
+            },
+            execute,
+            (r) => r.data.rowCount,
+         );
+         result = metered.result;
+         pending = metered.usage;
+         timing = metered.timing;
+      } else {
+         result = await execute();
+      }
+      const measured = timing;
       return {
-         result: metered.result,
+         result,
          rowLimit,
          rowLimitSource,
          queryMetadata,
-         usage: metered.usage,
+         ...(pending ? { usage: pending } : {}),
+         ...(ticket && measured
+            ? {
+                 storageRead: ticket
+                    .settled()
+                    .then(() => ticket.outcome(measured)),
+              }
+            : {}),
       };
+   } finally {
+      // In flight until the run's log reads are done, which may be after the
+      // run resolved: a truncation must not start while one is still to run.
+      void ticket?.settled().then(() => ticket.end());
    }
-   const result = await execute();
-   return { result, rowLimit, rowLimitSource, queryMetadata };
 }
 
 /**
@@ -288,6 +335,11 @@ interface RunErrorContext {
     * an answer that may not quote the driver's text.
     */
    subject?: string;
+   /**
+    * The query read a stored table or an extract, so a data file missing
+    * under it is that table's, never a path the query names.
+    */
+   readsStoredData?: boolean;
    /** Error classes that keep their own status rather than becoming a 400. */
    passThrough: readonly ErrorClass[];
    /** Logs an unclassified failure just before it becomes the generic 400. */
@@ -360,11 +412,22 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // quotes the object's URL, so the answer names the source instead.
    const storageFailure = storageAccessFailure(err, ctx.subject);
    if (storageFailure) throw storageFailure;
+   if (ctx.readsStoredData && isMissingFile(err)) {
+      // The file's path, for an operator's diagnosis: at debug only, never
+      // at info or in the answer. Credentials in a signed URL are masked.
+      logger.debug("A stored table's data file is missing", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         subject: ctx.subject,
+         driverText: redactSecrets(errorMessage, "operator"),
+      });
+      throw new StoredDataMissingError(ctx.subject, { cause: err });
+   }
 
    ctx.logFailure(errorMessage, err);
    // Driver text in a 4xx body names no storage path.
    throw new BadRequestError(
-      redactStorageUrls(`${ctx.failurePrefix}: ${errorMessage}`),
+      redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
    );
 }
 

@@ -247,6 +247,39 @@ export function widenedColumns(
    return widened;
 }
 
+/**
+ * Each column whose type the delta reads otherwise than the table stores it
+ * (widened, narrowed, or another type altogether), as `"<column>" (<stored>
+ * → <delta>)`, or an empty list. A delta into a column of another type
+ * would change its values to fit, so the table is rebuilt in full at the
+ * source's types (`shape_mismatch`), as an extract's delta is.
+ *
+ * Two spellings of one type are the same type: case and whitespace aside,
+ * and two number spellings that parse alike. A spelling the catalog gives
+ * for no one type (Postgres `information_schema`'s `ARRAY` and
+ * `USER-DEFINED`) is left to the delta, as are columns either side lacks.
+ */
+export function changedColumns(
+   stored: ReadonlyMap<string, string>,
+   delta: ReadonlyMap<string, string>,
+): string[] {
+   const changed: string[] = [];
+   for (const [column, deltaType] of delta) {
+      const storedType = stored.get(column);
+      if (storedType === undefined) continue;
+      if (sameSpelling(storedType, deltaType)) continue;
+      if ([storedType, deltaType].some((t) => UNJUDGED.has(t.trim()))) continue;
+      const s = deltaNumberType(storedType);
+      const d = deltaNumberType(deltaType);
+      if (isNumber(s) && isNumber(d) && widens(d, s) && widens(s, d)) continue;
+      changed.push(`"${column}" (${storedType} → ${deltaType})`);
+   }
+   return changed;
+}
+
+/** Catalog spellings that name no one type. */
+const UNJUDGED = new Set(["ARRAY", "USER-DEFINED"]);
+
 /** Whether two spellings name one type, case and whitespace aside. */
 function sameSpelling(a: string, b: string): boolean {
    const norm = (t: string) => t.trim().toLowerCase().replace(/\s+/g, "");

@@ -32,18 +32,18 @@ source: reads_x(x::number) is orders_raw extend { where: amount > x }
 
 // #@ persist: a query-shaped source cannot read its parameter in its query;
 // one its own field reads; and a bound invocation.
-#@ persist name="up_pc"
+#@ persist
 source: pc(x::number) is by_status -> { select: status, region, n }
 
-#@ persist name="up_ps"
+#@ persist
 source: ps(x::number) is by_status -> { group_by: status, region; aggregate: n is n.sum() } extend {
   dimension: over is n > x
 }
 
-#@ persist name="up_pc_bound"
+#@ persist
 source: pc_bound is reads_x(x is 50) -> { group_by: status; aggregate: n is count() }
 
-#@ persist name="up_ps_bound"
+#@ persist
 source: ps_bound is reads_x(x is 50) -> { group_by: region; aggregate: n is count() }
 
 // #(materialize): unread, read, and a query source over a bound invocation.

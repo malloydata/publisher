@@ -131,6 +131,31 @@ describe("statement usage records", () => {
       expect(records()[1]).not.toHaveProperty("threads");
    });
 
+   it("reports a storage destination's own thread count for a statement on it", () => {
+      const settings = installSettings({
+         env: { PUBLISHER_DUCKDB_THREADS: "3" },
+      });
+      const { spy, records } = captureUsage();
+      restore = () => {
+         spy.mockRestore();
+         settings.restore();
+      };
+      const timing = { gateWaitMs: 0, execMs: 1, nativePool: 16 };
+      const usage = {
+         environment: "acme___prod",
+         connection: "credible",
+         surface: "serve" as const,
+         durationMs: 1,
+         status: "ok" as const,
+      };
+
+      emitStatementUsage({ ...usage, timing: { ...timing, threads: 16 } });
+      emitStatementUsage({ ...usage, timing });
+
+      expect(records()[0].threads).toBe(16);
+      expect(records()[1].threads).toBe(3);
+   });
+
    it("gives every record a statement_id of its own", () => {
       const { spy, records } = captureUsage();
       restore = () => spy.mockRestore();

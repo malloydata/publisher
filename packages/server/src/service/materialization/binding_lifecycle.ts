@@ -92,6 +92,7 @@ import {
    incrementalEntriesOf,
 } from "./run/incremental_upstream";
 import { pairLeavesOf } from "./domain/table_plans";
+import { HOST_COLLATIONS } from "./simulation_facts";
 import type {
    BuildManifest,
    FreshnessManifest,
@@ -612,7 +613,7 @@ export class BindingLifecycle implements BoundTables {
             } while (run.again && !this.disposed);
             recordRebind("catalog", "success");
          } catch (err) {
-            recordRebind("catalog", "failure");
+            recordRebind("catalog", "failed");
             logger.warn(
                "Could not read the bound tables again after a stored read failed; they stay answered live until the next bind",
                {
@@ -958,11 +959,20 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * {@link bind}, as a bind's commit: every model's served copy is compiled
-    * over the new tables before they are swapped in, and the models read
-    * the tables from before the bind until then. Every server bind commits
-    * this way; a spec's direct {@link bind} compiles after the swap, as it
-    * always has.
+    * Bind a manifest, either half or both, as one commit: every model's
+    * served copy is compiled over the new tables before they are swapped in,
+    * and the models read the tables from before the bind until then. A
+    * query already routing keeps the snapshot it pinned.
+    *
+    * - `database`: the database entries, filtered POSITIVELY against the
+    *   database eligibility (a miss is dropped, not fatal) and quoted for
+    *   their dialects; an empty map reverts that tier to live. With
+    *   `databaseAsGiven`, recorded as given: a reload that recompiled every
+    *   model against them, which relies on the per-query `#(authorize)`
+    *   graft, not on this filter.
+    * - `extracts`: the entries in a storage destination. An extract's
+    *   generations are bound; any other is a table this server does not
+    *   serve, so its source answers live ({@link declineStorageTables}).
     */
    async bindCompiled(update: BindUpdate) {
       // Which connections may share a digest, read before the bind holds an
@@ -1108,32 +1118,11 @@ export class BindingLifecycle implements BoundTables {
          );
          recordRebind("lapse", "success");
       } catch (err) {
-         recordRebind("lapse", "failure");
+         recordRebind("lapse", "failed");
          throw err;
       } finally {
          this.scheduleLapse();
       }
-   }
-
-   /**
-    * Bind a manifest, either half or both, and swap the snapshot every model
-    * reads by one reference: a query already routing keeps the one it
-    * pinned.
-    *
-    * - `database`: the database entries, filtered POSITIVELY against the
-    *   database eligibility (a miss is dropped, not fatal) and quoted for
-    *   their dialects; an empty map reverts that tier to live. With
-    *   `databaseAsGiven`, recorded as given: a reload that recompiled every
-    *   model against them, which relies on the per-query `#(authorize)`
-    *   graft, not on this filter.
-    * - `storage`: the entries in a storage destination. An extract's
-    *   generations are bound; any other is a table this server does not
-    *   serve, so its source answers live ({@link declineStorageTables}).
-    */
-   bind(update: BindUpdate): void {
-      this.applyBind(update);
-      this.publish(update.models);
-      this.afterBind(update);
    }
 
    /**
@@ -1222,7 +1211,7 @@ export class BindingLifecycle implements BoundTables {
       return [...bySourceID.values()];
    }
 
-   /** {@link bind}'s change of the bound state, before any publish. */
+   /** {@link bindCompiled}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
       if (update.database) {
@@ -1247,7 +1236,7 @@ export class BindingLifecycle implements BoundTables {
       }
    }
 
-   /** {@link bind}'s logs and retries, once the bound state is published. */
+   /** {@link bindCompiled}'s logs and retries, once the bound state is published. */
    private afterBind(update: BindUpdate) {
       if (update.database && update.observed) {
          this.logObservedOutcome();
@@ -1334,7 +1323,7 @@ export class BindingLifecycle implements BoundTables {
       try {
          await this.commit(apply);
       } catch (err) {
-         recordRebind("retry", "failure");
+         recordRebind("retry", "failed");
          throw err;
       }
       recordRebind("retry", "success");
@@ -1411,7 +1400,7 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * Read each database table's columns from its warehouse, for a bind of
-    * `entries` ({@link bind}'s `observed`): one schema read per table, on
+    * `entries` ({@link bindCompiled}'s `observed`): one schema read per table, on
     * the connection its entry names (else its plan source's). A table whose
     * read fails is answered live at that bind, with a warning.
     */
@@ -2041,7 +2030,7 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * A warning per bound table the bind could not read, while it is unread
-    * (`database-table-unread`).
+    * (`database-table-unreadable`).
     */
    databaseTableUnreadWarnings(): ApiPackageWarning[] {
       return warnings.databaseTableUnreadWarnings(
@@ -2138,4 +2127,5 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       ...args,
       onUnread: logStringCapabilityUnread,
       onDryRunFallback: logDryRunFallback,
+      host: HOST_COLLATIONS,
    });

@@ -109,7 +109,6 @@ describe("PersistedViewServe (database)", () => {
       const call = "run: orders -> by_region";
       expect(f.views.reportedTable(call, pinnedOf())).toEqual({
          tableId,
-         tier: "database",
          built: false,
          stale: false,
       });
@@ -128,14 +127,12 @@ describe("PersistedViewServe (database)", () => {
          ),
       ).toEqual({
          tableId,
-         tier: "database",
          built: true,
          stale: true,
          dataAsOf: old,
       });
       expect(f.views.reportedTable(call, pinnedOf([], built))).toEqual({
          tableId,
-         tier: "database",
          built: true,
          stale: false,
       });
@@ -148,7 +145,6 @@ describe("PersistedViewServe (database)", () => {
       const answer = await attemptOf(f, "run: orders -> by_region", built);
       expect(answer.table).toEqual({
          tableId,
-         tier: "database",
          built: true,
          stale: false,
       });
@@ -354,7 +350,6 @@ describe("PersistedViewServe (a table altered outside its build)", () => {
          pinned,
          pinned.compilerManifest,
       );
-      expect(table.tier).toBe("database");
       expect([table.built, table.stale]).toEqual([true, false]);
       expect(table.dataAsOf).toBe("2026-01-01T00:00:00.000Z");
       expect(table.quotedPath).toBe(STORED);
@@ -367,7 +362,6 @@ describe("PersistedViewServe (a table altered outside its build)", () => {
       const answer = await attempt(schema);
       expect(answer.table).toMatchObject({
          tableId,
-         tier: "database",
          built: true,
          stale: false,
       });

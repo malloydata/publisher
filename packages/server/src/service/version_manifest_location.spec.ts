@@ -55,7 +55,7 @@ const PKG = "pkg";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -165,7 +165,7 @@ async function total(pkg: Package): Promise<number> {
 async function storeTables(pkg: Package, unread = true): Promise<void> {
    const unreadWarnings = () =>
       (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code === "database-table-unread",
+         (w) => w.code === "database-table-unreadable",
       );
    expect(pkg.materialization().hasUnreadDatabaseTables()).toBe(unread);
    if (!unread) {
@@ -177,7 +177,7 @@ async function storeTables(pkg: Package, unread = true): Promise<void> {
    const [warning] = unread ? unreadWarnings() : [];
    if (unread)
       expect(warning).toMatchObject({
-         code: "database-table-unread",
+         code: "database-table-unreadable",
          severity: "warn",
          subject: "summary",
       });
@@ -873,7 +873,7 @@ describe("a local run of a host-bound package or version", () => {
       expect(refused).toBeInstanceOf(ManifestBindFailedError);
       expect(internalErrorToHttpError(refused as Error).json).toMatchObject({
          code: 400,
-         reason: "MANIFEST_NOT_FOUND",
+         reason: "MANIFEST_UNAVAILABLE",
       });
       expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(false);
       expect(await rowOf("1.0.0")).toBeNull();

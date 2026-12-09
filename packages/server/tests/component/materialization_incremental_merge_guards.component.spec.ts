@@ -59,11 +59,15 @@ const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pkg";
-const WARNING = "persist-incremental-merge-key-not-unique";
+const WARNING = "incremental-merge-key-not-unique";
 
 setDefaultTimeout(600_000);
 
-type Entry = { sourceName: string; refresh?: string };
+type Entry = {
+   sourceName: string;
+   refresh?: string;
+   mergeKeyNotUnique?: { mergeKeys: string[] };
+};
 
 /** Rows `ago` minutes before now, in the session's zone (UTC). */
 const stamped = (rows: [number | null, number, number][]) =>
@@ -74,12 +78,28 @@ const stamped = (rows: [number | null, number, number][]) =>
       )
       .join(", ");
 
+/** `events`' stored table, as a build's manifest names it. */
+function physicalTableOf(m: Materialization): string {
+   return Object.values(
+      (
+         m.manifest as {
+            entries: Record<
+               string,
+               { sourceName?: string; physicalTableName: string }
+            >;
+         }
+      ).entries,
+   ).find((e) => e.sourceName === "events")!.physicalTableName;
+}
+
 describe.skipIf(!POSTGRES_URL)(
    "an incremental merge whose delta repeats a key",
    () => {
       describe("[database]", () => {
          let token = "";
          let warehouse = "";
+         /** The first build, a full one, before each case. */
+         let seeded: Materialization;
          let admin: PostgresConnection;
          let wh: PostgresConnection;
          let root: string;
@@ -104,12 +124,13 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
 `;
 
          async function build(
-            options: { reseed?: boolean } = {},
+            options: { reseed?: boolean; failing?: boolean } = {},
          ): Promise<Materialization> {
+            const { failing, ...runOptions } = options;
             const created = await service.createMaterialization(
                ENV,
                PKG,
-               options as never,
+               runOptions as never,
             );
             const running = (
                service as unknown as {
@@ -131,6 +152,7 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
                   const settled = (await repo.getMaterializationById(
                      created.id,
                   ))!;
+                  if (failing) return settled;
                   expect([settled.status, settled.error]).toEqual([
                      "MANIFEST_FILE_READY",
                      null,
@@ -201,6 +223,18 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
          ): Promise<void> {
             await wh.runSQL(`INSERT INTO ev VALUES ${stamped(rows)}`);
             await new Promise((resolve) => setTimeout(resolve, 1100));
+         }
+
+         /** The rows the stored table holds, read from the table itself. */
+         async function storedRows(): Promise<string> {
+            const table = physicalTableOf(seeded);
+            return JSON.stringify(
+               (
+                  await wh.runSQL(
+                     `SELECT id, amt FROM ${table} ORDER BY id, amt`,
+                  )
+               ).rows,
+            );
          }
 
          async function expectEqualsLive(): Promise<void> {
@@ -274,7 +308,8 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
                () => repo,
                () => env!,
             );
-            expect(refreshOf(await build())).toBe("full");
+            seeded = await build();
+            expect(refreshOf(seeded)).toBe("full");
          });
 
          afterEach(async () => {
@@ -338,16 +373,14 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
          });
 
          it("warns, naming the source and the failure, when the repeated-key check cannot run", async () => {
-            const failed = (
-               await warned("persist-incremental-check-failed")
-            ).filter((w) => w.subject === "events_json");
+            const failed = (await warned("incremental-check-failed")).filter(
+               (w) => w.subject === "events_json",
+            );
             expect(failed.length).toBe(1);
             expect(failed[0].message).toContain("42883");
             // No boundary was recorded: every refresh rebuilds, still warned.
             expect(refreshOf(await build(), "events_json")).toBe("full");
-            expect(
-               (await warned("persist-incremental-check-failed")).length,
-            ).toBe(1);
+            expect((await warned("incremental-check-failed")).length).toBe(1);
          });
 
          it("rebuilds a delta that repeats a key at one watermark (a tie), equal to live", async () => {
@@ -360,25 +393,40 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
             expect((await warned()).length).toBe(1);
          });
 
-         it("rebuilds a delta that repeats a NULL key, as the merge matches NULL to NULL", async () => {
-            await insert([
-               [null, 25, 60],
-               [null, 15, 61],
-            ]);
-            expect(refreshOf(await build())).toBe("full");
-            await expectEqualsLive();
-            expect((await warned()).length).toBe(1);
-         });
-
-         it("merges a NULL key beside distinct keys as a delta", async () => {
-            await insert([
-               [null, 25, 60],
-               [6, 15, 61],
-            ]);
-            expect(refreshOf(await build())).toBe("delta");
-            await expectEqualsLive();
-            expect(await warned()).toEqual([]);
-         });
+         it.each([
+            [
+               "alone",
+               [
+                  [null, 25, 60],
+                  [null, 15, 61],
+               ],
+            ],
+            [
+               "beside a distinct key",
+               [
+                  [null, 25, 60],
+                  [6, 15, 61],
+               ],
+            ],
+         ] as [string, [number | null, number, number][]][])(
+            "fails a delta that holds a NULL key %s, and writes nothing to the table",
+            async (_label, rows) => {
+               const before = await storedRows();
+               await insert(rows);
+               const failed = await build({ failing: true });
+               const failures = Object.values(
+                  (
+                     failed.manifest as {
+                        failures?: Record<string, { code?: string }>;
+                     }
+                  ).failures ?? {},
+               );
+               expect(failures.map((f) => f.code)).toEqual([
+                  "incremental_merge_key_null",
+               ]);
+               expect(await storedRows()).toEqual(before);
+            },
+         );
       });
    },
 );
@@ -386,6 +434,8 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
 describe("an incremental merge on a DuckDB connection whose delta repeats a key", () => {
    let root: string;
    let envPath: string;
+   /** The first build, a full one, before each case. */
+   let seeded: Materialization;
    let db: DuckDBConnection;
    let repo: ResourceRepository;
    let env: Environment;
@@ -432,12 +482,13 @@ source: order_rows is orders -> {
    }
 
    async function build(
-      options: { reseed?: boolean } = {},
+      options: { reseed?: boolean; failing?: boolean } = {},
    ): Promise<Materialization> {
+      const { failing, ...runOptions } = options;
       const created = await service.createMaterialization(
          ENV,
          PKG,
-         options as never,
+         runOptions as never,
       );
       const running = (
          service as unknown as {
@@ -455,6 +506,7 @@ source: order_rows is orders -> {
                await new Promise((resolve) => setTimeout(resolve, 10));
             }
             const settled = (await repo.getMaterializationById(created.id))!;
+            if (failing) return settled;
             expect([settled.status, settled.error]).toEqual([
                "MANIFEST_FILE_READY",
                null,
@@ -477,6 +529,12 @@ source: order_rows is orders -> {
          (m.manifest as { entries: Record<string, Entry> }).entries,
       ).find((e) => e.sourceName === source)?.refresh;
 
+   /** What the run's manifest entry for `events` says of its merge key. */
+   const notUniqueOf = (m: Materialization) =>
+      Object.values(
+         (m.manifest as { entries: Record<string, Entry> }).entries,
+      ).find((e) => e.sourceName === "events")?.mergeKeyNotUnique;
+
    async function run(
       query: string,
       givens?: Record<string, unknown>,
@@ -493,6 +551,15 @@ source: order_rows is orders -> {
          rows: JSON.stringify(result.compactResult),
          servedFrom: result.servedFrom ?? null,
       };
+   }
+
+   /** The rows the stored table holds, read from the table itself. */
+   async function storedRows(): Promise<string> {
+      return JSON.stringify(
+         await sql(
+            `SELECT id, amt FROM ${physicalTableOf(seeded)} ORDER BY id, amt`,
+         ),
+      );
    }
 
    async function expectEqualsLive(): Promise<void> {
@@ -565,7 +632,8 @@ source: order_rows is orders -> {
          () => repo,
          () => env,
       );
-      expect(refreshOf(await build())).toBe("full");
+      seeded = await build();
+      expect(refreshOf(seeded)).toBe("full");
    });
 
    afterEach(async () => {
@@ -583,30 +651,39 @@ source: order_rows is orders -> {
          [1, 50, 11],
          [1, 40, 12],
       ]);
-      expect(refreshOf(await build())).toBe("full");
+      const repeated = await build();
+      expect(refreshOf(repeated)).toBe("full");
       await expectEqualsLive();
       const [w, ...rest] = await warned();
       expect(rest).toEqual([]);
       expect(w.subject).toBe("events");
       expect(w.message).toContain('merge_key="id" is not unique');
+      // The run's manifest entry carries the finding, for a host to read.
+      expect(notUniqueOf(repeated)).toEqual({ mergeKeys: ["id"] });
 
       // The table holds key 3 twice, as live does: no boundary was recorded.
       await insert([[4, 10, 40]]);
-      expect(refreshOf(await build())).toBe("full");
+      const again = await build();
+      expect(refreshOf(again)).toBe("full");
       await expectEqualsLive();
       expect((await warned()).length).toBe(1);
+      expect(notUniqueOf(again)).toEqual({ mergeKeys: ["id"] });
 
       await sql(
          `DELETE FROM ev WHERE (id, amt) IN ((3, 30), (1, 10), (1, 11))`,
       );
-      expect(refreshOf(await build())).toBe("full");
+      const unique = await build();
+      expect(refreshOf(unique)).toBe("full");
       await expectEqualsLive();
       expect(await warned()).toEqual([]);
+      expect(notUniqueOf(unique)).toBeUndefined();
 
       await insert([[7, 5, 70]]);
-      expect(refreshOf(await build())).toBe("delta");
+      const delta = await build();
+      expect(refreshOf(delta)).toBe("delta");
       await expectEqualsLive();
       expect(await warned()).toEqual([]);
+      expect(notUniqueOf(delta)).toBeUndefined();
    });
 
    it("rebuilds a first seed that repeats a key on every run, equal to live", async () => {
@@ -628,25 +705,40 @@ source: order_rows is orders -> {
       expect((await warned()).length).toBe(1);
    });
 
-   it("rebuilds a delta that repeats a NULL key, as the merge matches NULL to NULL", async () => {
-      await insert([
-         [null, 25, 60],
-         [null, 15, 61],
-      ]);
-      expect(refreshOf(await build())).toBe("full");
-      await expectEqualsLive();
-      expect((await warned()).length).toBe(1);
-   });
-
-   it("merges a NULL key beside distinct keys as a delta", async () => {
-      await insert([
-         [null, 25, 60],
-         [6, 15, 61],
-      ]);
-      expect(refreshOf(await build())).toBe("delta");
-      await expectEqualsLive();
-      expect(await warned()).toEqual([]);
-   });
+   it.each([
+      [
+         "alone",
+         [
+            [null, 25, 60],
+            [null, 15, 61],
+         ],
+      ],
+      [
+         "beside a distinct key",
+         [
+            [null, 25, 60],
+            [6, 15, 61],
+         ],
+      ],
+   ] as [string, [number | null, number, number][]][])(
+      "fails a delta that holds a NULL key %s, and writes nothing to the table",
+      async (_label, rows) => {
+         const before = await storedRows();
+         await insert(rows);
+         const failed = await build({ failing: true });
+         const failures = Object.values(
+            (
+               failed.manifest as {
+                  failures?: Record<string, { code?: string }>;
+               }
+            ).failures ?? {},
+         );
+         expect(failures.map((f) => f.code)).toEqual([
+            "incremental_merge_key_null",
+         ]);
+         expect(await storedRows()).toEqual(before);
+      },
+   );
 
    it("warns, naming the source and the failure, and records no boundary when the repeated-key check cannot run", async () => {
       // DuckDB groups every type it has, so no column makes the check fail by
@@ -667,9 +759,9 @@ source: order_rows is orders -> {
       }) as never);
       try {
          expect(refreshOf(await build({ reseed: true }))).toBe("full");
-         const failed = (
-            await warned("persist-incremental-check-failed")
-         ).filter((w) => w.subject === "events");
+         const failed = (await warned("incremental-check-failed")).filter(
+            (w) => w.subject === "events",
+         );
          expect(failed.length).toBe(1);
          // No boundary was recorded: the next refresh rebuilds, still warned.
          await insert([[8, 5, 80]]);
@@ -698,8 +790,8 @@ source: order_rows is orders -> {
          { order_id: 1, amount_total: 900 },
       ]);
 
-      // Org 1 restates ITS order 1; nothing about org 2 changes. Batch 3 is
-      // the newest watermark, which a numeric delta leaves to the next run.
+      // Org 1 restates ITS order 1 and adds order 9 at batch 3, the newest
+      // watermark, which the delta reads through; nothing about org 2 changes.
       await sql(
          `UPDATE xt_orders SET batch = 2, amount = 111 WHERE order_id = 1 AND org_id = 1`,
       );
@@ -717,6 +809,7 @@ source: order_rows is orders -> {
       expect(JSON.parse(org1.rows)).toEqual([
          { order_id: 1, amount_total: 111 },
          { order_id: 2, amount_total: 50 },
+         { order_id: 9, amount_total: 1 },
       ]);
       // And the stored table holds every tenant's row once, org 2's untouched.
       const table = Object.values(
@@ -735,6 +828,7 @@ source: order_rows is orders -> {
          { order_id: 1, org_id: 1, amount_total: 111 },
          { order_id: 1, org_id: 2, amount_total: 900 },
          { order_id: 2, org_id: 1, amount_total: 50 },
+         { order_id: 9, org_id: 1, amount_total: 1 },
       ]);
    });
 });

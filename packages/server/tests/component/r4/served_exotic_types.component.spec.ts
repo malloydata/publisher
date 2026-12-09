@@ -6,7 +6,7 @@
  * cover: a list, a struct, a MAP, BLOB, INTERVAL, ENUM, UNION, JSON, or a list
  * of structs holding a list. The build-time gate used to declare every such
  * column as `json`, which Malloy refuses in a `type:`, so the table was
- * refused (422 `not_duckdb_portable`) and never stored.
+ * refused at build and never stored.
  *
  * Now each column follows the served copy's one declaration rule
  * (`storedMalloyType`): a list or struct is declared as Malloy's array or
@@ -195,7 +195,7 @@ function seed(t: ExoticType): string[] {
 const MODEL = `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist name="ex_stored"
+#@ persist
 source: s is base -> { select: * }
 `;
 
@@ -505,7 +505,7 @@ describe("R4: a stored table whose every column is left out builds, and its sour
             "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist name="ex_stored"
+#@ persist
 source: s is base -> { select: x }
 `,
          },

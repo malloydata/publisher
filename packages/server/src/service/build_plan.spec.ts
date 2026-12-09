@@ -14,18 +14,22 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import {
    collectModelBuildPlan,
-   computeSourceEntityId,
-   deriveAnnotationFields,
    deriveBuildPlan as wirePlanOf,
-   planAddresses,
    emptyBuildPlanParts,
+   resolvePackageConnections,
+} from "./materialization/plan/build_plan";
+import {
+   computeSourceEntityId,
+   planAddresses,
    plannedSources,
+   sourceBuildsOf,
+} from "./materialization/plan/addressing";
+import { deriveAnnotationFields } from "./materialization/plan/persist_source_fields";
+import {
    resolveFreshness,
    resolveQueryMetadata,
-   resolvePackageConnections,
-   sourceBuildsOf,
-   type SourceBuild,
-} from "./materialization/plan/build_plan";
+} from "./materialization/plan/plan_layers";
+import { type SourceBuild } from "./materialization/domain/compiled_build_plan";
 import { sourcesInBuildOrder } from "./materialization/domain/compiled_build_plan";
 import { computePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 import {
@@ -225,12 +229,12 @@ async function planSingleModel(table: string, text: string) {
    return parts;
 }
 
-describe("a parameterized #@ persist source", () => {
+describe("a parameterized #(materialize) source", () => {
    it("plans with number, string, date and timestamp defaults forwarded", async () => {
       const parts = await planSingleModel(
          "t_params",
          `##! experimental { persistence parameters }
-#@ persist name="p_t"
+#(materialize) name="p_t"
 source: p(
   lim::number is 5,
   label::string is 'x',
@@ -303,6 +307,7 @@ describe("deriveAnnotationFields", () => {
                   has: (...path: string[]) =>
                      path.length === 1 &&
                      (path[0] === "name" || path[0] === "realization"),
+                  array: () => undefined,
                },
             }),
          },
@@ -603,7 +608,7 @@ describe("resolveFreshness", () => {
          name: "s",
          sourceEntityId: "bid",
          freshnessSchedule: { freshness: { window: "1h" } },
-         modelFreshnessSchedule: { freshness: { fallback: "fail" } },
+         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
       });
       const pkg = {
          schedule: null,
@@ -611,7 +616,7 @@ describe("resolveFreshness", () => {
       };
       expect(resolveFreshness(source, pkg)).toEqual({
          window: "1h",
-         fallback: "fail",
+         fallback: "stale_ok",
       });
    });
 
@@ -655,12 +660,12 @@ describe("resolveFreshness", () => {
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
-         modelFreshnessSchedule: { freshness: { fallback: "fail" } },
+         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
          modelMaterialization: { freshness: { freshness: { window: "12h" } } },
       });
       expect(resolveFreshness(source, null)).toEqual({
          window: "12h",
-         fallback: "fail",
+         fallback: "stale_ok",
       });
    });
 
@@ -698,7 +703,7 @@ describe("resolveQueryMetadata", () => {
       ).toBeNull();
    });
 
-   it("reads the source's `#@ persist queryMetadata.*` properties", () => {
+   it("reads the source's `#@ query_metadata.*` properties", () => {
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
@@ -710,17 +715,15 @@ describe("resolveQueryMetadata", () => {
       });
    });
 
-   it("resolves most-specific-wins PER PROPERTY across all four layers", () => {
-      // Package declares team+tier, the model-file envelope overrides tier and
-      // adds one of its own, the source overrides only workload: every property
-      // nothing more specific overrides has to survive.
+   it("resolves most-specific-wins PER PROPERTY across all three layers", () => {
+      // Package declares team+tier, the model file overrides tier and adds one
+      // of its own, the source overrides only workload: every property nothing
+      // more specific overrides has to survive.
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
          queryMetadata: { workload: "orders" },
-         modelMaterialization: {
-            queryMetadata: { tier: "gold", surface: "marts" },
-         },
+         modelQueryMetadata: { tier: "gold", surface: "marts" },
       });
       expect(
          resolveQueryMetadata(source, {
@@ -736,26 +739,16 @@ describe("resolveQueryMetadata", () => {
       });
    });
 
-   it("prefers the CANONICAL model-file form over the deprecated envelope", () => {
-      // Inverted deliberately. The envelope used to win, mirroring freshness —
-      // but freshness migrates the other way (there the envelope is canonical
-      // and the bare form legacy). For query metadata the bare `##
-      // queryMetadata.*` is what an author is now told to write, so the envelope
-      // winning meant the spelling we deprecate silently overrode the one we
-      // recommend, in a file that declares both.
+   it("reads no query metadata from the `## materialization.queryMetadata` envelope", () => {
+      // The envelope is an old key form: the load refuses it with its
+      // rewrite (`## query_metadata.*`), so nothing reads it here.
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
-         modelQueryMetadata: { tier: "bronze", legacy: "kept" },
+         modelQueryMetadata: { tier: "bronze" },
          modelMaterialization: { queryMetadata: { tier: "gold", old: "seen" } },
       });
-      expect(resolveQueryMetadata(source, null)).toEqual({
-         tier: "bronze",
-         legacy: "kept",
-         // A property only the envelope declares still resolves — the
-         // deprecated home keeps working, it just stops overriding.
-         old: "seen",
-      });
+      expect(resolveQueryMetadata(source, null)).toEqual({ tier: "bronze" });
    });
 
    it("keeps a contract-violating property for the validator to report", () => {
@@ -917,10 +910,10 @@ source: leaky is base -> { aggregate: c is count() }
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
 
-#@ persist name="mz_given"
+#(materialize) name="mz_given"
 source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
 
-#@ persist name="mz_free"
+#(materialize) name="mz_free"
 source: mz_free(threshold::number) is base -> { aggregate: c is count() }
 `);
 
@@ -960,7 +953,7 @@ source: mz_free(threshold::number) is base -> { aggregate: c is count() }
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
 
-#@ persist name="mz_given"
+#(materialize) name="mz_given"
 source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
 `);
 
@@ -1000,7 +993,7 @@ given: ORG :: number
 source: base is duckdb.sql("select 1 as org_id")
 
 #(access_filter) org_id = $ORG
-#@ persist name="gated"
+#(materialize) name="gated"
 source: gated is base -> { select: org_id } extend {}
 `);
 
@@ -1019,8 +1012,7 @@ source: gated is base -> { select: org_id } extend {}
    it(
       "plans two models' rollups of a same-named source as two tables, so neither collides",
       async () => {
-         // Under the v1 cutover a `#@ preaggregate` line is the rollup leg's
-         // declaration: each rollup is named for its base, grain and declaring
+         // Each rollup is named for its base, grain and declaring
          // model, and planned in its declaring model's companion, so
          // `orders` pre-aggregated by `category` in two models with different
          // contents is two names and two addresses. The collision the
@@ -1029,7 +1021,7 @@ source: gated is base -> { select: org_id } extend {}
             amount: string,
          ) => `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (${amount}, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -1064,7 +1056,7 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (${amount}, 'A')) AS t(amo
          const pkg = await packages.create({
             "jaffle.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A'), (5, 'B')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1090,7 +1082,7 @@ export { orders }
          const pkg = await packages.create({
             "jaffle.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1121,7 +1113,7 @@ export { notes }
             table: string,
          ) => `##! experimental { persistence composite_sources }
 source: SRC is duckdb.sql("""SELECT * FROM (VALUES (${table}, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -1153,7 +1145,7 @@ export { notes }
             await packages.create(`##! experimental { persistence composite_sources }
 #@ persist
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") -> { select: * } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -1182,13 +1174,13 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, ca
             "a.malloy": `##! experimental { persistence composite_sources }
 #@ persist
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") -> { select: * } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
             "b.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (99, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1217,7 +1209,7 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (99, 'A')) AS t(amount, ca
          const pkg =
             await packages.create(`##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -1237,7 +1229,7 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, ca
          const pkg = await packages.create({
             "a.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1276,7 +1268,7 @@ source: orders is duckdb.sql("""
     (30, 'B', 1)
   ) AS t(amount, category, org_id)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);

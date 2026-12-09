@@ -91,7 +91,7 @@ function tablesById(fixture: LoadedFixture): Map<string, string> {
       out.set(
          s.sourceEntityId,
          fixture.tables[s.sourceEntityId] ??
-            (s.annotationFields?.name || s.name).trim(),
+            ((s.annotationFields?.name as string | undefined) || s.name).trim(),
       );
    }
    return out;
@@ -221,7 +221,7 @@ source: summary is orders_raw -> {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -274,7 +274,7 @@ describe("a model without the persistence flag beside a bound database table", (
             "a.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="summary_tbl"
+#(materialize) name="summary_tbl"
 source: summary is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -310,7 +310,7 @@ describe("a database table named by a reserved word", () => {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="order"
+#(materialize) name="order"
 source: \`order\` is orders_raw -> {
   group_by: \`order\`, \`select\` is status
   aggregate: \`count\` is count(), amt is amount.sum()
@@ -413,7 +413,7 @@ describe("same-named sources in two models (#6644)", () => {
          "a.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: placed is orders_raw -> {
   where: status = 'placed'
   group_by: region
@@ -490,7 +490,7 @@ source: summary is orders_raw -> {
    it("v1 sources with one table and the SAME definition share it legitimately: built, served, no collision", async () => {
       // One content address on one table is one table, not a collision: two
       // models persisting identical text read identical rows.
-      const same = sameNamed('#@ persist name="s_same"');
+      const same = sameNamed('#(materialize) name="s_same"');
       const files = {
          "a.malloy": same["a.malloy"],
          "b.malloy": same["a.malloy"],

@@ -67,6 +67,38 @@ export function managedSchemas(
    ]);
 }
 
+/**
+ * A connection config as an environment holds it: for a managed DuckLake
+ * connection, also the schemas its environment's storage destinations over
+ * the same catalog write extracts into (destination_overlap.ts,
+ * `withExtractSchemas`). Never part of the API.
+ */
+export interface HeldConnection {
+   ducklakeConnection?: { readableSchemas?: string[] };
+   extractSchemas?: string[];
+}
+
+/**
+ * The schemas, besides `main`, a managed connection reads, normalized: its
+ * `readableSchemas` and the extract schemas of the destinations over its
+ * catalog, which hold Publisher's own tables and are hidden from no reader.
+ */
+export function managedReadableSchemas(
+   connection: HeldConnection,
+): string[] | undefined {
+   return normalizeReadableSchemas([
+      ...(connection.ducklakeConnection?.readableSchemas ?? []),
+      ...(connection.extractSchemas ?? []),
+   ]);
+}
+
+/** The schemas SQL on a managed connection may name: `main` and {@link managedReadableSchemas}. */
+export function managedReadSchemas(
+   connection: HeldConnection,
+): ReadonlySet<string> {
+   return managedSchemas(managedReadableSchemas(connection));
+}
+
 /** Kept here, not in managed_catalog_scope.ts, which would load DuckDB into the package-load worker. */
 export const MAIN_ONLY: ReadonlySet<string> = managedSchemas();
 
@@ -264,7 +296,7 @@ export function resolveManagedConnections(
 export interface BoundCatalogScope {
    /** The destination's catalog name on its session, lower case. */
    catalog: string;
-   /** The schemas the managed connection may read, lower case; never the extract schema. */
+   /** The schemas the managed connection may read, lower case; a table of the extract schema is read as one, whether or not this lists it. */
    schemas: ReadonlySet<string>;
    /** The destination schema extracts are built in, lower case. */
    extractSchema: string;
@@ -318,6 +350,11 @@ export function extractScopeOf(
    connection: object | null | undefined,
 ): BoundCatalogScope | undefined {
    return connection ? boundScopes.get(connection)?.() : undefined;
+}
+
+/** Whether `connection` is a package's extract-bound view of a managed connection. */
+export function isExtractBound(connection: object): boolean {
+   return identities.has(connection);
 }
 
 /**

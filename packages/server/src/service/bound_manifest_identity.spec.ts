@@ -26,6 +26,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { withNativeSchema } from "../test_helpers/host_manifest";
+import { withSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
@@ -40,7 +41,7 @@ import type { Package } from "./package";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -207,16 +208,20 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
          });
       });
 
-      it("reports the sha256 of the bound manifest's bytes, on the operational fields, the package resource and /status", async () => {
+      it("reports the sha256 of the bound manifest's bytes, on the operational fields, /status and the package resource with inline fields on", async () => {
          expect(await total(pkg)).toBe(42);
          expect(pkg.getOperationalFields()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: manifest,
             boundManifestDigest: sha256(build1),
          });
-         expect(pkg.getPackageMetadata().boundManifestDigest).toBe(
-            sha256(build1),
-         );
+         expect(pkg.getPackageMetadata().boundManifestDigest).toBeUndefined();
+         expect(
+            withSettings(
+               { env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" } },
+               () => pkg.getPackageMetadata().boundManifestDigest,
+            ),
+         ).toBe(sha256(build1));
          const [entry] = await env.listPackages({ operational: true });
          expect(entry.boundManifestDigest).toBe(sha256(build1));
       });

@@ -30,10 +30,17 @@ import {
    Runtime,
    type Connection,
    type ModelDef,
+   type SourceDef,
    type SQLSourceDef,
    type SQLSourceRequest,
 } from "@malloydata/malloy";
 import { dbmetaAnnotations } from "@malloydata/malloy/connection";
+import { AUTHORIZE_ROUTE } from "../service/authorize_routes";
+import { gateExprsForRoute } from "../service/gate_registry_walk";
+import {
+   extractQueriesFromModelDef,
+   type ExtractedQuery,
+} from "../service/source_extraction";
 
 export const JOIN_FIXTURE_MODEL_PATH = "m.malloy";
 
@@ -218,7 +225,8 @@ export async function compileModelFiles(
       string,
       {
          getSourceInfos: () => unknown[];
-         getQueries: () => never[];
+         getSources?: () => Array<{ name: string; authorize: string[] }>;
+         getQueries: () => ExtractedQuery[];
          getModelDef: () => ModelDef;
          getCompiledSourceText: () => string;
       }
@@ -236,9 +244,34 @@ export async function compileModelFiles(
          (entry) => entry.kind === "source",
       );
       modelDefs[path] = modelDef;
+      // Each source's `#(authorize)` expressions, read as the server reads
+      // them, so a deny-all source is dropped as it is when served. Only a
+      // file with a gate gets `getSources`: without it the index treats the
+      // model's givens as unknown and checks none, which the other specs
+      // rely on.
+      const sources = sourceInfos.map((info) => {
+         const def = modelDef.contents[info.name];
+         return {
+            name: info.name,
+            authorize: def
+               ? [
+                    ...new Set(
+                       gateExprsForRoute(
+                          def as SourceDef,
+                          modelDef,
+                          AUTHORIZE_ROUTE,
+                       ).flat(),
+                    ),
+                 ]
+               : [],
+         };
+      });
       models.set(path, {
          getSourceInfos: () => sourceInfos,
-         getQueries: () => [],
+         ...(sources.some((source) => source.authorize.length > 0)
+            ? { getSources: () => sources }
+            : {}),
+         getQueries: () => extractQueriesFromModelDef(modelDef).queries,
          getModelDef: () => modelDef,
          getCompiledSourceText: () => files[path]!,
       });

@@ -10,15 +10,13 @@
  * - `GET …/status` reads the package's serving state without loading it.
  * - With `PUBLISHER_PACKAGE_INLINE_FIELDS=off` a package response carries only
  *   the package's own fields, and its `GET /status` entry only what a reconcile
- *   reads. With it on (the default) the moved fields are still inline.
+ *   reads; that is the default. With it on the moved fields are still inline.
  * - A package whose `#(index)` or required `#(filter)` an index cannot honor
  *   loads, with a coded warning the compile dry run reports too.
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import type { components } from "../../../src/api";
-import { resetPackageLoadMetricsForTesting } from "../../../src/package_load_metrics";
-import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
 import { installVariables } from "../../../src/test_helpers/settings_env";
 import { type ResourcesEnv, startResourcesEnv } from "./resources_harness";
 
@@ -67,7 +65,7 @@ const MOVED = [
    "classification",
    "status",
    "loaded",
-   "archiveStatus",
+   "archived",
    "servedRevision",
    "sourceContentSha",
    "manifestBindingStatus",
@@ -89,7 +87,7 @@ const STATUS_ENTRY_FIELDS = new Set([
    "versionId",
    "latestVersion",
    "loaded",
-   "archiveStatus",
+   "archived",
    "status",
    "manifestBindingStatus",
    "boundManifestUri",
@@ -322,8 +320,8 @@ source: shown is ${ROWS} extend {
       expect(shapes).toMatchSnapshot();
    }, 60_000);
 
-   it("with inline fields off, the package carries only its own fields and the /status entry only what a reconcile reads", async () => {
-      inline("off");
+   it("with inline fields off (the default), the package carries only its own fields and the /status entry only what a reconcile reads", async () => {
+      inline(undefined);
       const { status, json } = await get(pkgUrl("shop"));
       expect(status).toBe(200);
       const pkg = json as ApiPackage;
@@ -344,8 +342,8 @@ source: shown is ${ROWS} extend {
       }
    }, 60_000);
 
-   it("with inline fields on (the default), the moved fields are still on the package and its /status entry", async () => {
-      inline(undefined);
+   it("with inline fields on, the moved fields are still on the package and its /status entry", async () => {
+      inline("on");
       const entry = await statusEntry("shop");
       expect(entry.servedRevision).toBeString();
       expect(entry.sourceContentSha).toBeString();
@@ -380,7 +378,7 @@ source: shown is ${ROWS} extend {
       const summary = (await get(pkgUrl("labeled", "/classification"))).json;
       expect((summary.sources as unknown[]).length).toBeGreaterThan(0);
 
-      inline(undefined);
+      inline("on");
       expect((await get(pkgUrl("labeled"))).json.classification).toEqual(
          summary,
       );
@@ -396,50 +394,21 @@ source: shown is ${ROWS} extend {
       );
    }, 60_000);
 
-   it("a package with an #(index) on a measure loads, with a coded warning the compile dry run reports too", async () => {
-      const harness = await startMetricsHarness();
-      resetPackageLoadMetricsForTesting();
-      try {
-         const location = writePackage("measure_index", {
-            "bad.malloy": `source: bad is ${ROWS} extend {
+   it("a package with an #(index) on a measure fails to publish, naming the file and line", async () => {
+      const location = writePackage("measure_index", {
+         "bad.malloy": `source: bad is ${ROWS} extend {
   #(index)
   measure: n is count()
 }
 `,
-         });
-         expect((await publish("measure_index", location)).status).toBe(200);
-         const pkg = (await get(pkgUrl("measure_index"))).json as ApiPackage;
-         const warning = pkg.warnings?.find(
-            (w) => w.code === "entities-not-a-dimension",
-         );
-         expect(warning).toMatchObject({
-            model: "bad.malloy",
-            severity: "warn",
-         });
-         expect(warning?.message).toContain("is not a dimension");
-         expect(
-            await harness.collectCounter(
-               "publisher_package_entities_findings_total",
-               { reason: "not_a_dimension" },
-            ),
-         ).toBe(1);
-         const phases = (status: string) =>
-            harness.collectHistogram("malloy_package_load_compile_duration", {
-               status,
-            });
-         expect((await phases("success")).count).toBe(1);
-
-         const dryRun = await r.post(
-            pkgUrl("measure_index", "/models/bad.malloy/compile"),
-            { scope: "package" },
-         );
-         expect(JSON.stringify(dryRun.json)).toContain(
-            "entities-not-a-dimension",
-         );
-      } finally {
-         resetPackageLoadMetricsForTesting();
-         await harness.shutdown();
-      }
+      });
+      const published = await publish("measure_index", location);
+      expect(published.status).toBe(400);
+      const text = JSON.stringify(published.json);
+      expect(text).toContain(
+         "bad.malloy line 2: `#(index)` is misplaced: it is on a measure",
+      );
+      expect(text).toContain("[index-invalid]");
    }, 120_000);
 
    it("a package with two required filters on one dimension (a range) loads with no warning", async () => {

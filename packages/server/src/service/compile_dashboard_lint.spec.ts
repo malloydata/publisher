@@ -130,7 +130,7 @@ describe("compile_model, package scope: dashboard and render-tag findings", () =
          // A bare `to=` names a root file.
          "no_such_dashboard.malloy",
          [
-            '## artifact { layout=linear title="Now exists" tiles=[] }',
+            '## artifact { layout="linear" title="Now exists" tiles=[] }',
             "source: broken is nonexistent_connection.table('nope')",
             "",
          ].join("\n"),
@@ -169,7 +169,7 @@ describe("compile_model, package scope: dashboard and render-tag findings", () =
             (p) =>
                p.severity === "error" &&
                p.model === "dashboards/broken.malloy" &&
-               (p as { code?: string }).code !== "notebook-artifact-unparsed",
+               (p as { code?: string }).code !== "report-artifact-unparsed",
          ),
       ).toBe(true);
       expect(problems.map((p) => p.message).join("\n")).toContain(
@@ -324,7 +324,7 @@ describe("compile_model, package scope: curation findings", () => {
 
       expect(result.problems).toEqual([
          {
-            code: "dashboard-lint",
+            code: "report-lint-incomplete",
             severity: "warn",
             message:
                "The report checks did not run, so their findings are " +

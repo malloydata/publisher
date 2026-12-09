@@ -20,7 +20,7 @@
  * - a comparison kind beyond bytewise, order, equality and unknown only
  *   when a describer reports it (`OriginDescriber.comparisons`);
  * - a finding of a code this server's describe reports
- *   ({@link EXTRACT_FINDING_CODES});
+ *   ({@link DESCRIBE_REPORTS});
  * - every location, edit and notice names the target and file this server
  *   sent;
  * - at most {@link ANSWER_MAX_BYTES} of answer read, and no redirect
@@ -52,11 +52,12 @@ import { type DuckdbType, parseDuckdbType } from "./duckdb_type";
 import {
    type CastFamily,
    castHead,
+   columnCode,
    duckdbTypeOf as serializedType,
 } from "./extract_types";
 import {
    COMPARE_EXACT_NOTE,
-   EXTRACT_FINDING_CODES,
+   DESCRIBE_REPORTS,
    targetFields,
 } from "./extract_findings";
 import type {
@@ -83,7 +84,9 @@ const MAX_STRING = 4_000;
 
 /** The codes a relayed finding may carry: every describe's, never a build's. */
 const FINDING_CODES = new Set<string>(
-   EXTRACT_FINDING_CODES.filter((c) => c !== "extract-precision-lost"),
+   (Object.keys(DESCRIBE_REPORTS) as ExtractFindingCode[]).filter(
+      (c) => DESCRIBE_REPORTS[c],
+   ),
 );
 
 class BadAnswer extends Error {}
@@ -602,7 +605,7 @@ export function matchingRequest(
             if (cast !== undefined) {
                throw new BadAnswer("a fix that sets a query column twice");
             }
-            const found = castOf(e.expression, col.code ?? col.name, table);
+            const found = castOf(e.expression, columnCode(col), table);
             if (found === undefined) {
                throw new BadAnswer(
                   `an edit's expression is not this server's cast of ${clipped(e.column)}`,

@@ -41,6 +41,7 @@ import { fieldPathsIn } from "./gate_paths";
 import type { ColumnOrigin, GateReads } from "./gate_reads_types";
 import {
    type IdMembership,
+   queryKey,
    querySourceIDs,
    storedUpstreamResolver,
 } from "./stored_upstream";
@@ -233,7 +234,7 @@ interface FilterContext {
 }
 
 /** The path `e` names when it is only a field reference, else undefined. */
-function bareFieldPath(e: unknown): string[] | undefined {
+export function bareFieldPath(e: unknown): string[] | undefined {
    const n = e as { node?: unknown; path?: unknown } | undefined;
    return n?.node === "field" &&
       Array.isArray(n.path) &&
@@ -730,7 +731,7 @@ class GateReadWalk {
          return true;
       }
       if (s?.query === undefined) return false;
-      const query = JSON.stringify(s.query);
+      const query = queryKey(s.query);
       if (
          (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
             this.stored.has(id),

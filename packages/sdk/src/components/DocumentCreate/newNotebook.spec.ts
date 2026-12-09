@@ -56,7 +56,7 @@ describe("newNotebookSource", () => {
 
    it("writes the artifact tag as a block with a tile on each line, named for its view", () => {
       expect(newNotebookSource(INPUT)).toContain(
-         '##| artifact { layout=linear title="Sales \\"West\\""\n  tiles=[\n    "order_items_tiles -> by_category_tile"\n  ]\n}\n|##\n',
+         '##| artifact { layout="linear" title="Sales \\"West\\""\n  tiles=[\n    "order_items_tiles -> by_category_tile"\n  ]\n}\n|##\n',
       );
    });
 
@@ -99,8 +99,8 @@ describe("newReportSource", () => {
          .filter(([a, b]) => a !== b);
       expect(differ).toEqual([
          [
-            '##| artifact { layout=grid title="Sales \\"West\\""',
-            '##| artifact { layout=linear title="Sales \\"West\\""',
+            '##| artifact { layout="grid" title="Sales \\"West\\""',
+            '##| artifact { layout="linear" title="Sales \\"West\\""',
          ],
          ["} dashboard { columns=12 }", "}"],
       ]);

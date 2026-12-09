@@ -10,7 +10,7 @@
  *   has a model definition, and reading the primary keys a bound entry's
  *   contract names once dereferenced it, so the whole bind failed and every
  *   query answered live (0.17.3).
- * - A bind that fails answers 500 `MANIFEST_BIND_FAILED` and applies
+ * - A bind that fails answers 500 `MANIFEST_UNAVAILABLE` and applies
  *   nothing: the version keeps its `manifestLocation`, its status and the
  *   tables it served before, even when the failure comes after the models
  *   were recompiled over the new manifest.
@@ -46,7 +46,7 @@ const PKG = "pkg";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -192,7 +192,7 @@ const REFUSALS: {
       what: "nothing at the location",
       location: () => path.join(root, "missing.json"),
       status: 400,
-      reason: "MANIFEST_NOT_FOUND",
+      reason: "MANIFEST_UNAVAILABLE",
    },
    {
       what: "a file that does not parse",
@@ -202,7 +202,7 @@ const REFUSALS: {
          return file;
       },
       status: 422,
-      reason: "MANIFEST_INVALID",
+      reason: "MANIFEST_UNAVAILABLE",
    },
    {
       what: "JSON that is not a manifest",
@@ -212,13 +212,13 @@ const REFUSALS: {
          return file;
       },
       status: 422,
-      reason: "MANIFEST_INVALID",
+      reason: "MANIFEST_UNAVAILABLE",
    },
    {
       what: "a location the server cannot read",
       location: () => path.join(root, "unreadable.json"),
       status: 500,
-      reason: "MANIFEST_BIND_FAILED",
+      reason: "MANIFEST_UNAVAILABLE",
    },
 ];
 
@@ -263,7 +263,7 @@ describe("a manifest bound to a version holding empty and markdown-only notebook
 });
 
 describe("a manifest whose bind fails", () => {
-   it("answers 500 MANIFEST_BIND_FAILED, and the version serves the manifest it had bound", async () => {
+   it("answers 500 MANIFEST_UNAVAILABLE, and the version serves the manifest it had bound", async () => {
       const { pkg, id } = await publishLive();
       await makeTable(pkg, "summary_host", 42);
       await makeTable(pkg, "summary_next", 9);
@@ -291,7 +291,7 @@ describe("a manifest whose bind fails", () => {
       expect(answer.status).toBe(500);
       expect(answer.json).toMatchObject({
          code: 500,
-         reason: "MANIFEST_BIND_FAILED",
+         reason: "MANIFEST_UNAVAILABLE",
       });
       expect(answer.json.message).toContain("bind exploded");
 
@@ -319,7 +319,7 @@ describe("a manifest whose bind fails", () => {
       expect((refused as ManifestBindFailedError).applied).toBe(false);
       expect(
          internalErrorToHttpError(refused as Error, { log: false }).json,
-      ).toMatchObject({ code: 400, reason: "MANIFEST_NOT_FOUND" });
+      ).toMatchObject({ code: 400, reason: "MANIFEST_UNAVAILABLE" });
       expect((await versions().getVersion(PKG, "1.0.0")).manifestPath).toBe(
          null,
       );
@@ -399,7 +399,7 @@ describe("an unversioned package's manifest PATCH", () => {
       }
    });
 
-   it("answers 500 MANIFEST_BIND_FAILED for a bind that fails, and undoes the PATCH", async () => {
+   it("answers 500 MANIFEST_UNAVAILABLE for a bind that fails, and undoes the PATCH", async () => {
       const { plainEnv, pkg, id, publisherJson } = await plainPackage();
       try {
          await makeTable(pkg, "summary_host", 42);
@@ -433,7 +433,7 @@ describe("an unversioned package's manifest PATCH", () => {
          expect((refused as ManifestBindFailedError).applied).toBe(true);
          expect(
             internalErrorToHttpError(refused as Error, { log: false }).json,
-         ).toMatchObject({ code: 500, reason: "MANIFEST_BIND_FAILED" });
+         ).toMatchObject({ code: 500, reason: "MANIFEST_UNAVAILABLE" });
 
          // Nothing of the PATCH applied: the file, the metadata, the status
          // and the tables served are all as they were.

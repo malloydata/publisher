@@ -21,6 +21,7 @@
  * Called by the facade, which logs and counts what each declines; no I/O.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import {
    quoteManifestTablePath,
    UnquotableIdentifierError,
@@ -231,8 +232,8 @@ interface DatabasePlanSource {
    sourceEntityId: string;
    connectionName: string;
    dialect?: string;
-   origin?: TableOrigin | "preaggregate";
-   annotationFields?: Record<string, string>;
+   origin?: TableOrigin;
+   annotationFields?: AnnotationFields;
 }
 
 /**

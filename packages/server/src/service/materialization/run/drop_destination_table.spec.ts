@@ -9,7 +9,8 @@
  * case below shows the guards let it through.
  */
 
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import {
    InvalidArgumentError,
    MaterializationConflictError,
@@ -70,22 +71,29 @@ function drop(
       materializationId?: string;
       table?: string;
       bound?: string[];
+      /** The loaded package's host lacks boundStorageTableNames (old types, plain JS). */
+      unboundHost?: boolean;
       archived?: string[];
+      /** A destination the drop reaches; absent, none is configured. */
+      lake?: FileLake;
    } = {},
 ): Promise<unknown> {
-   const loaded = {
-      getPackageName: () => PKG,
-      boundStorageTableNames: (d?: string) =>
-         d === DEST || d === undefined ? (options.bound ?? []) : [],
-   };
+   const loaded = options.unboundHost
+      ? { getPackageName: () => PKG }
+      : {
+           getPackageName: () => PKG,
+           boundStorageTableNames: (d?: string) =>
+              d === DEST || d === undefined ? (options.bound ?? []) : [],
+        };
    const environment = {
       getEnvironmentName: () => "e1",
       getLoadedPackages: () => [loaded],
       getVersionService: () => null,
       getStorageDestination: () => {
+         if (options.lake) return options.lake.destination;
          throw new Error("no destination in this harness");
       },
-      getEnvironmentPath: () => "/tmp",
+      getEnvironmentPath: () => options.lake?.environmentPath ?? "/tmp",
    };
    const reclaimer = new Reclaimer({
       repository: () =>
@@ -182,6 +190,18 @@ describe("drop-storage-materialized-table's guards", () => {
       expect(error.message).toContain("is bound to it");
    });
 
+   it("refuses TABLE_IN_USE while a loaded copy's host cannot say which tables it is bound to", async () => {
+      const error = await refusal(
+         drop([run("1", "FAILED", [entry(TABLE)])], { unboundHost: true }),
+      );
+      expect((error as MaterializedTableDropRefusedError).reason).toBe(
+         "TABLE_IN_USE",
+      );
+      expect(error.message).toContain(
+         "cannot say which tables it is bound to (its host does not implement boundStorageTableNames)",
+      );
+   });
+
    it("404s TABLE_NOT_FOUND when no run record names the table here", async () => {
       const error = await refusal(
          drop([
@@ -203,3 +223,54 @@ describe("drop-storage-materialized-table's guards", () => {
       expect(error).toBeInstanceOf(InvalidArgumentError);
    });
 });
+
+describe.skipIf(process.platform === "win32")(
+   "drop-storage-materialized-table on a table an earlier release recorded in a destination",
+   () => {
+      // A stored (not extract) table a release that placed stored tables in
+      // a destination built: its entry names the destination.
+      const OLD = "amounts_built_by_0_18";
+      const built = run(
+         "1",
+         "MANIFEST_FILE_READY",
+         [
+            entry(OLD, {
+               sourceEntityId: "amounts__xaaaaaaaaaaaaaaaa",
+               sourceName: "amounts",
+            }),
+         ],
+         "1.0.0",
+      );
+      const replaced = run("2", "MANIFEST_FILE_READY", [], "1.0.0");
+      let lake: FileLake;
+
+      beforeAll(async () => {
+         lake = await fileLake(DEST);
+         await lake.query(`CREATE TABLE ${DEST}.main.${OLD} AS SELECT 1 AS id`);
+      }, 60_000);
+
+      afterAll(() => lake?.restore());
+
+      const tables = async () =>
+         (
+            await lake.query(
+               `SELECT table_name FROM duckdb_tables() WHERE database_name = '${DEST}'`,
+            )
+         ).map((r) => String(r.table_name));
+
+      it("drops it by the id of the run that built it, and a second call answers the same", async () => {
+         const runs = [built, replaced];
+         const options = { materializationId: "1", table: OLD, lake };
+         await drop(runs, options);
+         expect(await tables()).not.toContain(OLD);
+         // Idempotent: the table is gone, the record still names it.
+         await drop(runs, options);
+         expect(await tables()).not.toContain(OLD);
+      });
+
+      it("404s TABLE_NOT_FOUND once no run record names it", async () => {
+         const error = await refusal(drop([replaced], { table: OLD, lake }));
+         expect(error).toBeInstanceOf(TableNotFoundError);
+      });
+   },
+);

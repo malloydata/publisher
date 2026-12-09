@@ -79,8 +79,8 @@ interface Fixture {
     */
    hostManifest(entries: Record<string, unknown>): Promise<void>;
    /**
-    * Write `model` over the package's model and reload it in place, as an
-    * edit does: the models recompile, and no table is bound again.
+    * Write `model` over the package's model and reload the package, as a
+    * watch-mode save does: the edit loads through the load gates.
     */
    editModel(model: string): Promise<void>;
    dispose(): Promise<void>;
@@ -259,7 +259,7 @@ async function fixture(
             path.join(loaded.getPackagePath(), "m.malloy"),
             edited,
          );
-         await loaded.reloadAllModels({});
+         await env.getPackage(parsePackageName(PKG), true);
       },
       hostManifest: async (entries) => {
          const location = path.join(root, `host-${Date.now()}.json`);
@@ -628,6 +628,106 @@ source: flights is warehouse.table('public.flights') extend {
 );
 
 describe.skipIf(!url)(
+   "#9: a rollup carried from an earlier run, joined on its grain by a later version, is rebuilt so its key check reads the rows it groups",
+   () => {
+      const CREW_ROLLUP = `source: crew is warehouse.table('public.crew') extend {
+  primary_key: flight_id
+  #(rollup) grain=["flight_id"]
+  measure: crew_size is size.sum()
+}
+`;
+      const flights = (join: string) => `${CREW_ROLLUP}
+#(materialize)
+source: flights is warehouse.table('public.flights') extend {
+  primary_key: id
+${join}  measure: flight_count is count()
+}
+`;
+      const CREW =
+         "run: flights -> { group_by: carrier; aggregate: flight_count, crew.crew_size; order_by: carrier }";
+      let f: Fixture;
+      let crewTable: (m: Materialization) => string | undefined;
+      let first: Materialization;
+      let second: Materialization;
+      beforeAll(async () => {
+         f = await fixture(
+            flights(""),
+            [
+               FLIGHTS,
+               `CREATE TABLE crew AS SELECT * FROM (VALUES
+                  (1, 3), (1, 4), (3, 2), (4, 5)) AS t(flight_id, size)`,
+            ],
+            false,
+         );
+         crewTable = (m) =>
+            Object.values(
+               (
+                  m.manifest as {
+                     entries: Record<
+                        string,
+                        { sourceName?: string; physicalTableName?: string }
+                     >;
+                  }
+               ).entries,
+            ).find((e) => e.sourceName?.startsWith("crew__rollup__"))
+               ?.physicalTableName;
+         first = await f.build();
+         expect(first.status).toBe("MANIFEST_FILE_READY");
+         // The table holds flight 1 twice over; the base is then cleaned. A
+         // check over today's base would pass and serve the old table's sum.
+         await f.warehouse("DELETE FROM crew WHERE flight_id = 1 AND size = 4");
+         // The later version: flights joins crew on its grain.
+         await f.editModel(flights("  join_one: crew with id\n"));
+         second = await f.build();
+         expect(second.status).toBe("MANIFEST_FILE_READY");
+      }, 180_000);
+      afterAll(async () => {
+         await f?.dispose();
+      });
+
+      it("#9: rebuilds the rollup, never verifying the carried table over rows it did not group, and records its key check", () => {
+         // Rebuilt, not carried: the check reads the rows the rebuild groups.
+         expect(
+            (second.metadata as { sourcesBuilt?: number }).sourcesBuilt,
+         ).toBe(1);
+         const crew = Object.values(
+            (
+               second.manifest as {
+                  entries: Record<
+                     string,
+                     {
+                        sourceName?: string;
+                        builtAt?: string;
+                        contract?: {
+                           keys?: Record<string, { unique: boolean }>;
+                        };
+                     }
+                  >;
+               }
+            ).entries,
+         ).find((e) => e.sourceName?.startsWith("crew__rollup__"));
+         expect(crew?.contract?.keys?.["rollup:flight_id"]).toMatchObject({
+            unique: true,
+         });
+         expect(crewTable(second)).toBeDefined();
+      });
+
+      it("#9: serves the join from the rollup, not declined for its count semantics", async () => {
+         const served = await f.query(CREW);
+         expect(served.rows).toEqual([
+            { carrier: "AA", flight_count: 2, crew_size: 5 },
+            { carrier: "UA", flight_count: 2, crew_size: 5 },
+         ]);
+         expect(served.servedFrom).toBe("database");
+         // From the rollup's table: never declined to the stored flights
+         // alone for want of the rollup's key verdict.
+         expect(served.servedBy).toBe("rollup");
+         expect(served.reasons).not.toContain("COUNT_SEMANTICS");
+      });
+   },
+);
+
+describe.skipIf(!url)(
    "a published version keeps a stored source's key check, after its run's rebind",
    () => {
       // The stored source's own key: `flights` is stored, and read beside
@@ -866,7 +966,7 @@ source: flights is warehouse.table('public.flights') extend {
          expect(served.servedFrom).toBe("database");
       });
 
-      it("answers live once a reload moves the primary key, with no rebind", async () => {
+      it("answers as live does once a reload moves the primary key and rebinds the manifest", async () => {
          await f.editModel(model("alt_id"));
          const answer = await f.query(SEG);
          // Live's own answer over a key the data holds twice: it counts
@@ -877,9 +977,10 @@ source: flights is warehouse.table('public.flights') extend {
             { carrier: "AA", flight_count: 1, seg_miles: 300 },
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
-         expect(answer.servedFrom).toBeUndefined();
-         // The table was built under the key the model declared then.
-         expect(answer.reasons).toContain("NOT_BUILT");
+         // The reload binds the host's manifest again: its tables serve,
+         // but never the rollup checked under the key the model declared
+         // then.
+         expect(answer.servedBy).not.toBe("rollup");
       });
    },
 );

@@ -24,17 +24,30 @@ import { isBuildConflict } from "../run/extract_build_errors";
 import { expirableSnapshots, expireSnapshotsSql } from "../run/storage_admin";
 
 describe("a snapshot's tag", () => {
-   it("reads back the address and generation it names, and nothing else", () => {
+   it("reads back the address, generation and decision it names, and nothing else", () => {
       expect(readSnapshotTag(snapshotTag("a__x0000000000000001", 3))).toEqual({
          address: "a__x0000000000000001",
          generation: 3,
+      });
+      expect(
+         readSnapshotTag(snapshotTag("a__x0000000000000001", 3, "d1")),
+      ).toEqual({
+         address: "a__x0000000000000001",
+         generation: 3,
+         decision: "d1",
       });
       for (const bad of [
          undefined,
          "",
          "{",
          "{}",
+         null,
+         "null",
+         '"text"',
          '{"publisherExtract":{"address":"a","generation":0}}',
+         // No served generation is fractional, so the binding never
+         // matched such a tag either.
+         '{"publisherExtract":{"address":"a","generation":1.5}}',
          '{"publisherExtract":{"address":"a","generation":"1"}}',
          '{"publisherExtract":{"generation":1}}',
       ]) {
@@ -184,5 +197,26 @@ describe("a lost race", () => {
             "ERROR: canceling statement due to conflict with recovery",
          ),
       ).toBe(false);
+   });
+});
+
+describe("an incremental generation's recorded boundary", () => {
+   it("round-trips through the tag, a NULL one as null, and is absent from an older tag", () => {
+      const at = "2026-01-01 04:00:00.000000";
+      expect(readSnapshotTag(snapshotTag("a", 2, undefined, at))).toEqual({
+         address: "a",
+         generation: 2,
+         boundary: at,
+      });
+      expect(readSnapshotTag(snapshotTag("a", 2, "d", null))).toEqual({
+         address: "a",
+         generation: 2,
+         decision: "d",
+         boundary: null,
+      });
+      expect(readSnapshotTag(snapshotTag("a", 1))).toEqual({
+         address: "a",
+         generation: 1,
+      });
    });
 });

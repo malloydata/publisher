@@ -13,9 +13,41 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/orch/orch.malloy": "persist"
+      "daily@<hammer>/orch/orch.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/orch/orch.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "orch_daily"
+        },
+        "sourceID": "daily@<hammer>/orch/orch.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/orch/orch.malloy": {
@@ -65,7 +97,7 @@
         "freshness": null,
         "modelPath": "orch.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -75,9 +107,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "6ff8713b2f8abc8accde2ec19f10d41d8be8f9dd25397ab79d13702713580309",
+        "sourceEntityId": "17a629ec5ccb534877e0182a75e58dd0faf9746e158cecbdd41df78a977f8fa0",
         "sourceID": "daily@<hammer>/orch/orch.malloy",
-        "sql": "sha256:0aca79e70f886c20"
+        "sql": "sha256:323f6a4a4ee8b5f2"
       }
     }
   }

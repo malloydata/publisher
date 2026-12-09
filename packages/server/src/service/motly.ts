@@ -9,7 +9,12 @@
  * reader of that contract needs the same parse. This module is that one parse.
  */
 
-import { Annotations, type LogMessage } from "@malloydata/malloy";
+import {
+   Annotations,
+   payloadOf,
+   routeOf,
+   type LogMessage,
+} from "@malloydata/malloy";
 import { logger } from "../logger";
 import { parseAnnotation, type Tag } from "@malloydata/malloy-tag";
 
@@ -251,13 +256,14 @@ export function parseBounded(texts: readonly string[]): {
 /**
  * Malloy's `#"` doc-comment text, which `title` falls back to. `#"` resolves to
  * the `"` route, whose payload is prose rather than MOTLY, so it is read as
- * text: sigil, route sigil, one separator, then the content.
+ * text: the payload after the route and its one separator. Routed by Malloy's
+ * own `routeOf`, so a glued `#"Orders` (malformed) is no doc comment.
  */
 export function docCommentText(texts: readonly string[]): string | undefined {
    const lines = texts
-      // `[ \t\r\n]`, not `\s`, for the same reason as `onMotlyRoute`.
-      .filter((text) => /^##?\|?"([ \t\r\n]|$)/.test(text))
-      .map((text) => text.replace(/^##?\|?"[ \t\r\n]?/, "").trimEnd());
+      .map((text) => ({ value: text }))
+      .filter((note) => routeOf(note) === '"')
+      .map((note) => payloadOf(note).trimEnd());
    // Newline, not space: this route is markdown written one `#"` line per
    // source line, so a space would merge a heading into the paragraph below.
    // Blank lines are kept because they separate paragraphs.
@@ -584,10 +590,10 @@ export function motlyParseErrors(texts: readonly string[]): string[] {
 /**
  * Whether control changes re-run immediately, from an `autorun=` property.
  *
- * Defaults true, and only an explicit `false` batches behind an Apply button;
- * MOTLY renders a bare `autorun=false` as the text `"false"`. Shared so a
- * notebook's `## autorun=false` and a dashboard's
- * `# artifact { autorun=false }` mean the same thing.
+ * Defaults true, and only `false` batches behind an Apply button: the tag
+ * reads `autorun=@false`, the preferred spelling, and a bare `autorun=false`
+ * alike as the text `"false"`. Shared so a notebook's `## autorun=@false`
+ * and a dashboard's `## artifact { autorun=@false }` mean the same thing.
  */
 export function readAutorun(tag: Tag | undefined): boolean {
    return tagText(tag, "autorun") !== "false";
@@ -654,7 +660,7 @@ export function readStartingGivens(
     */
    declaredType: (name: string) => string | undefined,
 ): Record<string, string> | undefined {
-   const entries = tag?.tag("givens");
+   const entries = routeGroup(tag, "givens");
    if (!entries) return undefined;
    const collected: Record<string, string> = {};
    for (const [name, value] of entries.entries()) {
@@ -693,5 +699,45 @@ export function experimentalFlagKeys(notes: readonly unknown[]): string[] {
       >[0]),
       "!",
    );
-   return [...(tag.tag("experimental")?.entries() ?? [])].map(([key]) => key);
+   return [...(routeGroup(tag, "experimental")?.entries() ?? [])].map(
+      ([key]) => key,
+   );
+}
+
+/**
+ * Whether `path` is written on `tag` as the compiler applies it: set, or with
+ * a key set below it. A group a `-freshness` deleted that a later
+ * `freshness.window=` writes into reads `has("freshness")` false and
+ * `has("freshness", "window")` true, so a reader reads each value by its
+ * full path and never gates a key on its group.
+ */
+export function writesPath(tag: Tag, ...path: string[]): boolean {
+   if (tag.has(...path)) return true;
+   return [...(nodeAt(tag, path)?.entries() ?? [])].some(([key]) =>
+      writesPath(tag, ...path, key),
+   );
+}
+
+/** The node at `path`, deleted or not. */
+function nodeAt(tag: Tag, path: readonly string[]): Tag | undefined {
+   let node: Tag | undefined = tag;
+   for (const key of path) {
+      node = [...(node?.entries() ?? [])].find(([k]) => k === key)?.[1];
+   }
+   return node;
+}
+
+/**
+ * The group at `path` of `tag` (`freshness`, `query_metadata`, `# drill`),
+ * as the compiler applies it: present when it is set or a key below it is
+ * ({@link writesPath}), its keys read on it as written. Every reader of a
+ * nested group reads it here: `tag.tag()` answers nothing for a group a
+ * `-drill` deleted, though a later `drill.to=` writes into it, and the route
+ * ratchet allows no other group read.
+ */
+export function routeGroup(
+   tag: Tag | undefined,
+   ...path: string[]
+): Tag | undefined {
+   return tag && writesPath(tag, ...path) ? nodeAt(tag, path) : undefined;
 }

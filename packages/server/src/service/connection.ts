@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { withExtractSchemas } from "./destination_overlap";
 import {
    type DigestConnection,
    FINGERPRINT_FAMILY,
@@ -72,7 +73,7 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { logAxiosError, logger } from "../logger";
-import { redactConnectionSecretShapes, redactPgSecrets } from "../pg_helpers";
+import { namesSecretConfigValue, redactSecrets } from "../redaction";
 import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
@@ -116,8 +117,9 @@ import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
    isManagedConnection,
-   managedSchemas,
+   managedReadSchemas,
    managedSchemasOf,
+   type HeldConnection,
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
@@ -169,12 +171,17 @@ import {
 } from "./duckdb_hard_close";
 import { DestinationSessionPool } from "./destination_session_pool";
 import {
+   enableStorageReadLogging,
+   storageReadStatsEnabled,
+} from "./storage_read";
+import {
    forgetDestinationSessions,
    noteDestinationSessions,
    sessionsPerDestination as destinationSessionsPerDestination,
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
 import { quoteIdentifier, tablePathParts } from "./quoting";
+import { runSQLBounded } from "./bounded_sql";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).
 installDuckDBInstanceSharing();
@@ -213,12 +220,15 @@ export type InternalConnection = ApiConnection & {
    ducklakeConnection?: components["schemas"]["DucklakeConnection"];
 };
 
-async function isDatabaseAttached(
+export async function isDatabaseAttached(
    connection: DuckDBConnection,
    dbName: string,
 ): Promise<boolean> {
    try {
-      const existingDatabases = await connection.runSQL("SHOW DATABASES");
+      const existingDatabases = await runSQLBounded(
+         connection,
+         "SHOW DATABASES",
+      );
       const rows = Array.isArray(existingDatabases)
          ? existingDatabases
          : existingDatabases.rows || [];
@@ -235,7 +245,7 @@ async function isDatabaseAttached(
    } catch (error) {
       // Redact in case the error text carries a connection string.
       logger.warn("Failed to check existing databases", {
-         ...duckDBErrorLogFields(error, redactPgSecrets),
+         ...duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       });
       return false;
    }
@@ -314,7 +324,11 @@ async function attachDuckLake(
    connection: DuckDBConnection,
    dbName: string,
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
-   options: { origin?: ConnectionOrigin; managed?: boolean } = {},
+   options: {
+      origin?: ConnectionOrigin;
+      managed?: boolean;
+      extractSchemas?: string[];
+   } = {},
 ): Promise<void> {
    // Read-only unless the connection says otherwise in so many words: absent,
    // null and anything but `false` keep the pre-existing read-only attach.
@@ -322,6 +336,7 @@ async function attachDuckLake(
       readOnly: ducklakeConfig.readOnly !== false,
       origin: options.origin,
       managed: options.managed,
+      extractSchemas: options.extractSchemas,
    });
 }
 
@@ -565,7 +580,9 @@ async function attachDatabasesToDuckDB(
             } catch (error) {
                // Kept in the record, so the next generation tries again.
                logger.warn(`Failed to detach removed database ${name}`, {
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                });
             }
          }
@@ -640,7 +657,9 @@ async function attachDatabasesToDuckDB(
                // Attach errors echo the connection string (DuckDB embeds the
                // DSN).
                logger.error(`Failed to attach database ${attachedDb.name}`, {
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                });
                throw new Error(
                   `Failed to attach database ${attachedDb.name}: ${(error as Error).message}`,
@@ -1763,6 +1782,7 @@ export function buildEnvironmentMalloyConfig(
       openProxy: openTunnel = openProxy,
       onDuckDBReopened,
       sessionsPerDestination,
+      destinations = [],
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
@@ -1773,6 +1793,13 @@ export function buildEnvironmentMalloyConfig(
        * keeps one session, which `temporaryTable` and caller SQL rely on.
        */
       sessionsPerDestination?: number;
+      /**
+       * The environment's storage destinations: a managed connection over one's
+       * catalog also reads the schema it writes extracts into
+       * (destination_overlap.ts `withExtractSchemas`). What a connection's
+       * config says of them is never read.
+       */
+      destinations?: readonly ApiConnection[];
    } = {},
 ): EnvironmentMalloyConfig {
    const poolSize =
@@ -1780,7 +1807,7 @@ export function buildEnvironmentMalloyConfig(
          ? (sessionsPerDestination ?? destinationSessionsPerDestination())
          : 1;
    const assembled = assembleEnvironmentConnections(
-      connections,
+      withExtractSchemas(connections, destinations),
       environmentPath,
       origin,
    );
@@ -1975,6 +2002,8 @@ export function buildEnvironmentMalloyConfig(
                   {
                      origin,
                      managed: metadata.apiConnection.managed === true,
+                     extractSchemas: (metadata.apiConnection as HeldConnection)
+                        .extractSchemas,
                   },
                );
                if (metadata.apiConnection.managed === true) {
@@ -1997,7 +2026,9 @@ export function buildEnvironmentMalloyConfig(
                   connection: name,
                   origin,
                   instance: duckDBInstanceId(connection),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
          });
@@ -2236,7 +2267,9 @@ export function buildEnvironmentMalloyConfig(
                      primary,
                      invalidatedInstanceOf(primary)?.instance,
                   ),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             ),
          inFlight: duckDBCallsInFlight,
@@ -2404,6 +2437,15 @@ export function buildEnvironmentMalloyConfig(
          ...(metadata?.apiConnection.type === "motherduck"
             ? { motherDuck: name }
             : {}),
+         // A destination's read log is turned on before the lock, which
+         // refuses it after: every session of the instance logs to it.
+         ...(origin === "storage-destination" && storageReadStatsEnabled()
+            ? {
+                 beforeLock: async () => {
+                    await enableStorageReadLogging(connection, name);
+                 },
+              }
+            : {}),
          allow: localRoot ? [localRoot, ...relative.directories] : [],
          // Its own database file, which checkpoints write.
          paths: [
@@ -2458,7 +2500,7 @@ export function buildEnvironmentMalloyConfig(
          return setupCrashOf(latchKey);
       };
       for (let attempt = 0; ; attempt++) {
-         // Before a wrapper is built: only an edit of this connection's config clears a latched crash.
+         // Before a wrapper is built, so a latched crash builds no instance; ConnectionSetupCrashedError says what clears it.
          const latched = setupCrash();
          if (latched) throw latched;
          const connection = await cachedDuckDB(name, metadata);
@@ -2776,10 +2818,7 @@ export function buildEnvironmentMalloyConfig(
                // from DuckLake, nor a managed catalog from another).
                recordConnectionType(connection, metadata?.apiConnection.type, {
                   managed: metadata?.apiConnection.managed === true,
-                  schemas: managedSchemas(
-                     metadata?.apiConnection.ducklakeConnection
-                        ?.readableSchemas,
-                  ),
+                  schemas: managedReadSchemas(metadata?.apiConnection ?? {}),
                   config: metadata?.apiConnection,
                   ...proxyRemoteType(connection, metadata?.apiConnection.type),
                });
@@ -3017,7 +3056,7 @@ async function testDuckDBConnection(
          const errorMessage = `Attached database '${attachedDb.name}' (${attachedDb.type}) test failed: ${(error as Error).message}`;
          // A probe after a half-succeeded attach can carry the DSN, so redact
          // (the rethrow is redacted at the testConnectionConfig boundary).
-         logger.error(redactPgSecrets(errorMessage));
+         logger.error(redactSecrets(errorMessage, "operator"));
          failedAttachments.push(errorMessage);
       }
    }
@@ -3067,18 +3106,8 @@ export function redactTestFailure(message: string, config: unknown): string {
       const escaped = escapeSQL(secret);
       if (escaped !== secret) redacted = redacted.split(escaped).join("***");
    }
-   return redactConnectionSecretShapes(redacted);
+   return redactSecrets(redacted);
 }
-
-/**
- * Connection-config keys whose string values are credentials to remove whole.
- *
- * Excludes `connectionString` and `sasUrl` on purpose: their host and port are
- * what tells "wrong password" from "wrong host". The shape pass masks the
- * password or signature in place and leaves the rest readable.
- */
-const CONFIG_SECRET_KEY =
-   /pass(word)?|secret|private_?key|service_?account|access_?key|token|peaka_?key/i;
 
 /** Collects the credential strings a connection config carries. */
 function collectConfigSecrets(
@@ -3099,7 +3128,7 @@ function collectConfigSecrets(
       if (
          typeof v === "string" &&
          v.length >= 4 &&
-         CONFIG_SECRET_KEY.test(key)
+         namesSecretConfigValue(key)
       ) {
          out.add(v);
       } else {

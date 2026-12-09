@@ -46,7 +46,7 @@ Environment                     a namespace for packages and connections; the un
         ├── data-files          embedded CSV, Parquet, JSON and Excel files
         ├── workflows, skills   what the package declares for agents: workflows; the guides in force
         ├── entities, classification, index
-        ├── build-plan, status  the persist build plan; this server's serving state, with its bindings
+        ├── build-plan, status  the build plan; this server's serving state, with its bindings
         ├── :load, :unload, :reload
         └── connections         the version's own `duckdb` sandbox over its data files
 ```
@@ -131,8 +131,8 @@ These are the rules the spec's `info` states, in the same words where they can b
   Malloy text that is not a file (a compile check's or a query's) is `source` or `query`. A hash is `…Hash` of what it
   hashes (a file's `contentHash`); a count ends in `Count` and a size in `Bytes`; a boolean has no `is` prefix. One word,
   one meaning: `origin` is provenance, `kind` is what a thing is (a persisted source's `persist`, `materialize`, `view`, `query` or `rollup`),
-  `live` is only the pseudo-version (serving from the source warehouse is `warehouse`), a version other than `live` is a
-  stored version, a source discovery shows is exposed, and `manifest` is a run's manifest, or an external file of the
+  `live` is the pseudo-version and, as a serving value, an answer read from the source warehouse rather than a stored
+  table (`Freshness.fallback`, a query path's `live`), a version other than `live` is a stored version, a source discovery shows is exposed, and `manifest` is a run's manifest, or an external file of the
   same entries that `manifestLocation` names; a report's structure is its `layout`. A connection's own settings keep
   their warehouse's words.
 - **Timestamps.** Every timestamp is an RFC 3339 `date-time` in UTC, read-only, and absent until it has a value, never
@@ -225,7 +225,7 @@ Each row names its operations by `operationId`, which the generated clients use.
 | `GET …/versions/{versionId}/data-files` | `list-data-files`: embedded data files and their schemas (`rowCountStatus` is `not_started` or `in_progress` after a `profile=light` publish, until the count this read starts finishes). |
 | `GET …/versions/{versionId}/skill-sets`, `…/skill-sets/{skillSetName}`, `…/skill-sets/{skillSetName}/skills/{path}`, `…/workflows`, `…/workflows/{workflowName}`, `…/skills`, `…/skills/{skillName}` | `list-skill-sets`, `get-skill-set`, `get-skill-set-file`, `list-workflows`, `get-workflow`, `list-skills`, `get-skill`: the skill sets the version declares, each served whole (one file of a set is a `<skill>/<file>` path, the one per-file route), the workflows it declares, each embedding its sets, and the skills in force for the version (`origin`: `bundled`, `package` or `skill-set`); a skill's `SKILL.md` text comes on both reads as written, its files listed as `{path, digest, size}` and their content with `?include=files`. Adopt a workflow only when the user names it. |
 | `GET …/versions/{versionId}/entities`, `…/classification`, `…/index` | `list-entities`, `get-classification`, `get-discovery-index`: what each model declares for an indexer; the classification summary; the discovery index's `status` (`not_started`, `in_progress`, `ready`, `failed`) and the version it is for. |
-| `GET …/versions/{versionId}/build-plan` | `get-build-plan`: the persist build plan (`status`: `not_started`, `in_progress`, `ready`, `failed`). What the version serves per source is `bindings` on its `…/status`. |
+| `GET …/versions/{versionId}/build-plan` | `get-build-plan`: the build plan (`status`: `not_started`, `in_progress`, `ready`, `failed`). What the version serves per source is `bindings` on its `…/status`. |
 | `GET …/packages/{packageName}/runs`, `POST`, `GET …/runs/{runId}`, `PATCH`, `DELETE` | `list-runs`, `create-run`, `get-run`, `update-run`, `delete-run`: materialization runs (`status`, `trigger`, `mode`, `scope`; `?status=` and `?callerRunId=` narrow); start one for a `versionId` (auto, or orchestrated with `buildInstructions` and a concrete `versionId`; `trigger` and a package-unique `callerRunId` set on create); cancel with `{"status": "cancelled"}`; delete a settled run's record, which drops no table (409 `RUN_BOUND` while a version's binding names it). |
 | `DELETE …/packages/{packageName}/tables/{tableId}` | `drop-table`: drop a table a run of the package built and no version serves, in a connection or a destination, by its `tableId`. 204, or 404 `TABLE_NOT_FOUND`; 409 `RUN_ACTIVE`, `TABLE_IN_USE`, `TABLE_OWNED_ELSEWHERE` (naming no holder) or `TABLE_OWNERSHIP_UNVERIFIED`. Allow it only to the operator that owns the package's materialization lifecycle. |
 | `GET …/runs/{runId}/manifest` | `get-run-manifest`: what a run produced: one entry per `sourceEntityId`, each naming its table (`tableId`, and `tableName` in the warehouse, with its `connectionName` or `destinationName`), and the sources that failed. |
@@ -255,9 +255,9 @@ that answered, `latest` resolved), `rowLimit`, `rowLimitSource`, `rowLimitHit`, 
 with render metadata, that the renderer consumes, or `["sql"]` for the SQL that ran.
 
 `metadata.path` is the path report: what answered the query and why. `servedBy` names the table that answered, its
-`tier` (`database` or `storage`) and its `dataAsOf`, or `kind: live`. `considered` lists every materialized table the router tried, in order, each `used`
+`kind` (`source`, `view`, `query`, `rollup` or `extract`) and its `dataAsOf`, or `kind: live`. `considered` lists every materialized table the router tried, in order, each `used`
 or `skipped` with a `reason` from a closed list (`NOT_BUILT`, `NOT_SERVED`, `OPTED_OUT`, `MISSING_FIELD`,
-`SHAPE_MISMATCH`, `ROW_LEVEL_GATE`, `GRAIN_TOO_COARSE`, `TIME_ZONE`, `CROSS_CONNECTION`, `COUNT_SEMANTICS`,
+`SHAPE_MISMATCH`, `ROW_LEVEL_GATE`, `GRAIN_TOO_COARSE`, `TIME_ZONE`, `COUNT_SEMANTICS`,
 `COMPARISON_SEMANTICS`, `STALE`, `READ_FAILED`), the same values v0's path report gives. `notConsidered` names nearby tables
 the router does not try for this query (a sibling's, or one on a source extending it), nearest first. `joins` says
 how each join resolved (`inline`, `table` or `live`), and `warnings` carries the publish warnings on the
@@ -314,6 +314,8 @@ The spec's nouns are the vocabulary, and the Console and the docs follow them:
 | given            | a runtime parameter a model declares; reports render the ones their tiles read as filter controls       |
 | index            | the discovery index `get_context` ranks against                                                         |
 | stale            | a version serving a model older than its content because the newer content failed to compile           |
+
+v0 names a few of these differently. A source's `materialization` says what a stored source is as `origin` on v0 and as `kind` here (`persist`, `materialize` or `extract`), by the rule that `origin` is provenance and `kind` what a thing is; its other fields, and `AnnotatedField`, `IndexPolicy`, `FieldRollup` and `ExtractInto`, are the same on both.
 
 ## API explorer (planned)
 

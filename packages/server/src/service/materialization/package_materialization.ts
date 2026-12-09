@@ -51,7 +51,7 @@ import {
 } from "./materialization_summary";
 import type { Model } from "../model";
 import type { PackageModelPolicy } from "../model_policy";
-import type { BuildPlanPackage } from "./plan/build_plan";
+import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
    invalidFindingLines,
@@ -637,11 +637,6 @@ export class PackageMaterialization {
       return this.binding.bindCompiled(update);
    }
 
-   /** See {@link BindingLifecycle.bind}. */
-   bind(update: BindUpdate): void {
-      this.binding.bind(update);
-   }
-
    /** See {@link BindingLifecycle.recordManifestBound}. */
    recordManifestBound(key: string): void {
       this.binding.recordManifestBound(key);
@@ -1096,6 +1091,7 @@ export class PackageMaterialization {
          this.plan.refusedRollups,
          this.plan.materializePlans,
          this.plan.refusalNotices,
+         this.plan.persistedViews,
          only,
       );
    }

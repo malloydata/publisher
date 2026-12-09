@@ -94,13 +94,13 @@ describe("loadGateText over files a run compiles", () => {
    const HEADER = "##! experimental { persistence composite_sources }\n";
    for (const [label, model, code] of [
       [
-         "#@ preaggregate bogus=1",
-         `${HEADER}source: o is ${ROWS} extend {\n  #@ preaggregate grain="category" bogus=1\n  measure: total is amount.sum()\n}\n`,
+         "#(rollup) bogus=1",
+         `${HEADER}source: o is ${ROWS} extend {\n  #(rollup) grain=["category"] bogus=1\n  measure: total is amount.sum()\n}\n`,
          "rollup-unknown-key",
       ],
       [
-         "#@ preaggregate storage=@env.X",
-         `${HEADER}source: o is ${ROWS} extend {\n  #@ preaggregate grain="category" storage=@env.X\n  measure: total is amount.sum()\n}\n`,
+         "#(rollup) storage=@env.X",
+         `${HEADER}source: o is ${ROWS} extend {\n  #(rollup) grain=["category"] storage=@env.X\n  measure: total is amount.sum()\n}\n`,
          "rollup-invalid",
       ],
       [
@@ -130,7 +130,8 @@ describe("loadGateText over files a run compiles", () => {
             { versionScoped: false },
          );
          expect(text).toContain(`[${code}]`);
-         expect(text).toContain("model.malloy: ");
+         // A near miss names its line after the file; other lines name the file alone.
+         expect(text).toMatch(/^model\.malloy( line \d+)?: /m);
       });
    }
 });

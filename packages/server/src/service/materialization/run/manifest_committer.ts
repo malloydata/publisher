@@ -15,7 +15,7 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
-import { redactStorageUrls } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
 import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
@@ -46,6 +46,7 @@ import {
 } from "../domain/types";
 import { fetchManifestEntries, splitManifestEntries } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * What a run records when it reaches MANIFEST_FILE_READY about its manifest
@@ -92,7 +93,7 @@ export function rebindsOwnVersionAfter(
 function recordServed(served: Served): void {
    if (served.metadata.autoLoad === "loaded") recordAutoLoadOutcome("success");
    else if (served.metadata.autoLoad === "failed") {
-      recordAutoLoadOutcome("failure");
+      recordAutoLoadOutcome("failed");
    }
 }
 
@@ -102,7 +103,7 @@ function recordServed(served: Served): void {
  */
 export function notServed(step: string, loadError: string): Served {
    // Read back by callers: no storage path in it.
-   const error = redactStorageUrls(loadError);
+   const error = redactSecrets(loadError);
    return {
       metadata: {
          autoLoad: "failed",
@@ -318,7 +319,7 @@ export class ManifestCommitter {
                ...boundNativeSchemaOf(entry.nativeSchema),
                ...freshnessFactsOf(entry),
                // An incremental delta's late-row check, which the package
-               // warning names (`persist-incremental-late-rows`).
+               // warning names (`incremental-late-rows`).
                ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
                ...(entry.contract !== undefined
                   ? { contract: entry.contract }
@@ -373,7 +374,8 @@ export class ManifestCommitter {
       reader: ServingReader = {},
    ): Promise<Record<string, ManifestEntry>> {
       const list =
-         (await this.repository.listMaterializations(
+         (await readRunHistory(
+            this.repository,
             environmentId,
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -389,7 +391,8 @@ export class ManifestCommitter {
       reader: ServingReader = {},
    ): Promise<Record<string, ManifestEntry>> {
       const list =
-         (await this.repository.listMaterializations(
+         (await readRunHistory(
+            this.repository,
             environmentId,
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -571,7 +574,7 @@ export class ManifestCommitter {
          );
          recordRebind("store", "success");
       } catch (err) {
-         recordRebind("store", "failure");
+         recordRebind("store", "failed");
          logger.warn("Failed to rebind a run's own version", {
             packageName,
             versionId,
@@ -618,7 +621,7 @@ export class ManifestCommitter {
                  ? [] // A versioned package with nothing loaded: nothing to rebind.
                  : [undefined];
       } catch (err) {
-         recordRebind("store", "failure");
+         recordRebind("store", "failed");
          logger.warn("Failed to rebind serve bindings", {
             packageName,
             code: errorCodeOf(err),
@@ -669,7 +672,7 @@ export class ManifestCommitter {
             );
          }
       }
-      recordRebind("store", rebound ? "success" : "failure");
+      recordRebind("store", rebound ? "success" : "failed");
       return rebound;
    }
 }

@@ -28,23 +28,23 @@ export const PLAN_FINDING_CODES = [
    "refused_source_unaddressable",
    "eligible_source_unaddressable",
    "cross_file_chain_failed",
-   "storage_extension_unchained",
    "chained_copy_omits_declarations",
    "extension_not_over_parent",
    "generated_build_failed",
-   "extensions_not_over_parents",
    "cross_file_parent_unplanned",
    "cross_file_parent_not_rerooted",
    "cross_file_columns_differ",
    "companion_failed",
    "persist_columns_underived",
    "rollup_base_copy_failed",
-   "rollup_bases_copy_failed",
    "rollups_from_warehouse",
    "parent_key_check_uncompiled",
    "grain_join_unchecked",
    "grain_join_check_uncompiled",
    "rollup_key_check_uncompiled",
+   // A source refused because a table it reads could not be read from its
+   // warehouse's catalog (`upstream_unread`).
+   "upstream_unread",
 ] as const;
 export type PlanFindingCode = (typeof PLAN_FINDING_CODES)[number];
 
@@ -53,7 +53,11 @@ export type PlanDiagnosticLevel = "debug" | "info" | "warn" | "error";
 
 /**
  * One finding: its code, the level and message it is logged with, and the
- * log fields (no row value, SQL or driver message: an error is its code).
+ * log fields (no row value, SQL or driver message: an error is its code,
+ * except that a generated build's compile failure also carries the first
+ * line of its compile problem's message, which its refusal reason already
+ * shows, and the file and line number that problem is at, never the
+ * line's text).
  */
 export interface PlanDiagnostic {
    code: PlanFindingCode;

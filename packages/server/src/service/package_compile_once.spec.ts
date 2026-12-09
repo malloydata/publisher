@@ -36,7 +36,7 @@ import { Package } from "./package";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -280,7 +280,7 @@ describe("a package compiles once per thing a compile reads", () => {
       );
       const unread = () =>
          (pkg.getPackageMetadata().warnings ?? []).find(
-            (w) => w.code === "database-table-unread",
+            (w) => w.code === "database-table-unreadable",
          );
       expect(pkg.materialization().hasUnreadDatabaseTables()).toBe(true);
       expect(unread()?.message).toContain("A retry is pending.");

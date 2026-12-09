@@ -22,7 +22,9 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2m",
    "service/materialization/run/run_plan.ts -> service/materialization/plan/materialization_eligibility":
       "2m",
-   "service/materialization/serve/served_copy_serve.ts -> service/materialization/plan/persist_dynamic_terms":
+   "service/materialization/serve/served_copy_columns.ts -> service/materialization/plan/persist_dynamic_terms":
+      "2m",
+   "service/materialization/serve/served_copy_compiler.ts -> service/materialization/plan/persist_dynamic_terms":
       "2m",
    // R10: outside the module, only index.ts and domain/.
    "controller/materialization.controller.ts -> service/materialization/run/materialization_service":
@@ -40,6 +42,11 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // The same: the index reach the worker computes (BuildPlan.indexes).
    "package_load/package_load_worker.ts -> service/materialization/plan/index_upstreams":
       "2n",
+   // The same: the load gate's text of a load the worker refuses.
+   "package_load/load_refusal.ts -> service/materialization/plan/load_gate_text":
+      "2n",
+   "package_load/load_refusal.ts -> service/materialization/plan/persist_annotation_validation":
+      "2n",
    "service/catalog_admin.ts -> service/materialization/run/materialization_build_session":
       "2n",
    "service/catalog_admin.ts -> service/materialization/run/storage_admin":
@@ -50,8 +57,6 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2n",
    "service/model.ts -> service/materialization/plan/build_plan": "2n",
    "service/model.ts -> service/materialization/plan/persisted_view": "2n",
-   "service/model.ts -> service/materialization/plan/preaggregate_synonym":
-      "2n",
    "service/model.ts -> service/materialization/plan/rollup_plan": "2n",
    "service/model.ts -> service/materialization/serve/rollup_variants": "2n",
    "service/model.ts -> service/materialization/serve/serve_verdict": "2n",
@@ -197,16 +202,24 @@ export const RATCHET_IR_WALKS = {
       count: 5,
       step: "table",
    },
+   "service/materialization/serve/rollup_gates.ts": {
+      count: 2,
+      step: "table",
+   },
    "service/materialization/serve/rollup_variants.ts": {
-      count: 9,
+      count: 7,
       step: "table",
    },
    "service/materialization/serve/served_copy_checks.ts": {
       count: 11,
       step: "table",
    },
+   "service/materialization/serve/served_copy_pairs.ts": {
+      count: 2,
+      step: "table",
+   },
    "service/materialization/serve/served_copy_serve.ts": {
-      count: 7,
+      count: 5,
       step: "table",
    },
    "service/materialization/serve/view_variants.ts": {
@@ -365,7 +378,6 @@ export const RATCHET_TABLE_IDENTITY = {
       step: "2q",
    },
    "service/materialization/run/reclaimer.ts": { count: 1, step: "2q" },
-   "service/materialization/run/warehouse_sql.ts": { count: 1, step: "2q" },
    "service/materialization/serve/query_path.ts": { count: 1, step: "2q" },
 };
 /** Stored-type regexes outside stored_column_types.ts, per file. */

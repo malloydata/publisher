@@ -20,16 +20,16 @@
  *   be written): built, and marked;
  * - anything else (a table another package marked, any view, a table
  *   Publisher did not make, or a table with no mark that this
- *   package's records do not name): refused, `table-owned-elsewhere`, before
+ *   package's records do not name): refused, `table_owned_elsewhere`, before
  *   anything is written. The source serves live.
  *
  * A name whose holder cannot be read (the probe fails, or the dialect has no
- * way to ask) is refused too, `table-ownership-unverified`: building would
+ * way to ask) is refused too, `table_ownership_unverified`: building would
  * overwrite whatever is there.
  *
  * A `name=` spelled like one of Publisher's own names (ending `__p<hash>` or
  * `__v<version>_<hash>`, see hasReservedTableSuffix) is refused,
- * `table-owned-elsewhere`: it may be another package's default-named table,
+ * `table_owned_elsewhere`: it may be another package's default-named table,
  * which carries no mark. And one server builds one `name=` at a time
  * (withOwnedNameLock), from the check until the mark is written, so two
  * packages that find the name free at once never both build it.
@@ -99,10 +99,10 @@ import {
 import type { BuildInstruction } from "../domain/types";
 
 /** The code of a build refused because another holds its `name=`. */
-export const TABLE_OWNED_ELSEWHERE = "table-owned-elsewhere";
+export const TABLE_OWNED_ELSEWHERE = "table_owned_elsewhere";
 
 /** The code of a build refused because who holds its `name=` is unknown. */
-export const TABLE_OWNERSHIP_UNVERIFIED = "table-ownership-unverified";
+export const TABLE_OWNERSHIP_UNVERIFIED = "table_ownership_unverified";
 
 /**
  * A build refused before it wrote, because its table's name is held by
@@ -308,7 +308,7 @@ export function tableHolderOf(
  * renamed, moved or copied table carries the mark of the table it came from,
  * which names another place; a mark an earlier release wrote names none, and
  * a row with no location (the probe could not read one) proves nothing. A
- * build and a reclaim read the owner alone, as before.
+ * build and a reclaim read the owner alone.
  */
 export function markedFor(
    rows: Record<string, unknown>[],

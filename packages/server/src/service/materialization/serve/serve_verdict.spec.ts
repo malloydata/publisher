@@ -261,7 +261,37 @@ describe("computeServeVerdicts", () => {
       expect(verdicts[1].message).toContain("gated by #(authorize)");
    });
 
-   it("gives a refused rollup the database tier, and reads a record before this release as a rollup", () => {
+   it("says a stored source refused over an extract's reader is answered from the extract, never live", () => {
+      const [verdict] = computeServeVerdicts({
+         ...facts([]),
+         plan: {
+            graphs: [],
+            sources: {},
+            refusedSources: {
+               "recent@file:///pkg/m.malloy": {
+                  name: "recent",
+                  sourceID: "recent@file:///pkg/m.malloy",
+                  modelPath: "m.malloy",
+                  origin: "materialize",
+                  tier: "database",
+                  reason: "extract_reader_stored",
+                  message: "it reads the extract's reader `orders`.",
+               },
+            },
+         } as unknown as components["schemas"]["BuildPlan"],
+      });
+      expect(verdict).toMatchObject({
+         sourceName: "recent",
+         verdict: "extract",
+      });
+      expect(verdict.reason).toBeUndefined();
+      expect(verdict.fixes).toBeUndefined();
+      expect(verdict.message).toContain("reads the extract's reader `orders`.");
+      expect(verdict.message).toContain("from the extract's copy, never live");
+      expect(verdict.message).not.toContain("answered live");
+   });
+
+   it("gives a refused rollup the database tier", () => {
       const refused = (name: string, tier: string, origin?: string) => ({
          name,
          sourceID: `${name}@file:///pkg/m.preaggregate.malloy`,
@@ -277,24 +307,22 @@ describe("computeServeVerdicts", () => {
             graphs: [],
             sources: {},
             refusedSources: Object.fromEntries(
-               [
-                  refused("in_db", "database", "rollup"),
-                  // As a release before this one wrote it.
-                  refused("legacy", "preaggregate"),
-               ].map((r) => [r.sourceID, r]),
+               [refused("in_db", "database", "rollup")].map((r) => [
+                  r.sourceID,
+                  r,
+               ]),
             ),
          } as unknown as components["schemas"]["BuildPlan"],
       });
       expect(verdicts.map((v) => [v.sourceName, v.origin, v.tier])).toEqual([
          ["in_db", "rollup", "database"],
-         ["legacy", "rollup", "database"],
       ]);
    });
 
    it("gives a rollup over a stored base its own verdict, beside its base's", () => {
-      // A `#@ preaggregate` line is planned as the `#(rollup)` it reads
-      // as, over the author's rows, so a stored base does not leave its
-      // rollups out: each is a planned source, bound and served on its own.
+      // A `#(rollup)` is planned over the author's rows, so a stored base
+      // does not leave its rollups out: each is a planned source, bound and
+      // served on its own.
       const base = plan("daily");
       const rollup = plan("daily__rollup__category__1a2b3c4d", {
          origin: "rollup",

@@ -71,10 +71,10 @@ source: orders is pa_orders -> {
   select: order_id, category, region, amount
 } extend {
   measure:
-    #@ preaggregate grain="region" namespace="rollups"
+    #(rollup) grain=["region"] name="rollups.by_region"
     regional is amount.sum()
   measure:
-    #@ preaggregate grain="category"
+    #(rollup) grain=["category"]
     total is amount.sum()
 }
 
@@ -89,10 +89,10 @@ source: orders is pa_orders -> {
   select: order_id, category, region, amount
 } extend {
   measure:
-    #@ preaggregate grain="region" namespace="rollups"
+    #(rollup) grain=["region"] name="rollups.by_region"
     regional is amount.sum()
   measure:
-    #@ preaggregate grain="category"
+    #(rollup) grain=["category"]
     total is amount.sum()
 }
 

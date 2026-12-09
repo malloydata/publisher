@@ -24,7 +24,7 @@ const MODEL = `##! experimental { persistence givens access_modifiers }
 import "raw.malloy"
 given: ROLE :: string
 
-#@ persist name="p_db"
+#@ persist
 source: p_db is orders_raw extend {}
 
 #(materialize)
@@ -49,7 +49,7 @@ source: rolled is orders_raw extend {
 }
 
 // Refused: a table holds one given value's rows.
-#@ persist name="p_given"
+#@ persist
 source: p_given is orders_raw -> { where: status = $ROLE; select: * }
 
 #(materialize)

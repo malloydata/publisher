@@ -58,10 +58,10 @@ source: orders is duckdb.sql("""
   ) AS t(amount, category, order_time)
 """) extend {
   dimension: order_day is order_time.day
-  #@ preaggregate grain="category"
-  #@ preaggregate grain="order_day"
+  #(rollup) grain=["category"]
+  #(rollup) grain=["order_day"]
   measure: total is amount.sum()
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: order_count is count()
 }
 `;
@@ -69,7 +69,7 @@ source: orders is duckdb.sql("""
 // The same model with the annotations stripped — same data, same measures, no
 // rollups. Derived from MODEL rather than written out so the two cannot drift,
 // which is what makes it a usable control for "routing changes no answer".
-const MODEL_UNANNOTATED = MODEL.replace(/^\s*#@ preaggregate.*\n/gm, "");
+const MODEL_UNANNOTATED = MODEL.replace(/^\s*#\(rollup\).*\n/gm, "");
 
 async function loadPackageFiles(
    files: Record<string, string>,
@@ -144,7 +144,7 @@ describe("the build-plan seam", () => {
       "plans nothing for a model that declares no rollup",
       async () => {
          // The seam runs for every model, so the case that keeps it honest is a
-         // model it must leave alone: no `#@ preaggregate` and no `#@ persist`
+         // model it must leave alone: no `#(rollup)` and no `#@ persist`
          // means no plan at all, rather than an empty rollup invented for it.
          const pkg = await loadPackage(MODEL_UNANNOTATED);
          expect(planSources(pkg)).toEqual([]);
@@ -196,7 +196,7 @@ describe("the build-plan seam", () => {
          // exists to prevent — so this is the case that keeps them honest.
          const pkg = await loadPackage(`##! experimental.composite_sources
 source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -217,7 +217,7 @@ source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend 
          const pkg = await loadPackage(`source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -235,7 +235,7 @@ source: raw is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""")
 
 #@ persist name="orders_t"
 source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.sum() } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount_sum.sum()
 }
 `);
@@ -270,7 +270,7 @@ source: raw is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""")
 
 #@ persist name="orders_t"
 source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.sum() } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount_sum.sum()
 }
 `);
@@ -452,7 +452,7 @@ source: regions is duckdb.sql("""
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -500,7 +500,7 @@ export { orders }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -548,7 +548,7 @@ source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
   where: amount >= $MIN_AMOUNT
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -587,7 +587,7 @@ source: orders is duckdb.sql("""
          // substitute nothing in the author's model — and handing it over is not
          // merely useless: Malloy refuses a non-empty `buildManifest` against a
          // model without `##! experimental.persistence`, which a model that only
-         // declares `#@ preaggregate` has no reason to carry (the companion
+         // declares `#(rollup)` has no reason to carry (the companion
          // declares its own flags). A bound manifest therefore turned every query
          // served from the author's model into a 400.
          //
@@ -600,7 +600,7 @@ source: orders is duckdb.sql("""
          const pkg = await loadPackage(`source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 
@@ -655,7 +655,7 @@ describe("an aggregate the rollup stores no partial for", () => {
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A', 1), (20, 'A', 1), (30, 'B', 2)) AS t(amount, category, qty)
 """) extend {
-  #@ preaggregate grain="category, qty"
+  #(rollup) grain=["category", "qty"]
   measure: total is amount.sum()
 }
 `;
@@ -797,7 +797,7 @@ source: orders is duckdb.sql("""
     (30, 'B', 1)
   ) AS t(amount, category, org_id)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -806,9 +806,8 @@ source: orders is duckdb.sql("""
       "plans no rollup over the gated source, and says so",
       async () => {
          // A frozen rollup pre-aggregates ACROSS org_id, so it could not be
-         // filtered by org_id afterwards at all. The rollup leg, which reads
-         // v1 `#@ preaggregate` lines under the cutover, never plans one over
-         // a gated base whose gate reads a column outside the grain, and the
+         // filtered by org_id afterwards at all. The rollup leg never plans
+         // one over a gated base whose gate reads a column outside the grain, and the
          // package warns that the measure is served live.
          const pkg = await loadPackage(GATED);
          expect(planSources(pkg)).toHaveLength(0);
@@ -935,7 +934,7 @@ source: orders is duckdb.sql("""
     (30, 'B', 1)
   ) AS t(amount, category, org_id)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -1057,7 +1056,7 @@ import { GROUPS } from "base.malloy"
 source: ungated is duckdb.sql("""
   SELECT * FROM (VALUES (1, 'A')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1124,7 +1123,7 @@ source: orders is duckdb.sql("""
   ) AS t(amount, category, org_id)
 """) extend {
   join_one: author_org is orgs on org_id = author_org.org_id
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;

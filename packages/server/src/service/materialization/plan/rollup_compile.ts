@@ -109,6 +109,9 @@ import {
    type SourceJoin,
 } from "../../governance/ir/source_graph";
 import { keyTypeProblem } from "../../governance/ir/key_type";
+import { capabilitiesOf } from "../domain/dialect";
+import { bigintKeySides } from "../domain/key_type_probe";
+import { keyTypeProbePipeline } from "../text/key_check_text";
 import {
    storedBaseCopies,
    storedMaterializeUpstream,
@@ -229,7 +232,7 @@ function overStoredBaseNotes(
          continue;
       }
       const tag = readNotesIfAny(own, "@");
-      const placed = tag ? placementOf(tag, "persist") : undefined;
+      const placed = tag ? placementOf(tag) : undefined;
       if (!placed || !("placement" in placed)) continue;
       const spans = own.flatMap((n) => {
          const at = (n as { at?: NotePosition }).at;
@@ -582,6 +585,7 @@ async function compileOverStoredBases(args: {
             {
                modelPath: args.modelPath,
                base: name,
+               count: 1,
                code: errorCodeOf(error),
             },
          );
@@ -599,10 +603,11 @@ async function compileOverStoredBases(args: {
       // without any `#(materialize)` copy, as they would with none declared.
       reportPlanDiagnostic(
          "warn",
-         "rollup_bases_copy_failed",
+         "rollup_base_copy_failed",
          "The rollups over #(materialize) bases build from the warehouse: their companion over the bases' stored tables did not compile",
          {
             modelPath: args.modelPath,
+            count: stored.size,
             code: errorCodeOf(error),
          },
       );
@@ -785,7 +790,7 @@ export async function compileParentKeyChecks(
       return sql;
    };
    for (const plan of plans) {
-      // A `#@ preaggregate` (v1) plan is never read through a join.
+      // A plan that is no rollup variant is never read through a join.
       if (plan.variant !== true) continue;
       const checks: ParentKeyCheck[] = [];
       const seen = new Set<string>();
@@ -949,17 +954,85 @@ export async function compileGrainJoinKeyChecks(
          }
          const text = await sql;
          if (text === undefined) continue;
+         const keyTypes = await grainJoinKeyTypes(
+            plan,
+            j,
+            source,
+            sourceOf(plan.baseSourceID),
+         );
+         if (keyTypes === "uncompiled") continue;
          checks.push({
             join,
             sourceID,
             keyColumn,
             connectionName: source.connectionName,
             sql: text,
+            ...(keyTypes ? { keyTypesSql: keyTypes } : {}),
          });
       }
       if (checks.length > 0) plan.grainJoinKeyChecks = checks;
       else delete plan.grainJoinKeyChecks;
    }
+}
+
+/**
+ * The key type probe of a grain join's key over the rollup's base
+ * (`GrainJoinKeyCheck.keyTypesSql`): compiled where both sides of the key
+ * are `bigint` fields and the joined source's dialect has
+ * `mixedBigintKeys`; undefined where none is needed. `uncompiled` (logged)
+ * when one is needed, or the joined source records no dialect, and no model
+ * names the base, the other side is not a field, or the probe does not
+ * compile: the join's key is then not checked, and a query that reads
+ * nothing through it answers live.
+ */
+async function grainJoinKeyTypes(
+   plan: RollupVariantPlan,
+   join: SourceJoin,
+   joined: GrainJoinKeySource,
+   base: GrainJoinKeySource | undefined,
+): Promise<string | "uncompiled" | undefined> {
+   const sides = join.keySides;
+   if (
+      join.keyColumn === undefined ||
+      sides === undefined ||
+      !bigintKeySides(sides.joined, sides.joining.type)
+   ) {
+      return undefined;
+   }
+   // The joined source's dialect, which the join's `=` compares in: read off
+   // the source the check already resolved, never off a base no model names.
+   const dialect = (joined.declaration as { dialect?: unknown } | undefined)
+      ?.dialect;
+   const label = sides.joining.label;
+   const failed = (reason: string) => {
+      reportPlanDiagnostic(
+         "info",
+         "grain_join_unchecked",
+         "A #(rollup) rollup's grain join key is not checked; queries that read nothing through the join are answered live",
+         { rollup: plan.rollupSourceName, join: join.name, reason },
+      );
+      return "uncompiled" as const;
+   };
+   if (typeof dialect !== "string") {
+      return failed("the dialect its bigint key compares in is not recorded");
+   }
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
+   if (!base || !("field" in label)) {
+      return failed(
+         "the native types its bigint key compares in cannot be read",
+      );
+   }
+   // malloy-text: keyTypeProbePipeline writes its names through identifier and quotedPath
+   const text = `run: ${keyTypeProbePipeline(base.name, [
+      { joined: [join.name, join.keyColumn], joining: [label.field] },
+   ])}`;
+   return base
+      .compile(text)
+      .catch(() =>
+         failed(
+            "the probe of the native types its bigint key compares in did not compile",
+         ),
+      );
 }
 
 /**

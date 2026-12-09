@@ -5,52 +5,61 @@
 -- ==== source mixed
 -- sourceID: mixed@<hammer>/pn/pn.malloy
 -- connection: orders_pg
--- sourceEntityId: 2bf93368f93ec56cbf5330260968f708d32d8358e1481cc85525f1bf3cfc64da
--- compiler key: 2bf93368f93ec56cbf5330260968f708d32d8358e1481cc85525f1bf3cfc64da (the sourceEntityId)
+-- sourceEntityId: a51ea7715acc059bbbc4cb6e96ac5b06046f3fa5b706b94d2730641fe175680a
+-- compiler key: a51ea7715acc059bbbc4cb6e96ac5b06046f3fa5b706b94d2730641fe175680a (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM public.pn_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM public.pn_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total" as "total"
+FROM __stage0 as base
 
 -- ==== source reserved
 -- sourceID: reserved@<hammer>/pn/pn.malloy
 -- connection: orders_pg
--- sourceEntityId: a8e819d69e4003aeabb8a41ba2bd20188a4120cd183a0115b867e51bec4e7d6a
--- compiler key: a8e819d69e4003aeabb8a41ba2bd20188a4120cd183a0115b867e51bec4e7d6a (the sourceEntityId)
+-- sourceEntityId: fa038734dd366af9ed31c6a3c5ba118ae2b4064c8faa6e483a47d68454bfd827
+-- compiler key: fa038734dd366af9ed31c6a3c5ba118ae2b4064c8faa6e483a47d68454bfd827 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total",
+     COUNT(1) as "n"
+  FROM public.pn_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM public.pn_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total" as "total",
+   base."n" as "n"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/pn/pn.malloy
+-- ==== <hammer>/pn/pn.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.pn_orders')
-
-                             
-source: mixed is orders -> {
-  group_by: order_date
-  aggregate: total is amount.sum()
-}
-
-                       
-source: reserved is orders -> {
-  group_by: order_date
-  aggregate: total is amount.sum(), n is count()
-}
+import { mixed__mat__base is mixed } from 'pn.malloy'
+import { reserved__mat__base is reserved } from 'pn.malloy'
 
 #@ persist name="OrdersDaily"
-source: mixed__persist is mixed
+source: mixed__mat is mixed__mat__base -> {
+  select:
+    order_date,
+    total
+}
 
 #@ persist name="order"
-source: reserved__persist is reserved
+source: reserved__mat is reserved__mat__base -> {
+  select:
+    order_date,
+    total,
+    n
+}

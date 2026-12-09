@@ -5,29 +5,31 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/bml/bml.malloy
 -- connection: orders_pg
--- sourceEntityId: 6d1c2c89cfb3d5726c7ac619f1bb8cb0eab5b8ce55aac08e2c43ef26ac4b3b7c
--- compiler key: 6d1c2c89cfb3d5726c7ac619f1bb8cb0eab5b8ce55aac08e2c43ef26ac4b3b7c (the sourceEntityId)
+-- sourceEntityId: 607f9989795c8498ff53b40428be5895fc0986fdda931ee77a317cc505c396fa
+-- compiler key: 607f9989795c8498ff53b40428be5895fc0986fdda931ee77a317cc505c396fa (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.bml_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.bml_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/bml/bml.malloy
+-- ==== <hammer>/bml/bml.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.bml_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+import { daily__mat__base is daily } from 'bml.malloy'
 
 #@ persist name="bml_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}

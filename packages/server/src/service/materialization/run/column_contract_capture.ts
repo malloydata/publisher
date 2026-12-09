@@ -14,7 +14,8 @@
  * ({@link liveCollationsOf}), read from its SQL without running it
  * (Postgres: `pg_collation_for` of each column under `WHERE false`; DuckDB:
  * the instance's collation setting and definitions), for a simulated build.
- * Any other dialect reads unknown.
+ * Any other dialect reads unknown here; a simulated BigQuery build reads
+ * its strings from a dry run instead (`simulated_build.ts`).
  *
  * A capture whose stored read fails records no contract: the table is then
  * never served from, and the next build rebuilds it (`contract_missing`).
@@ -185,8 +186,8 @@ export async function describedNativeTypes(
    if (!read) return undefined;
    const result = await runAsInternalStatement(read.statement, () =>
       connection.runSQL(read.statement, {
-         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
          ...(abortSignal ? { abortSignal } : {}),
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
       }),
    );
    return read.typesOf(result.rows as Record<string, unknown>[]);
@@ -213,8 +214,8 @@ export async function builtCollationIdentities(
    if (!read) return undefined;
    const result = await runAsInternalStatement(read.statement, () =>
       connection.runSQL(read.statement, {
-         rowLimit: 1,
          ...(abortSignal ? { abortSignal } : {}),
+         rowLimit: 1,
       }),
    );
    const row = result.rows[0] as { row?: unknown } | undefined;

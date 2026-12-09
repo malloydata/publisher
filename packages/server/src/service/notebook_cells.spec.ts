@@ -64,7 +64,7 @@ describe("served linear report cells", () => {
       fs.writeFileSync(
          path.join(tempDir, SETTINGS),
          "##! experimental.givens\n" +
-            "## artifact { layout=linear autorun=false givens { REGION=f'EU' } tiles=[\"orders -> kpis\"] }\n" +
+            '## artifact { layout="linear" autorun=@false givens { REGION=f\'EU\' } tiles=["orders -> kpis"] }\n' +
             'import "../models/orders.malloy"\n' +
             "given: REGION :: filter<string> is f''\n",
       );
@@ -72,7 +72,7 @@ describe("served linear report cells", () => {
       fs.writeFileSync(
          path.join(tempDir, REFUSED),
          "##! experimental { givens compilerTestExperimentParse compilerTestExperimentTranslate }\n" +
-            '## artifact { layout=linear title="Refused" tiles=["orders -> kpis"] }\n' +
+            '## artifact { layout="linear" title="Refused" tiles=["orders -> kpis"] }\n' +
             'import "../models/orders.malloy"\n' +
             "\n" +
             ';;[ "a compiler test statement no notebook cell can hold" ]\n',
@@ -264,13 +264,13 @@ describe("served linear report cells", () => {
             expect.objectContaining({
                model: REFUSED,
                severity: "error",
-               code: "notebook-cells-unreadable",
+               code: "report-cells-unreadable",
             }),
          );
          expect(
             await harness.collectCounter(
                "publisher_report_lint_findings_total",
-               { code: "notebook-cells-unreadable", severity: "error" },
+               { code: "report-cells-unreadable", severity: "error" },
             ),
          ).toBe(1);
       });

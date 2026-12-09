@@ -6,13 +6,13 @@ import { components } from "../api";
 import {
    BadRequestError,
    CompileRefusedError,
-   DashboardNotFoundError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    InstalledFromLocationError,
    InvalidModelPathError,
    PackageNotFoundError,
    PackageVersionError,
+   ReportNotFoundError,
    WriteConflictError,
    WriteRollbackFailedError,
    WriteRolledBackError,
@@ -93,8 +93,10 @@ function outcomeOf(error: Error): {
    if (error instanceof WriteRolledBackError)
       return { outcome: "rolled_back", reason: "reload_failed" };
    const reason: ReportWriteReason =
-      error instanceof InstalledFromLocationError
-         ? "installed_from_location"
+      error instanceof InstalledFromLocationError ||
+      (error instanceof PackageVersionError &&
+         error.reason === "PACKAGE_IS_VERSIONED")
+         ? "versioned"
          : error instanceof ReportWriteRefusedError
            ? error.reason
            : error instanceof InvalidModelPathError
@@ -160,7 +162,7 @@ export class ReportController {
             ? await p.getReport(reportPath)
             : undefined;
       if (!report) {
-         throw new DashboardNotFoundError(
+         throw new ReportNotFoundError(
             `Report ${reportPath} does not exist in package ${packageName}`,
          );
       }
@@ -256,8 +258,8 @@ export class ReportController {
       if (!carriesArtifactTag(body.source)) {
          throw new ReportWriteRefusedError(
             "untagged",
-            `\`${modelPath}\` has no artifact tag (\`## artifact { layout=grid … }\` ` +
-               `or \`## artifact { layout=linear … }\`), so it is not a report. ` +
+            `\`${modelPath}\` has no artifact tag (\`## artifact { layout="grid" … }\` ` +
+               `or \`## artifact { layout="linear" … }\`), so it is not a report. ` +
                `Only a report can be written here.`,
          );
       }

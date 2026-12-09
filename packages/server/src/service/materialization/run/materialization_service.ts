@@ -50,10 +50,18 @@ import {
    tableNamesIn,
    WRITES_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationHost, RunStore } from "../host";
+import type {
+   MaterializationHost,
+   MaterializationPackage,
+   RunStore,
+} from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
+import { isManagedCatalog } from "./managed_build";
+import type { ApiConnection } from "../../model";
+import { recordDeprecatedUsage } from "../../../deprecated_usage_metrics";
 import {
    BuildInstruction,
+   BuildPlan,
    LedgerEntry,
    MalformedLedgerEntry,
    ManifestEntry,
@@ -99,7 +107,7 @@ import {
 } from "./materialization_instructed_run";
 import { isActiveRun, outcomeFor } from "./run_status";
 import { packageRelativeRun, withPackageScope } from "./build_upstreams";
-import { tallySources } from "./run_telemetry";
+import { recordSweptRuns, tallySources } from "./run_telemetry";
 import type { QueryContext } from "../../query_metadata";
 import { packageOwner } from "./table_mark_sql";
 import { Reclaimer, RENAMED_TABLES_KEY } from "./reclaimer";
@@ -132,6 +140,7 @@ import { deriveHoldingCarried } from "./carried_hold";
 import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
+import { readRunHistory } from "../../versions/run_history";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -248,6 +257,58 @@ interface RunScope {
    orchestrated: boolean;
    mode: MaterializationMode;
    startedAt: number;
+}
+
+/**
+ * ONE-RELEASE TOLERANCE, removed in the release after next: a host fleet
+ * mixing releases that placed a managed connection's stored table in a
+ * storage destination with releases that build it in the connection sends
+ * one instruction carrying `destination`. On an instruction for a stored
+ * (non-extract) source on a managed DuckLake connection, `destination` is
+ * dropped with a warning and the table is built where the connection reads
+ * it, with the credentials managed_build.ts picks. Every other instruction
+ * is returned as it is, so a destination on any other stored table keeps
+ * its 400 (validateInstructions).
+ */
+function ignoringManagedDestinations(
+   instructions: BuildInstruction[],
+   plan: BuildPlan | null,
+   environment: { getApiConnection(connectionName: string): ApiConnection },
+   packageName: string,
+): BuildInstruction[] {
+   if (!plan) return instructions;
+   const byAddress = new Map(
+      Object.values(plan.sources).map((s) => [s.sourceEntityId, s]),
+   );
+   const managed = (connectionName: string) => {
+      try {
+         return isManagedCatalog(environment.getApiConnection(connectionName));
+      } catch {
+         return false;
+      }
+   };
+   return instructions.map((instruction) => {
+      if (instruction.destination === undefined) return instruction;
+      const planned =
+         (instruction.sourceID
+            ? plan.sources[instruction.sourceID]
+            : undefined) ?? byAddress.get(instruction.sourceEntityId);
+      if (!planned || planned.extract || !managed(planned.connectionName)) {
+         return instruction;
+      }
+      logger.warn(
+         "Ignoring BuildInstruction.destination on a stored table of a managed connection; it is built in the connection. Deprecated: omit destination",
+         {
+            packageName,
+            sourceEntityId: instruction.sourceEntityId,
+            connectionName: planned.connectionName,
+            destinationName: instruction.destination,
+         },
+      );
+      recordDeprecatedUsage("build_instruction_destination");
+      const { destination: _ignored, ...rest } = instruction;
+      return rest;
+   });
 }
 
 /**
@@ -524,6 +585,9 @@ export class MaterializationService {
    ) {
       const repository = () => this.repository;
       this.lifecycle = new RunLifecycle(repository);
+      // A run a store sweep settled ends here, as a run that settles itself
+      // does in its own telemetry.
+      host.storageManager.onRunsSwept?.(recordSweptRuns);
       this.claims = new TableClaims(repository);
       this.committer = new ManifestCommitter({
          repository,
@@ -944,7 +1008,7 @@ export class MaterializationService {
             ? (pkg.getPackageMetadata().scope ?? "package")
             : null;
 
-      const buildInstructions = options.buildInstructions;
+      let buildInstructions = options.buildInstructions;
       const orchestrated = buildInstructions !== undefined;
       // A package or version bound to a host manifest serves the host's
       // tables, and a version a host has bound serves its manifest or live
@@ -1003,6 +1067,12 @@ export class MaterializationService {
                `The build plan of package ${packageName} could not be derived, so the build instructions cannot be checked against it. Reload the package to derive it again.`,
             );
          }
+         buildInstructions = ignoringManagedDestinations(
+            buildInstructions!,
+            pkg.getBuildPlan(),
+            environment,
+            packageName,
+         );
          // An extract's instructions are held to the extract contract (its
          // generation, table, destination, mode and the entries it starts
          // from); the rest to the build plan's.
@@ -1323,6 +1393,12 @@ export class MaterializationService {
          );
          const { instructions } = derived;
          await this.claimRunTables(run, target, instructions, state);
+         // This run derived the package's plan again, and has recorded what
+         // it writes: what the package's swept runs owe goes now.
+         await this.reclaimSweptRunTables(environmentName, packageName, {
+            id,
+            writes: instructions.map((i) => i.physicalTableName),
+         });
 
          telemetry.started(
             runTriggerOf({
@@ -1434,6 +1510,36 @@ export class MaterializationService {
          this.buildsInFlight.set(id, entry);
       }
       entry.tables.push(table);
+   }
+
+   /**
+    * Give back the tables the package's swept runs wrote
+    * (Reclaimer.reclaimSweptRunTables), keeping the ones this process's runs
+    * of it are writing. Called each time the package's build plan is
+    * derived: by its load (main_server.ts) and by each of its runs, `run`,
+    * whose own tables are kept whether or not its record names them (an
+    * orchestrated run's records none). Never throws.
+    */
+   reclaimSweptRunTables(
+      environmentName: string,
+      packageName: string,
+      run?: { id: string; writes: readonly string[] },
+   ): Promise<void> {
+      return this.reclaimer.reclaimSweptRunTables({
+         environmentName,
+         packageName,
+         ...(run ? { runId: run.id } : {}),
+         inFlight: () => [
+            ...(run?.writes ?? []),
+            ...[...this.buildsInFlight.values()]
+               .filter(
+                  (other) =>
+                     other.environmentName === environmentName &&
+                     other.packageName === packageName,
+               )
+               .flatMap((other) => other.tables),
+         ],
+      });
    }
 
    /**
@@ -1557,7 +1663,7 @@ export class MaterializationService {
          throw new BadRequestError(
             `Package ${packageName} is not built: ` +
                (invalid
-                  ? `its files carry an invalid materialization annotation, which its load refuses:\n${invalid}`
+                  ? `its files carry an invalid annotation, which its load refuses:\n${invalid}`
                   : "its files changed and its last reload refused them, " +
                     "so it serves an older model") +
                `\nFix the files and reload the package, then run again.`,
@@ -1718,7 +1824,7 @@ export class MaterializationService {
                      incrementalPriors,
                   },
                ),
-            () => pkg.incompatibleTables?.(priorEntries) ?? new Set(),
+            () => incompatibleTablesOf(pkg, priorEntries),
             hold,
             packageName,
          ));
@@ -1847,6 +1953,10 @@ export class MaterializationService {
                packageName,
                id,
                instructions,
+               {
+                  supersede: true,
+                  targets: writeTargetsFor(pkg.getBuildPlan(), instructions),
+               },
             );
          }
          state.markedShared = true;
@@ -1873,6 +1983,19 @@ export class MaterializationService {
                supersede: false,
                targets: writeTargetsFor(pkg.getBuildPlan(), instructions),
             },
+         );
+      } else if (!orchestrated && instructions.length > 0) {
+         // An unversioned package's auto-run holds the package's one slot,
+         // so no other run writes its tables. It records where each lives
+         // all the same, as every auto-run does: a sweep that fails the run
+         // mid-way leaves them to the next plan derivation
+         // (Reclaimer.reclaimSweptRunTables).
+         await this.claims.recordTargets(
+            environmentId,
+            packageName,
+            id,
+            instructions,
+            writeTargetsFor(pkg.getBuildPlan(), instructions),
          );
       }
    }
@@ -1912,6 +2035,10 @@ export class MaterializationService {
          reseedInRun: !run.orchestrated,
          storedRead: (order) =>
             storedReadFor(order, run, target, derived, built),
+         buildMetadata: {
+            packageMaterialization: target.pkg.getMaterializationConfig(),
+            context: runQueryContext(run),
+         },
       });
       const entries = { ...built.entries, ...extracts.entries };
       const failures = { ...built.failures, ...extracts.failures };
@@ -2007,7 +2134,8 @@ export class MaterializationService {
          // Fresh on each ask: a run committed since the run began may name
          // the table.
          packageRuns: async () =>
-            (await this.repository.listMaterializations(
+            (await readRunHistory(
+               this.repository,
                environmentId,
                packageName,
             )) ?? [],
@@ -2314,7 +2442,8 @@ export class MaterializationService {
       let runs: Materialization[];
       try {
          runs = (
-            (await this.repository.listMaterializations(
+            (await readRunHistory(
+               this.repository,
                environmentId,
                packageName,
             )) ?? []
@@ -2342,10 +2471,8 @@ export class MaterializationService {
       // Read fresh, after the drop: each run's metadata is written back
       // whole, so an older copy would undo what another run wrote since.
       const runs =
-         (await this.repository.listMaterializations(
-            environmentId,
-            packageName,
-         )) ?? [];
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
       for (const run of runs) {
          if (run.id === deletedId) continue;
          const metadata = withoutUniquenessPasses(run.metadata);
@@ -2582,4 +2709,20 @@ export class MaterializationService {
    private resolveEnvironmentId(environmentName: string): Promise<string> {
       return resolveEnvironmentId(this.repository, environmentName);
    }
+}
+
+/**
+ * The tables `pkg` names incompatible with their contracts, which a run
+ * rebuilds in full rather than carry. A host object without the method (one
+ * built against older types, or plain JS) has every table in `prior`
+ * rebuilt: what it cannot say is never carried.
+ */
+export function incompatibleTablesOf(
+   pkg: MaterializationPackage,
+   prior: Readonly<Record<string, ManifestEntry>> | undefined,
+): ReadonlySet<string> {
+   return typeof (pkg as Partial<MaterializationPackage>).incompatibleTables ===
+      "function"
+      ? pkg.incompatibleTables(prior)
+      : new Set(Object.keys(prior ?? {}));
 }

@@ -14,7 +14,10 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { components } from "../../../api";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import type { PlannedExtract } from "../domain/extract_generation";
+import {
+   extractIntoOf,
+   type PlannedExtract,
+} from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
@@ -23,6 +26,7 @@ import { buildExtracts, type ExtractBuildContext } from "./extract_build";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import type { BuildSessionDeps } from "./materialization_build_session";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
+import { withQueryMetadataOn } from "../../../test_helpers/materialization_service_harness";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
@@ -47,6 +51,7 @@ function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
       sourceID: "orders_extract@a.malloy",
       target: "credible.orders",
       connection: "credible",
+      table: "orders",
       address: ADDRESS,
       queryName: "orders_extract",
       modelPath: "a.malloy",
@@ -266,7 +271,7 @@ describe("what an extract build reports", () => {
       );
       const failed = await build(planned(), 1, ctx);
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
          extractFinding: finding,
          reason: finding.message,
          retryable: false,
@@ -320,7 +325,10 @@ describe("what an extract build reports", () => {
             }),
          );
          expect(failed.failure?.retryable).toBe(retryable);
-         expect(failed.failure?.code).toBe(code);
+         expect(failed.failure?.code).toBe(
+            code === undefined ? undefined : "extract_finding",
+         );
+         expect(failed.failure?.extractFinding?.code).toBe(code);
       },
    );
 
@@ -368,7 +376,8 @@ describe("what an extract build reports", () => {
          g1,
       );
       expect(keys.failure).toMatchObject({
-         code: "extract-merge-key-invalid",
+         code: "extract_finding",
+         extractFinding: { code: "extract-merge-key-not-unique", fix: [] },
          reason:
             'orders_extract\'s merge_key="id" is not unique in the delta of generation 2: a merge needs a key that is non-null and unique within each delta, so 2 was not written',
          retryable: false,
@@ -644,7 +653,12 @@ describe("a commit whose reply was lost", () => {
             context(() => ROWS),
          );
          expect(failed.failure).toMatchObject({
-            code: "extract-build-conflict",
+            code: "extract_finding",
+            extractFinding: {
+               code: "extract-build-conflict",
+               fix: [],
+               into: extractIntoOf(planned()),
+            },
             retryable: true,
          });
       } finally {
@@ -680,7 +694,8 @@ describe("a commit whose reply was lost", () => {
             context(() => ROWS),
          );
          expect(failed.failure).toMatchObject({
-            code: "extract-generation-unconfirmed",
+            code: "extract_finding",
+            extractFinding: { code: "extract-generation-unconfirmed", fix: [] },
             reason: `generation 1 of ${ADDRESS} committed, but its snapshot could not be confirmed: build generation 2 next, and never build 1 again`,
             retryable: false,
          });
@@ -716,12 +731,234 @@ describe("a commit whose reply was lost", () => {
             context(() => ROWS),
          );
          expect(failed.failure).toMatchObject({
-            code: "extract-generation-unconfirmed",
+            code: "extract_finding",
+            extractFinding: { code: "extract-generation-unconfirmed", fix: [] },
             retryable: false,
          });
       } finally {
          spy.mockRestore();
       }
+   });
+});
+
+describe("a chained full generation, and a cancel after COMMIT", () => {
+   const DOWN = "daily__x0123456789abcdef";
+
+   /** `orders`, and `daily`, chained on it: built together, upstream first. */
+   async function buildChain(
+      ctx: ExtractBuildContext,
+   ): Promise<Awaited<ReturnType<typeof build>>> {
+      const up = planned();
+      const down = planned({
+         sourceEntityId: DOWN,
+         sourceID: "daily_extract@a.malloy",
+         target: "credible.daily",
+         address: DOWN,
+         queryName: "daily_extract",
+         originConnection: "credible",
+         originDialect: "duckdb",
+         sql: `SELECT base."id" AS "id" FROM "lake"."main"."${ADDRESS}" AS base`,
+         columns: [{ name: "id", type: "number" }],
+         upstreams: ["credible.orders"],
+         upstreamAddresses: { "credible.orders": ADDRESS },
+      });
+      const checked = checkExtractInstructions(
+         [up, down].map((p) => ({
+            sourceEntityId: p.sourceEntityId,
+            materializedTableId: `m-${p.address}`,
+            physicalTableName: `${p.address}__g1`,
+            destination: "lake",
+            extract: { generation: 1 },
+         })),
+         [up, down],
+      );
+      expect(checked.problems).toEqual([]);
+      // The extract schema is `main` here, so no other schema is managed.
+      const result = await buildExtracts(checked.extracts, {
+         ...ctx,
+         managedSchemas: async () => new Set(),
+      });
+      return {
+         entry: result.entries[DOWN],
+         failure: result.failures[DOWN],
+      };
+   }
+
+   /** Make `address`'s tagged COMMIT do `then` instead of answering. */
+   function onCommitOf(
+      address: string,
+      then: (commit: () => Promise<unknown>) => Promise<unknown>,
+   ) {
+      const original = DuckDBConnection.prototype.runSQL;
+      let tagged = false;
+      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
+         async function (
+            this: DuckDBConnection,
+            sql: string,
+            ...rest: never[]
+         ) {
+            if (sql.includes("set_commit_message") && sql.includes(address)) {
+               tagged = true;
+            }
+            if (tagged && sql === "COMMIT") {
+               tagged = false;
+               return then(() => original.call(this, sql, ...rest));
+            }
+            return original.call(this, sql, ...rest);
+         } as typeof original,
+      );
+   }
+
+   it("reports a chained generation whose own commit landed though its reply was lost", async () => {
+      const spy = onCommitOf(DOWN, async (commit) => {
+         await commit();
+         throw new Error("server closed the connection unexpectedly");
+      });
+      try {
+         const built = await buildChain(context(() => ROWS));
+         expect(built.failure).toBeUndefined();
+         expect(typeof built.entry?.extract?.snapshot).toBe("number");
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("reports a generation whose run was cancelled just after its COMMIT returned", async () => {
+      for (const which of ["origin", "chained"] as const) {
+         lake.restore();
+         lake = await fileLake();
+         const cancel = new AbortController();
+         const spy = onCommitOf(
+            which === "origin" ? ADDRESS : DOWN,
+            async (commit) => {
+               const answered = await commit();
+               cancel.abort();
+               return answered;
+            },
+         );
+         try {
+            const ctx = context(() => ROWS, { signal: cancel.signal });
+            const built =
+               which === "origin"
+                  ? await build(planned(), 1, ctx)
+                  : await buildChain(ctx);
+            expect([which, built.failure === undefined]).toEqual([which, true]);
+            expect(typeof built.entry?.extract?.snapshot).toBe("number");
+         } finally {
+            spy.mockRestore();
+         }
+      }
+   });
+});
+
+describe("an extract build's origin reads", () => {
+   withQueryMetadataOn();
+
+   /** A context whose origin read records the metadata each read carries. */
+   function tagged(bags: unknown[]): ExtractBuildContext {
+      return context(() => ROWS, {
+         environment: {
+            getApiConnection: () =>
+               ({
+                  name: "pg",
+                  type: "postgres",
+                  queryMetadata: { deployment: "eu", billing: "self" },
+                  queryMetadataEnforced: { billing: "cc-1" },
+               }) as never,
+            getStorageDestination: () => lake.destination,
+            getEnvironmentPath: () => lake.environmentPath,
+         },
+         buildMetadata: {
+            packageMaterialization: {
+               queryMetadata: { team: "finance", billing: "team" },
+            } as never,
+            context: { queryClass: "materialize", runId: "run-7" },
+         },
+         deps: {
+            ...deps(() => ROWS),
+            read: async (_s, _t, _h, _sql, queryMetadata) => {
+               bags.push(queryMetadata);
+               return { selectSQL: ROWS, jobId: null, cost: null };
+            },
+         },
+      });
+   }
+
+   const expected = {
+      deployment: "eu",
+      team: "finance",
+      // The connection's enforced layer wins over every declared one.
+      billing: "cc-1",
+      class: "materialize",
+      run_id: "run-7",
+      source: "orders_extract",
+   };
+
+   it("carry the run's query metadata, full and incremental, the enforced layer winning", async () => {
+      const bags: unknown[] = [];
+      const p = planned({ incremental: { watermark: "updated_at" } });
+      const first = await build(p, 1, tagged(bags));
+      expect(first.failure).toBeUndefined();
+      const second = await build(p, 2, tagged(bags), first.entry);
+      expect(second.failure).toBeUndefined();
+      expect(bags).toEqual([expected, expected]);
+   });
+
+   it("carry an #(extract)'s query_metadata, hand-written or rewritten from storage=, over the package's, the enforced layer still winning", async () => {
+      const bags: unknown[] = [];
+      const built = await build(
+         planned({ queryMetadata: { team: "growth", billing: "mine" } }),
+         1,
+         tagged(bags),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(bags).toEqual([{ ...expected, team: "growth" }]);
+   });
+
+   it("carry their file's ## and source's #@ query_metadata as a query against that source does: package, file, source, then the #(extract)'s own, the enforced layer still winning", async () => {
+      const bags: unknown[] = [];
+      const built = await build(
+         planned({
+            modelQueryMetadata: {
+               team: "ops",
+               surface: "marts",
+               tier: "model",
+               zone: "model",
+               billing: "model",
+            },
+            sourceQueryMetadata: {
+               tier: "source",
+               zone: "source",
+               billing: "source",
+            },
+            queryMetadata: { zone: "declaration" },
+         }),
+         1,
+         tagged(bags),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(bags).toEqual([
+         {
+            ...expected,
+            team: "ops",
+            surface: "marts",
+            tier: "source",
+            zone: "declaration",
+         },
+      ]);
+   });
+
+   it("carry a hand-written extract's file's ## query_metadata, a context name in it dropped", async () => {
+      const bags: unknown[] = [];
+      const built = await build(
+         planned({
+            modelQueryMetadata: { surface: "marts", run_id: "forged" },
+         }),
+         1,
+         tagged(bags),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(bags).toEqual([{ ...expected, surface: "marts" }]);
    });
 });
 
@@ -740,6 +977,8 @@ describe("a destination's configured metadata schema", () => {
       );
       expect(g1.failure).toBeUndefined();
       expect(typeof g1.entry.extract?.snapshot).toBe("number");
+      // Not incremental: it records no boundary, so names no rule.
+      expect(g1.entry.extract?.markRule).toBeUndefined();
    });
 
    it("extends a generation, its head read in that schema", async () => {
@@ -761,8 +1000,12 @@ describe("a destination's configured metadata schema", () => {
       );
       expect(g2.failure).toBeUndefined();
       expect(g2.entry.extract?.base).toEqual({ generation: 1 });
-      // The range at or past the mark (row 2's) is replaced by what the
-      // stubbed origin answers: row 3 alone.
+      // A zone-less timestamp's boundary, full or delta, is capped twelve
+      // hours behind the build's clock.
+      expect(g1.extract?.markRule).toBe("zoneless_clock_minus_12h");
+      expect(g2.entry.extract?.markRule).toBe("zoneless_clock_minus_12h");
+      // The range from the mark (row 2's) is replaced by what the stubbed
+      // origin answers: row 3 alone.
       expect(await ids(`${ADDRESS}__g1`, g2.entry.extract!.snapshot!)).toEqual([
          1, 3,
       ]);
@@ -776,7 +1019,8 @@ describe("a destination's configured metadata schema", () => {
          context(() => ROWS),
       );
       expect(failed.failure).toMatchObject({
-         code: "extract-generation-unconfirmed",
+         code: "extract_finding",
+         extractFinding: { code: "extract-generation-unconfirmed", fix: [] },
          retryable: false,
       });
    });

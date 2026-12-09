@@ -203,7 +203,7 @@ function namesOutside(
  * An exact call (`ops -> by_carrier`, nothing after it) is also recognized
  * from the compiled result schema (`resultExplore.name`); this reader is the
  * half the schema cannot give, a query that only starts from the view
- * (materialization v2 plan, Ownership, P14). Strips its own input.
+ * Strips its own input.
  */
 export function extractRunViewCall(query?: string): RunViewCall | undefined {
    if (!query) return undefined;

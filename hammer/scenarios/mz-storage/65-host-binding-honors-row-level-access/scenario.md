@@ -84,7 +84,7 @@ given: REGION :: filter<string> is f'US'
 source: base is orders_pg.table('public.hbi_orders')
 
 // Eligible: no given anywhere in its lineage. This one really materializes.
-#@ persist name="hbi_all"
+#(materialize) name="hbi_all"
 source: all_rollup is base -> {
   group_by: region
   aggregate: t is amount.sum()
@@ -100,7 +100,7 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-#@ persist name="hbi_scoped"
+#(materialize) name="hbi_scoped"
 source: scoped_rollup is scoped -> {
   group_by: region
   aggregate: t is amount.sum()
@@ -131,7 +131,7 @@ Expect:
 The positive half, and what separates this scenario from
 `host-binding-of-unplanned-source`: `scoped_rollup` was compiled, EXAMINED, and
 refused — with the tier it would have built under and the reason. There, the
-source carries no `#@ persist` at all, so it is in neither collection. The bind
+source carries no `#(materialize)` at all, so it is in neither collection. The bind
 refuses both the same way: it honors a name only when `plan.sources` holds it as
 eligible, whether or not the plan refused it.
 

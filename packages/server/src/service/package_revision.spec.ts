@@ -133,6 +133,7 @@ describe("Package serving identity", () => {
                   persistedViewBuilds: () => [],
                   servedCopyProblems: () => [],
                   gateLoadWarnings: () => [],
+                  physicalTableReads: () => [],
                   storedColumnTypeMismatches: () => [],
                   getModelDef: () => undefined,
                } as unknown as Model,
@@ -165,10 +166,10 @@ describe("Package serving identity", () => {
       );
    };
 
-   it("reaches the API payload, which is where every caller reads it", () => {
-      const metadata = build().getPackageMetadata();
-      expect(metadata.sourceContentSha).toMatch(/^[0-9a-f]{64}$/);
-      expect(metadata.servedRevision).toBeString();
+   it("reaches the serving state, which is where every caller reads it", () => {
+      const fields = build().getOperationalFields();
+      expect(fields.sourceContentSha).toMatch(/^[0-9a-f]{64}$/);
+      expect(fields.servedRevision).toBeString();
    });
 
    it("gives the same sha to two loads of identical bytes, and a new revision", () => {

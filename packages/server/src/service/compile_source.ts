@@ -6,6 +6,7 @@ import {
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extracts/extract_query_checks";
+import { noteOpenersIn } from "./extracts/extract_scan";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
    GivenValue,
@@ -19,6 +20,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { recordAuthorizeGuardRejection } from "../authorize_metrics";
+import { parseMalloynb } from "./deprecated/malloynb";
+import { compileNotebookCells } from "./model_notebook_cell";
 import { NOTEBOOK_FILE_SUFFIX } from "../constants";
 import {
    AccessDeniedError,
@@ -34,12 +37,12 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
+import { redactSecrets } from "../redaction";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
    safeJoinUnderRoot,
 } from "../path_safety";
-import { UNCODED_REPORT_FINDING } from "../report_metrics";
 import { lazyCounter } from "../telemetry";
 import {
    callerVisibleText,
@@ -54,14 +57,13 @@ import {
 } from "../utils";
 import {
    ANNOTATION_GATE_NEAR_MISS_CODE,
-   ANNOTATION_NEAR_MISS_CODE,
+   ANNOTATION_MALFORMED_ROUTE_CODE,
    annotationNearMisses,
+   indexRuleFindings,
    authoredNotes,
 } from "./annotation_near_miss";
-import {
-   findingSeverity,
-   MATERIALIZATION_NEAR_MISS_CODE,
-} from "./annotation_reader";
+import { findingSeverity, routeOfNote } from "./annotation_reader";
+import { readColumnNote } from "./column_note";
 import { assertNoCallerAuthorizeAnnotation, gateNearMissOf } from "./authorize";
 import type { CallerRegion } from "./caller_joins";
 import { compileDocument, type CompiledDocument } from "./compile_document";
@@ -469,15 +471,17 @@ function assertValidCompileRequest({
          throw err;
       }
    }
-   // A notebook (.malloynb) is markdown + cells, not a model, so compiling
-   // against it only yields a confusing parse error.
+   // A notebook (.malloynb) is markdown + cells. Text appended to it extends
+   // the model its cells compile to, the one /query runs it in; it has no
+   // file text to replace.
    if (
       modelName.endsWith(NOTEBOOK_FILE_SUFFIX) &&
-      (scope !== "package" || source !== undefined)
+      (scope === "file" || (scope === "package" && source !== undefined))
    ) {
       throw new BadRequestError(
-         `Cannot compile against a notebook ("${modelName}"). ` +
-            `/compile takes a .malloy model path.`,
+         `Cannot compile a notebook ("${modelName}") at scope "${scope}". ` +
+            `Fix: use scope "append" to check text against the notebook's ` +
+            `cells, or name a .malloy model to replace its text.`,
       );
    }
 }
@@ -704,7 +708,9 @@ async function openCompileContext(
 
 /**
  * The append-scope virtual file: the saved model with the caller's text
- * after it, and where that text starts.
+ * after it, and where that text starts. For a notebook it is the caller's
+ * text alone: it extends the model the notebook's cells compile to
+ * (`loadAppendBase`), so its lines are the caller's own.
  */
 async function appendToSavedModel(
    packagePath: string,
@@ -714,12 +720,15 @@ async function appendToSavedModel(
    /** The saved model's text as the package compiles it (its extract targets re-rooted). */
    compiled: (text: string) => Promise<string> = async (text) => text,
 ): Promise<{ fullSource: string; callerRegion: CallerRegion }> {
+   const notebook = modelPath.endsWith(NOTEBOOK_FILE_SUFFIX);
    let modelContent = "";
    try {
       // Confined: a saved model that links out of the package is not read.
-      modelContent = await compiled(
-         await readPackageURL(packagePath, pathToFileURL(modelPath)),
-      );
+      if (!notebook) {
+         modelContent = await compiled(
+            await readPackageURL(packagePath, pathToFileURL(modelPath)),
+         );
+      }
    } catch {
       // Empty content; a missing model is refused by `loadAppendBase`.
    }
@@ -900,19 +909,30 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
    return { ...result, problems };
 }
 
-/** A materialization route, written anywhere in a file's text. */
-const MATERIALIZATION_ROUTE =
-   /#\(\s*(?:rollup|preaggregate|materialize)\b|#@\s*(?:persist|preaggregate)\b/;
+/**
+ * The routes that declare a stored table or an extract: any `#@` note (the
+ * `persist` directive, or a deletion of it), and the bracketed routes in
+ * every spelling Malloy routes.
+ */
+const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
+   "@",
+   "materialize",
+   "rollup",
+   "extract",
+]);
 
 /**
- * Whether the file-scope compile runs the load's materialization checks: the
- * file names a route, or the package already plans a table (which another
- * file may declare over this one's sources).
+ * Whether the file-scope compile runs the load's materialization checks: a
+ * note in the file is on a materialization route, as Malloy routes it, or
+ * the package already plans a table (which another file may declare over
+ * this one's sources). Text that does not parse runs them.
  */
 function declaresMaterialization(ctx: CompileContext): boolean {
+   if (ctx.pkg.getBuildPlan() !== null) return true;
+   const notes = noteOpenersIn(ctx.fullSource);
    return (
-      MATERIALIZATION_ROUTE.test(ctx.fullSource) ||
-      ctx.pkg.getBuildPlan() !== null
+      notes === undefined ||
+      notes.some((text) => MATERIALIZATION_ROUTES.has(routeOfNote(text) ?? ""))
    );
 }
 
@@ -988,7 +1008,7 @@ function loadVerdictProblems(
          } as LogMessage;
       }),
       ...warnings.map((w) => ({
-         ...warningAsProblem(w, w.code ?? UNCODED_REPORT_FINDING),
+         ...warningAsProblem(w, w.code),
          ...(w.model ? { model: w.model } : {}),
       })),
    ];
@@ -1032,7 +1052,12 @@ async function compileAppend(
       await ctx.runEarlyGate();
    }
 
-   return compileVirtualFile(ctx);
+   // A notebook's virtual file holds only the caller's text, so it extends
+   // the notebook's model rather than loading as a model of its own.
+   return compileVirtualFile(
+      ctx,
+      ctx.modelName.endsWith(NOTEBOOK_FILE_SUFFIX) ? appendBase : undefined,
+   );
 }
 
 /**
@@ -1051,7 +1076,9 @@ async function loadAppendBase(
    // resolves and the construct is never classified. So a base model that
    // will not load fails the request rather than lowering the gate.
    try {
-      const appendBase = runtime.loadModel(pathToFileURL(modelPath));
+      const appendBase = modelName.endsWith(NOTEBOOK_FILE_SUFFIX)
+         ? await loadNotebookBase(ctx)
+         : runtime.loadModel(pathToFileURL(modelPath));
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
    } catch (thrown) {
@@ -1088,6 +1115,17 @@ async function loadAppendBase(
                error.problems.map((p) => p.message).join("; "),
          );
       }
+      if (error instanceof ModelCompilationError) {
+         // A notebook's own refusal, such as a cell whose sql() embeds a
+         // gated source. /query on the same notebook answers with this
+         // message, redacted the same way, so it is safe to show here.
+         throw new CompileRefusedError(
+            `Cannot validate the submitted source: the model ` +
+               `"${modelName}" does not compile, so there is nothing ` +
+               `to check the submitted source against. ` +
+               redactSecrets(error.message),
+         );
+      }
       // Missing file, permission, anything else: the caller named a
       // model this server cannot load, which is theirs to correct.
       throw new CompileRefusedError(
@@ -1095,6 +1133,30 @@ async function loadAppendBase(
             `"${modelName}" could not be loaded to check it against.`,
       );
    }
+}
+
+/**
+ * The model a notebook's cells compile to, built as /query builds it: each
+ * Malloy cell extends the one before (`compileNotebookCells`). A notebook
+ * with no Malloy cells is an empty model.
+ */
+async function loadNotebookBase(
+   ctx: CompileContext,
+): Promise<ModelMaterializer> {
+   const { runtime, modelPath, modelName } = ctx;
+   const modelUrl = pathToFileURL(modelPath);
+   // Through the compile's reader: confined to the package, overlay first.
+   const text = await ctx.readText(modelUrl.toString());
+   if (text === undefined) {
+      throw new Error(`Could not read notebook ${modelName}`);
+   }
+   const importBaseURL = new URL(".", modelUrl);
+   const { materializer } = await compileNotebookCells(
+      runtime,
+      importBaseURL,
+      parseMalloynb(text, modelName).statements,
+   );
+   return materializer ?? runtime.loadModel("", { importBaseURL });
 }
 
 // Only a refusal is counted; anything else the gate rethrows is an infrastructure failure.
@@ -1400,6 +1462,8 @@ async function assertViewCallAsServed(ctx: CompileContext): Promise<void> {
 
 async function compileVirtualFile(
    ctx: CompileContext,
+   /** A notebook's model: the virtual file extends it rather than loading alone. */
+   base?: ModelMaterializer,
 ): Promise<CompileSourceResult> {
    const {
       runtime,
@@ -1414,7 +1478,9 @@ async function compileVirtualFile(
       tagProblems,
    } = ctx;
    try {
-      const modelMaterializer = runtime.loadModel(virtualUrl);
+      const modelMaterializer = base
+         ? base.extendModel(virtualUrl)
+         : runtime.loadModel(virtualUrl);
       const model = await modelMaterializer.getModel();
 
       // Resolve the final query's materializer once (if there is one).
@@ -1521,7 +1587,9 @@ async function compileVirtualFile(
       // whole file only, like the lint. Malloy's own `malformed-route` is
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
-         scope === "append" ? [] : nearMissLogMessages(model._modelDef);
+         scope === "append"
+            ? appendedIndexProblems(model._modelDef, ctx.callerRegion)
+            : nearMissLogMessages(model._modelDef);
       // A parameter default publish refuses (a 424 on load), reported as the
       // compile error it is, at every scope: a saved model with one never
       // loaded, so at "append" it is the caller's new text's.
@@ -1691,10 +1759,7 @@ async function compilePackageDryRun(
       );
    }
    for (const warning of reportWarnings) {
-      collect(
-         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
-         warning.model,
-      );
+      collect([warningAsProblem(warning, warning.code)], warning.model);
    }
    // What the load refuses or warns of the package's materialization
    // annotations (an unmergeable rollup, a table name that never builds).
@@ -1879,15 +1944,46 @@ function warningAsProblem(
    warning: Awaited<
       ReturnType<typeof Package.lintWorkerOutcome>
    >["renderTagWarnings"][number],
-   code: string,
+   code: string | undefined,
 ): LogMessage {
    return {
       severity: warning.severity ?? "warn",
       message: warning.subject
          ? `${warning.subject}: ${warning.message}`
          : warning.message,
-      code,
+      ...(code !== undefined ? { code } : {}),
    } as LogMessage;
+}
+
+/**
+ * The index rule's and the `#(column)` check's findings on the caller's
+ * appended text only, as errors, outputs included, as the load reports
+ * them: the saved model's own notes are its load's to report.
+ */
+function appendedIndexProblems(
+   modelDef: ModelDef,
+   region: CallerRegion | undefined,
+): LogMessage[] {
+   if (region?.kind !== "span") return [];
+   const appended = authoredNotes(modelDef).filter(
+      (note) =>
+         note.at?.url === region.url &&
+         note.at.range.start.line >= region.fromLine,
+   );
+   const columnFindings = appended.flatMap((note) =>
+      routeOfNote(note.text.trimStart()) === "column"
+         ? readColumnNote(note.text, note.at).findings
+         : [],
+   );
+   return [...indexRuleFindings(appended), ...columnFindings].map(
+      (finding) =>
+         ({
+            message: `${finding.message}; ${finding.rewrite}`,
+            severity: findingSeverity(finding),
+            code: finding.code,
+            ...(finding.at ? { at: finding.at } : {}),
+         }) as LogMessage,
+   );
 }
 
 /**
@@ -1897,7 +1993,7 @@ function warningAsProblem(
 export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    const notes = authoredNotes(modelDef);
    const gates: LogMessage[] = notes.flatMap((note) => {
-      const message = gateNearMissOf(note.text);
+      const message = note.output ? undefined : gateNearMissOf(note.text);
       return message === undefined
          ? []
          : [
@@ -1909,14 +2005,12 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
               } as LogMessage,
            ];
    });
-   // A near miss of a materialization route fails the load, so the editor
-   // sees it as the error it is; any other near miss is a warning.
+   // A finding that fails the load (a near miss of a materialization route,
+   // an invalid `#(column)`, a misplaced or unparseable note on an owned
+   // route) is the error it is; any other near miss is a warning. A prefix
+   // Malloy cannot route is Malloy's own compile warning already.
    const warnings = annotationNearMisses(notes)
-      .filter(
-         (finding) =>
-            finding.code === ANNOTATION_NEAR_MISS_CODE ||
-            finding.code === MATERIALIZATION_NEAR_MISS_CODE,
-      )
+      .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
       .map((finding) => ({
          message: `${finding.message}; ${finding.rewrite}`,
          severity: findingSeverity(finding),

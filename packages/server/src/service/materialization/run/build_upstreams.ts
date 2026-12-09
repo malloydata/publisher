@@ -218,8 +218,7 @@ export function manifestForCompiler(
  * a stored stop itself (`daily` with `join_one: c is daily_counts`, the latter
  * excluded) that only the compiler reaches.
  *
- * `upstreamReuse` is `reused` whenever the build reads a stored upstream;
- * nothing writes `recomputed` (retained in the schema for older entries).
+ * `upstreamReuse` is `reused` whenever the build reads a stored upstream.
  */
 export function upstreamReuseFromManifest(params: {
    reached: readonly { name: string; sourceID: string }[];
@@ -715,6 +714,12 @@ export function wrongTierDetail(
 export interface BuildEnvironment {
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
+   /**
+    * Every configured storage destination: a managed connection's tables
+    * are written with the credentials of the one over its catalog
+    * (managed_build.ts). Absent in test doubles: none.
+    */
+   listStorageDestinations?(): readonly ApiConnection[];
    getEnvironmentPath(): string;
    /**
     * The configured connections that may share a digest with another

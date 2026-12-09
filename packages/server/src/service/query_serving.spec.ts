@@ -199,7 +199,7 @@ describe("Answer", () => {
 
    it("lets a join-to-rollup answer's query-source table decide whether a failed run degrades (known limitation 26)", () => {
       const rollup = { ...binding("rollup"), kind: "rollup" as const };
-      const source = binding("flights", { freshnessFallback: "fail" });
+      const source = binding("flights", { freshnessFallback: "stale_ok" });
       const answer = answerOf({
          ...rollupRoute,
          extra: legAnswer({

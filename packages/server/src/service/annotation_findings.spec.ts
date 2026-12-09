@@ -131,8 +131,7 @@ describe("an invalid #@ persist annotation fails the load", () => {
          const message = await loadError(
             `${RAW}#@ persist name="t\n${ROLLUP}\n`,
          );
-         expect(message).toContain("model.malloy: ");
-         expect(message).toContain("does not parse");
+         expect(message).toMatch(/model\.malloy line \d+: .*does not parse/);
          expect(message).toContain("[persist-unparseable]");
       },
       { timeout: 30000 },
@@ -221,10 +220,6 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          "a list-valued",
          `${RAW}#@ persist name="t" partition=[category]\n${ROLLUP}\n`,
       ],
-      [
-         "a nested",
-         `${RAW}#@ persist { name="t" partition="category" }\n${ROLLUP}\n`,
-      ],
       ["an otherwise-refused source's", GIVEN_IN_QUERY],
    ])(
       "%s #@ persist partition=, saying to remove it",
@@ -241,12 +236,25 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
    );
 
    it(
-      "an unknown key, with the likely spelling",
+      "a key inside #@ persist { … } on a source, as an old key form alone",
+      async () => {
+         const message = await loadError(
+            `${RAW}#@ persist { name="t" partition="category" }\n${ROLLUP}\n`,
+         );
+         expect(message).toContain("[annotation-old-key-form]");
+         expect(message).not.toContain("[persist-retired-key]");
+         expect(message).not.toContain("[persist-unknown-key]");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "#12: an unknown key, with the likely spelling",
       async () => {
          const message = await loadError(
             `${RAW}#@ persist nmae="t"\n${ROLLUP}\n`,
          );
-         expect(message).toContain("did you mean `name=`?");
+         expect(message).toContain("did you mean `#(materialize) name=`?");
          expect(message).toContain("[persist-unknown-key]");
       },
       { timeout: 30000 },
@@ -400,7 +408,7 @@ describe("annotation findings on a loaded package", () => {
       "codes a pre-aggregation of a field the source hides",
       async () => {
          const pkg = await loadPackage(`${RAW}source: orders is raw extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   private measure: total is amount.sum()
 }
 `);
@@ -518,9 +526,9 @@ source: v2 is raw extend { where: amount > 0 }
             const message =
                await loadError(`${RAW}source: orders is raw extend {
   measure: n is count()
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_a is { group_by: category; aggregate: n }
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_b is { group_by: amount; aggregate: n }
 }
 `);
@@ -690,14 +698,14 @@ describe("the load failure for invalid materialization annotations", () => {
       });
       expect(
          failureOf([
-            finding("preaggregate", "malformed", "rollup-invalid"),
+            finding("preaggregate", "malformed", "preaggregate-retired"),
             finding("materialize", "malformed", "materialize-unparseable"),
             finding("materialize", "unservable", "materialize-not-built"),
             finding("@", "malformed", "persist-unknown-key"),
             finding("@", "unservable", "persist-view-not-built"),
          ]).split("\n"),
       ).toEqual([
-         "m.malloy: rollup-invalid on preaggregate. [rollup-invalid]",
+         "m.malloy: preaggregate-retired on preaggregate. [preaggregate-retired]",
          "m.malloy: materialize-unparseable on materialize. [materialize-unparseable]",
          "m.malloy: persist-unknown-key on @. [persist-unknown-key]",
       ]);

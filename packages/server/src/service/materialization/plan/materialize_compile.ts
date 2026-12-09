@@ -736,6 +736,20 @@ async function compileCompanion(
    // run whose parent build reads the joined source's persisted table checks
    // that table (inline_uniqueness.ts).
    for (const plan of plans) {
+      // The key type probe's SQL, which a build describes and never runs.
+      if (plan.keyTypeProbe) {
+         plan.keyTypeProbe.sql = await materializer
+            .loadQueryByName(plan.keyTypeProbe.queryName)
+            .getSQL()
+            .catch((error: unknown) => {
+               throw new CompanionCompileError(
+                  error,
+                  overlay,
+                  copyOwners,
+                  plan.sourceID,
+               );
+            });
+      }
       for (const check of plan.uniquenessChecks ?? []) {
          check.sql = await materializer
             .loadQueryByName(check.queryName)
@@ -1381,6 +1395,24 @@ interface CompileProblem {
    at?: { url?: unknown; range?: { start?: { line?: unknown } } };
 }
 
+/** A compile failure's problems, as Malloy reports them. */
+function problemsOf(
+   failure: Pick<CompanionCompileError, "error">,
+): CompileProblem[] {
+   return ((failure.error as { problems?: unknown } | null)?.problems ??
+      []) as CompileProblem[];
+}
+
+/** The problems Malloy names a file for, in order. */
+function locatedProblems(
+   problems: CompileProblem[],
+): (CompileProblem & { at: { url: string } })[] {
+   return problems.filter(
+      (p): p is CompileProblem & { at: { url: string } } =>
+         typeof p?.at?.url === "string",
+   );
+}
+
 /**
  * The planned source whose generated text a companion's compile failure is
  * in, by sourceID, or undefined when it cannot be told. A problem in a build
@@ -1395,12 +1427,7 @@ function failingSourceOf(
    plans: readonly MaterializePlan[],
 ): string | undefined {
    if (failure.sourceID !== undefined) return failure.sourceID;
-   const problems = ((failure.error as { problems?: unknown } | null)
-      ?.problems ?? []) as CompileProblem[];
-   const located = problems.filter(
-      (p): p is CompileProblem & { at: { url: string } } =>
-         typeof p?.at?.url === "string",
-   );
+   const located = locatedProblems(problemsOf(failure));
    const inCopy = located.find((p) => failure.copyOwners.has(p.at.url));
    if (inCopy) return failure.copyOwners.get(inCopy.at.url);
    const names = plans.map((plan) => ({
@@ -1447,8 +1474,7 @@ function copyOmissions(
       ([, id]) => id === plan.sourceID,
    )?.[0];
    if (url === undefined) return [];
-   const problems = ((failure.error as { problems?: unknown } | null)
-      ?.problems ?? []) as CompileProblem[];
+   const problems = problemsOf(failure);
    const key = (d: TermUse) =>
       `${d.url}:${d.range.start.line}:${d.range.start.character}`;
    const seen = new Set((plan.buildsOver?.omit ?? []).map(key));
@@ -1470,13 +1496,51 @@ function copyOmissions(
    return out;
 }
 
-/** The first problem's message, or the error's own, for a refusal reason. */
-function firstProblem(failure: CompanionCompileError): string {
-   const [problem] = ((failure.error as { problems?: unknown } | null)
-      ?.problems ?? []) as CompileProblem[];
-   const message =
-      typeof problem?.message === "string" ? problem.message : failure.message;
-   return message.split("\n")[0];
+/**
+ * The compile problem a failure is logged and refused with: the first
+ * problem Malloy located, or, when none is located, the first problem, or
+ * the error's own message. Its message is its first line; `file` and `line`
+ * (1-based) are where that same problem is, never another's. `file` is a
+ * generated file (a companion, a level file or a build copy) or an author's:
+ * a problem in generated text is blamed on the plan its line names, which
+ * need not be the plan whose compile wrote that file, so the log says which
+ * file it was. Never the line's text, which can hold a `sql()` block.
+ */
+export function compileProblemOf(
+   failure: Pick<CompanionCompileError, "error" | "message">,
+): {
+   message: string;
+   file?: string;
+   line?: number;
+} {
+   const problems = problemsOf(failure);
+   const problem = locatedProblems(problems)[0] ?? problems[0];
+   const message = (
+      typeof problem?.message === "string" ? problem.message : failure.message
+   ).split("\n")[0];
+   const url = problem?.at?.url;
+   const line = problem?.at?.range?.start?.line;
+   return {
+      message,
+      ...(typeof url === "string" ? { file: url } : {}),
+      ...(typeof url === "string" && typeof line === "number"
+         ? { line: line + 1 }
+         : {}),
+   };
+}
+
+/** The log fields of {@link compileProblemOf}. */
+function compileProblemFields(failure: CompanionCompileError): {
+   problem: string;
+   problemFile?: string;
+   problemLine?: number;
+} {
+   const { message, file, line } = compileProblemOf(failure);
+   return {
+      problem: message,
+      ...(file !== undefined ? { problemFile: file } : {}),
+      ...(line !== undefined ? { problemLine: line } : {}),
+   };
 }
 
 /**
@@ -1602,12 +1666,18 @@ function nextRound(
          "warn",
          "extension_not_over_parent",
          "An extension table of a #(materialize) model did not compile over its parent's build source; it is refused",
-         { modelPath, sourceName: plan.sourceName, code: errorCodeOf(error) },
+         {
+            modelPath,
+            sourceName: plan.sourceName,
+            count: 1,
+            code: errorCodeOf(error),
+            ...compileProblemFields(error),
+         },
       );
       ctx.refuse(
          unchainedRefusal(
             plan,
-            `whose table its build does not compile over: ${firstProblem(error)}`,
+            `whose table its build does not compile over: ${compileProblemOf(error).message}`,
          ),
       );
       return plans.filter((p) => p !== plan);
@@ -1617,7 +1687,12 @@ function nextRound(
          "error",
          "generated_build_failed",
          "A #(materialize) source's generated build did not compile; it is not built, and the model's other sources are",
-         { modelPath, sourceName: plan.sourceName, code: errorCodeOf(error) },
+         {
+            modelPath,
+            sourceName: plan.sourceName,
+            code: errorCodeOf(error),
+            ...compileProblemFields(error),
+         },
       );
       ctx.refuse({
          sourceName: plan.sourceName,
@@ -1630,7 +1705,7 @@ function nextRound(
          },
          reason:
             "its generated build did not compile, so it is not built " +
-            `(a Publisher bug; please report it): ${firstProblem(error)}`,
+            `(a Publisher bug; please report it): ${compileProblemOf(error).message}`,
       });
       return plans.filter((p) => p !== plan);
    }
@@ -1639,16 +1714,21 @@ function nextRound(
       // refused, never built over the raw chain.
       reportPlanDiagnostic(
          "warn",
-         "extensions_not_over_parents",
+         "extension_not_over_parent",
          "Extension tables of a #(materialize) model did not compile over their parents' build sources; they are refused",
-         { modelPath, code: errorCodeOf(error) },
+         {
+            modelPath,
+            count: plans.filter((p) => p.buildsOver).length,
+            code: errorCodeOf(error),
+            ...compileProblemFields(error),
+         },
       );
       for (const p of plans.filter((q) => q.buildsOver)) {
          ctx.refuse(
             unchainedRefusal(
                p,
                `and the model's builds over their parents' tables do not ` +
-                  `compile: ${firstProblem(error)}`,
+                  `compile: ${compileProblemOf(error).message}`,
             ),
          );
       }

@@ -197,8 +197,11 @@ const heldDownScopes = new Map<
    string,
    { source: HeldDownSource; dead?: DuckDBActiveInstance }
 >();
-/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so only an edit of it, which changes the key, clears it. Not listed as held down: a restart reruns the crash. */
-const setupCrashes = new Map<string, "INTERNAL" | "FATAL">();
+/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so an edit of it, which changes the key, clears it. Process memory, so a restart clears it too, and usually reruns the crash; not listed as held down. */
+const setupCrashes = new Map<
+   string,
+   { fatalType: "INTERNAL" | "FATAL"; connection: string }
+>();
 /** Dead instances whose lost connection is already logged. */
 const lostLogged = new WeakSet<DuckDBActiveInstance>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
@@ -1024,6 +1027,56 @@ function describeScope(scope: string): HeldDownConnection {
    return { owner, root, connection, kind };
 }
 
+/**
+ * Whether `connection` was built for a storage destination: inside a
+ * {@link withDuckDBIsolationScope} whose owner is `destination`, as every
+ * member of a destination's session pool is. False for a connection that has
+ * not opened yet, and for every connection when the db-duckdb internals this
+ * module patches have changed shape ({@link dbDuckDBInternalsMatch}).
+ */
+export function isStorageDestinationConnection(connection: unknown): boolean {
+   const scope = connectionScopes.get(connection as object);
+   return scope !== undefined && describeScope(scope).owner === "destination";
+}
+
+/** Every owner {@link openDuckDBInstancesByOwner} reports, so each has a series even at 0. */
+const INSTANCE_OWNERS: readonly (
+   | DuckDBIsolationScope["owner"]
+   | typeof UNSCOPED
+)[] = ["environment", "destination", "package", "session", UNSCOPED];
+
+/**
+ * The open DuckDB instances of this thread, each counted once whatever
+ * aliases it is cached under, by the owner of the isolation scope it was
+ * opened for (`unscoped` for one opened outside any). Every owner is in the
+ * map, at 0 when it has none. Package loads run in worker threads, each with
+ * its own instance cache, so their sandboxes are not counted; a storage
+ * destination's instances live in the main thread and all are. Publisher's
+ * own metadata store is not a db-duckdb instance and is not counted.
+ *
+ * Read at every metrics scrape, so it never throws: when db-duckdb's
+ * instance cache is not where this module expects it, every owner reads 0.
+ */
+export function openDuckDBInstancesByOwner(): Map<string, number> {
+   const counts = new Map<string, number>(
+      INSTANCE_OWNERS.map((owner) => [owner, 0]),
+   );
+   if (!hasActiveDBs()) return counts;
+   try {
+      for (const activeDB of new Set(
+         Object.values(DuckDBConnection.activeDBs),
+      )) {
+         const scope = instanceScopes.get(activeDB);
+         const owner =
+            scope === undefined ? UNSCOPED : describeScope(scope).owner;
+         counts.set(owner, (counts.get(owner) ?? 0) + 1);
+      }
+   } catch {
+      return new Map(INSTANCE_OWNERS.map((owner) => [owner, 0]));
+   }
+   return counts;
+}
+
 /** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
 export function heldDownConnections(): HeldDownConnection[] {
    return [...heldDownScopes.keys()].map(describeScope);
@@ -1055,7 +1108,7 @@ function holdDown(
          ? "A DuckDB connection is refused until the instance draining on its file closes"
          : "A DuckDB connection is down until the server restarts; an edit that opens it under a new file or share key frees it, a refused one stays refused",
       {
-         code: "duckdb_connection_unrecoverable",
+         code: "duckdb_instance_unrecoverable",
          source,
          ...describeScope(scope),
          instance: duckDBInstanceId(undefined, dead.instance),
@@ -1084,7 +1137,7 @@ export function logSetupCrash(
    logger.error(
       scope.owner === "package"
          ? "A package's DuckDB sandbox setup crashed its database engine; its lookups fail until the package is loaded again"
-         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited",
+         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited or the server restarts",
       { code: "duckdb_connection_setup_crashed", fatalType, ...scope },
    );
 }
@@ -1097,7 +1150,7 @@ export function latchSetupCrash(
 ): void {
    if (setupCrashes.has(key)) return;
    const fatalType = fatalErrorType(killer);
-   setupCrashes.set(key, fatalType);
+   setupCrashes.set(key, { fatalType, connection: scope.connection });
    logSetupCrash(scope, fatalType);
 }
 
@@ -1105,10 +1158,10 @@ export function latchSetupCrash(
 export function setupCrashOf(
    key: string,
 ): ConnectionSetupCrashedError | undefined {
-   const fatalType = setupCrashes.get(key);
-   return fatalType === undefined
+   const crash = setupCrashes.get(key);
+   return crash === undefined
       ? undefined
-      : new ConnectionSetupCrashedError(fatalType);
+      : new ConnectionSetupCrashedError(crash.fatalType, crash.connection);
 }
 
 /**

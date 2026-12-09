@@ -151,6 +151,18 @@ source: ops is orders include {
       ]);
    });
 
+   it("refuses a quoted top-level key with a dot in its name, which is no freshness key", async () => {
+      const { refused } = await plan({
+         "orders.malloy": `source: orders is ${ROWS} extend {
+  #(rollup) grain=["category"] \`bogus.key\`="x"
+  measure: a is amount.sum()
+}`,
+      });
+      expect(refused.map((r) => [r.measure, r.code])).toEqual([
+         ["a", "rollup-unknown-key"],
+      ]);
+   });
+
    it("names only the keys it reads, never a retired storage=, and refuses an empty one", async () => {
       const { refused } = await plan({
          "orders.malloy": `source: orders is ${ROWS} extend {
@@ -989,68 +1001,27 @@ source: orders is ${ROWS} extend {
    });
 });
 
-describe("v1 #@ preaggregate read as the rollup leg's declarations (the v1 cutover's G4)", () => {
-   const V1 = `##! experimental.persistence
-source: orders is ${ROWS} extend {
-  dimension: order_day is order_time.day
-  #@ preaggregate grain="category"
-  #@ preaggregate grain="order_day, category"
-  measure: total is amount.sum()
-  #@ preaggregate grain="category"
-  #@ -preaggregate
-  measure: n is count()
-}`;
-
-   async function planV1(readsPreaggregateLines: boolean) {
-      const modelDef = await mz.compile({ "orders.malloy": V1 });
-      return planModelRollups(SourceMap.of(modelDef), {
-         packageRelativeSourceID: (id) => id.replace("file:///pkg/", ""),
-         readsPreaggregateLines,
-      });
-   }
-
-   it("plans each v1 grain as a rollup, negation applied", async () => {
-      const { plans, refused } = await planV1(true);
-      expect(refused).toEqual([]);
-      expect(
-         plans.map((p) => [p.grainDimensions, p.measures.map((m) => m.name)]),
-      ).toEqual([
-         [["category"], ["total"]],
-         [["category", "order_day"], ["total"]],
-      ]);
-      // Under the v2 rollup's name: a v1 rollup rebuilds once (decision 3).
-      expect(plans[0]?.rollupSourceName).toBe(
-         rollupName("orders", "orders@orders.malloy", ["category"], {}),
-      );
-   });
-
-   it("reads no v1 line before the cutover", async () => {
-      expect((await planV1(false)).plans).toEqual([]);
-   });
-});
-
-describe("a v1 rollup's container under the v1 cutover", () => {
-   it("inherits its base's #@ persist name= container when its line names none, as v1 places it", async () => {
+describe("a rollup's container", () => {
+   it("inherits its base's #(materialize) name= container when its line names none", async () => {
       const modelDef = await mz.compile({
          "orders.malloy": `##! experimental.persistence
-#@ persist name="analytics.orders_tbl"
+#(materialize) name="analytics.orders_tbl"
 source: orders is ${ROWS} -> {
   select: category, region, amount
 } extend {
   measure:
-    #@ preaggregate grain="region" name="rollups.regional"
+    #(rollup) grain=["region"] name="rollups.regional"
     regional is amount.sum()
   measure:
-    #@ preaggregate grain="category"
+    #(rollup) grain=["category"]
     total is amount.sum()
   measure:
-    #@ preaggregate grain="category, region"
+    #(rollup) grain=["category", "region"]
     both is amount.sum()
 }`,
       });
       const { plans, refused } = planModelRollups(SourceMap.of(modelDef), {
          packageRelativeSourceID: (id) => id.replace("file:///pkg/", ""),
-         readsPreaggregateLines: true,
       });
       expect(refused).toEqual([]);
       expect(
@@ -1065,67 +1036,17 @@ source: orders is ${ROWS} -> {
    });
 });
 
-describe("#(preaggregate), #(rollup)'s deprecated spelling", () => {
-   const model = (route: string) => `source: orders is ${ROWS} extend {
-  ${route} grain=["category"]
-  measure: total is amount.sum()
-  ${route} grain=["category"]
-  measure: order_count is count()
-}`;
-
-   it("plans the same rollups as #(rollup), and warns once per measure naming the spelling it found", async () => {
-      const current = await plan({ "orders.malloy": model("#(rollup)") });
-      const alias = await plan({ "orders.malloy": model("#(preaggregate)") });
-      expect(current.refused).toEqual([]);
-      expect(alias.plans).toEqual(current.plans);
-      expect(alias.refused.map((r) => [r.outcome, r.code, r.measure])).toEqual([
-         ["deprecated", "deprecated-preaggregate-annotation", "total"],
-         ["deprecated", "deprecated-preaggregate-annotation", "order_count"],
-      ]);
-      for (const r of alias.refused) {
-         expect(r.message).toContain("#(preaggregate)");
-         expect(r.message).toContain("Write #(rollup)");
-      }
-   });
-
-   it("refuses both spellings on one measure, failing the load (rollup-invalid)", async () => {
+describe("the retired rollup spellings", () => {
+   it("plans nothing from #(preaggregate) or #@ preaggregate, which the load's annotation scan refuses", async () => {
       const { plans, refused } = await plan({
          "orders.malloy": `source: orders is ${ROWS} extend {
-  #(rollup) grain=["category"]
-  #(preaggregate) grain=["region"]
+  #(preaggregate) grain=["category"]
   measure: total is amount.sum()
+  #@ preaggregate grain="category"
+  measure: n is count()
 }`,
       });
       expect(plans).toEqual([]);
-      expect(refused.map((r) => [r.outcome, r.code, r.measure])).toEqual([
-         ["malformed", "rollup-invalid", "total"],
-      ]);
-      expect(refused[0]?.message).toContain(
-         "both #(rollup) and #(preaggregate)",
-      );
-   });
-
-   it("refuses both spellings on one source, failing the load (rollup-invalid)", async () => {
-      const { refused } = await plan({
-         "orders.malloy": `#(rollup) grain=["category"]
-#(preaggregate) grain=["category"]
-source: orders is ${ROWS} extend {
-  measure: total is amount.sum()
-}`,
-      });
-      expect(refused.map((r) => [r.outcome, r.code])).toContainEqual([
-         "malformed",
-         "rollup-invalid",
-      ]);
-   });
-
-   it("names its malformed lines with #(rollup)'s codes", async () => {
-      const { refused } = await plan({
-         "orders.malloy": `source: orders is ${ROWS} extend {
-  #(preaggregate) grian=["category"]
-  measure: total is amount.sum()
-}`,
-      });
-      expect(refused.map((r) => r.code)).toContain("rollup-unknown-key");
+      expect(refused).toEqual([]);
    });
 });

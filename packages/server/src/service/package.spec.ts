@@ -656,13 +656,13 @@ describe("service/package", () => {
          return pkg;
       };
 
-      it("drops a refused source's entry and keeps its eligible neighbour", () => {
+      it("drops a refused source's entry and keeps its eligible neighbour", async () => {
          const pkg = packageWith({
             eligibleEntityIds: new Set(["eid-eligible"]),
             refused: { "eid-refused": "row_level but not attributed" },
          });
 
-         pkg.materialization().bind({
+         await pkg.materialization().bindCompiled({
             database: {
                "eid-eligible": { tableName: "t_eligible" },
                "eid-refused": { tableName: "t_refused" },
@@ -674,10 +674,10 @@ describe("service/package", () => {
          });
       });
 
-      it("refuses every entry when the build plan could not be computed", () => {
+      it("refuses every entry when the build plan could not be computed", async () => {
          const pkg = packageWith(undefined);
 
-         pkg.materialization().bind({
+         await pkg.materialization().bindCompiled({
             database: {
                "eid-eligible": { tableName: "t_eligible" },
             },
@@ -688,13 +688,13 @@ describe("service/package", () => {
          ).toBeUndefined();
       });
 
-      it("refuses an entry naming a source never examined (absence is not eligibility)", () => {
+      it("refuses an entry naming a source never examined (absence is not eligibility)", async () => {
          const pkg = packageWith({
             eligibleEntityIds: new Set(["eid-known"]),
             refused: {},
          });
 
-         pkg.materialization().bind({
+         await pkg.materialization().bindCompiled({
             database: {
                "eid-known": { tableName: "t_known" },
                "eid-unknown": { tableName: "t_unknown" },
@@ -707,7 +707,17 @@ describe("service/package", () => {
       });
    });
 
+   // The deprecated inline field, on the package's metadata only while
+   // PUBLISHER_PACKAGE_INLINE_FIELDS is on.
    describe("secureGivens", () => {
+      let restoreInline: () => void = () => {};
+      beforeEach(() => {
+         restoreInline = installSettings({
+            env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
+         }).restore;
+      });
+      afterEach(() => restoreInline());
+
       const stubModel = (
          modelPath: string,
          givens: { name: string; type: string; secure?: boolean }[],
@@ -728,6 +738,7 @@ describe("service/package", () => {
             persistedViewBuilds: () => [],
             servedCopyProblems: () => [],
             gateLoadWarnings: () => [],
+            physicalTableReads: () => [],
             storedColumnTypeMismatches: () => [],
             getModelDef: () => undefined,
          }) as unknown as Model;

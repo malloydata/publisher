@@ -44,7 +44,7 @@ given: REGION :: filter<string> is f''
 
 source: orders is orders_pg.table('public.rss_orders')
 
-#@ persist name="rss_by_date"
+#(materialize) name="rss_by_date"
 source: by_date is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -54,7 +54,7 @@ source: scoped is orders extend {
   where: region ~ $REGION
 }
 
-#@ persist name="rss_scoped"
+#(materialize) name="rss_scoped"
 source: scoped_rollup is scoped -> {
   group_by: order_date
   aggregate: t is amount.sum()

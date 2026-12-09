@@ -12,10 +12,8 @@ import {
    BuildPlan,
 } from "../service/materialization/domain/types";
 import type { PackagePlan } from "../service/materialization/domain/package_plan";
-import {
-   CompiledBuildPlan,
-   plannedSources,
-} from "../service/materialization/plan/build_plan";
+import { CompiledBuildPlan } from "../service/materialization/plan/build_plan";
+import { plannedSources } from "../service/materialization/plan/addressing";
 import { setTestAddressForTarget } from "../service/materialization/plan/addressing";
 import type { WorkerBuildPlan } from "../package_load/protocol";
 import type {
@@ -106,9 +104,18 @@ type FakeTagTree = { [key: string]: string | FakeTagTree };
  * build plan uses: `entries()` (scalar `#@ persist` key=value pairs, for
  * deriveAnnotationFields), the path-based `text(...at)` (dotted
  * `freshness.window`, for resolveFreshness) and `tag(...at)` (a property
- * collection — `queryMetadata { … }`, or the `materialization` envelope).
+ * collection — `query_metadata { … }`, or the `materialization` envelope).
  */
-function fakeTagFromTree(tree: FakeTagTree) {
+/** The parts of a tag the readers call, over a plain tree. */
+interface FakeTag {
+   entries(): Generator<[string, FakeTag]>;
+   text(...at: string[]): string | undefined;
+   has(...at: string[]): boolean;
+   array(): undefined;
+   tag(...at: string[]): FakeTag | undefined;
+}
+
+function fakeTagFromTree(tree: FakeTagTree): FakeTag {
    const walk = (at: string[]): string | FakeTagTree | undefined => {
       let node: string | FakeTagTree | undefined = tree;
       for (const segment of at) {
@@ -118,11 +125,15 @@ function fakeTagFromTree(tree: FakeTagTree) {
       return node;
    };
    return {
-      *entries(): Generator<[string, { text(): string | undefined }]> {
+      // Each child is a node of its own, as a real tag's is, so a group is
+      // read through `routeGroup` by walking entries.
+      *entries(): Generator<[string, FakeTag]> {
          for (const [key, value] of Object.entries(tree)) {
             yield [
                key,
-               { text: () => (typeof value === "string" ? value : undefined) },
+               typeof value === "string"
+                  ? { ...fakeTagFromTree({}), text: () => value }
+                  : fakeTagFromTree(value),
             ];
          }
       },
@@ -132,6 +143,10 @@ function fakeTagFromTree(tree: FakeTagTree) {
       },
       has(...at: string[]): boolean {
          return walk(at) !== undefined;
+      },
+      // Every leaf is a scalar: no list-valued key.
+      array(): undefined {
+         return undefined;
       },
       tag(...at: string[]) {
          const node = walk(at);
@@ -157,7 +172,7 @@ function tagTree(pieces: {
    if (pieces.freshness?.freshness) {
       tree.freshness = { ...pieces.freshness.freshness } as FakeTagTree;
    }
-   if (pieces.queryMetadata) tree.queryMetadata = { ...pieces.queryMetadata };
+   if (pieces.queryMetadata) tree.query_metadata = { ...pieces.queryMetadata };
    if (pieces.materialization) {
       const envelope: FakeTagTree = {};
       if (pieces.materialization.freshness?.freshness) {
@@ -190,9 +205,9 @@ export function fakeSource(opts: {
       freshness?: FakeFreshnessSchedule;
       queryMetadata?: Record<string, string>;
    };
-   /** Source-level (`#@ persist queryMetadata.*`) per-query metadata. */
+   /** Source-level (`#@ query_metadata.*`) per-query metadata. */
    queryMetadata?: Record<string, string>;
-   /** Model-file-level bare (`## queryMetadata.*`) per-query metadata. */
+   /** Model-file-level (`## query_metadata.*`) per-query metadata. */
    modelQueryMetadata?: Record<string, string>;
    /**
     * Spy on the args Malloy's SQL generation is handed — chiefly the

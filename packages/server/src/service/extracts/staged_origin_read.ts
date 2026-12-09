@@ -18,24 +18,20 @@
  * cannot hold and DuckDB reads as the same double. Each origin that registers a staged read is
  * characterized against its driver.
  *
- * Rows are written as they arrive, with the file's backpressure, so a large
- * extract is never held in memory. They come from the streamer the origin's
- * connection type registers ({@link ORIGIN_STREAMS}), else from its
- * connection's own `runSQLStream`; an origin with neither is refused, never
- * read through `runSQL`.
+ * Rows are written in batches as they arrive, each write awaited, so a large
+ * extract is never held in memory. They come from the origin connection's
+ * own `runSQLStream`; an origin without one is refused, never read through
+ * `runSQL`.
  */
 
 import type { Connection, StreamingConnection } from "@malloydata/malloy";
-import type { components } from "../../api";
 import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { connectionTypeOf } from "../connection_type";
+import type { QueryMetadata } from "../query_metadata";
 import { quoteIdentifier, sqlStringLiteral } from "../quoting";
-
-type ApiConnection = components["schemas"]["Connection"];
 
 /** One column a staged read loads, and the DuckDB type it is stored as. */
 export interface StagedColumn {
@@ -77,8 +73,16 @@ function jsonValue(_key: string, value: unknown): unknown {
 }
 
 /**
+ * How many characters of staged lines are written to the file at once. Each
+ * batch's write is awaited, which is the stage's backpressure: Bun's
+ * `fs.WriteStream` can leave a write pending with no `drain`, so a stage
+ * waiting on one never ends.
+ */
+const WRITE_BATCH_CHARS = 1024 ** 2;
+
+/**
  * Write `rows`, `columns`' values only, to `file` as newline-delimited JSON,
- * as they arrive. Returns how many it wrote. Only a value the row holds as
+ * in batches as they arrive. Returns how many it wrote. Only a value the row holds as
  * null or undefined is NULL: a row that lacks a column's key fails, since
  * the copy would hold a NULL the origin never had. Keys are read as the
  * row's own (a column named `__proto__`, `constructor` or `toString` is
@@ -91,9 +95,8 @@ export async function stageRows(
    signal?: AbortSignal,
    statfs: (dir: string) => Promise<fs.StatsFs> = fsp.statfs,
 ): Promise<number> {
-   const out = fs.createWriteStream(file, { encoding: "utf8", flags: "wx" });
-   const failed = new Promise<never>((_, reject) => out.once("error", reject));
-   failed.catch(() => undefined);
+   const out = await fsp.open(file, "wx");
+   let batch = "";
    let n = 0;
    let unchecked = 0;
    try {
@@ -117,24 +120,22 @@ export async function stageRows(
             unchecked = 0;
             await assertStagingSpace(path.dirname(file), statfs);
          }
-         if (!out.write(line)) {
-            await Promise.race([
-               new Promise<void>((r) => out.once("drain", () => r())),
-               failed,
-            ]);
+         batch += line;
+         if (batch.length >= WRITE_BATCH_CHARS) {
+            await out.writeFile(batch);
+            batch = "";
          }
          n++;
       }
       // A stream cut short by the abort ends quietly, as if it were whole.
       if (signal?.aborted) throw new Error("the build was cancelled");
-   } finally {
-      await Promise.race([
-         new Promise<void>((resolve, reject) =>
-            out.end((err?: Error | null) => (err ? reject(err) : resolve())),
-         ),
-         failed,
-      ]);
+      await out.writeFile(batch);
+   } catch (error) {
+      // The stage's own failure is what the build reports, not the close's.
+      await out.close().catch(() => undefined);
+      throw error;
    }
+   await out.close();
    return n;
 }
 
@@ -150,61 +151,33 @@ export function stagedSelect(
    return `SELECT ${columns.map((c) => q(c.name)).join(", ")} FROM read_json(${sqlStringLiteral(file)}, format = 'newline_delimited', columns = {${types}})`;
 }
 
-/**
- * Rows of `sql` on the origin, streamed as they arrive: given its Malloy
- * connection and its configuration (absent for a connection the
- * environment does not configure, such as a package's DuckDB sandbox), so a
- * streamer may open a session of its own with what it pins.
- */
-export type OriginRowStream = (
-   connection: Connection,
-   config: ApiConnection | undefined,
-   sql: string,
-   signal?: AbortSignal,
-) => AsyncIterable<Record<string, unknown>>;
-
 /** The origin a staged read runs on. */
 export interface StagedOrigin {
    readonly connection: Connection;
-   /** Its configuration, when the environment configures it. */
-   readonly config?: ApiConnection;
 }
 
 /**
- * A row streamer per origin connection type, for an origin whose Malloy
- * connection does not stream (`runSQLStream`) or whose rows it does not
- * give exactly. Each registers here with one entry. A streamer passes the
- * read's every column through, `__publisher_total` included, and throws on
- * any failure: a stream that ends quietly before its first row reads as an
- * empty read, which no total carried in its rows can catch.
+ * How `origin`'s rows are streamed: its connection's own `runSQLStream`,
+ * undefined when it has none. Never a `runSQL`, which holds every row in
+ * memory and may hand a decimal over as a double.
  */
-export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map();
-
-/** `origin`'s own `runSQLStream`, when its connection has one. */
-function ownStream(origin: Connection): OriginRowStream | undefined {
+function rowStream(
+   origin: Connection,
+):
+   | ((
+        sql: string,
+        signal?: AbortSignal,
+        queryMetadata?: QueryMetadata,
+     ) => AsyncIterable<Record<string, unknown>>)
+   | undefined {
    const c = origin as Partial<StreamingConnection>;
    if (typeof c.runSQLStream !== "function") return undefined;
-   return (_connection, _config, sql, signal) =>
+   return (sql, signal, queryMetadata) =>
       (origin as StreamingConnection).runSQLStream(sql, {
          rowLimit: Number.MAX_SAFE_INTEGER,
          ...(signal ? { abortSignal: signal } : {}),
+         ...(queryMetadata ? { queryMetadata } : {}),
       });
-}
-
-/**
- * How `origin`'s rows are streamed: the streamer its type registers, else
- * its connection's own `runSQLStream`; undefined when neither exists. Never
- * a `runSQL`, which holds every row in memory and may hand a decimal over
- * as a double.
- */
-export function originRowStream(
-   origin: Connection,
-   streams: ReadonlyMap<string, OriginRowStream> = ORIGIN_STREAMS,
-): OriginRowStream | undefined {
-   const type = connectionTypeOf(origin);
-   return (
-      (type !== undefined ? streams.get(type) : undefined) ?? ownStream(origin)
-   );
 }
 
 /** How many staged bytes are written between checks of the disk's free space. */
@@ -286,7 +259,7 @@ const plainSubselect: Subselect = (sql, alias) => ({
  * that ends early ends as if it were whole, so its rows are checked
  * against the total on its first row ({@link StagedReadShortError}). One
  * statement, so no write between two reads and no second run of the
- * query. A registered streamer passes the column through.
+ * query.
  */
 export async function stageOriginRead(
    origin: StagedOrigin,
@@ -295,14 +268,14 @@ export async function stageOriginRead(
    dir: string,
    options: {
       signal?: AbortSignal;
+      /** The query metadata the read carries. */
+      queryMetadata?: QueryMetadata;
       /** How the origin nests a query; a plain subselect by default. */
       subselect?: Subselect;
-      /** Test seam: the registered streamers ({@link ORIGIN_STREAMS}). */
-      streams?: ReadonlyMap<string, OriginRowStream>;
    } = {},
 ): Promise<{ select: string; rows: number }> {
    const { signal } = options;
-   const stream = originRowStream(origin.connection, options.streams);
+   const stream = rowStream(origin.connection);
    if (stream === undefined) {
       throw new Error(
          `${origin.connection.name} cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer`,
@@ -326,7 +299,7 @@ export async function stageOriginRead(
    }
    const file = path.join(dir, `${randomUUID()}.ndjson`);
    const rows = await stageRows(
-      withTotal(stream(origin.connection, origin.config, counted, signal)),
+      withTotal(stream(counted, signal, options.queryMetadata)),
       columns,
       file,
       signal,

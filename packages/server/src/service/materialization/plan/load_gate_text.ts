@@ -10,14 +10,16 @@
  * It carries the `#@ persist name=` values the raw model text refuses, every
  * `malformed` finding, two sources an author's `name=` puts on one table
  * the invalid incremental
- * declarations, and each model's invalid `#@ preaggregate` declarations and
- * misspelled routes, each line with its code.
+ * declarations, and each model's invalid annotations and misspelled routes,
+ * each line with its code.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
    MATERIALIZE_INVALID_CODE,
+   MATERIALIZE_VIEW_INVALID_CODE,
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
@@ -72,6 +74,13 @@ interface GateJudgement {
    versionScoped: boolean;
 }
 
+/** Where a finding is: `model.malloy line 3: `, the parts that are known. */
+function findingWhere(finding: PackageAnnotationFinding): string {
+   const line = finding.at ? `line ${finding.at.range.start.line + 1}` : "";
+   const where = [finding.model, line].filter(Boolean).join(" ");
+   return where ? `${where}: ` : "";
+}
+
 /** Each `malformed` finding as a load failure's line, with its code. */
 export function invalidFindingLines(
    findings: readonly PackageAnnotationFinding[],
@@ -80,7 +89,7 @@ export function invalidFindingLines(
       .filter((finding) => finding.outcome === "malformed")
       .map((finding) =>
          codedLine(
-            `${finding.model ? `${finding.model}: ` : ""}${finding.message}` +
+            `${findingWhere(finding)}${finding.message}` +
                (finding.rewrite ? `; ${finding.rewrite}` : ""),
             finding.code,
          ),
@@ -183,10 +192,10 @@ export function planCollisions(
          subject: colliding.map((m) => m.name).sort()[0],
          message:
             `${what}none is built or served from it and queries on them are ` +
-            `answered live. Give each a distinct #@ persist name=.`,
+            `answered live. Give each a distinct #(materialize) name=.`,
          enforced:
             `${what}the package does not load until each has a distinct ` +
-            `#@ persist name=.`,
+            `#(materialize) name=.`,
       });
    }
    return out;
@@ -240,7 +249,7 @@ function policySourcesOf(
             name: string;
             modelPath?: string;
             dialect?: string;
-            annotationFields?: Record<string, string>;
+            annotationFields?: AnnotationFields;
             sourceEntityId?: string;
          }
       >
@@ -254,7 +263,9 @@ function policySourcesOf(
       .map(([sourceID, source]) => ({
          ...(persistedViews[sourceID] ?? { sourceName: source.name }),
          invalidCode: persistedViews[sourceID]
-            ? PERSIST_VIEW_INVALID_CODE
+            ? persistedViews[sourceID].spelling === "materialize"
+               ? MATERIALIZE_VIEW_INVALID_CODE
+               : PERSIST_VIEW_INVALID_CODE
             : materializePlans?.[sourceID]
               ? MATERIALIZE_INVALID_CODE
               : PERSIST_INVALID_CODE,
@@ -301,7 +312,7 @@ export function collisionGateLines(
 /**
  * The load-failure text of a derived plan, or "" when it is valid: the raw
  * text's `name=` problems, its invalid findings, its collisions and its invalid incremental declarations, then the models'
- * invalid `#@ preaggregate` declarations and near misses. The one text the
+ * invalid annotations and near misses. The one text the
  * load, a run's guard, a re-derivation and a package compile read.
  */
 export function loadGateText(
@@ -383,7 +394,7 @@ export function nearMissGateLines(
       .filter((f) => f.outcome === "malformed")
       .map((f) =>
          codedLine(
-            `${modelPath}: ${f.message}${f.at ? ` (line ${f.at.range.start.line + 1})` : ""}; ${f.rewrite}`,
+            `${modelPath}${f.at ? ` line ${f.at.range.start.line + 1}` : ""}: ${f.message}; ${f.rewrite}`,
             f.code,
          ),
       );

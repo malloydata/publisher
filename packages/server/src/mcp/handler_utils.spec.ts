@@ -469,7 +469,11 @@ describe("getModelForQuery setup failures", () => {
       [
          "back-pressure",
          new ServiceUnavailableError("busy"),
-         { message: "busy", suggestions: [...BACK_PRESSURE_SUGGESTIONS] },
+         {
+            message: "busy",
+            reason: "ADMISSION_REFUSED",
+            suggestions: [...BACK_PRESSURE_SUGGESTIONS],
+         },
       ],
    ];
 

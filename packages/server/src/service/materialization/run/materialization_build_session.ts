@@ -59,7 +59,6 @@ import {
    wideIntegerColumns,
    isCastConversionError,
    keepsWarehouseType,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
    type DeclaredColumn,
 } from "../stored_column_types";
 import { recordStoredColumnTypeMismatch } from "./run_telemetry";
@@ -106,6 +105,7 @@ import {
 } from "../domain/storage_table_path";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
+import { runSQLBounded } from "../../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -1337,7 +1337,8 @@ async function assertDestinationSchemaExists(
 ): Promise<void> {
    const schema = destinationSchemaOf(destinationConnection);
    if (schema === DEFAULT_DESTINATION_SCHEMA) return;
-   const result = await session.runSQL(
+   const result = await runSQLBounded(
+      session,
       `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(attachName)}' ` +
          // DuckDB resolves identifiers case-insensitively, as the CTAS would.
          `AND lower(schema_name) = lower('${escapeSQL(schema)}')`,
@@ -1441,10 +1442,10 @@ export async function createTableWithDeclaredTypes(
       logger.warn(
          "A declared-type cast could not convert a stored value; the build fails",
          {
-            code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-            table: quotedTablePath,
+            finding: "declared_type_cast_failed",
+            physicalTableName: quotedTablePath,
             // Not the message: it quotes the value the cast refused.
-            errorCode,
+            code: errorCode,
          },
       );
       // Not the message either: it reaches the run's failures.
@@ -1479,7 +1480,7 @@ async function computedWideIntegers(
    } catch (err) {
       logger.warn(
          "Could not describe an extract build's computed columns; storing its integers as computed",
-         { errorCode: errorCodeOf(err) },
+         { code: errorCodeOf(err) },
       );
       return [];
    }
@@ -1518,7 +1519,7 @@ async function columnsToCast(
    } catch (err) {
       logger.warn(
          "Could not describe an extract build's source columns; casting every declared column",
-         { errorCode: errorCodeOf(err) },
+         { code: errorCodeOf(err) },
       );
       return declared;
    }
@@ -1663,11 +1664,11 @@ export async function inTransaction<T>(
          // A failed COMMIT has already ended the transaction.
          if (NO_TRANSACTION.test(errMessage(rollbackErr))) {
             logger.debug("No transaction was open to roll back", {
-               table: quotedTablePath,
+               physicalTableName: quotedTablePath,
             });
          } else {
             logger.warn(rollbackFailure, {
-               table: quotedTablePath,
+               physicalTableName: quotedTablePath,
                code: errorCodeOf(rollbackErr),
                // The build's error can quote its SQL or a value; it is
                // rethrown to the run's record.
@@ -1699,7 +1700,7 @@ async function readCollationsOrFail(
    let read: TableCollations | undefined;
    if (batch) {
       try {
-         const result = await session.runSQL(batch.sql);
+         const result = await runSQLBounded(session, batch.sql);
          const rows = Array.isArray(result) ? result : (result.rows ?? []);
          read = batch.collationsOf(rows as Record<string, unknown>[]).get("t");
       } catch {
@@ -1725,14 +1726,15 @@ async function countStoredRows(
    quotedTablePath: string,
 ): Promise<number | null> {
    try {
-      const result = await session.runSQL(
+      const result = await runSQLBounded(
+         session,
          `SELECT count(*) AS n FROM ${quotedTablePath}`,
       );
       const n = Number(resultRows(result)[0]?.n);
       return Number.isFinite(n) ? n : null;
    } catch (error) {
       logger.debug("Could not count a built table's rows", {
-         table: quotedTablePath,
+         physicalTableName: quotedTablePath,
          code: errorCodeOf(error),
       });
       return null;
@@ -1743,7 +1745,7 @@ async function describeTable(
    session: DuckDBConnection,
    quotedTablePath: string,
 ): Promise<WireColumn[]> {
-   const result = await session.runSQL(`DESCRIBE ${quotedTablePath}`);
+   const result = await runSQLBounded(session, `DESCRIBE ${quotedTablePath}`);
    const rows = Array.isArray(result) ? result : (result.rows ?? []);
    const columns: WireColumn[] = [];
    for (const row of rows as Record<string, unknown>[]) {

@@ -6,7 +6,12 @@ import {
    lazyHistogram,
    REQUEST_DURATION_BUCKETS_MS,
 } from "../telemetry";
-import { Connection, RunSQLOptions, TableSourceDef } from "@malloydata/malloy";
+import {
+   Connection,
+   getDialect,
+   RunSQLOptions,
+   TableSourceDef,
+} from "@malloydata/malloy";
 import { PersistSQLResults } from "@malloydata/malloy/connection";
 import { components } from "../api";
 import {
@@ -35,7 +40,7 @@ import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
-import { redactConnectionSecretShapes } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { runWithQueryTimeout } from "../query_timeout";
 import {
    type AccessIdentity,
@@ -56,7 +61,7 @@ import {
    validateDuckdbApiSurface,
    validateReservedAttachNames,
 } from "../service/connection_config";
-import { managedSchemas } from "../service/connection_type";
+import { managedReadSchemas } from "../service/connection_type";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -65,7 +70,6 @@ import {
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
 import {
-   assertNoRawSqlOnBoundConnection,
    assertNotDeclaredTarget,
    MANAGED_DIALECT,
    routeExtractTargets,
@@ -139,6 +143,7 @@ type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
 type ApiSqlSource = components["schemas"]["SqlSource"];
 type ApiTable = components["schemas"]["Table"];
+type ApiColumn = components["schemas"]["Column"];
 type ApiQueryData = components["schemas"]["QueryData"];
 type ApiTemporaryTable = components["schemas"]["TemporaryTable"];
 type ApiSchema = components["schemas"]["Schema"];
@@ -285,8 +290,8 @@ function classifyDriverFailure(error: unknown): Error {
  * A failure running SQL the caller sent: a 502 with the driver's text logged
  * and generalized, unless the database was unreachable (502 with
  * `reason: CONNECTION_FAILED`), rejected the credentials (424 with
- * `reason: CONNECTION_AUTH_FAILED`), or -- Postgres only -- rejected the
- * statement itself (400 with the driver's message, or 404 for a table it does
+ * `reason: CONNECTION_AUTH_FAILED`), or -- Postgres and BigQuery only --
+ * rejected the statement itself (400 with the driver's message, or 404 for a table it does
  * not have).
  */
 function sqlRunFailure(
@@ -570,34 +575,122 @@ function columnNamed<C extends { name: string }>(
 /**
  * `table` with a collation read merged in: each column the read names gains
  * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
- * record's members, which the read does not name, gain neither. The table
- * gains `method`, `asOf`, and `defaultCollation` or `collationUnsupported`.
+ * column the read does not name gains neither. A column the read names that
+ * matches no listed column (a BigQuery field the listing left out: a name
+ * that is not a plain identifier, or one nested deeper than the listing
+ * goes) is added with the `type` Malloy's schema read would give it
+ * ({@link listedTypeOf}), so the answer holds every collation the read found
+ * and a proxy's simulated build can judge every string field.
+ * It goes after its record and that record's members ({@link
+ * withUnlistedMember}), so members still follow their record. Matched
+ * exactly or case-blind, as {@link columnNamed} matches, so no column is
+ * listed twice. The table gains `method`, `asOf`, `relationKind` and
+ * `collationRead` where they were read, and `defaultCollation` or
+ * `collationUnsupported`.
  */
 function mergedCollations(
    table: ApiTable,
    read: ColumnCollations | ForwardedCollations,
+   dialectName: string,
 ): ApiTable {
    const readColumns = read.columns ?? [];
+   const listed = table.columns ?? [];
+   const matched = new Set<(typeof readColumns)[number]>();
+   const merged = listed.map((c): ApiColumn => {
+      const own = c.name ? columnNamed(readColumns, c.name) : undefined;
+      if (!own) return c;
+      matched.add(own);
+      return {
+         ...c,
+         nativeType: own.nativeType,
+         ...(own.collation !== undefined ? { collation: own.collation } : {}),
+         ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
+      };
+   });
+   const unlisted = readColumns.filter(
+      (r) => !matched.has(r) && !listed.some((c) => c.name === r.name),
+   );
+   // A shallower member first, so a deeper one finds its record placed.
+   const byDepth = [...unlisted].sort(
+      (a, b) => a.name.split(".").length - b.name.split(".").length,
+   );
+   const columns = byDepth.reduce<ApiColumn[]>(
+      (out, r) =>
+         withUnlistedMember(out, {
+            name: r.name,
+            type: listedTypeOf(r.nativeType, dialectName),
+            nativeType: r.nativeType,
+            ...(r.collation !== undefined ? { collation: r.collation } : {}),
+            ...(r.storedAsDouble ? { storedAsDouble: true } : {}),
+         }),
+      merged,
+   );
    return {
       ...table,
-      columns: (table.columns ?? []).map((c) => {
-         const own = c.name ? columnNamed(readColumns, c.name) : undefined;
-         if (!own) return c;
-         return {
-            ...c,
-            nativeType: own.nativeType,
-            ...(own.collation !== undefined
-               ? { collation: own.collation }
-               : {}),
-            ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
-         };
-      }),
+      columns,
       method: read.method,
       asOf: read.asOf,
+      ...(read.relationKind !== undefined
+         ? { relationKind: read.relationKind }
+         : {}),
+      ...(read.collationRead !== undefined
+         ? { collationRead: read.collationRead }
+         : {}),
       ...(read.collationUnsupported !== undefined
          ? { collationUnsupported: read.collationUnsupported }
          : { defaultCollation: read.defaultCollation ?? null }),
    };
+}
+
+/**
+ * A column's `type` from its native type, by the rules Malloy's schema read
+ * types a listed column with: `record` for a struct, `array` for an array
+ * (of records or of values), the dialect's type for a scalar, and
+ * `sql native` for a type the dialect does not know. Never `string` for an
+ * unknown type: that would let a query treat a GEOGRAPHY or BYTES value as
+ * text.
+ */
+function listedTypeOf(nativeType: string, dialectName: string): string {
+   if (/^\s*STRUCT\b/i.test(nativeType)) return "record";
+   if (/^\s*ARRAY\b/i.test(nativeType) || /\[\]\s*$/.test(nativeType)) {
+      return "array";
+   }
+   try {
+      return getDialect(dialectName).sqlTypeToMalloyType(nativeType).type;
+   } catch {
+      return "sql native";
+   }
+}
+
+/**
+ * `columns` with `member` added after its record: the column whose name is
+ * the longest that `member`'s name extends by a dot, and every column
+ * listed after it under that name. A member whose record is not listed goes
+ * at the end.
+ */
+function withUnlistedMember<C extends { name?: string }>(
+   columns: readonly C[],
+   member: C,
+): C[] {
+   const name = member.name ?? "";
+   let record = -1;
+   columns.forEach((c, i) => {
+      const own = c.name ?? "";
+      if (
+         own !== "" &&
+         name.startsWith(`${own}.`) &&
+         (record < 0 || own.length > (columns[record].name ?? "").length)
+      ) {
+         record = i;
+      }
+   });
+   if (record < 0) return [...columns, member];
+   const prefix = `${columns[record].name}.`;
+   let at = record + 1;
+   while (at < columns.length && (columns[at].name ?? "").startsWith(prefix)) {
+      at++;
+   }
+   return [...columns.slice(0, at), member, ...columns.slice(at)];
 }
 
 /** How a caller asks for a metadata operation, beyond the table it names. */
@@ -724,26 +817,6 @@ export class ConnectionController {
       return routeExtractTargets(pkg.getMalloyConfig(), connectionName);
    }
 
-   /** Refuse raw SQL at package scope on a connection the package extracts into, before any SQL is read. */
-   private async assertNoPackageExtractRawSql(
-      environment: Environment,
-      connectionName: string,
-      packageName: string | undefined,
-      versionId: VersionRef,
-   ): Promise<void> {
-      if (!packageName) return;
-      assertNoRawSqlOnBoundConnection(
-         await this.packageExtractTargets(
-            environment,
-            connectionName,
-            packageName,
-            versionId,
-         ),
-         connectionName,
-         packageName,
-      );
-   }
-
    /** Refuse a package-scoped read of a declared extract target's table, before anything is read. */
    private async assertNoPackageExtractTarget(
       environment: Environment,
@@ -797,9 +870,8 @@ export class ConnectionController {
       environment: Environment,
       connectionName: string,
    ): ReadonlySet<string> {
-      return managedSchemas(
-         this.getApiConnectionForLookup(environment, connectionName)
-            .ducklakeConnection?.readableSchemas,
+      return managedReadSchemas(
+         this.getApiConnectionForLookup(environment, connectionName),
       );
    }
 
@@ -1146,12 +1218,6 @@ export class ConnectionController {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
-      );
-      await this.assertNoPackageExtractRawSql(
-         environment,
-         connectionName,
-         packageName,
-         versionId,
       );
       const singleSelect = this.singleSelectKind(environment, connectionName);
       if (singleSelect) {
@@ -1619,7 +1685,7 @@ export class ConnectionController {
                : "The catalog's collation read failed",
          };
       }
-      return mergedCollations(table, read);
+      return mergedCollations(table, read, malloyConnection.dialectName);
    }
 
    /**
@@ -1696,12 +1762,6 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
-      await this.assertNoPackageExtractRawSql(
-         environmentForAdmission,
-         connectionName,
-         packageName,
-         versionId,
-      );
 
       // A managed database or a locked-down DuckDB connection runs one SELECT
       // and nothing else (single_select.ts).
@@ -1903,6 +1963,8 @@ export class ConnectionController {
             try {
                return await metered(() =>
                   runFirstAccepted(statements, (sql) =>
+                     // Its rowLimit is the row cap's, set above.
+                     // eslint-disable-next-line no-restricted-syntax
                      malloyConnection.runSQL(sql, optionsWithSignal),
                   ),
                );
@@ -1921,6 +1983,7 @@ export class ConnectionController {
             recordQueryCapExceeded("rows", "connection_sql");
             throw new PayloadTooLargeError(
                `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
+               "rows",
             );
          }
 
@@ -1982,12 +2045,6 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
-      await this.assertNoPackageExtractRawSql(
-         environmentForAdmission,
-         connectionName,
-         packageName,
-         versionId,
-      );
 
       // A CREATE is not a SELECT: refused on a managed database outright.
       if (this.isManagedConnection(environmentForAdmission, connectionName)) {
@@ -2121,7 +2178,7 @@ export class ConnectionController {
             // resolves failures into a ConnectionStatus, so this fires only if
             // it throws before its own catch-all (untestable without a module
             // mock). The redaction that matters is in service/connection.ts.
-            errorMessage: redactConnectionSecretShapes(
+            errorMessage: redactSecrets(
                `Connection test failed: ${
                   error instanceof Error ? error.message : String(error)
                }`,

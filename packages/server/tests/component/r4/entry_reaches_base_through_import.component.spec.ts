@@ -63,7 +63,7 @@ SHAPES.push({
 SHAPES.push({
    label: "gtme's shape: a stored join target, and two files over the base",
    files: {
-      "users.malloy": `#@ persist name="gtm_prospect_users"
+      "users.malloy": `#(materialize) name="gtm_prospect_users"
 source: prospect_users is duckdb.table('users.csv') -> { select: email, is_prospect_user, name }
 `,
       "activity.malloy": `#(materialize) name="activity_t"

@@ -26,7 +26,11 @@
  * author's names and an outside reader sees `order_month`, not a suffixed
  * column. The served copy (the re-root rewriter) drops a stored computed
  * dimension's definition, so the column stands in for it, and carries the
- * dimension's annotations onto the served `type:` declaration. Measures, views
+ * dimension's annotations onto the served `type:` declaration. The one
+ * exception: a computed dimension of the source's own whose name equals a
+ * column's once case is ignored is not stored, since a destination that
+ * ignores case cannot hold both, and the served copy computes it at read
+ * (`materialize_plan.ts`, `withoutCaseFoldedDuplicates`). Measures, views
  * and joins are not stored: the served copy keeps them as written, re-bound
  * over the stored columns.
  *
@@ -102,7 +106,7 @@
  * with one row flag per level above the leaf ({@link pairLevelRowColumn}), and
  * more than one inlined join_many as blocks of one table, one block per path,
  * marked by {@link PAIR_LANE_COLUMN} ({@link pairBlocksSource}); the served
- * copy reads one block per query (served_copy_serve.ts). A path through a
+ * copy reads one block per query (served_copy_pairs.ts). A path through a
  * join_one is refused: live aggregates past it by the joined row's key,
  * however many parents share the row, which no stored row reproduces.
  *
@@ -236,7 +240,7 @@ import {
    stringLiteral,
 } from "../../malloy_text";
 import { buildQueryWindows } from "./rolling_window";
-import { keyCheckPipeline } from "../text/key_check_text";
+import { keyCheckPipeline, keyTypeProbePipeline } from "../text/key_check_text";
 
 /** The route `#(materialize)` is on. */
 export const MATERIALIZE_ROUTE = "materialize";
@@ -329,17 +333,35 @@ function typedNull(type: string): string {
 
 /** One generated build source's `#@ persist` line. */
 function persistLine(plan: MaterializePlan): string {
+   return persistLineOf(plan.persist, plan.mergeKeys);
+}
+
+/** The `#@ persist` line carrying `persist`'s keys, each by its key path, and `mergeKeys` as `merge_key=`. */
+export function persistLineOf(
+   persist: Readonly<Record<string, string>>,
+   mergeKeys?: readonly string[],
+): string {
    // Key paths are CARRIED_KEYS and PLAIN_PROPERTY-checked group properties,
-   // so they are bare-safe; every value is quoted. A fixed order: the carried
-   // keys as listed, then group properties by path.
+   // so they are bare-safe; every value is quoted, and `merge_key=` is a
+   // list. A fixed order: the carried keys as listed, then group properties
+   // by path.
    const rank = (key: string) => {
       const at = (CARRIED_KEYS as readonly string[]).indexOf(key);
       return at >= 0 ? at : CARRIED_KEYS.length;
    };
+   const values: [string, string][] = Object.entries(persist).map(
+      ([key, value]) => [key, annotationValue(value)],
+   );
+   if (mergeKeys !== undefined) {
+      values.push([
+         "merge_key",
+         `[${mergeKeys.map(annotationValue).join(", ")}]`,
+      ]);
+   }
    // malloy-text: each key is a CARRIED_KEYS or PLAIN_PROPERTY-checked bare path, each value annotationValue
-   const keys = Object.entries(plan.persist)
+   const keys = values
       .sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, value]) => `${key}=${annotationValue(value)}`)
+      .map(([key, value]) => `${key}=${value}`)
       .join(" ");
    return keys ? `#@ persist ${keys}` : "#@ persist";
 }
@@ -355,7 +377,7 @@ function selectItem(c: MaterializeColumn): string {
  * A generated build source's body: a `select:` of every stored column, or a
  * pair table's build over them ({@link pairBody}).
  */
-export function buildSourceBody(plan: MaterializePlan): string {
+function buildSourceBody(plan: MaterializePlan): string {
    const select = plan.columns.map(selectItem).join(",\n");
    // A two-sided window's lower bound, its term left out of the build copy,
    // written again from its parts: no literal, so the address never moves.
@@ -557,6 +579,20 @@ function emitUniquenessCheck(check: InlineUniquenessCheck): string {
 }
 
 /**
+ * A plan's key type probe ({@link MaterializePlan.keyTypeProbe}): both
+ * sides of each bigint key, selected over the source the build reads, so a
+ * build can describe the native type each compares in.
+ */
+function emitKeyTypeProbe(plan: MaterializePlan): string[] {
+   const probe = plan.keyTypeProbe;
+   if (!probe) return [];
+   // malloy-text: keyTypeProbePipeline writes its names through identifier and quotedPath
+   return [
+      `query: ${identifier(probe.queryName)} is ${keyTypeProbePipeline(importAlias(plan), probe.keys)}`,
+   ];
+}
+
+/**
  * The import of one uniqueness check's source. A joined source's check reads
  * it from the file that declares it. A pair table's own key check (level 0)
  * reads the source from the file its build reads it from, its build copy when
@@ -586,7 +622,7 @@ function checkAlias(check: InlineUniquenessCheck): string {
 }
 
 /** The alias a generated file imports an author source under. */
-export function importAlias(plan: MaterializePlan): string {
+function importAlias(plan: MaterializePlan): string {
    return `${plan.buildSourceName}__base`;
 }
 
@@ -620,6 +656,7 @@ export function generatedNamesOf(plan: MaterializePlan): string[] {
    return [
       plan.buildSourceName,
       importAlias(plan),
+      ...(plan.keyTypeProbe ? [plan.keyTypeProbe.queryName] : []),
       ...(plan.uniquenessChecks ?? []).flatMap((check) => [
          check.queryName,
          checkAlias(check),
@@ -736,6 +773,7 @@ ${imports.join("\n")}
 ${plans
    .flatMap((plan) => [
       emitBuildSource(plan),
+      ...emitKeyTypeProbe(plan),
       ...(plan.uniquenessChecks ?? []).map(emitUniquenessCheck),
    ])
    .join("\n\n")}
@@ -761,8 +799,8 @@ interface GeneratedBuildFiles {
  * build source cannot sit in the companion (the import would cycle): each
  * depth of a chain gets a level file of its own, written as
  * {@link generateBuildFile} writes a companion (without the uniqueness
- * checks), and the companion imports every generated source from its level
- * and holds the checks. Without a chain, the companion is exactly the text
+ * checks), and the companion imports every generated source and key type
+ * probe from its level and holds the checks. Without a chain, the companion is exactly the text
  * {@link generateBuildFile} writes.
  */
 export function generateBuildFiles(
@@ -799,8 +837,12 @@ export function generateBuildFiles(
       );
       if (text === undefined) continue;
       files.set(name, text);
+      const names = group.flatMap((p) => [
+         p.buildSourceName,
+         ...(p.keyTypeProbe ? [p.keyTypeProbe.queryName] : []),
+      ]);
       imports.push(
-         `import { ${group.map((p) => identifier(p.buildSourceName)).join(", ")} } from ${stringLiteral(name)}`,
+         `import { ${names.map(identifier).join(", ")} } from ${stringLiteral(name)}`,
       );
    }
    const checks = plans.flatMap((plan) => plan.uniquenessChecks ?? []);

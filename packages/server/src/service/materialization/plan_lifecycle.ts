@@ -23,7 +23,7 @@ import {
 } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import { errMessage } from "../../utils";
-import type { BuildPlanPackage } from "./plan/build_plan";
+import type { BuildPlanPackage } from "./domain/plan_input";
 import type {
    AsOfBuildSource,
    DatabaseSourceEligibility,
@@ -557,15 +557,9 @@ export class PlanLifecycle {
                     found,
                  )),
               };
-         recordEligibilityRefusals(
-            derived.ok
-               ? derived.packagePlan.eligibilityRefused
-               : derived.eligibilityRefused,
-         );
          reported = true;
-         reportPlanDiagnostics(derived.diagnostics, this.owner.packageName());
+         reportDerivedPlan(derived, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
-         recordOmissions(derived.packagePlan.plan);
          const record = this.recordOf(derived.packagePlan);
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,
@@ -897,4 +891,42 @@ function withoutChangedConnections(
       ),
       refused,
    };
+}
+
+/**
+ * Report what a derivation found: its eligibility refusals and diagnostics,
+ * and a derived plan's omissions. Once per derivation, whichever thread
+ * derived it, and whether a load adopts it or refuses the package.
+ */
+function reportDerivedPlan(
+   derived:
+      | {
+           ok: true;
+           packagePlan: PackagePlan<PackageAnnotationFinding>;
+           diagnostics: PlanDiagnostic[];
+        }
+      | Extract<NonNullable<LoadPackageOutcome["buildPlan"]>, { ok: false }>,
+   packageName: string,
+): void {
+   recordEligibilityRefusals(
+      derived.ok
+         ? derived.packagePlan.eligibilityRefused
+         : derived.eligibilityRefused,
+   );
+   reportPlanDiagnostics(derived.diagnostics, packageName);
+   if (derived.ok) recordOmissions(derived.packagePlan.plan);
+}
+
+/**
+ * Report a plan the load worker derived for a load it refused
+ * (`LoadPackageOutcome.refused`), as {@link PlanLifecycle.load} reports one a
+ * load adopts.
+ */
+export function reportRefusedLoadPlan(
+   workerPlan: LoadPackageOutcome["buildPlan"],
+   packageName: string,
+): void {
+   if (!workerPlan?.ok) return;
+   reportDerivedPlan(workerPlan, packageName);
+   recordBuildPlanComputeDuration(workerPlan.durationMs, "worker");
 }

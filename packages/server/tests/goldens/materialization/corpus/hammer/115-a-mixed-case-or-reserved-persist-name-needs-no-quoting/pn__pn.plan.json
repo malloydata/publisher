@@ -15,10 +15,82 @@
       }
     ],
     "kinds": {
-      "mixed@<hammer>/pn/pn.malloy": "persist",
-      "reserved@<hammer>/pn/pn.malloy": "persist"
+      "mixed@<hammer>/pn/pn.malloy": "materialize",
+      "reserved@<hammer>/pn/pn.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "mixed@<hammer>/pn/pn.malloy": {
+        "buildSourceName": "mixed__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "OrdersDaily"
+        },
+        "sourceID": "mixed@<hammer>/pn/pn.malloy",
+        "sourceName": "mixed",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "reserved@<hammer>/pn/pn.malloy": {
+        "buildSourceName": "reserved__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          },
+          {
+            "column": "n",
+            "computed": false,
+            "dimension": "n"
+          }
+        ],
+        "persist": {
+          "name": "order"
+        },
+        "sourceID": "reserved@<hammer>/pn/pn.malloy",
+        "sourceName": "reserved",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "n",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "mixed@<hammer>/pn/pn.malloy": {
@@ -77,7 +149,7 @@
         "freshness": null,
         "modelPath": "pn.malloy",
         "name": "mixed",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -87,9 +159,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "2bf93368f93ec56cbf5330260968f708d32d8358e1481cc85525f1bf3cfc64da",
+        "sourceEntityId": "a51ea7715acc059bbbc4cb6e96ac5b06046f3fa5b706b94d2730641fe175680a",
         "sourceID": "mixed@<hammer>/pn/pn.malloy",
-        "sql": "sha256:b554ed61ddcccd23"
+        "sql": "sha256:396756a1dac6012a"
       },
       "reserved@<hammer>/pn/pn.malloy": {
         "annotationFields": {
@@ -114,7 +186,7 @@
         "freshness": null,
         "modelPath": "pn.malloy",
         "name": "reserved",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -124,9 +196,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "a8e819d69e4003aeabb8a41ba2bd20188a4120cd183a0115b867e51bec4e7d6a",
+        "sourceEntityId": "fa038734dd366af9ed31c6a3c5ba118ae2b4064c8faa6e483a47d68454bfd827",
         "sourceID": "reserved@<hammer>/pn/pn.malloy",
-        "sql": "sha256:3cdc8e792f898280"
+        "sql": "sha256:f5163fa9a3f9937c"
       }
     }
   }

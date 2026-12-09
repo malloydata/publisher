@@ -41,10 +41,10 @@ afterAll(() => restoreConnectionTypes());
 const ROWS = `duckdb.sql("select * from (values (1, 'east', 10), (2, 'west', 20)) as t(id, region, amount)")`;
 
 const ORDERS = `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="staging_t"
+#(materialize) name="staging_t"
 source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
 
 source: orders_public is orders extend {
@@ -212,7 +212,7 @@ export { orders_public, top_regions }
       const GATED = `##! experimental { persistence givens }
 given: ROLE :: string[]
 
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
 #(authorize) 'finance' in $ROLE
@@ -311,10 +311,6 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
          severity: "warn",
          reason: "reads_given",
       });
-      // 0.14's one-release alias is gone.
-      expect(
-         warnings.filter((w) => w.code === "persist-source-refused"),
-      ).toEqual([]);
    });
 
    // GET …/status reads the verdicts on every poll: the entry-point walk is
@@ -350,7 +346,7 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
          (s) => s.name === "orders",
       );
       expect(orders).toBeDefined();
-      loaded.pkg.materialization().bind({
+      await loaded.pkg.materialization().bindCompiled({
          database: {
             [orders!.sourceEntityId]: {
                tableName: "orders_t",

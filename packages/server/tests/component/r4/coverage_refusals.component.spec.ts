@@ -12,9 +12,9 @@
  *    warehouse that folds case, and two persisted views that resolve to
  *    one table, each failing the load.
  *  - Rollups: two models' same-named bases rolled up at one grain, whose
- *    hashed names never meet (`rollup_name_collision` does not fire); a
+ *    hashed names never meet, so neither is refused; a
  *    `#(rollup)` whose partial column clashes with a field
- *    (`preaggregate-name-clash`); unmergeable measures, failing the load (v1
+ *    (`rollup-not-built`, `partial_name_collision`); unmergeable measures, failing the load (v1
  *    and v2); a v1 rollup over a
  *    persisted base, served by the rollup leg.
  *  - Warnings: `materialization-unreachable`, for a persisted source nothing
@@ -168,10 +168,10 @@ describe("names an author put on one table", () => {
 
    for (const [label, body, names] of [
       [
-         "two #@ persist names that differ only in case",
-         `#@ persist name="T_east"
+         "two #(materialize) names that differ only in case",
+         `#(materialize) name="T_east"
 source: east is orders_raw -> { where: region = 'east'; select: id, region, amount }
-#@ persist name="t_east"
+#(materialize) name="t_east"
 source: west is orders_raw -> { where: region = 'west'; select: id, region, amount }`,
          ["east", "west"],
       ],
@@ -179,9 +179,9 @@ source: west is orders_raw -> { where: region = 'west'; select: id, region, amou
          "two persisted views at one name=",
          `source: orders is orders_raw extend {
   measure: total is amount.sum()
-  #@ persist name="by_key"
+  #(materialize) name="by_key"
   view: by_region is { group_by: region; aggregate: total }
-  #@ persist name="by_key"
+  #(materialize) name="by_key"
   view: by_status is { group_by: status; aggregate: total }
 }`,
          ["by_key"],
@@ -216,7 +216,7 @@ import "raw.malloy"
 
 source: base is orders_raw extend {
   where: region = '${region}'
-  #@ preaggregate grain="status"
+  #(rollup) grain=["status"]
   measure: total is amount.sum()
 }
 `;
@@ -245,8 +245,8 @@ scenario(
    ],
    {
       // A rollup's name carries a hash of its content, so two rollups of
-      // different content never share a table: rollup_name_collision has
-      // nothing to refuse, and each model reads its own rollup.
+      // different content never share a table: neither is refused, and each
+      // model reads its own rollup.
       "each rollup gets a table of its own, and none is refused": (l) => {
          const names = l.fixture.built.map((b) => b.name);
          expect(names).toHaveLength(2);
@@ -254,7 +254,6 @@ scenario(
          for (const name of names) {
             expect(name).toMatch(/^base__rollup__status__[0-9a-f]{8}$/);
          }
-         expect(codes(l, "persist-source-refused")).toEqual([]);
       },
    },
 );
@@ -320,7 +319,7 @@ source: orders is orders_raw extend {
       await freshLoadPool();
    });
 
-   it("v2 #(rollup) on avg and count_distinct: the load fails, rollup-not-mergeable naming both", async () => {
+   it("#(rollup) on avg and count_distinct: the load fails, rollup-not-mergeable naming both", async () => {
       let error: unknown;
       try {
          const loader = await loadFixture({
@@ -342,39 +341,20 @@ source: orders is orders_raw extend {
       expect(lines.some((l) => l.includes("avg_amount"))).toBe(true);
       expect(lines.some((l) => l.includes("customers"))).toBe(true);
    }, 120_000);
-
-   it("v1 #@ preaggregate on avg: the load fails, naming the measure (non_additive_measure)", async () => {
-      let error: unknown;
-      try {
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            "raw.malloy": RAW_MODEL,
-            "m.malloy": model(`#@ preaggregate grain="status"
-  measure: avg_amount is amount.avg()`),
-         });
-         await loader.dispose();
-      } catch (e) {
-         error = e;
-      }
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain('measure "avg_amount"');
-      expect((error as Error).message).toContain("cannot be merged (`avg`)");
-      expect((error as Error).message).toContain("[rollup-not-mergeable]");
-   }, 120_000);
 });
 
 {
    scenario(
-      "a v1 rollup over a persisted base",
+      "a rollup over a persisted base",
       {
          env: {},
          files: {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="stored_base"
+#(materialize) name="stored_base"
 source: stored_base is orders_raw -> { select: id, region, status, amount } extend {
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
 `,
@@ -402,7 +382,10 @@ source: stored_base is orders_raw -> { select: id, region, status, amount } exte
                         `${v.origin}:${v.verdict}${v.reason ? `:${v.reason}` : ""}`,
                   )
                   .sort();
-               expect(verdicts).toEqual(["persist:serves", "rollup:serves"]);
+               expect(verdicts).toEqual([
+                  "materialize:serves",
+                  "rollup:serves",
+               ]);
                expect(l.fixture.built.map((b) => b.tier)).toEqual([
                   "database",
                   "database",
@@ -429,7 +412,7 @@ scenario(
          "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="published"
+#(materialize) name="published"
 source: published is orders_raw -> { select: id, region, amount } extend {
   measure: total is amount.sum()
 }
@@ -437,7 +420,7 @@ source: published is orders_raw -> { select: id, region, amount } extend {
          "hidden.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="orphan"
+#(materialize) name="orphan"
 source: orphan is orders_raw -> { select: id, region, amount }
 `,
          "index.malloy": `import "m.malloy"
@@ -479,14 +462,14 @@ source: locked is orders_raw extend {
   measure: n is count()
 }
 
-#@ persist name="derived"
+#(materialize) name="derived"
 source: derived is locked extend {} -> {
   select: id, region, status, amount
 } extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="open_t"
+#(materialize) name="open_t"
 source: open_t is orders_raw -> { select: id, region, amount } extend {
   measure: total is amount.sum()
 }
@@ -519,7 +502,7 @@ source: open_t is orders_raw -> { select: id, region, amount } extend {
 // ---------------------------------------------------------------------------
 
 scenario(
-   "a #(secure) given read by the stored source's own where:, #@ persist and #(materialize)",
+   "a #(secure) given read by the stored source's own where:, #(materialize) with and without name=",
    {
       files: {
          "m.malloy": `##! experimental { persistence givens }
@@ -528,7 +511,7 @@ import "raw.malloy"
 #(secure)
 given: TENANTS :: string[]
 
-#@ persist name="scoped_v1"
+#(materialize) name="scoped_v1"
 source: scoped_v1 is orders_raw -> {
   select: id, region, status, amount
 } extend {
@@ -621,16 +604,12 @@ source: tagged_join is orders_raw extend {
          );
          expect(refused).toHaveLength(1);
          expect(refused[0].message).toContain("#(authorize)");
-         // 0.14's one-release alias is gone.
-         expect(codes(l, "persist-source-refused")).toEqual([]);
       },
    },
 );
 
-describe("a #@ preaggregate base with an array column", () => {
-   // Each load is its own temp package, whose path moves the address: the
-   // two spellings are compared by the rollups they plan and refuse.
-   it("plans its rollups as #(rollup) does: the measure reads no array, so nothing is refused, and the package loads", async () => {
+describe("a #(rollup) base with an array column", () => {
+   it("plans its rollup: the measure reads no array, so nothing is refused, and the package loads", async () => {
       const restore = installSettings({
          env: {},
       }).restore;
@@ -665,10 +644,9 @@ source: listed is duckdb.sql("""
                await loader.dispose();
             }
          };
-         const synonym = await planned('#@ preaggregate grain="g"');
-         expect(synonym.refused).toEqual([]);
-         expect(synonym.sources).toHaveLength(1);
-         expect(synonym).toEqual(await planned('#(rollup) grain=["g"]'));
+         const rollup = await planned('#(rollup) grain=["g"]');
+         expect(rollup.refused).toEqual([]);
+         expect(rollup.sources).toHaveLength(1);
       } finally {
          restore();
       }

@@ -13,6 +13,7 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
+import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -37,6 +38,7 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
    NotQueryableError,
@@ -96,17 +98,12 @@ import {
    type NotebookReaderError,
 } from "./notebook";
 import {
-   FILTER_ANNOTATION_PREFIX,
+   isFilterNote,
    type FilterDefinition,
    type InvalidFilterNote,
    parseFilterNotes,
 } from "./filter";
 import { assertFilterGivensParse, gateGivenSource } from "./given";
-import {
-   deprecatedPersistAnnotations,
-   type DeprecatedPersistAnnotation,
-} from "./deprecated/persist_annotations";
-import { preaggregateLines } from "./materialization/plan/preaggregate_synonym";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -201,10 +198,32 @@ import {
    type QueryBoundaryPolicy,
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
-import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
-import { extractBinderOf } from "./extracts/extract_binding";
-import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
+   atFileLine,
+   modelAnnotationFindings,
+} from "./model_annotation_findings";
+import {
+   authorSqlInventory,
+   type AuthorSqlInventory,
+} from "./author_sql_inventory";
+import { extractBinderOf } from "./extracts/extract_binding";
+import { scrubPhysicalNames } from "./extracts/extract_name";
+import {
+   physicalTableReads,
+   type PhysicalTableRead,
+} from "./physical_table_reads";
+import {
+   GENERATED_PREFIX,
+   isGeneratedExtractName,
+} from "./extracts/extract_scan";
+import {
+   compiledLiveCall,
+   LiveCallCache,
+   type LiveCall,
+} from "./extracts/extract_result_metadata";
+import {
+   queryRefinementRefused,
+   refinedQueryCall,
    refinementRefused,
    rerootViewCall,
 } from "./extracts/extract_reroot_query";
@@ -212,7 +231,7 @@ import {
    type ColumnContract,
    parseContract,
 } from "./materialization/domain/column_contract";
-import { type AnnotationFinding } from "./annotation_reader";
+import { type AnnotationFinding, routeGroup } from "./annotation_reader";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -367,10 +386,6 @@ export class Model {
    private modelDef: ModelDef | undefined;
    /** See {@link ModelState.modelFile}. */
    private modelFile: string | undefined;
-   /** See {@link declaredDeprecatedPersistAnnotations}. */
-   private deprecatedPersistAnnotationsMemo:
-      | DeprecatedPersistAnnotation[]
-      | undefined;
    private modelInfo: Malloy.ModelInfo | undefined;
    /**
     * Bindings this model serves in place of its package's (see
@@ -465,8 +480,8 @@ export class Model {
       | Parameters<ServedCopyServe["setContext"]>
       | undefined;
    /**
-    * The rollup leg: a router candidate when this model sees a rollup,
-    * `#(rollup)` or its synonym `#@ preaggregate`.
+    * The rollup leg: a router candidate when this model sees a `#(rollup)`
+    * rollup.
     */
    private rollupVariants = new RollupVariantServe({
       modelPath: () => this.modelPath,
@@ -674,7 +689,8 @@ export class Model {
 
    /**
     * The sources THIS file declares deprecated `#(filter)` annotations on: the
-    * annotation is written in this file, on the source's own statement. Unlike
+    * annotation is written in this file (a `.malloynb`'s cells included), on
+    * the source's own statement. Unlike
     * `filterMap`, which also holds every source that inherits a filter (an
     * `extend` of a filtered source) and every filtered source an import brings
     * in, this names each declaration exactly once, in the file to change.
@@ -687,9 +703,9 @@ export class Model {
          const own = entry.annotations?.blockNotes ?? [];
          const declares = own.some(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
          if (declares) names.push(entry.as || entry.name);
       }
@@ -710,9 +726,9 @@ export class Model {
       ) =>
          notes.filter(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
       for (const entry of Object.values(this.modelDef.contents)) {
          if (!isSourceDef(entry)) continue;
@@ -734,6 +750,15 @@ export class Model {
    }
 
    /**
+    * Whether a note at `url` is this file's own: written in the file, or in
+    * one of its `.malloynb` cells, each compiled as an `internal://`
+    * document, as the annotation scan reads it (`authoredNotes`).
+    */
+   private declaresNote(url: string): boolean {
+      return this.declaredHere(url) || url.startsWith("internal://");
+   }
+
+   /**
     * Whether a document URL is this model's own file. Compared as resolved
     * paths: a suffix match on {@link modelPath} would take
     * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
@@ -745,21 +770,6 @@ export class Model {
       } catch {
          return false;
       }
-   }
-
-   /**
-    * The deprecated v1 `#@ preaggregate` annotations THIS file declares, each
-    * once, at the measure it is written on.
-    */
-   public declaredDeprecatedPersistAnnotations(): DeprecatedPersistAnnotation[] {
-      if (!this.modelDef) return [];
-      // Read per package request, and the model never changes: walk it once.
-      return (this.deprecatedPersistAnnotationsMemo ??=
-         deprecatedPersistAnnotations(
-            this.modelDef,
-            (url) => this.declaredHere(url),
-            preaggregateLines,
-         ));
    }
 
    /** The parsed filter definitions for a source; empty when none. */
@@ -1158,6 +1168,10 @@ export class Model {
          | undefined;
       model.preparedRenderTagResultsDigest = data.renderTagResultsDigest;
       model.gateLoadWarningList = gateWarnings;
+      model.workerAnnotationFindings = data.annotationFindings as
+         | AnnotationFinding[]
+         | undefined;
+      model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
       return model;
    }
 
@@ -1249,7 +1263,7 @@ export class Model {
 
    /**
     * This file's own model-level `queryMetadata` declaration
-    * (`## materialization.queryMetadata.*` or `## queryMetadata.*`), or null.
+    * (`## query_metadata.*`), or null.
     * Exposed for the publish gate, which otherwise sees only persist sources'
     * declarations. Memoized: called per package inside `listPackages`, and a
     * reload replaces the `Model`, so no invalidation is needed.
@@ -1265,7 +1279,7 @@ export class Model {
    }
 
    /**
-    * Each top-level source's OWN `#@ queryMetadata.*`, for the sources that
+    * Each top-level source's OWN `#@ query_metadata.*`, for the sources that
     * declare one — including sources that persist nothing, which the publish
     * gate would otherwise never validate. Memoized like
     * {@link getDeclaredQueryMetadata}.
@@ -1387,6 +1401,9 @@ export class Model {
    /** Memo for {@link annotationNearMisses}; a model's IR never changes. */
    private nearMissFindings: AnnotationFinding[] | undefined;
 
+   /** `SerializedModel.annotationFindings`: the worker's scan of this IR. */
+   private workerAnnotationFindings: readonly AnnotationFinding[] | undefined;
+
    /**
     * The annotations this model file wrote that do nothing: near misses of a
     * route Publisher owns, and prefixes Malloy cannot route (see
@@ -1394,11 +1411,36 @@ export class Model {
     */
    public annotationNearMisses(): AnnotationFinding[] {
       if (this.nearMissFindings === undefined) {
-         this.nearMissFindings = this.modelDef
-            ? annotationNearMisses(authoredNotes(this.modelDef))
-            : [];
+         const findings =
+            this.workerAnnotationFindings ??
+            (this.modelDef
+               ? modelAnnotationFindings(this.modelDef, {
+                    notebook: this.isNotebook(),
+                 })
+               : []);
+         this.nearMissFindings = findings.map((finding) =>
+            atFileLine(finding, this.runnableNotebookCells),
+         );
       }
       return this.nearMissFindings;
+   }
+
+   /** {@link authorSqlInventory}'s memo, or `SerializedModel.authorSql`: the worker's read of this IR. */
+   private authorSql: AuthorSqlInventory | undefined;
+
+   /** The author SQL this model holds (author_sql_inventory.ts); none when it did not compile. */
+   public authorSqlInventory(): AuthorSqlInventory {
+      this.authorSql ??= authorSqlInventory(this.modelDef ?? {});
+      return this.authorSql;
+   }
+
+   /** {@link physicalTableReads}'s memo; a model's IR never changes. */
+   private physicalReads: PhysicalTableRead[] | undefined;
+
+   /** The reads this model makes of a Publisher-written table by its physical name; none when it did not compile. */
+   public physicalTableReads(): PhysicalTableRead[] {
+      this.physicalReads ??= physicalTableReads(this.modelDef ?? {});
+      return this.physicalReads;
    }
 
    /** The compiled query of each notebook cell that runs one, with the model state its query compiled in. */
@@ -1742,6 +1784,33 @@ export class Model {
    private declaresSource(name: string): boolean {
       return this.sources?.some((s) => s.name === name) ?? false;
    }
+
+   /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= {
+         indexed: indexedFieldsOf(this.sourceInfos ?? []),
+         declarationOf: (name) => {
+            const def = this.modelDef?.contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            // `<declared name>@<declaring file URL>`, whatever name an
+            // import gives the source here.
+            const at = def?.sourceID?.indexOf("@") ?? -1;
+            if (!def?.sourceID || at < 0) return undefined;
+            return {
+               name: def.sourceID.slice(0, at),
+               url: def.location?.url ?? def.sourceID.slice(at + 1),
+            };
+         },
+      };
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
 
    /**
     * Stable identity of the definition `name` resolves to IN THIS MODEL's
@@ -2814,7 +2883,8 @@ export class Model {
       description?: string;
    } {
       const notes = this.modelDef ? ownModelNoteObjects(this.modelDef) : [];
-      const artifact = motlyTag(notes.map((note) => note.text))?.tag(
+      const artifact = routeGroup(
+         motlyTag(notes.map((note) => note.text)),
          "artifact",
       );
       const doc = docCommentTitleAndDescription(
@@ -3146,43 +3216,9 @@ export class Model {
     */
    private servedCopyEnabled(): boolean {
       // A notebook or report is not a model file the served copy can load.
-      // Nor is a model an extract target is re-rooted in: the copy compiles
-      // its files as written, which would answer the target live.
-      return (
-         this.modelType === "model" &&
-         !this.isNotebook() &&
-         !this.readsRerootedExtracts()
-      );
-   }
-
-   /** Whether this model compiled any file the extracts compile re-roots. */
-   private readsRerootedExtracts(): boolean {
-      const rewritten =
-         extractBinderOf(this.servedCopyContext?.[1])?.rerootedModelPaths() ??
-         [];
-      if (rewritten.length === 0 || !this.modelDef) return false;
-      // Every file the compile read: this one, and every import, however deep.
-      const read = new Set<string>([this.modelDef.modelID ?? ""]);
-      const walk = (tree: Record<string, unknown> | undefined) => {
-         for (const [url, inner] of Object.entries(tree ?? {})) {
-            if (read.has(url)) continue;
-            read.add(url);
-            walk(inner as Record<string, unknown>);
-         }
-      };
-      walk(
-         (this.modelDef as { dependencies?: Record<string, unknown> })
-            .dependencies,
-      );
-      return [...read].some((url) => {
-         let decoded: string;
-         try {
-            decoded = decodeURI(url);
-         } catch {
-            decoded = url;
-         }
-         return rewritten.some((p) => decoded.endsWith(`/${p}`));
-      });
+      // A model an extract target is re-rooted in is: the copy starts from
+      // each such file as the package's compile reads it.
+      return this.modelType === "model" && !this.isNotebook();
    }
 
    /**
@@ -3193,7 +3229,6 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         // v1 `#@ preaggregate` rollups are read here too.
          this.rollupVariants.hasRollups()
       );
    }
@@ -3538,8 +3573,18 @@ export class Model {
       privileges: QueryPrivileges = QueryPrivileges.none,
    ): Promise<ModelQueryResults> {
       // A call of an extract's view target answers from its stored copy,
-      // never live (extracts/extract_reroot_query.ts).
-      const rerooted = this.rerootExtractViewCall(request);
+      // never live (extracts/extract_reroot_query.ts). A refusal naming the
+      // target waits for the boundary and the gates, so a caller they deny
+      // learns nothing of it.
+      let rerooted: ReturnType<typeof rerootViewCall>;
+      let refused: ExtractRefinementRefusedError | undefined;
+      try {
+         rerooted = this.rerootExtractViewCall(request);
+      } catch (error) {
+         if (!(error instanceof ExtractRefinementRefusedError)) throw error;
+         if (!error.declaredBy) throw error;
+         refused = error;
+      }
       return withSpan(
          "publisher.query",
          {
@@ -3551,7 +3596,17 @@ export class Model {
          () =>
             rerooted
                ? this.serving
-                    .run(audit, { ...request, ...rerooted.request }, privileges)
+                    .run(
+                       audit,
+                       { ...request, ...rerooted.request },
+                       privileges,
+                       {
+                          // Read while the query runs, not before it.
+                          live: this.viewCallLive(request),
+                          source: rerooted.target.sourceName,
+                          view: rerooted.target.viewName,
+                       },
+                    )
                     .then((results) =>
                        withViewNamed(
                           results,
@@ -3560,12 +3615,80 @@ export class Model {
                        ),
                     )
                     .catch((error: unknown) => {
-                       throw rerooted.refined && error instanceof MalloyError
+                       // A #(filter) value refines the call as a where: would.
+                       throw (rerooted.refined || request.filterParams) &&
+                          error instanceof MalloyError
                           ? refinementRefused(rerooted.target, error)
                           : error;
                     })
-               : this.serving.run(audit, request, privileges),
+               : this.serving
+                    .run(
+                       audit,
+                       request,
+                       privileges,
+                       refused ? { refused } : undefined,
+                    )
+                    .catch(async (error: unknown) => {
+                       throw error instanceof MalloyError
+                          ? await this.refinedQueryRefusal(request, error)
+                          : error;
+                    }),
       );
+   }
+
+   /**
+    * The drill metadata of `request`, a call of a view target, as live
+    * gives it: the caller's call compiled in restricted mode, never run,
+    * over this model, where the view's source and the view are live
+    * ({@link compiledLiveCall}). Undefined when it does not compile live (a
+    * refinement only the copy can take). Kept per call text for as long as
+    * this model is served: a reload makes a new model.
+    */
+   private viewCallLive(request: QueryRequest): Promise<LiveCall | undefined> {
+      const text =
+         request.query ??
+         (request.sourceName && request.queryName
+            ? `run: ${quotedIdentifier(request.sourceName)} -> ${quotedIdentifier(request.queryName)}`
+            : undefined);
+      const model = this.modelMaterializer;
+      if (text === undefined || !model) return Promise.resolve(undefined);
+      return this.viewCallsLive.get(text, () => compiledLiveCall(model, text));
+   }
+
+   /** {@link viewCallLive}'s answers, by call text. */
+   private readonly viewCallsLive = new LiveCallCache();
+
+   /**
+    * `error`, a compile failure of `request`, as the refusal of its refined
+    * call of a named query target when that call itself does not compile
+    * against the target's copy; else `error`, whose cause is elsewhere (a
+    * later stage, another statement).
+    */
+   private async refinedQueryRefusal(
+      request: QueryRequest,
+      error: MalloyError,
+   ): Promise<Error> {
+      const refined = this.modelDef
+         ? refinedQueryCall(
+              request.query,
+              this.modelDef.contents,
+              extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ??
+                 [],
+           )
+         : undefined;
+      const query = refined
+         ? // malloy-text: the caller's own refined call, as written, restricted as the query route compiles it
+           this.modelMaterializer?.loadRestrictedQuery(`run: ${refined.call}`)
+         : undefined;
+      if (!refined || !query) return error;
+      try {
+         await query.getPreparedQuery();
+         return error;
+      } catch (own) {
+         return own instanceof MalloyError
+            ? queryRefinementRefused(refined, own)
+            : error;
+      }
    }
 
    /**
@@ -3907,14 +4030,10 @@ export class Model {
    }
 
    /**
-    * `modelDef` with every top-level list of named definitions limited to
-    * `published`: a whole-file import carries unexported sources in `contents`,
-    * which the response must not name. Other keys are kept.
-    */
-   /**
     * `json` (a served modelDef) naming no physical extract table and no
-    * generated query: each table as its target, each generated query as the
-    * view it re-roots, and no generated definition of its own.
+    * generated query: this package's extracts by their targets, any other
+    * package's by no name ({@link ExtractBinder.scrubbed}), each generated
+    * query as the view it re-roots, and no generated definition of its own.
     */
    private withoutExtractInternals<T extends string | undefined>(json: T): T {
       if (
@@ -3937,21 +4056,22 @@ export class Model {
             (name) => !isGeneratedExtractName(name),
          );
       }
+      const binder = extractBinderOf(this.servedCopyContext?.[1]);
       let out = JSON.stringify(parsed);
-      for (const t of extractBinderOf(
-         this.servedCopyContext?.[1],
-      )?.viewTargets() ?? []) {
+      for (const t of binder?.viewTargets() ?? []) {
          out = out.replaceAll(
             t.generatedQuery,
             `${t.sourceName}.${t.viewName}`,
          );
       }
-      return out.replace(
-         /(?:[A-Za-z0-9_]+\.){0,2}([A-Za-z0-9_]+)__x(?:[0-9a-f]{16}|refused)(?:__g[0-9]+)?/g,
-         "$1",
-      ) as T;
+      return (binder ? binder.scrubbed(out) : scrubPhysicalNames(out, [])) as T;
    }
 
+   /**
+    * `modelDef` with every top-level list of named definitions limited to
+    * `published`: a whole-file import carries unexported sources in `contents`,
+    * which the response must not name. Other keys are kept.
+    */
    private publishedModelDef(
       published: Set<string> | undefined,
    ): ModelDef | undefined {
@@ -4316,11 +4436,6 @@ function malloynbRunQuery(
    cell: Pick<RunnableNotebookCell, "type" | "text"> | undefined,
 ): string | undefined {
    return cell?.type === "code" ? lastRunStatementText(cell.text) : undefined;
-}
-
-/** Whether `name` is one the extracts compile generates (never discovered). */
-function isGeneratedExtractName(name: string | undefined): boolean {
-   return !!name && name.toLowerCase().startsWith(GENERATED_PREFIX);
 }
 
 /** `info` without the entries the extracts compile generates. */

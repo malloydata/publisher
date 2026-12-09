@@ -7,6 +7,7 @@
  * and the per-tier eligibility records the serve side requires.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import { refusalKey } from "./refusal_key";
 import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
@@ -39,6 +40,8 @@ import {
    PERSIST_INVALID_CODE,
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_VIEW_INVALID_CODE,
+   MATERIALIZE_VIEW_INVALID_CODE,
+   MATERIALIZE_QUERY_INVALID_CODE,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { MATERIALIZE_ROUTE } from "./build_file_generator";
@@ -315,12 +318,11 @@ export function sharedTables(
  * collision. What still shares a table afterwards (v1 sources only) is
  * {@link sharedTables}', served live, and a load failure.
  */
-export function refuseCollidingMaterialize<
-   T extends EligibilityPlan & {
-      builds: SourceBuild[];
+export function collidingMaterialize(
+   compiled: EligibilityPlan & {
       annotationFindings?: PackageAnnotationFinding[];
    },
->(compiled: T): T {
+): Refusals {
    const refused = new Map<string, PackageAnnotationFinding>();
    for (const { table, destination, members } of sharedTableGroups(compiled)) {
       // Only a group a `#(materialize)` source is in: one of v1 sources alone
@@ -375,12 +377,7 @@ export function refuseCollidingMaterialize<
          );
       }
    }
-   if (refused.size === 0) return compiled;
-   return withoutSources(
-      compiled,
-      [...refused.values()],
-      new Set(refused.keys()),
-   );
+   return { findings: [...refused.values()], dropped: new Set(refused.keys()) };
 }
 
 /**
@@ -395,13 +392,12 @@ export function refuseCollidingMaterialize<
  * (rollup_container.ts). Elsewhere a `name=` is the table's exact
  * name and is not rewritten.
  */
-export function refuseRewrittenNames<
-   T extends EligibilityPlan & {
-      builds: SourceBuild[];
+export function rewrittenNames(
+   compiled: EligibilityPlan & {
       annotationFindings?: PackageAnnotationFinding[];
    },
->(compiled: T): T {
-   if (!compiled.versionScoped) return compiled;
+): Refusals {
+   if (!compiled.versionScoped) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const drop = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
@@ -418,6 +414,9 @@ export function refuseRewrittenNames<
       const sourceName = table.materialize?.sourceName ?? table.source.name;
       const author = authorNameOf(sourceID, sourceName);
       const view = /^view (.+) of (.+)$/.exec(author);
+      const materializeSpelled =
+         table.kind === "view" && table.spelling === "materialize";
+      const spelled = materializeSpelled ? "#(materialize)" : "#@ persist";
       const query = /^query (.+)$/.exec(author);
       const [who, subject, code] = table.materialize
          ? [
@@ -427,17 +426,19 @@ export function refuseRewrittenNames<
            ]
          : view
            ? [
-                // malloy-text: names quoted in a finding's message, not generated Malloy
-                `#@ persist on view "${view[1]}" of source "${view[2]}"`,
+                `${spelled} on view "${view[1]}" of source "${view[2]}"`,
                 `${view[2]} -> ${view[1]}`,
-                PERSIST_VIEW_INVALID_CODE,
+                materializeSpelled
+                   ? MATERIALIZE_VIEW_INVALID_CODE
+                   : PERSIST_VIEW_INVALID_CODE,
              ]
            : query
              ? [
-                  // malloy-text: names quoted in a finding's message, not generated Malloy
-                  `#@ persist on query "${query[1]}"`,
+                  `${spelled} on query "${query[1]}"`,
                   query[1],
-                  PERSIST_QUERY_INVALID_CODE,
+                  materializeSpelled
+                     ? MATERIALIZE_QUERY_INVALID_CODE
+                     : PERSIST_QUERY_INVALID_CODE,
                ]
              : [
                   // malloy-text: names quoted in a finding's message, not generated Malloy
@@ -473,8 +474,17 @@ export function refuseRewrittenNames<
       });
       drop.add(sourceID);
    }
-   return withoutSources(compiled, findings, drop);
+   return { findings, dropped: drop };
 }
+
+/** What one refusal pass refuses: the sources it drops, and why. */
+export interface Refusals {
+   findings: PackageAnnotationFinding[];
+   dropped: ReadonlySet<string>;
+}
+
+/** A pass that refuses nothing. */
+export const NO_REFUSALS: Refusals = { findings: [], dropped: new Set() };
 
 /**
  * The compiled plan less the sources in `drop` (neither built nor served:
@@ -625,7 +635,7 @@ function refusalOf(
  */
 function eligibilityOf(
    table: TablePlan,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    ctx: {
       gateInputs: TierGateInputs;
       /** The database gate's refusal of this table, decided once. */
@@ -721,7 +731,7 @@ export interface TableVerdict {
     * projection from deciding (thrown again where it is projected).
     */
    wire:
-      | (WireVerdict & { annotationFields: Record<string, string> })
+      | (WireVerdict & { annotationFields: AnnotationFields })
       | { failed: unknown };
    /**
     * The database gate's refusal, before any table it shares

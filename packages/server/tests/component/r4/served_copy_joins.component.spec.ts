@@ -208,14 +208,14 @@ source: segments is duckdb.table('segments') extend {
   measure: seg_miles is miles.sum()
 }
 
-#@ persist name="fl"
+#@ persist
 source: fl is duckdb.table('flights') -> { select: * } extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
   measure: flight_count is count()
 }
 
-#@ persist name="carriers_copy"
+#@ persist
 source: carriers_copy is duckdb.table('carriers') -> { select: * } extend {
   measure: carrier_count is count()
 }

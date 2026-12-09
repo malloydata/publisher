@@ -2,15 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What one package load shares across the `.malloy` models it compiles
- * (#1566).
- *
- * Each model used to compile in a Runtime of its own, so every file that
- * imports another re-read and re-translated it. A root `index.malloy` that
- * imports every model translated the whole package a second time, and all of
- * it ran at once on the load worker's one thread: the slowest translations
- * of a large package took most of a minute, and the pool's other loads queued
- * behind it.
+ * What one package load shares across the `.malloy` models it compiles,
+ * so a file that another imports is translated once: without it a root
+ * `index.malloy` that imports every model translates the whole package a
+ * second time, all on the load worker's one thread.
  *
  * Here one store of translations serves every model's imports (see
  * ModelCacheView), so each file is translated once per load, and each model
@@ -156,11 +151,11 @@ function decodedUrl(url: string): string {
  * nothing imports (a root `index.malloy`, a report) would never be read back,
  * and is often the package's largest. A file that is not a package model (an
  * import from outside the package, a dotfile) is translated by each importer,
- * as before the cache, so each importer reports its problems: one cached by
+ * so each importer reports its problems: one cached by
  * its first importer would report them nowhere if that importer then failed.
  * That costs reuse: a package built around a shared file outside its models
  * (a `.lib/` dotfile imported by many models) translates it once per
- * importer, as it did before #1566.
+ * importer.
  *
  * It keeps its own store rather than a Malloy `CacheManager`: within a load
  * the files cannot change, so the `CacheManager`'s invalidation checks (a

@@ -10,8 +10,9 @@
  * Pure.
  */
 
-import { identifier } from "../../malloy_text";
+import { identifier, quotedPath } from "../../malloy_text";
 import { KEY_RULES, type KeyCheckKind } from "../domain/key_check";
+import { probeColumn, type KeyTypeProbeSides } from "../domain/key_type_probe";
 
 /** The names a check's query writes, per kind. */
 const SPELLING = {
@@ -118,5 +119,26 @@ function tupleCheckPipeline(
   aggregate: ${counted} is count()
   having: ${counted} > 1
   limit: 1
+}`;
+}
+
+/**
+ * A key type probe's pipeline `<source> -> { select: … }`: both sides of
+ * each key, named as {@link probeColumn} names them, for a build to describe
+ * (never run) and read the native type each compares in.
+ */
+export function keyTypeProbePipeline(
+   source: string,
+   keys: readonly KeyTypeProbeSides[],
+): string {
+   const select = keys.flatMap((k, i) => [
+      `    ${probeColumn(i, "joined")} is ${quotedPath(k.joined)}`,
+      `    ${probeColumn(i, "joining")} is ${quotedPath(k.joining)}`,
+   ]);
+   // malloy-text: each line names a fixed probe column and a quotedPath
+   const lines = select.join("\n");
+   return `${identifier(source)} -> {
+  select:
+${lines}
 }`;
 }

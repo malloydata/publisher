@@ -192,7 +192,6 @@ describe("buildQueryPath", () => {
             view: {
                kind: "query",
                tableId: "id_q",
-               tier: "database",
                built: true,
                stale: false,
             },
@@ -238,7 +237,6 @@ describe("buildQueryPath", () => {
             view: {
                kind: "query",
                tableId: "id_q",
-               tier: "database",
                built: true,
                stale: false,
             },
@@ -463,7 +461,6 @@ describe("buildQueryPath", () => {
                input({
                   view: {
                      tableId: "id_view",
-                     tier: "database",
                      built: true,
                      stale: false,
                   },
@@ -1492,7 +1489,7 @@ source: orders is duckdb.sql("""
 describe("buildQueryPath, a read-admission decline under a serve verdict", () => {
    const declined = (code: string) =>
       input({
-         view: { tableId: "id_v", tier: "database", built: true, stale: false },
+         view: { tableId: "id_v", built: true, stale: false },
          considered: [
             {
                kind: "view",

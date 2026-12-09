@@ -20,7 +20,7 @@ const MODEL = `source: t is duckdb.sql("SELECT 1 AS a") extend { view: v is { se
 
 /** A linear report over `m.malloy` whose one tile is `tile`, as MOTLY quotes it. */
 const report = (tile: string) =>
-   `## artifact { layout=linear title="x" tiles=[${JSON.stringify(tile)}] }\nimport "m.malloy"\n`;
+   `## artifact { layout="linear" title="x" tiles=[${JSON.stringify(tile)}] }\nimport "m.malloy"\n`;
 
 describe("a linear report's tile", () => {
    let rootDir: string;
@@ -55,7 +55,7 @@ describe("a linear report's tile", () => {
             expect.objectContaining({
                model: "r.malloy",
                severity: "error",
-               code: "notebook-cells-unreadable",
+               code: "report-cells-unreadable",
                message: expect.stringContaining(
                   "holds more than one query expression",
                ),
@@ -75,7 +75,7 @@ describe("a linear report's tile", () => {
       const pkg = await env.getPackage(parsePackageName("pkg"));
       expect(
          (pkg.getPackageMetadata().warnings ?? []).filter(
-            (w) => w.code === "notebook-cells-unreadable",
+            (w) => w.code === "report-cells-unreadable",
          ),
       ).toEqual([]);
       expect(attachedCells(pkg.getModel("r.malloy")!).length).toBeGreaterThan(

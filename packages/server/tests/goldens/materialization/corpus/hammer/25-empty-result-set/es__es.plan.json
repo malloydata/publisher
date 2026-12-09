@@ -13,9 +13,41 @@
       }
     ],
     "kinds": {
-      "big_orders@<hammer>/es/es.malloy": "persist"
+      "big_orders@<hammer>/es/es.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "big_orders@<hammer>/es/es.malloy": {
+        "buildSourceName": "big_orders__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "es_big"
+        },
+        "sourceID": "big_orders@<hammer>/es/es.malloy",
+        "sourceName": "big_orders",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "big_orders@<hammer>/es/es.malloy": {
@@ -65,7 +97,7 @@
         "freshness": null,
         "modelPath": "es.malloy",
         "name": "big_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -75,9 +107,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "48be0a249f141f3ba8022ac68c80dc938a5f49947369199c21a9e27b015db1e0",
+        "sourceEntityId": "4f55b2a704a21a8324db057f4798f6c999b92698b1b8993bb7a18fbbc6df567a",
         "sourceID": "big_orders@<hammer>/es/es.malloy",
-        "sql": "sha256:035211beaa9b9a62"
+        "sql": "sha256:5427fc8e153fe4fa"
       }
     }
   }

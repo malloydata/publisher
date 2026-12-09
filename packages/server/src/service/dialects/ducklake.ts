@@ -21,7 +21,7 @@ import {
 } from "../../ducklake_version";
 import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
-import { redactPgSecrets } from "../../pg_helpers";
+import { redactSecrets } from "../../redaction";
 import { errMessage } from "../../utils";
 import { duckDBErrorLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
@@ -52,7 +52,11 @@ import {
    createPgAttachSecret,
    validatePostgresSslmode,
 } from "../postgres_conninfo";
-import { managedSchemas, normalizeReadableSchemas } from "../connection_type";
+import {
+   managedReadableSchemas,
+   managedReadSchemas,
+   type HeldConnection,
+} from "../connection_type";
 import { managedCatalogMessage } from "../managed_catalog_scope";
 import { quoteIdentifier } from "../quoting";
 import { assertAttachableCatalogName } from "../reserved_catalog_names";
@@ -82,6 +86,7 @@ import type {
    DestinationAttachMode,
    NamedConnection,
 } from "./types";
+import { runSQLBounded } from "../bounded_sql";
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 
@@ -280,8 +285,8 @@ function buildDuckLakeEntry(connection: NamedConnection): CoreConnectionEntry {
             ducklakeConnection: connection.ducklakeConnection
                ? {
                     ...connection.ducklakeConnection,
-                    readableSchemas: normalizeReadableSchemas(
-                       connection.ducklakeConnection.readableSchemas,
+                    readableSchemas: managedReadableSchemas(
+                       connection as HeldConnection,
                     ),
                  }
                : null,
@@ -323,7 +328,7 @@ export async function applyDuckLakeRowGroupBound(
    } catch (error) {
       logger.warn(
          `Could not set the DuckLake row group bound on ${dbName}; the lake keeps its existing value`,
-         duckDBErrorLogFields(error, redactPgSecrets),
+         duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       );
    }
 }
@@ -356,7 +361,7 @@ export async function applyDuckLakeTargetFileSize(
    } catch (error) {
       logger.warn(
          `Could not set the DuckLake target file size on ${dbName}; the lake keeps its existing value`,
-         duckDBErrorLogFields(error, redactPgSecrets),
+         duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       );
    }
 }
@@ -410,7 +415,8 @@ async function preflightDuckLakeCatalogFormat(
          `ATTACH '${escapeSQL(catalog.path)}' AS ${tempDbRef} (TYPE postgres, READ_ONLY${catalog.secret ? `, SECRET ${catalog.secret}` : ""});`,
       );
       if (metadataSchema !== undefined) {
-         const found = await connection.runSQL(
+         const found = await runSQLBounded(
+            connection,
             `SELECT count(*) AS n FROM duckdb_tables() ` +
                `WHERE database_name = '${escapeSQL(tempDb)}' ` +
                `AND schema_name = '${escapeSQL(metadataSchema)}' ` +
@@ -420,7 +426,8 @@ async function preflightDuckLakeCatalogFormat(
             return "absent";
          }
       }
-      const result = await connection.runSQL(
+      const result = await runSQLBounded(
+         connection,
          `SELECT value FROM ${metadataRef} WHERE key = 'version' LIMIT 1;`,
       );
       const value = runSQLRows(result)[0]?.value;
@@ -428,7 +435,10 @@ async function preflightDuckLakeCatalogFormat(
    } catch (error) {
       logger.warn(
          "DuckLake catalog-format preflight read failed; falling back to ATTACH",
-         { dbName, ...duckDBErrorLogFields(error, redactPgSecrets) },
+         {
+            dbName,
+            ...duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
+         },
       );
       return "unknown";
    } finally {
@@ -448,7 +458,10 @@ async function preflightDuckLakeCatalogFormat(
    // check guarantees the pinned engine is covered.
    let engineVersion = "";
    try {
-      const versionResult = await connection.runSQL("SELECT version() AS v;");
+      const versionResult = await runSQLBounded(
+         connection,
+         "SELECT version() AS v;",
+      );
       engineVersion = String(runSQLRows(versionResult)[0]?.v ?? "");
    } catch (error) {
       logger.warn(
@@ -621,14 +634,14 @@ async function attachDuckLakeWithMode(
    // The catalog's user and password reach DuckDB as a secret, never in the
    // attach path.
    const catalog = await createPgAttachSecret(connection, dbName, pgConnString);
-   // These three attach diagnostics stay at debug: `redactPgSecrets` removes the
+   // These three attach diagnostics stay at debug: `redactSecrets` removes the
    // password and URI userinfo but not the catalog host or the DATA_PATH, which
    // would disclose the bucket and prefix to every log reader at info. The mode
    // and outcome are logged at info below.
-   logger.debug(`pgConnString: ${redactPgSecrets(catalog.path)}`);
+   logger.debug(`pgConnString: ${redactSecrets(catalog.path, "operator")}`);
    const escapedPgConnString = escapeSQL(catalog.path);
    logger.debug(
-      `Final escaped connection string: ${redactPgSecrets(escapedPgConnString)}`,
+      `Final escaped connection string: ${redactSecrets(escapedPgConnString, "operator")}`,
    );
    // The data path: given, every attach uses it (and a read-write attach may
    // create the catalog there); omitted, the catalog's recorded path is used and
@@ -680,7 +693,7 @@ async function attachDuckLakeWithMode(
    ).replace(/^, /, "");
    const attachCommand = `ATTACH OR REPLACE 'ducklake:postgres:${escapedPgConnString}' AS ${quoteIdentifier(dbName, "duckdb")} (${attachClauses});`;
    logger.debug(
-      `Attaching DuckLake database using command: ${redactPgSecrets(attachCommand)}`,
+      `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
    );
    // A create (the admin API's, the only caller with first-attach settings)
    // that lost is not tried again: the retry would open the other creator's
@@ -740,7 +753,10 @@ async function attachDuckLakeWithMode(
    await secureCatalogStorage(connection, dbName, storage, {
       dataPath,
       metadataSchema,
-      readableSchemas: normalizeReadableSchemas(ducklakeConfig.readableSchemas),
+      readableSchemas: managedReadableSchemas({
+         ducklakeConnection: ducklakeConfig,
+         extractSchemas: options.extractSchemas,
+      }),
       options,
    });
    return true;
@@ -894,7 +910,9 @@ async function secureCatalogStorage(
                {
                   code: DUCKLAKE_CATALOG_UNAVAILABLE,
                   connection: dbName,
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
          } else {
@@ -905,7 +923,9 @@ async function secureCatalogStorage(
                   connection: dbName,
                   origin: options.origin ?? "connection",
                   instance: duckDBInstanceId(connection),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
             await connection
@@ -1028,7 +1048,7 @@ async function getSchemasForDuckLake(
          // schemas (managed_catalog_scope.ts): the others are not listed to it.
          const readable =
             connection.managed === true
-               ? managedSchemas(connection.ducklakeConnection?.readableSchemas)
+               ? managedReadSchemas(connection)
                : undefined;
          const rows = standardizeRunSQLResult(result).filter(
             (row) =>
@@ -1072,7 +1092,7 @@ async function listTablesForDuckLake(
    if (
       connection.managed === true &&
       (catalogName.toLowerCase() !== (connection.name ?? "").toLowerCase() ||
-         !managedSchemas(connection.ducklakeConnection?.readableSchemas).has(
+         !managedReadSchemas(connection).has(
             actualSchemaName?.toLowerCase() ?? "",
          ) ||
          schemaName.split(".").length !== 2)

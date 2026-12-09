@@ -31,7 +31,7 @@ source: raw is warehouse.sql("""
   SELECT * FROM (VALUES ('a', 1), ('a', 2), ('b', 3)) AS t(cat, n)
 """)
 
-#@ persist name="rf_a"
+#(materialize) name="rf_a"
 source: a is raw -> { group_by: cat; aggregate: total is n.sum() }
 `;
 const QUERY = "run: a -> { select: *; order_by: cat }";

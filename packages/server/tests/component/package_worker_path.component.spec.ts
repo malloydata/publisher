@@ -842,7 +842,7 @@ run: mid_ungated -> { aggregate: c }`,
       }
    });
 
-   it("re-validates renderer tags on reload, reporting a warning for a model that develops a bad tag", async () => {
+   it("re-validates renderer tags on load and recompile, reporting a warning for a model that develops a bad tag", async () => {
       writeManifest();
       // Start valid so Package.create succeeds.
       fs.writeFileSync(
@@ -876,30 +876,36 @@ run: mid_ungated -> { aggregate: c }`,
   }
 }`,
          );
-         await pkg.reloadAllModels({});
-
-         const reloaded = pkg.getModel("m.malloy");
-         expect(reloaded).toBeDefined();
-         await expect(reloaded!.getModel()).resolves.toBeDefined();
-         // Reload refreshes the response-level warnings too. Assert `subject`
-         // as well as `model`: the reload path builds the wire entry at its own
-         // call site, so asserting only `model` would pass even if that site
-         // put the wrong value in the field the rename is about.
-         const responseWarnings = pkg.getPackageMetadata().warnings ?? [];
-         expect(
-            responseWarnings.some(
+         // The reload that serves the edit loads it.
+         const edited = await Package.create(
+            "env",
+            "pkg",
+            tempDir,
+            malloyConfig,
+         );
+         const flagged = (p: Package) =>
+            (p.getPackageMetadata().warnings ?? []).some(
                (w) =>
                   w.model === "m.malloy" &&
                   w.subject === "nums -> card" &&
                   w.severity === "error",
-            ),
-         ).toBe(true);
+            );
+         expect(flagged(edited)).toBe(true);
+
+         // A recompile of that text (a bind's) rebuilds them at its own call
+         // site. Assert `subject` as well as `model`, so a wrong value in the
+         // field the rename is about fails.
+         expect(await edited.reloadAllModels({})).toBe(true);
+         const reloaded = edited.getModel("m.malloy");
+         expect(reloaded).toBeDefined();
+         await expect(reloaded!.getModel()).resolves.toBeDefined();
+         expect(flagged(edited)).toBe(true);
       } finally {
          await duckdb.close();
       }
    });
 
-   it("clears render-tag warnings on reload when a bad tag is fixed (bad -> clean)", async () => {
+   it("clears render-tag warnings on the load of a fixed tag (bad -> clean)", async () => {
       writeManifest();
       // Start BAD so the package loads with a warning.
       fs.writeFileSync(
@@ -935,9 +941,13 @@ run: mid_ungated -> { aggregate: c }`,
   view: chart is { group_by: a; aggregate: total }
 }`,
          );
-         await pkg.reloadAllModels({});
-
-         expect(pkg.getPackageMetadata().warnings).toBeUndefined();
+         const fixed = await Package.create(
+            "env",
+            "pkg",
+            tempDir,
+            malloyConfig,
+         );
+         expect(fixed.getPackageMetadata().warnings).toBeUndefined();
       } finally {
          await duckdb.close();
       }
@@ -1013,12 +1023,12 @@ run: mid_ungated -> { aggregate: c }`,
          /retrieval: unknown key 'rephrase'\. Valid keys: sourceSummary, prompts, fcj\./,
       ],
       [
-         "an invalid retrieval.fcj.perTarget",
+         "an invalid retrieval.fcj.valueCap",
          JSON.stringify({
             name: "pkg",
-            retrieval: { fcj: { perTarget: 0 } },
+            retrieval: { fcj: { valueCap: 0 } },
          }),
-         /retrieval\.fcj\.perTarget: expected an integer from 1 to 500/,
+         /retrieval\.fcj\.valueCap: expected an integer from 1 to 1000000/,
       ],
       [
          "an invalid retrieval.sourceSummary.enabled",
@@ -1077,7 +1087,7 @@ run: mid_ungated -> { aggregate: c }`,
          JSON.stringify({
             name: "pkg",
             retrieval: {
-               fcj: { perTarget: 50 },
+               fcj: { valueCap: 50 },
                prompts: { judge: "prompts/j.md" },
             },
          }),
@@ -1090,7 +1100,7 @@ run: mid_ungated -> { aggregate: c }`,
       try {
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
          const settings = pkg.getRetrievalSettings();
-         expect(settings.fcj?.perTarget).toBe(50);
+         expect(settings.fcj?.valueCap).toBe(50);
          expect(settings.prompts.judge?.text).toBe("first prompt");
 
          // A package with no block takes the defaults.
@@ -1123,7 +1133,7 @@ run: mid_ungated -> { aggregate: c }`,
                sourceMatch: { enabled: false },
                // No such file: a prompt of a removed step is never read.
                prompts: { refine: "prompts/refine.md" },
-               fcj: { perTarget: 50 },
+               fcj: { valueCap: 50, perTarget: 50 },
             },
          }),
       );
@@ -1136,7 +1146,7 @@ run: mid_ungated -> { aggregate: c }`,
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
          // The settings that still work are read; the rest are not in them.
          expect(pkg.getRetrievalSettings()).toEqual({
-            fcj: expect.objectContaining({ perTarget: 50 }),
+            fcj: expect.objectContaining({ valueCap: 50 }),
             prompts: {},
          });
          const messages = (pkg.getPackageMetadata().warnings ?? []).map(
@@ -1149,6 +1159,7 @@ run: mid_ungated -> { aggregate: c }`,
             "retrieval.rerank",
             "retrieval.sourceMatch",
             "retrieval.prompts.refine",
+            "retrieval.fcj.perTarget",
          ]) {
             const mine = messages.filter((m) =>
                m?.startsWith(`publisher.json ${key} no longer does anything`),
@@ -1183,14 +1194,14 @@ source: base is duckdb.sql("select 1 as org_id, 10 as amount, 'A' as category")
 
 import "base.malloy"
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is base -> { group_by: category; aggregate: total is amount.sum() }
 
-#@ persist name="stored"
+#(materialize) name="stored"
 source: stored is base -> { where: org_id = $ORG; group_by: org_id; aggregate: n is count() }
 
 #(access_filter) org_id = $ORG
-#@ persist name="gated"
+#(materialize) name="gated"
 source: gated is base -> { select: org_id } extend {}
 `,
          );
@@ -1201,7 +1212,7 @@ source: gated is base -> { select: org_id } extend {}
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1235,8 +1246,8 @@ source: orders is duckdb.sql("""
                );
             }
             // The package serves the worker's plan rather than compiling its own.
-            expect(pkg.getPackageMetadata().buildPlan).toEqual(
-               workerPlan.packagePlan.plan ?? undefined,
+            expect(pkg.getBuildPlan()).toEqual(
+               workerPlan.packagePlan.plan ?? null,
             );
 
             const { computePackageBuildPlan } = await import(
@@ -1251,8 +1262,8 @@ source: orders is duckdb.sql("""
                   .map((source) => `${source.origin}:${source.name}`)
                   .sort(),
             ).toEqual([
-               "persist:by_category",
-               "persist:gated",
+               "materialize:by_category",
+               "materialize:gated",
                // The rollup leg's name for the v1 rollup (the v1 cutover, G4).
                "rollup:orders__rollup__category__81e09214",
             ]);
@@ -1284,8 +1295,8 @@ source: orders is duckdb.sql("""
                   tempDir,
                   malloyConfig,
                );
-               expect(derivedHere.getPackageMetadata().buildPlan).toEqual(
-                  workerPlan.packagePlan.plan ?? undefined,
+               expect(derivedHere.getBuildPlan()).toEqual(
+                  workerPlan.packagePlan.plan ?? null,
                );
                expect(durations.mock.calls.map((call) => call[1])).toEqual([
                   "main_thread",
@@ -1682,7 +1693,7 @@ source: t is base -> { group_by: a }
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,

@@ -103,7 +103,7 @@ async function buildAndBind(
          await recordedNativeSchema(connection, table),
       );
    }
-   pkg.materialization().bind({ database: bound as never });
+   await pkg.materialization().bindCompiled({ database: bound as never });
 }
 
 async function pathOf(
@@ -386,7 +386,7 @@ const ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -455,7 +455,7 @@ describe("the path report over a database rollup", () => {
       await connection.runSQL(
          `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
       );
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: {
             [rollupId]: withNativeSchema(
                { tableName: "built_rollup", connectionName: "duckdb" },
@@ -595,7 +595,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       await pkg.reloadAllModels(entries as never);
    }
 
-   const STALE = (fallback: "live" | "fail") => ({
+   const STALE = (fallback: "live") => ({
       dataAsOf: "2020-01-01T00:00:00.000Z",
       freshnessWindowSeconds: 60,
       freshnessFallback: fallback,
@@ -649,7 +649,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    }
 
    for (const mode of ["on"] as const) {
-      for (const fallback of ["live", "fail"] as const) {
+      for (const fallback of ["live"] as const) {
          it(`answers live, not from the table [${mode}, fallback ${fallback}]`, async () => {
             await underMode(mode);
             const pkg = await loadPackage();
@@ -666,8 +666,6 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                   extra: STALE(fallback),
                },
             ]);
-            // `fail` degrades to live today (freshness.ts), with the switch
-            // off as on: the same answer either way.
             await expectAnsweredLive(
                pkg,
                mode,
@@ -924,7 +922,7 @@ source: daily is orders -> {
 const STRIP_ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is ${ORDERS_SQL} extend {
   primary_key: id
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: amount_total is amount.sum()
 }
 

@@ -176,7 +176,7 @@ source: orders_m is orders extend {
   measure: n is count()
 }
 
-#@ persist name="by_region"
+#(materialize) name="by_region"
 source: by_region is orders -> {
   group_by: region
   aggregate: total is amount.sum()
@@ -188,7 +188,7 @@ source: orders_m_east is orders_m extend {
   dimension: loud is upper(region)
 }
 
-#@ persist name="region_top"
+#(materialize) name="region_top"
 source: region_top is by_region -> {
   select: region, total
   where: total > 5
@@ -206,7 +206,7 @@ source: flights is ${w.source("flights_src")} extend {
   measure: flight_count is count()
 }
 
-#@ persist name="typed"
+#(materialize) name="typed"
 source: typed is ${w.source("typed_src")} -> {
   group_by: d, r, t
   aggregate: n is count(), s is d.sum()
@@ -742,7 +742,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
             model(
                warehouse,
                `
-#@ persist name="by_id"
+#(materialize) name="by_id"
 source: by_id is orders -> { group_by: id; aggregate: total is amount.sum() }
 `,
             ),

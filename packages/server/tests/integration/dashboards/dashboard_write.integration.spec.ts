@@ -29,7 +29,7 @@ const PKG = "dashboards-test";
 /** A dashboard that compiles against the fixture's `orders` model. */
 const dashboardSource = (title: string) => `##! experimental.givens
 ##" Written by the write-path integration test.
-## artifact { layout=grid title="${title}" tiles=["written"] } dashboard {columns=12}
+## artifact { layout="grid" title="${title}" tiles=["written"] } dashboard {columns=12}
 import { orders } from '../orders.malloy'
 
 query: written is orders -> {
@@ -141,7 +141,7 @@ describe("PUT model source: dashboards", () => {
 
    describe("a dashboard with no tiles yet", () => {
       const EMPTY = `##! experimental.givens
-## artifact { title="Empty start" layout=grid tiles=[] }
+## artifact { title="Empty start" layout="grid" tiles=[] }
 `;
 
       it("writes the empty layout, a tile into it, and the empty text back with the returned hash", async () => {
@@ -154,7 +154,7 @@ describe("PUT model source: dashboards", () => {
 
          const withTile = `##! experimental.givens
 import { orders } from '../orders.malloy'
-## artifact { title="Empty start" layout=grid tiles=["orders -> totals"] }
+## artifact { title="Empty start" layout="grid" tiles=["orders -> totals"] }
 `;
          const filled = await put("dashboards/empty-start.malloy", {
             source: withTile,
@@ -178,7 +178,7 @@ import { orders } from '../orders.malloy'
          const written = await put("dashboards/tileless-query.malloy", {
             source: `##! experimental.givens
 import { orders } from '../orders.malloy'
-## artifact { title="Tileless" layout=grid tiles=[] }
+## artifact { title="Tileless" layout="grid" tiles=[] }
 
 # colspan=6
 query: wide is orders -> { aggregate: order_count }
@@ -204,7 +204,7 @@ query: wide is orders -> { aggregate: order_count }
    it("refuses source that does not compile with 400, naming where", async () => {
       const res = await put("dashboards/broken.malloy", {
          source: `##! experimental.givens
-## artifact { layout=grid title="Broken" tiles=["broken"] } dashboard {columns=12}
+## artifact { layout="grid" title="Broken" tiles=["broken"] } dashboard {columns=12}
 import { orders } from '../orders.malloy'
 
 query: broken is orders -> { aggregate: no_such_measure }
@@ -237,7 +237,8 @@ query: broken is orders -> { aggregate: no_such_measure }
    });
 
    /** A linear report's tag, listing its one text tile. */
-   const LINEAR = "## artifact { layout=linear tiles=[prose { kind=text }] }";
+   const LINEAR =
+      '## artifact { layout="linear" tiles=["prose" { kind="text" }] }';
    const PROSE = "##|(markdown) prose\nProse.\n|##";
    for (const [name, source] of [
       ["crlf", `${LINEAR}\r\n\r\n${PROSE.replace(/\n/g, "\r\n")}\r\n`],
@@ -248,7 +249,7 @@ query: broken is orders -> { aggregate: no_such_measure }
       ],
       [
          "late_import",
-         `##! experimental.givens\n## artifact { layout=linear tiles=["orders -> { aggregate: order_count }"] }\nimport '../orders.malloy'\n\nimport '../givens.malloy'\n`,
+         `##! experimental.givens\n## artifact { layout="linear" tiles=["orders -> { aggregate: order_count }"] }\nimport '../orders.malloy'\n\nimport '../givens.malloy'\n`,
       ],
    ] as const) {
       it(`writes a legitimate ${name} notebook and serves it`, async () => {
@@ -262,7 +263,7 @@ query: broken is orders -> { aggregate: no_such_measure }
       ["bare_tag", "## artifact\n\n##(markdown) Prose.\n"],
       [
          "run_cells",
-         "## artifact { layout=linear }\nimport '../orders.malloy'\n\n##(markdown) Prose.\n\nrun: orders -> { aggregate: order_count }\n",
+         "## artifact { layout=\"linear\" }\nimport '../orders.malloy'\n\n##(markdown) Prose.\n\nrun: orders -> { aggregate: order_count }\n",
       ],
    ] as const) {
       it(`refuses a ${name} notebook, written in the retired cell format, with 400, and writes nothing`, async () => {
@@ -279,21 +280,21 @@ query: broken is orders -> { aggregate: no_such_measure }
 
    it("writes a notebook whose markdown prose names #(authorize) and #(access_filter)", async () => {
       const res = await put("notebooks/gate_prose.malloy", {
-         source: `## artifact { layout=linear tiles=[prose { kind=text }, "orders -> { aggregate: order_count }"] }\nimport '../orders.malloy'\n\n##|(markdown) prose\n${GATE_PROSE}\n|##\n`,
+         source: `## artifact { layout="linear" tiles=["prose" { kind="text" }, "orders -> { aggregate: order_count }"] }\nimport '../orders.malloy'\n\n##|(markdown) prose\n${GATE_PROSE}\n|##\n`,
       });
       expect(res.status).toBe(201);
    });
 
    it("writes a notebook whose one-line markdown block names #(access_filter)", async () => {
       const res = await put("notebooks/gate_line.malloy", {
-         source: `## artifact { layout=linear tiles=[prose { kind=text }, "orders -> { aggregate: order_count }"] }\nimport '../orders.malloy'\n\n##|(markdown) prose\nRows are limited by #(access_filter).\n|##\n`,
+         source: `## artifact { layout="linear" tiles=["prose" { kind="text" }, "orders -> { aggregate: order_count }"] }\nimport '../orders.malloy'\n\n##|(markdown) prose\nRows are limited by #(access_filter).\n|##\n`,
       });
       expect(res.status).toBe(201);
    });
 
    it("refuses a notebook that declares a real gate, with 400, and writes nothing", async () => {
       const res = await put("notebooks/gate_real.malloy", {
-         source: `## artifact { layout=linear tiles=[prose { kind=text }, "mine -> { aggregate: order_count }"] }\nimport '../orders.malloy'\n\n##|(markdown) prose\n${GATE_PROSE}\n|##\n\n#(authorize) true\nsource: mine is orders extend {}\n`,
+         source: `## artifact { layout="linear" tiles=["prose" { kind="text" }, "mine -> { aggregate: order_count }"] }\nimport '../orders.malloy'\n\n##|(markdown) prose\n${GATE_PROSE}\n|##\n\n#(authorize) true\nsource: mine is orders extend {}\n`,
       });
       expect(res.status).toBe(400);
       expect(await res.text()).toContain("not permitted in caller-submitted");
@@ -326,7 +327,7 @@ query: broken is orders -> { aggregate: no_such_measure }
          source: `##! experimental.givens
 import { orders } from '../orders.malloy'
 
-## artifact { layout=linear tiles=[] }
+## artifact { layout="linear" tiles=[] }
 
 ##|(markdown) my-intro
 Prose.

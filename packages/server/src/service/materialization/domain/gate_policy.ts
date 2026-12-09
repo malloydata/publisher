@@ -44,7 +44,7 @@
  * The review then covers that consistent behaviour. The rollup leg's join
  * branch over an ungated base's database rollup answers past a gated query
  * source on the existing rollup row (a database table), its gate grafted on
- * the variant (`joinGateDecline` in rollup_variants.ts). Pending that review's
+ * the variant (`joinGateDecline` in rollup_gates.ts). Pending that review's
  * sign-off: a rollup keeps a base gate set made only of `#(authorize)` locks
  * reading no row field, own or inherited (`lockOnly`).
  * Extracts have a row of their own ({@link extractKeepsGate}), decided by
@@ -76,8 +76,7 @@ export interface GatedTable {
    readonly tier: GateTier;
    /**
     * Declared with `#@ persist`, not `#(materialize)` or `#(rollup)`; for a
-    * rollup, one the rollup leg planned no variant for (a `#@ preaggregate`
-    * line is planned as a variant too, so it is not one here).
+    * rollup, one the rollup leg planned no variant for.
     */
    readonly declaredByPersist: boolean;
    /**
@@ -127,8 +126,8 @@ const ROWS: Record<GateKind, Row> = {
    materialize: (t) => ownRowLevelGate(t),
    pair: (t) => ownRowLevelGate(t),
    // A `#(rollup)` rollup's variant redeclares its base with its gates in
-   // an overlay of its declaring file, proven on the rollup. A `#@ preaggregate` line read as one alike. A rollup no variant
-   // was planned for keeps none.
+   // an overlay of its declaring file, proven on the rollup. A rollup no
+   // variant was planned for keeps none.
    //
    // Own-gate keeping for a rollup: its base's own gates, each proven exact on
    // the rollup (every field a grain dimension), as a stored source keeps its

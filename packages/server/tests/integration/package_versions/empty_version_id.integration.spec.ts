@@ -130,14 +130,14 @@ function writePackage(
          `source: numbers is duckdb.sql("SELECT ${answer} AS answer") extend {`,
          "  view: which_version is { select: answer }",
          "}",
-         '#@ persist name="summary"',
+         '#(materialize) name="summary"',
          "source: summary is numbers -> { group_by: answer }",
          "",
       ].join("\n"),
    );
    fs.writeFileSync(
       path.join(dir, "dashboards", "overview.malloy"),
-      `## artifact { layout=grid title="Overview v${answer}" tiles=["numbers -> which_version"] }\n` +
+      `## artifact { layout="grid" title="Overview v${answer}" tiles=["numbers -> which_version"] }\n` +
          `import { numbers } from '../model.malloy'\n`,
    );
    fs.writeFileSync(
@@ -502,7 +502,7 @@ describe("an empty versionId answers as no versionId", () => {
 
             const stop = async (q: string) =>
                answerOf(
-                  await fetch(`${run}?action=stop${q}`, { method: "POST" }),
+                  await fetch(`${run}?action=cancel${q}`, { method: "POST" }),
                );
             const stopNone = await stop("");
             expect(stopNone).toEqual({
@@ -524,7 +524,7 @@ describe("an empty versionId answers as no versionId", () => {
                expect(created.status).toBe(201);
                const res = await answerOf(
                   await fetch(
-                     `${pkgApi(kind.pkg)}/materializations/${created.run.id}?action=stop&versionId=`,
+                     `${pkgApi(kind.pkg)}/materializations/${created.run.id}?action=cancel&versionId=`,
                      { method: "POST" },
                   ),
                );
@@ -574,7 +574,7 @@ describe("an empty versionId answers as no versionId", () => {
 
    describe("the report write", () => {
       const report = (title: string) =>
-         `## artifact { layout=grid title="${title}" tiles=["numbers -> which_version"] }\n` +
+         `## artifact { layout="grid" title="${title}" tiles=["numbers -> which_version"] }\n` +
          "import { numbers } from '../model.malloy'\n";
 
       const put = async (

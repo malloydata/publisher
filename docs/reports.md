@@ -17,9 +17,9 @@ without `.malloy`.
 
 A report has a **layout**, and that is the only thing that differs between reports:
 
-- **`layout=grid`**: a two-dimensional grid of tiles behind one filter row, scanned at a glance. What
+- **`layout="grid"`**: a two-dimensional grid of tiles behind one filter row, scanned at a glance. What
   other tools call a dashboard. See [Grid layout](#grid-layout).
-- **`layout=linear`**: tiles and prose top to bottom, read in order. What other tools call a notebook
+- **`layout="linear"`**: tiles and prose top to bottom, read in order. What other tools call a notebook
   or a data story. See [Linear layout](#linear-layout).
 
 Everything else is one feature set that applies to both: filter controls from givens, URL-synced
@@ -35,10 +35,10 @@ files.
 
 ```malloy
 ##! experimental.givens
-## artifact { layout=grid title="Storefront overview" tiles=["overview -> kpis", "overview -> revenue_trend"] } dashboard { columns=12 }
+## artifact { layout="grid" title="Storefront overview" tiles=["overview -> kpis", "overview -> revenue_trend"] } dashboard { columns=12 }
 import { order_items, products } from "storefront.malloy"
 
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 source: overview is order_items extend {
@@ -71,8 +71,8 @@ storefront/
   storefront.malloy        # sources, measures, reusable views, # drill tags
   givens.malloy            # given: declarations that model code reads, imported by name
   shared.malloy            # no artifact tag: an ordinary model that reports import
-  overview.malloy          # a report, layout=grid
-  category-review.malloy   # a report, layout=linear
+  overview.malloy          # a report, layout="grid"
+  category-review.malloy   # a report, layout="linear"
   regions/
     west.malloy            # a report in a subdirectory, served at …/regions/west
 ```
@@ -108,18 +108,18 @@ is the thing being compiled.
 ## The artifact tag
 
 ```malloy
-## artifact { layout=grid title="…" tiles=[…] givens { CATEGORY=f'Outerwear' } autorun=false } dashboard { columns=12 }
+## artifact { layout="grid" title="…" tiles=[…] givens { CATEGORY=f'Outerwear' } autorun=@false } dashboard { columns=12 }
 ```
 
 | Construct                                                         | What it does                                                                                                                                                |
 | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `## artifact { … }`                                               | Makes the file a report. Model-level; the header above it holds only `##!` flags, `//` comments and the unnamed `"` notes that are the report's description |
-| `layout=grid` / `layout=linear`                                   | The layout. **Always write it**: see [Which layout](#which-layout)                                                                                          |
+| `layout="grid"` / `layout="linear"`                                   | The layout. **Always write it**: see [Which layout](#which-layout)                                                                                          |
 | `kind=…`                                                          | No longer read. A tag that sets it is not a report, and the package says so (`report-kind-removed`, error) with the `layout=` to write                      |
 | `title="…"`                                                       | The report's title. Without one, the title falls back to the description, then to an opening markdown heading, then to the basename                         |
-| `tiles=[…]`                                                       | The tiles, in order. A query tile is a quoted `"source -> view"`; a text tile is `name { kind=text }`. See [Tiles](#tiles)                                  |
+| `tiles=[…]`                                                       | The tiles, in order. A query tile is a quoted `"source -> view"`; a text tile is `"name" { kind="text" }`. See [Tiles](#tiles)                                  |
 | `givens { NAME=value }`                                           | Starting control values, not a redeclaration. See [Apply, starting values, and the URL](#apply)                                                             |
-| `autorun=false`                                                   | Batches control changes behind an Apply button                                                                                                              |
+| `autorun=@false`                                                   | Batches control changes behind an Apply button                                                                                                              |
 | `dashboard { columns=N }` beside the tag                          | The grid width, read on a grid report. `dashboard_columns=N` inside the tag is not read, and is reported with the fix                                       |
 | `# colspan=K`, `# break`, `# label`, `# subtitle`, `# borderless` | Per-tile presentation, on the view a tile names. See [Laying out the grid](#laying-out-the-grid)                                                            |
 | `# drill { to=[…] given=… }` on a source `dimension:`             | Makes cells that group by it clickable. See [Drill](#drill)                                                                                                 |
@@ -134,9 +134,9 @@ and `|##` on a line of its own at the opener's column. It reads, lints and edits
 one-line tag does, and the builder keeps whichever form the file has.
 
 ```malloy
-##| artifact { layout=linear title="Category review"
+##| artifact { layout="linear" title="Category review"
   tiles=[
-    intro { kind=text },
+    "intro" { kind="text" },
     "category_tiles -> revenue_trend",
     "category_tiles -> brand_ranking"
   ]
@@ -150,7 +150,7 @@ one-line tag does, and the builder keeps whichever form the file has.
 
 In order, first match wins:
 
-1. `layout=grid` or `layout=linear` in the tag.
+1. `layout="grid"` or `layout="linear"` in the tag.
 2. A tag that lists `tiles` (an empty list counts), or a model-level `dashboard { … }` grid tag on any `##`
    line of the file, is grid.
 3. Anything else is linear.
@@ -160,13 +160,13 @@ A `.malloy` file whose tag comes out linear, by step 1 or step 3, is a report on
 [Files written as `run:` cells](#files-written-as-run-cells)); a `.malloynb` is linear with no tag at all.
 A `tiles` that is not a list (`tiles=foo`) makes the tag unreadable, so no report either.
 
-So **a linear report that lists tiles must say `layout=linear`**, or step 2 reads it as grid. Write
+So **a linear report that lists tiles must say `layout="linear"`**, or step 2 reads it as grid. Write
 `layout=` on every report, which is what the builder and the create dialog always do, and a file never
 depends on steps 2 and 3. The rule reads the file's model-level notes, the same way whether the file is
 compiled, failed to compile, or is text handed to the compile check or the save.
 
 What layout changes is how tiles are placed, and nothing else. Linear renders them one column wide, top
-to bottom, and ignores `colspan` and `break` (with a `notebook-tile-layout-ignored` warning); grid places
+to bottom, and ignores `colspan` and `break` (with a `report-tile-layout-ignored` warning); grid places
 them by `columns`, `colspan` and `break`.
 
 ## Tiles
@@ -199,17 +199,17 @@ controls the tile answers to (its `+ { where: … }` **binding**, see
 is what lets one modelled view sit at different widths, under different labels, on different reports.
 
 - **Quote every query entry.** `"seasonal -> revenue_trend"` is a string; unquoted, the tag does not
-  parse and no tile is read (`notebook-artifact-unparsed`).
+  parse and no tile is read (`report-artifact-unparsed`).
 - **A bare name** (`tiles=["overview"]`) names a model-level `query:` in the file.
 - **A tile is one query expression.** A linear report whose tile holds anything more (an `import`, a
-  second statement, a definition) is not shown, and the package carries a `notebook-cells-unreadable`
+  second statement, a definition) is not shown, and the package carries a `report-cells-unreadable`
   error naming the tile. Put imports and definitions in the report file itself.
 - **A `run:` statement in a report that lists `tiles` is never shown**, and the lint says so
-  (`notebook-layout-run`): define a view, list it, and delete the `run:`.
+  (`report-layout-run`): define a view, list it, and delete the `run:`.
 - **A tile expression is a string in an annotation, so the Malloy compiler never checks it.** Rename a
   view and the report still compiles; the tile fails at package load, where the lint names it. To see
-  the lint before saving, compile at `scope: "package"`, which returns its findings with code
-  `dashboard-lint`, each at the severity a load gives it. `scope: "file"` does not run it.
+  the lint before saving, compile at `scope: "package"`, which returns its findings, each under its
+  own code ([Report findings](#report-findings)) and at the severity a load gives it. `scope: "file"` does not run it.
 
 What tiles buy: a broken tile shows its error in place instead of blanking the page, a control change
 re-runs only the tiles that reference it, and each tile gets its own row and byte budget. The control
@@ -241,11 +241,11 @@ Three things tiles cost, none of them fixable by tagging differently:
 
 ### Text tiles
 
-Prose between tiles is a tile of its own. List it in `tiles=[…]` as a bare name with `kind=text`, and
+Prose between tiles is a tile of its own. List it in `tiles=[…]` as a bare name with `kind="text"`, and
 write its body as a `##|(markdown) name` block in the same file:
 
 ```malloy
-## artifact { layout=grid title="Seasonality" tiles=[intro { kind=text colspan=6 break }, "seasonal -> revenue_trend"] } dashboard { columns=12 }
+## artifact { layout="grid" title="Seasonality" tiles=["intro" { kind="text" colspan=6 break }, "seasonal -> revenue_trend"] } dashboard { columns=12 }
 ##|(markdown) intro
 ## How to read this page
 
@@ -253,14 +253,14 @@ Revenue first, then the seasonal split.
 |##
 ```
 
-- **The entry is `name { kind=text }`.** A bare name without it (`tiles=[intro, …]`) is the query-tile
+- **The entry is `"name" { kind="text" }`.** A bare name without it (`tiles=[intro, …]`) is the query-tile
   form for a `query:` called `intro`, so the block is not shown and the lint says to add
-  `{ kind=text }`.
+  `{ kind="text" }`.
 - **The block is `##|(markdown) name`.** The name is one bare word on the opener line, the body starts
   on the next line, and `|##` closes it at the opener's column. A heading goes inside the block,
   because a bare `## Heading` line is a model tag, not prose. Keep the parentheses: `##|markdown` draws
-  a malformed-route warning and `##| markdown` reads the prose as tags. `##|(text) name` is also
-  read as a text tile; write `(markdown)`.
+  a malformed-route warning and `##| markdown` reads the prose as tags. `##|(text) name` is retired
+  and fails the load (`text-retired`); write `(markdown)`.
 - **The body is markdown**: headings, emphasis, lists, links and inline code.
 - **On a grid the entry reads `colspan`, `break` and `rowspan`** and nothing else, as every tile's entry
   does (see [Placing a tile on its entry](#placing-a-tile-on-its-entry)). On a linear report all three
@@ -293,7 +293,7 @@ A grid report lays its tiles out across `columns` by each tile's `colspan` and `
 ```malloy
 ##! experimental.givens
 ##" Revenue and margin at a glance, and where they come from.
-##| artifact { layout=grid title="Storefront overview"
+##| artifact { layout="grid" title="Storefront overview"
   tiles=[
     "overview -> kpis",
     "overview -> revenue_trend",
@@ -303,7 +303,7 @@ A grid report lays its tiles out across `columns` by each tile's `colspan` and `
 |##
 import { order_items, products } from "storefront.malloy"
 
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 # label="Ordered since"
 given: SINCE :: date is @2023-01-01
@@ -338,10 +338,10 @@ A report can also place a tile with its own entry in `tiles=[…]`, and the entr
 tags, property by property:
 
 ```malloy
-## artifact { layout=grid tiles=["overview -> kpis" { colspan=12 rowspan=2 }, "overview -> revenue_trend" { colspan=8 break rowspan=5 }, "overview -> revenue_by_state" { colspan=4 }] } dashboard { columns=12 }
+## artifact { layout="grid" tiles=["overview -> kpis" { colspan=12 rowspan=2 }, "overview -> revenue_trend" { colspan=8 break rowspan=5 }, "overview -> revenue_by_state" { colspan=4 }] } dashboard { columns=12 }
 ```
 
-- **`colspan=N` and `break`** mean what the view's tags mean. `break=false` turns off a view's `# break`.
+- **`colspan=N` and `break`** mean what the view's tags mean. `break=@false` on an entry turns off a view's `# break` for that tile. On the view itself, leave `# break` out to turn it off: the renderer reads any `# break`, `# break=@false` included, as on.
   Because the entry belongs to the report, one view can sit at a different width on each report that
   names it, and a tile on a view the report imports can be laid out at all.
 - **`rowspan=N`** is the tile's height in grid rows, and only the entry sets it. A row is 80px, and a tile
@@ -367,7 +367,7 @@ tags, property by property:
   close the gaps, or lets the tiles flow again (their places cleared, their sizes kept).
 
 ```malloy
-## artifact { layout=grid tiles=["overview -> kpis" { row=1 col=1 colspan=12 rowspan=3 }, "overview -> revenue_trend" { row=4 col=1 colspan=6 rowspan=3 }, "overview -> revenue_by_state" { row=4 col=7 colspan=6 rowspan=6 }, "overview -> revenue_by_category" { row=7 col=1 colspan=6 rowspan=3 }] } dashboard { columns=12 }
+## artifact { layout="grid" tiles=["overview -> kpis" { row=1 col=1 colspan=12 rowspan=3 }, "overview -> revenue_trend" { row=4 col=1 colspan=6 rowspan=3 }, "overview -> revenue_by_state" { row=4 col=7 colspan=6 rowspan=6 }, "overview -> revenue_by_category" { row=7 col=1 colspan=6 rowspan=3 }] } dashboard { columns=12 }
 ```
 
 Here the trend and the category chart stack in the left half beside one tall map.
@@ -449,11 +449,11 @@ for a narrative: a question framed in prose, a query that answers it, the next q
 ```malloy
 ##! experimental.givens
 ##" One category at a time: how it sells across the year and which brands carry it.
-##| artifact { layout=linear title="Category review"
+##| artifact { layout="linear" title="Category review"
   tiles=[
-    intro { kind=text },
+    "intro" { kind="text" },
     "category_tiles -> revenue_trend",
-    trend_note { kind=text },
+    "trend_note" { kind="text" },
     "category_tiles -> brand_ranking"
   ]
 }
@@ -461,7 +461,7 @@ for a narrative: a question framed in prose, a query that answers it, the next q
 import { order_items, products } from "storefront.malloy"
 
 #(description="Narrow to one product category")
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 ##|(markdown) intro
@@ -485,9 +485,9 @@ source: category_tiles is order_items extend {
 }
 ```
 
-- **`layout=linear` is required here**, because the tag lists tiles (see [Which layout](#which-layout)).
+- **`layout="linear"` is required here**, because the tag lists tiles (see [Which layout](#which-layout)).
 - `dashboard { columns }` has no effect on a linear report, and a `colspan`, `break` or `rowspan` on a tile
-  entry is ignored with a warning (`notebook-tile-layout-ignored`).
+  entry is ignored with a warning (`report-tile-layout-ignored`).
 - **Write prose that frames questions, not findings about today's data.** "Revenue spiked 23% in March"
   is stale the next time the data refreshes; "How is revenue trending?" is not.
 - **A linear report is the natural home for a cross-model analysis.** The file compiles with all its
@@ -497,21 +497,21 @@ source: category_tiles is order_items extend {
 ### Files written as `run:` cells
 
 An older linear form was a file of `run:` statements with `(markdown)` notes between them, under an
-artifact tag with no `tiles`, either `## artifact { layout=linear }` or one naming no layout at all.
+artifact tag with no `tiles`, either `## artifact { layout="linear" }` or one naming no layout at all.
 Publisher no longer reads it. Such a file is not a
 report: it is not listed, its route opens nothing, and the builder refuses it. The package page names it
 with `report-cells-removed` and the fix, and the compile check answers the same finding. A tag whose
-`layout=` is misspelled (`layout=Grid`) and that lists no tiles is named `report-layout-unknown` instead.
+`layout=` is misspelled (`layout="Grid"`) and that lists no tiles is named `report-layout-unknown` instead.
 The file still compiles as a model, and `PUT …/models/{path}` with the `expectedHash` of its current text
 replaces it in place, so it can be rewritten as tiles where it is.
 
 To bring one back, rewrite it as tiles, the form above:
 
-1. Make each floating `(markdown)` note a named `##|(markdown) name` block, listed as `name { kind=text }`.
+1. Make each floating `(markdown)` note a named `##|(markdown) name` block, listed as `"name" { kind="text" }`.
 2. Make each `run: <source> -> <query>` a `view:` on an extension of that source the report declares, and
    list it as `"<extension> -> <view>"`. The render tags and `#"` caption that sat above the `run:` go on
    the view, the caption as `# label="…"`. A `run:` of a named `query:` can be listed by the query's name.
-3. List the entries in `tiles=[…]` in reading order, keep `layout=linear`, and delete the `run:` lines.
+3. List the entries in `tiles=[…]` in reading order, keep `layout="linear"`, and delete the `run:` lines.
 
 `examples/storefront/category-review.malloy` is a report that was rewritten this way.
 
@@ -520,7 +520,7 @@ To bring one back, rewrite it as tiles, the form above:
 A `.malloynb` (cells delimited by `>>>markdown` and `>>>malloy`) is a deprecated format. Publisher keeps
 read-only support, so existing ones still open and run as linear reports, wherever they are. Do not
 create one. A `.malloynb`'s compile errors show only when its cells run, and it takes its options as
-file-level `## autorun=false` and `## givens { … }` lines rather than inside an artifact tag.
+file-level `## autorun=@false` and `## givens { … }` lines rather than inside an artifact tag.
 
 Each code cell runs through `POST …/models/{path}/query` as query text, so its `run:` statement runs in
 restricted mode: a `run:` that calls a `sql_*` function answers `400`, and so does one that reads a table
@@ -568,10 +568,10 @@ are its control contract:
 ```malloy
 ##! experimental.givens
 
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
-# label="Brand" control=multiselect suggest { query=brand_suggest dimension=brand }
+# label="Brand" control="multiselect" suggest { query="brand_suggest" dimension="brand" }
 given: BRAND :: filter<string> is f''
 
 # label="Minimum line total" range_min=0 range_max=250
@@ -583,22 +583,23 @@ given: SINCE :: date is @2023-01-01
 
 | Tag                                              | Renders as                                                                                        |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `control=select` + `suggest { … }`               | A dropdown whose options are queried from the data                                                |
-| `control=multiselect` + `suggest { … }`          | The same, taking several values                                                                   |
+| `control="select"` + `suggest { … }`               | A dropdown whose options are queried from the data                                                |
+| `control="multiselect"` + `suggest { … }`          | The same, taking several values                                                                   |
 | `range_min=` / `range_max=` on `filter<number>`  | A two-handled range slider (`[lo to hi]`, or `>= lo` with the upper handle at the ceiling)        |
 | none, on a `filter<date>` or `filter<timestamp>` | A time-range control: Today, last 7/30/90 days, last 12 months, or a custom range of days         |
 | none, on a `date` or `timestamp`                 | A date picker                                                                                     |
 | none, on a `filter<boolean>`                     | A dropdown of `true` and `false`; blank uses the model's default, so no filter when that is `f''` |
 | none, on a `filter<string>`                      | A text box taking Malloy filter syntax                                                            |
 
-`control=select` and `suggest` apply to string givens only; any other type gets the control in this table
+`control="select"` and `suggest` apply to string givens only; any other type gets the control in this table
 for its type. A value a given's type cannot read, such as `asdf` for a `filter<boolean>`, is refused with a
 `400` that names the given and quotes the parser's reason.
 
-A sixth tag, `description`, has two spellings that do different things: `# description="…"` publishes to
-the API but Publisher's own UI does not render it, while `#(description="…")` renders as helper text under
-the control and draws a cosmetic compile diagnostic, that the prefix "is not a well-formed route", for any
-multi-word value.
+A sixth tag, `description="…"`, is the control's helper text: `# description="…"` is its documented
+form and publishes to the API as `Given.description`, but the Console's control does not render it yet.
+The deprecated `#(description="…")` still renders as helper text under the control, and draws a compile
+diagnostic, that the prefix "is not a well-formed route", for any multi-word value
+([givens.md](givens.md#annotations)).
 
 **Which controls appear is decided per report**, by which givens its tiles reference. Declaring ten and
 referencing two shows two, so a declaration nothing binds shows nothing, silently.
@@ -672,7 +673,7 @@ there; a report whose suggest names something it cannot see is a package warning
 still looks like a picker but says "Could not load the options for this control".
 
 - `dimension=` can name a field of a directly joined source (one join level). Quote it, because an
-  unquoted dotted value does not parse as a tag: `suggest { source=sales dimension="products.department" }`.
+  unquoted dotted value does not parse as a tag: `suggest { source="sales" dimension="products.department" }`.
 - On the `query=` form, `dimension` names a column of that query's output and only its last segment is
   read. Match it to the query's `group_by`; when it matches no column the picker falls back to the first
   column of the result.
@@ -713,17 +714,17 @@ file `explores` lists is published as an ordinary model).
 ### Apply, starting values, and the URL
 
 ```malloy
-## artifact { layout=grid title="Regional sales" autorun=false givens { REGION=f'West' } tiles=["sales -> by_region"] } dashboard { columns=12 }
+## artifact { layout="grid" title="Regional sales" autorun=@false givens { REGION=f'West' } tiles=["sales -> by_region"] } dashboard { columns=12 }
 ```
 
-- **`autorun=false`** puts an Apply button on the control row and batches changes behind it, so moving a
+- **`autorun=@false`** puts an Apply button on the control row and batches changes behind it, so moving a
   date and picking a region re-runs the page once instead of twice. Worth it as soon as a page is slow
   enough that a reader notices.
 - **`givens { … }`** sets this report's _starting_ values. It is an opening position, not a redeclaration.
 - **Control state lives in the URL**, so a filtered report is a shareable link. A URL parameter beats the
   report's own starting values.
 
-Both options go inside the artifact tag on either layout; a file-level `## autorun=false` does nothing on a
+Both options go inside the artifact tag on either layout; a file-level `## autorun=@false` does nothing on a
 `.malloy` report (only a legacy `.malloynb` reads options at the file level).
 
 <a id="drill"></a>
@@ -734,13 +735,13 @@ Both options go inside the artifact tag on either layout; a file-level `## autor
 
 ```malloy
 source: order_items is duckdb.table('data/order_items.parquet') extend {
-  # drill { to=["category", "self"] given=CATEGORY }
+  # drill { to=["category", "self"] given="CATEGORY" }
   dimension: category is products.category
 
-  # drill { to=self given=BRAND }
+  # drill { to="self" given="BRAND" }
   dimension: brand is products.brand
 
-  # drill { to="regions/west" given=REGION }
+  # drill { to="regions/west" given="REGION" }
   dimension: region is regions.region
 }
 ```
@@ -752,12 +753,12 @@ source: order_items is duckdb.table('data/order_items.parquet') extend {
   root, never relative: a target with a `.` or `..` segment, an empty segment, or a leading `/`
   (`to="../x"`, `to="./x"`, `to="/x"`) resolves to no report, is reported as an unresolved drill, and the
   click goes nowhere.
-- **`to=self`** filters wherever the click came from, without leaving the page. Under `autorun=false` it
+- **`to="self"`** filters wherever the click came from, without leaving the page. Under `autorun=@false` it
   stages the value as a draft: neither the page nor the URL changes until Apply is pressed, while the same
   menu's `to=<path>` entry navigates and arrives already applied.
 - **A click always opens a small menu that says what it will do**, even when there is only one thing to do.
   It has no header: each entry names the field and value it acts on, the field as its column header
-  reads, in this order: `Filter to Region: EU` for `to=self`, `Open Regional review (Region: EU)` for
+  reads, in this order: `Filter to Region: EU` for `to="self"`, `Open Regional review (Region: EU)` for
   each `to=<path>` (the report's title, else its file name humanized), and
   `Show rows (Region: EU, Month: 2025-12)` (every value of the clicked row) when the rows behind the value can be
   shown (below). A `# drill` tag adds entries to the menu; it never replaces
@@ -765,10 +766,10 @@ source: order_items is duckdb.table('data/order_items.parquet') extend {
   its menu would list something.
 - **The value is written as filter syntax**, because a click cannot know what it is aiming at, so the
   destination's given should be a `filter<…>`. Seeding a plain `string` given across reports delivers the
-  escaped spelling (`Ben\ &\ Jerry` for a cell reading `Ben & Jerry`), which matches nothing. `to=self` is
+  escaped spelling (`Ben\ &\ Jerry` for a cell reading `Ben & Jerry`), which matches nothing. `to="self"` is
   exempt: there the surface knows the declared type and re-encodes for it.
 - **Always write `given=`.** Without it the given is the dimension name exactly as the model spells it, so a
-  `dimension: category` seeds a given called `category` rather than a declared `CATEGORY`. A `to=self`
+  `dimension: category` seeds a given called `category` rather than a declared `CATEGORY`. A `to="self"`
   survives that, because a surface folds case when it looks up its own given. A `to=<path>` does not: the
   name goes into the destination's URL exactly as the tag spells it, the destination binds only the
   parameters it declares, and the click lands on an unfiltered page with nothing erroring.
@@ -834,7 +835,7 @@ reports clicks on table cells only, so a report meant to be drilled wants at lea
 tile.
 
 A destination the surface cannot honor is not marked and not offered, deliberately, since a dead link is
-worse than none; a `to=self` in a report that declares no control for its given is the usual case. Two
+worse than none; a `to="self"` in a report that declares no control for its given is the usual case. Two
 layouts lose the marking:
 
 - **Another tile rendering a column with the same header.** Marking matches columns by their rendered
@@ -846,7 +847,7 @@ layouts lose the marking:
 
 A drill only lands somewhere useful if the destination declares a control for the given being seeded.
 **Publisher does not check that half.** The load-time lint checks that the target is a report in the
-package, and for `to=self` that some model in the package declares the given; nothing reads the
+package, and for `to="self"` that some model in the package declares the given; nothing reads the
 destination's own givens. Click it and look.
 
 <a id="a-dashboard-from-one-query"></a>
@@ -867,7 +868,7 @@ import { order_items, products } from "storefront.malloy"
 import "givens.malloy"
 
 ##" Revenue and margin at a glance.
-## artifact { layout=grid title="Business Overview" tiles=["overview"] }
+## artifact { layout="grid" title="Business Overview" tiles=["overview"] }
 # dashboard { columns=12 }
 query: overview is order_items -> {
   where: category ~ $CATEGORY
@@ -887,7 +888,7 @@ query: overview is order_items -> {
 ```
 
 A `# artifact` on the `query:` itself (the older single-query form) is not read: the file is an
-ordinary model. Move the tag to model level as above, the same properties plus `layout=grid` and
+ordinary model. Move the tag to model level as above, the same properties plus `layout="grid"` and
 `tiles=["<query>"]`.
 
 - **A `# dashboard` query cannot span sources**, where separate tiles can.
@@ -910,7 +911,7 @@ findings as package warnings, visible on the package page and in the server log.
 that are otherwise silent: a control that never appears, a click that goes nowhere.
 
 - **Drill targets.** A `# drill { to=… }` that names no report in the package; a `# drill` with no
-  destination; a target that is not a plain path from the package root; a `to=self` whose given no model
+  destination; a target that is not a plain path from the package root; a `to="self"` whose given no model
   in the package declares. The drill checks read every model in the package, not just reports.
 - **Controls.** A given whose `suggest` names a source, query or dimension the file cannot see, or a
   `suggest` in a form that cannot fetch options at all.
@@ -919,13 +920,13 @@ that are otherwise silent: a control that never appears, a click that goes nowhe
   `rowspan` that is not a positive integer, a property on an entry other than its layout, a
   `dashboard_columns=` inside the tag (not read; the width goes in `dashboard { columns }`); on a linear report, a `colspan`,
   `break` or `rowspan`
-  (`notebook-tile-layout-ignored`) and a `run:` beside `tiles` (`notebook-layout-run`); any property inside
+  (`report-tile-layout-ignored`) and a `run:` beside `tiles` (`report-layout-run`); any property inside
   the artifact tag that Publisher does not read.
 - **Text tiles.** An entry with no block, a block written twice, a non-integer `colspan` or `rowspan`, an
   unknown property on the entry, and a named block no entry lists.
-- **The tag and the prose.** An artifact tag that does not parse (`notebook-artifact-unparsed`, error);
-  a `#(markdown)` note with no statement to take it (`notebook-markdown-attached-nowhere`, error); a
-  floating or unnamed `(markdown)` note that no text tile shows (`notebook-markdown-block-unnamed`); each
+- **The tag and the prose.** An artifact tag that does not parse (`report-artifact-unparsed`, error);
+  a `#(markdown)` note with no statement to take it (`report-markdown-attached-nowhere`, error); a
+  floating or unnamed `(markdown)` note that no text tile shows (`report-markdown-block-unnamed`); each
   naming the line and the fix.
 - **The layout.** A `layout=` other than `grid` or `linear` (`report-layout-unknown`, error); a tag that
   sets `kind=`, which is no longer read and makes no report (`report-kind-removed`, error, with the
@@ -951,9 +952,74 @@ that are otherwise silent: a control that never appears, a click that goes nowhe
 
 That is the shape of the list rather than the whole of it: the findings on the package page are the
 authoritative set. Findings carry a `severity`, but `warn` is the ordinary default, so read the text, not
-the count. One message changes what the rest of the list means: **"Dashboard lint stopped early, so this
-list is incomplete"**. A tag that does not parse is reported for **syntax** only, and no finding carries a
+the count. One message changes what the rest of the list means: **"Report lint stopped early, so this
+list is incomplete"** (`report-lint-incomplete`). A tag that does not parse is reported for **syntax** only, and no finding carries a
 position, so an empty result is not proof that a tag is well formed.
+
+### Report findings
+
+Every report finding names its own code, so a client branches on the code, never on the message. The set is open; a client treats a code it does not know like any other warning of its severity. `.malloynb` files report under their own `malloynb-…` codes and `deprecated-malloynb-notebook`.
+
+| Code | Severity | Means |
+|---|---|---|
+| `report-unreadable` | error | A file carries an artifact tag but could not be read, so no report is served at its path. |
+| `report-lint-incomplete` | warn | The lint stopped early, or did not run at a compile, so the list is incomplete: treat a missing finding as unknown, not clean. |
+| `report-artifact-unparsed` | error | The `## artifact` tag does not parse, so the file is not a report. |
+| `report-tiles-missing` | error | A grid tag declares no `tiles=`, or an empty one, so the file produces no report. |
+| `report-artifact-on-view` | error | `# artifact` sits on a view, where it is not read; the tag is read at model level only. |
+| `report-kind-removed` | error | The tag sets `kind=`, which is no longer read; write `layout=`. |
+| `report-cells-removed` | error | A linear tag lists no `tiles`, the retired cell format, so the file is not a report. |
+| `report-layout-unknown` | error | `layout=` is neither `grid` nor `linear`. |
+| `report-annotation-unparsed` | warn | A model-level annotation line on the report does not parse, or was refused, so it has no effect. |
+| `report-artifact-property-unknown` | warn | A property in the artifact tag that Publisher does not read. |
+| `report-tile-property-unread` | warn | A tile entry carries a property other than its layout (`row`, `col`, `colspan`, `rowspan`, `break`). |
+| `report-tile-position-invalid` | warn | An entry's `row`, `col`, `colspan` or `rowspan` is not a positive integer, so it is ignored. |
+| `report-view-colspan-invalid` | warn | A view's `# colspan` is not a positive integer, so the tile spans one column. |
+| `report-dashboard-columns-undeclared` | warn | A `colspan` on a report that declares no `## dashboard { columns=N }`, so it is clamped to the viewer's default width. |
+| `report-tile-colspan-clamped` | warn | A `colspan` wider than the report's columns, clamped to them. |
+| `report-dashboard-columns-invalid` | warn | `## dashboard { columns=… }` is not a positive integer; the grid falls back to the default. |
+| `report-dashboard-columns-wide` | warn | `## dashboard { columns=… }` is wider than the builder offers; the reader still renders it. |
+| `report-tile-past-edge` | warn | A placed tile runs past the grid's right edge. |
+| `report-tiles-overlap` | warn | Two placed tiles cover each other. |
+| `report-tile-unresolved` | error | A plain `source -> view` or bare-name tile names nothing in the file. |
+| `report-tile-kind-missing` | error | A tile names a `##|(markdown)` block but has no `kind="text"`, so it is read as a query. |
+| `report-tile-off-surface` | error | A tile reads a source the package surface does not publish, so it will not load. |
+| `report-tile-compile-failed` | error | At a compile, a tile of the submitted document does not compile. |
+| `report-text-block-missing` | warn | A text tile has no `##|(markdown)` block of its name, so it shows nothing. |
+| `report-text-block-duplicate` | warn | A `##|(markdown)` block is written twice; only the first is shown. |
+| `report-givens-not-imported` | warn | A tile filters by a given the file does not import, so no control is shown and it stays at its default. |
+| `report-givens-start-not-imported` | warn | `artifact { givens { … } }` sets a starting value for a given the file does not import. |
+| `report-givens-tag-unparsed` | error | A given's annotation does not parse, so it loses its label, control, range and suggest. |
+| `report-givens-suggest-incomplete` | error | A given's `suggest` names no `query=` or `source=` it can fetch options from. |
+| `report-givens-suggest-query-missing` | error | A given's `suggest` names a query the file does not define. |
+| `report-givens-suggest-source-not-imported` | error | A given's `suggest` query reads a source the file does not import, so the control offers no options. |
+| `report-givens-suggest-source-missing` | error | A given's `suggest` names a source the file does not define. |
+| `report-givens-suggest-dimension-missing` | error | A given's `suggest` names a dimension its source does not have. |
+| `report-givens-suggest-off-surface` | error | A given's `suggest` reads a source the package surface does not publish, so its list is empty. |
+| `report-givens-not-enabled` | warn | A `given:` in a file that does not enable `##! experimental.givens`. |
+| `report-drill-target-missing` | error | A `# drill` names no destination (`to=`). |
+| `report-drill-target-invalid` | error | A `# drill` destination is not a plain path from the package root. |
+| `report-drill-target-unknown` | error | A `# drill` destination is not a report in the package. |
+| `report-drill-self-given-missing` | error | A `# drill { to=self }` whose given no model in the package declares. |
+| `report-on-surface` | warn | A report that `index.malloy` imports, or that `explores` lists. |
+| `report-layout-run` | warn | A `run:` beside `tiles`, which is never shown. |
+| `report-tile-layout-ignored` | warn | A `colspan`, `break` or `rowspan` on a linear report's entry. |
+| `report-columns-ignored` | warn | `dashboard { columns }` other than 1 on a linear report, which is always one column. |
+| `report-description-below-artifact` | warn | A `##"` description below `## artifact`, which is the description only because nothing sits above the tag. |
+| `report-markdown-attached-nowhere` | error | A `#(markdown)` note with no statement to take it. |
+| `report-markdown-block-unnamed` | warn | A floating or unnamed `(markdown)` note no text tile shows. |
+| `report-markdown-block-named` | warn | A name on a `(markdown)` block attached to a statement, which means nothing. |
+| `report-markdown-block-unreferenced` | warn | A named `##|(markdown)` block no tile lists. |
+| `report-markdown-nested` | warn | A `(markdown)` note inside a statement, where nothing reads it. |
+| `report-markdown-opener` | warn | A block or note that is not on the `(markdown)` route, so it is not shown as prose. |
+| `report-markdown-opener-text` | error | Text after a `(markdown)` opener that is not one valid name. |
+| `report-block-opener-spacing` | warn | A note opener with no space after its route, which Malloy drops. |
+| `report-block-closed-early` | warn | A body line that starts with `\|##`, which closes the block early. |
+| `report-block-swallows-run` | warn | A block that runs over another block's opener, so a closer was probably missed. |
+| `report-unterminated-block` | warn | A block never closed, so it runs to the end of the file. |
+| `report-text-after-closer` | warn | Text after a block's closer, which is dropped. |
+| `report-heading-line` | warn | A `##`-prefixed line read as model tags, not prose. |
+| `index-is-not-a-report` | error | A tagged root `index.malloy`; the tag is ignored. |
 
 **A file that does not compile fails the package, rather than appearing as a broken report.** The reload
 answers `424` with the compile error and the previously compiled package keeps serving, so the listing
@@ -1065,7 +1131,7 @@ keeps it, Escape drops it, and Cmd/Ctrl+S saves from inside the field.
 
 **The layout is the file's.** The builder draws the report in the layout its tag declares and never
 rewrites `layout=`; to turn a linear report into a grid (or back), edit the tag in the file. A file's own
-`dashboard { columns=N }` and `autorun=false` are kept and still apply, but the builder does not set them. Adding a tile offers every source the package publishes, and when the file
+`dashboard { columns=N }` and `autorun=@false` are kept and still apply, but the builder does not set them. Adding a tile offers every source the package publishes, and when the file
 cannot already see the chosen source the builder adds a named import for it, at the right relative path for
 the report's location.
 
@@ -1173,7 +1239,7 @@ import {
 `target.path` is the drill's `to=` as written (`target.dashboard`, the same value, is deprecated).
 
 Without `onNavigate`, drilling to another report is inert, and those cells do not read as clickable either,
-so a host that has not wired navigation shows no affordance rather than a dead one. `to=self` still works,
+so a host that has not wired navigation shows no affordance rather than a dead one. `to="self"` still works,
 since it never leaves the component. The Console's own report page is the worked example of both handlers.
 Embedding into a **non-React** host page is a follow-up
 ([#931](https://github.com/malloydata/publisher/issues/931)); an [HTML data app](html-data-apps.md) remains
@@ -1252,7 +1318,7 @@ the sources the document's own definitions join, so a document that compiles als
 In a model with an `#(authorize)` gate, a definition whose base is hidden, hidden and locked, or absent answers
 the same generic 404 whether or not a tile uses it. A tile expression is checked for the constructs `append`
 refuses (`duckdb.table(…)` and the like) before anything compiles it, and refused with a 400; a tile that does
-not parse, or that names a view or a source that does not exist, is a `tile-does-not-compile` problem carrying
+not parse, or that names a view or a source that does not exist, is a `report-tile-compile-failed` problem carrying
 the reason and a fix, and the document still comes back. A cell that names a source both gated and hidden from
 the caller answers 404 for the whole request.
 

@@ -18,6 +18,7 @@ import {
    placementOf,
    readRouteIfAny,
 } from "./declaration";
+import type { AnnotationFields } from "../domain/types";
 import { components } from "../../../api";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 
@@ -55,14 +56,14 @@ export function deriveColumns(persistSource: PersistSource): WireColumn[] {
  */
 export function deriveAnnotationFields(
    persistSource: PersistSource,
-): Record<string, string> {
+): AnnotationFields {
    return persistAnnotationFields(persistSource.annotations);
 }
 
 /** Whether a persist source's `storage=` names nothing, which refuses it. */
 export function declaresEmptyStorage(persistSource: PersistSource): boolean {
    const tag = readRouteIfAny(persistSource.annotations, "@");
-   return tag !== undefined && "refused" in placementOf(tag, "persist");
+   return tag !== undefined && "refused" in placementOf(tag);
 }
 
 /**

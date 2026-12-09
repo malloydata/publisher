@@ -13,9 +13,50 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/pex/pex.malloy": "persist"
+      "daily@<hammer>/pex/pex.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/pex/pex.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "num_orders",
+            "computed": false,
+            "dimension": "num_orders"
+          }
+        ],
+        "persist": {
+          "name": "pex_daily"
+        },
+        "sourceID": "daily@<hammer>/pex/pex.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "num_orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/pex/pex.malloy": {
@@ -69,7 +110,7 @@
         "freshness": null,
         "modelPath": "pex.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -79,9 +120,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ea3d999aa399c1f74cea22ac56a2d80a6cb73e11b188e6a63109f9e4dd41a97e",
+        "sourceEntityId": "17cb36d952527fcff3ca17d276e5b573eed7a5b49ec275e54a393ea7a356deea",
         "sourceID": "daily@<hammer>/pex/pex.malloy",
-        "sql": "sha256:5c3c3a4e99c425ee"
+        "sql": "sha256:e653da7d1baf8340"
       }
     }
   }

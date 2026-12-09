@@ -41,62 +41,62 @@ source: l_customers is customers_raw extend {}
 source: orders_l is orders_raw extend {
   join_one: lc is l_customers on customer_id = lc.id
   measure: n is count()
-  #@ persist name="lv_seg"
+  #(materialize) name="lv_seg"
   view: by_lc_seg is { group_by: lc.segment; aggregate: n; order_by: segment }
 }
 
-#@ persist name="lq_col"
+#(materialize) name="lq_col"
 query: q_lock_only is orders_l -> { group_by: lc.segment; aggregate: n; order_by: segment }
 
 source: orders_j is orders_raw extend {
   join_one: c is g_customers on customer_id = c.id
   join_one: lc is l_customers on customer_id = lc.id
   measure: n is count()
-  #@ persist name="jv_col"
+  #(materialize) name="jv_col"
   view: by_c_col is { group_by: c.home_region; aggregate: n; order_by: home_region }
-  #@ persist name="jv_seg"
+  #(materialize) name="jv_seg"
   view: by_c_seg is { group_by: c.segment; aggregate: n; order_by: segment }
-  #@ persist name="jv_lock"
+  #(materialize) name="jv_lock"
   view: by_lc is { group_by: lc.segment, region; aggregate: n; order_by: segment, region }
   // Reads no joined field.
-  #@ persist name="jv_plain"
+  #(materialize) name="jv_plain"
   view: by_region is { group_by: region; aggregate: n; order_by: region }
 }
 
-#@ persist name="jq_plain"
+#(materialize) name="jq_plain"
 query: q_joined_plain is orders_j -> { group_by: status; aggregate: n; order_by: status }
 
-#@ persist name="jq_col"
+#(materialize) name="jq_col"
 query: q_joined_col is orders_j -> { group_by: c.home_region, status; aggregate: n; order_by: home_region, status }
 
-#@ persist name="jq_seg"
+#(materialize) name="jq_seg"
 query: q_joined_seg is orders_j -> { group_by: c.segment, status; aggregate: n; order_by: segment, status }
 
-#@ persist name="jq_lock"
+#(materialize) name="jq_lock"
 query: q_joined_lock is orders_j -> { group_by: lc.segment; aggregate: n; order_by: segment }
 
 // The entry point's own gate.
-#@ persist name="oq_col"
+#(materialize) name="oq_col"
 query: q_own_col is g_customers -> { group_by: home_region; aggregate: k is count(); order_by: home_region }
 
-#@ persist name="oq_seg"
+#(materialize) name="oq_seg"
 query: q_own_seg is g_customers -> { group_by: segment, home_region; aggregate: k is count(); order_by: segment, home_region }
 
-#@ persist name="oq_lock"
+#(materialize) name="oq_lock"
 query: q_own_lock is l_customers -> { group_by: segment; aggregate: k is count(); order_by: segment }
 
 // A gate the entry point inherits: through an extend, and through \`->\`.
 source: g_ext is g_customers extend { measure: k is count() }
 source: g_der is g_customers -> { select: id, segment, home_region }
 
-#@ persist name="iq_ext"
+#(materialize) name="iq_ext"
 query: q_inherit_ext is g_ext -> { group_by: segment; aggregate: k; order_by: segment }
 
-#@ persist name="iq_der"
+#(materialize) name="iq_der"
 query: q_inherit_der is g_der -> { group_by: segment; aggregate: k is count(); order_by: segment }
 
 source: g_ext_views is g_ext extend {
-  #@ persist name="iv_ext"
+  #(materialize) name="iv_ext"
   view: by_seg is { group_by: segment; aggregate: k; order_by: segment }
 }
 `;

@@ -49,7 +49,7 @@ import "raw.malloy"
 given: REGIONS :: string[]
 given: ROLE :: string
 
-#@ persist name="base_tbl"
+#(materialize) name="base_tbl"
 source: base is orders_raw -> {
   select: id, region, status, amount
 } extend {
@@ -57,7 +57,7 @@ source: base is orders_raw -> {
   measure: n is count()
   #(rollup) grain=["region"]
   measure: rn is amount.sum()
-  #@ persist name="by_region_tbl"
+  #(materialize) name="by_region_tbl"
   view: by_region is { group_by: region; aggregate: n }
 }
 

@@ -16,7 +16,7 @@
  */
 
 import { refusalKey } from "./refusal_key";
-import { freshnessValueProblem } from "../../annotation_reader";
+import { freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
 import {
    CARRIED_KEYS,
@@ -29,8 +29,8 @@ import {
    type SourceDefLike,
    type FieldLike,
 } from "./build_file_generator";
+import { bareFieldPath } from "../reads/gate_reads";
 import {
-   readNotes,
    placementOf,
    persistAnnotationFields,
    tableOwnerOf,
@@ -39,10 +39,8 @@ import {
 } from "./declaration";
 import { incrementalDeclarationRejections } from "./incremental_policy";
 import { writtenIncrementalKeys } from "./incremental_declaration";
-import {
-   ENV_REFERENCE_REASON,
-   tableNameProblem,
-} from "./persist_annotation_validation";
+import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
+import { tableNameProblem } from "../domain/table_name";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -53,11 +51,12 @@ import {
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    routeOfNote,
-   PUBLISHER_ROUTES,
+   readRouteTag,
+   routeGroup,
+   writesPath,
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_KEYS,
    MATERIALIZE_NOT_BUILT_CODE,
-   nearestKey,
+   type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { Annotations, isAtomic } from "@malloydata/malloy";
@@ -91,6 +90,7 @@ import {
    type MaterializePlan,
    type InlineCollationKey,
    type InlineUniquenessCheck,
+   type KeyTypeProbe,
    type ChainMode,
    type StoredParent,
    type PersistRerootParent,
@@ -101,6 +101,7 @@ import {
    givenReadingFields,
    withinDeclaration,
    classifyWhereTerms,
+   relationReadsCurrentTime,
 } from "./persist_dynamic_terms";
 import { callerIndependent, type FieldDependence } from "../../probe_compiler";
 import {
@@ -111,8 +112,13 @@ import {
 } from "./materialize_read_time";
 import type { MalloyRange, TermUse } from "../domain/read_time_terms";
 import { capabilitiesOf, describeDialects } from "../domain/dialect";
+import { bigintKeySides } from "../domain/key_type_probe";
 import { dialectReadsCollations } from "../domain/column_contract";
-import type { RefusedReason } from "../domain/types";
+import { mergeKeyColumns, type RefusedReason } from "../domain/types";
+import {
+   PLAIN_PROPERTY,
+   readQueryMetadataGroup,
+} from "../domain/query_metadata_group";
 import {
    rollingWindowTerms,
    leftOutTermReadElsewhere,
@@ -121,18 +127,9 @@ import {
 
 /**
  * The keys carried as a group of string properties (`freshness.window="24h"`,
- * `queryMetadata.team="ops"`), as `#@ persist` reads them.
+ * `query_metadata.team="ops"`), as `#@ persist` reads them.
  */
-const CARRIED_GROUPS = ["freshness", "queryMetadata"] as const;
-
-/** The keys of a `freshness` group. */
-const FRESHNESS_PROPERTIES: ReadonlySet<string> = new Set([
-   "window",
-   "fallback",
-]);
-
-/** A property name inside a carried group that the persist line can hold bare. */
-const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const CARRIED_GROUPS = ["freshness", "query_metadata"] as const;
 
 /** A table name `#@ persist name=` accepts (see persist_annotation_validation.ts). */
 const PLAIN_TABLE_NAME = /^[A-Za-z0-9_-]+$/;
@@ -190,16 +187,10 @@ export const GENERATOR_KEYS: readonly string[] = [
    ...PLANNED_KEYS,
 ];
 
-/** The code of a `#(materialize)` key outside the route's closed set. */
-const MATERIALIZE_UNKNOWN_KEY_CODE = "materialize-unknown-key";
-
 /** What a `watermark=[…]` list anywhere but an incremental pair table is told. */
 const WATERMARK_LIST_REASON =
    "#(materialize) `watermark=` takes a list only on an incremental pair " +
    "table (an inlined join_many); name one dimension";
-
-/** The code of a `#(materialize)` key the route no longer reads. */
-const MATERIALIZE_RETIRED_KEY_CODE = "materialize-retired-key";
 
 /** The code of a `#(materialize)` line that does not parse. */
 const MATERIALIZE_UNPARSEABLE_CODE = "materialize-unparseable";
@@ -253,21 +244,32 @@ function readMaterializeDeclaration(
 ):
    | {
         tag: RouteTag;
+        /** The keys it sets: a deleted key (`-storage`) is not one. */
         keys: string[];
         /** Parse errors: a declaration with any is not read at all. */
         errors: string[];
         /** A line read `@env.`, which the reader dropped. */
         readsEnv: boolean;
+        /** A retired or unknown key, from the registry's key check. */
+        keyFinding?: AnnotationFinding;
      }
    | undefined {
    const notes = declaredNotes(def, contents).filter(
       (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
    );
    if (notes.length === 0) return undefined;
-   const { tag, log } = readNotes(notes, MATERIALIZE_ROUTE);
+   const { tag, log, findings } = readRouteTag(
+      new Annotations({ notes } as ConstructorParameters<
+         typeof Annotations
+      >[0]),
+      "materialize",
+   );
    return {
       tag,
-      keys: [...tag.entries()].map(([key]) => key),
+      keys: [...tag.entries()]
+         .map(([key]) => key)
+         .filter((key) => writesPath(tag, key)),
+      ...(findings[0] ? { keyFinding: findings[0] } : {}),
       errors: log
          .filter((entry) => entry.severity === "error")
          .map((entry) => entry.message),
@@ -276,97 +278,107 @@ function readMaterializeDeclaration(
 }
 
 /**
- * The declaration's retired key (`PUBLISHER_ROUTES.materialize.retiredKeys`),
- * with what to do instead, as a malformed refusal, or undefined.
- */
-function retiredKeyRefusal(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
-): string | undefined {
-   const retired = PUBLISHER_ROUTES.materialize?.retiredKeys ?? {};
-   const key = declaration.keys.find((k) => Object.hasOwn(retired, k));
-   if (key === undefined) return undefined;
-   return `#(materialize) no longer reads \`${key}=\`; ${retired[key]}`;
-}
-
-/**
- * The declaration's key outside the route's closed set, as a malformed
- * refusal, or undefined. A misspelt key must never fall back to a default
- * (a misspelt `name=` would build the table under a defaulted name), so
- * the source is not built, and the publish is refused.
- */
-function unknownKeyRefusal(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
-): string | undefined {
-   const unknown = declaration.keys.filter((key) => !MATERIALIZE_KEYS.has(key));
-   if (unknown.length === 0) return undefined;
-   const near = unknown
-      .map((k) => nearestKey(k, MATERIALIZE_KEYS))
-      .find((k) => k !== undefined);
-   return (
-      `#(materialize) does not accept ${unknown.map((k) => `\`${k}=\``).join(", ")}; ` +
-      `it reads ${[...CARRIED_KEYS, ...CARRIED_GROUPS, ...PLANNED_KEYS].join(", ")}` +
-      (near ? ` (did you mean \`${near}=\`?)` : "")
-   );
-}
-
-/**
  * The declaration's `#@ persist` keys by key path, or why one cannot be
  * carried: a value of the wrong shape (an array where a string goes would
- * otherwise be dropped silently). Unknown keys are refused first
- * ({@link unknownKeyRefusal}).
+ * otherwise be dropped silently). Unknown keys are refused first, by the
+ * registry's key check.
  */
-function carriedPersistKeys(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
+export function carriedPersistKeys(
+   declaration: Pick<
+      NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
+      "tag" | "keys"
+   >,
 ):
-   | { persist: Record<string, string>; watermarks?: string[] }
+   | {
+        persist: Record<string, string>;
+        watermarks?: string[];
+        mergeKeys?: string[];
+     }
    | { reason: string; code?: string } {
    const persist: Record<string, string> = {};
    let watermarks: string[] | undefined;
+   let mergeKeys: string[] | undefined;
    for (const key of CARRIED_KEYS) {
       if (!declaration.keys.includes(key)) continue;
       // A list of watermark fields is a pair table's (see pairIncremental);
-      // the caller refuses it on any other source.
-      const list = key === "watermark" ? declaration.tag.array(key) : undefined;
+      // the caller refuses it on any other source. `merge_key=` is a list of
+      // columns, a scalar standing for one.
+      const list =
+         key === "watermark" || key === "merge_key"
+            ? declaration.tag.array(key)
+            : undefined;
       if (list !== undefined) {
          const names = list.map((i) => i.text());
-         if (names.some((n) => typeof n !== "string" || n.trim() === "")) {
+         if (
+            names.length === 0 ||
+            names.some((n) => typeof n !== "string" || n.trim() === "")
+         ) {
             return {
                reason:
-                  "#(materialize) `watermark=` must be a string, or a list of " +
-                  'field names such as watermark=["updated_at", "items.loaded_at"]',
+                  key === "watermark"
+                     ? "#(materialize) `watermark=` must be a string, or a list of " +
+                       'field names such as watermark=["updated_at", "items.loaded_at"]'
+                     : "#(materialize) `merge_key=` must be a column, or a list of " +
+                       'columns such as merge_key=["order_id", "region"]',
             };
          }
-         watermarks = [...new Set((names as string[]).map((n) => n.trim()))];
+         const unique = [...new Set((names as string[]).map((n) => n.trim()))];
+         if (key === "watermark") watermarks = unique;
+         else mergeKeys = unique;
          continue;
       }
       const value = declaration.tag.text(key);
       if (value === undefined) {
          return { reason: `#(materialize) \`${key}=\` must be a string` };
       }
+      if (key === "merge_key") {
+         if (value.trim() === "") {
+            return { reason: "#(materialize) `merge_key=` must name a column" };
+         }
+         mergeKeys = [value.trim()];
+         continue;
+      }
       persist[key] = value;
    }
    for (const group of CARRIED_GROUPS) {
       if (!declaration.keys.includes(group)) continue;
-      const properties = [...(declaration.tag.tag(group)?.entries() ?? [])];
+      if (group === "query_metadata") {
+         const read = readQueryMetadataGroup(
+            routeGroup(declaration.tag, group),
+         );
+         if ("problem" in read) {
+            return {
+               reason: `#(materialize) ${read.problem}`,
+               ...(read.code ? { code: read.code } : {}),
+            };
+         }
+         for (const [property, text] of Object.entries(read.queryMetadata)) {
+            persist[`query_metadata.${property}`] = text;
+         }
+         continue;
+      }
+      const written = [
+         ...(routeGroup(declaration.tag, group)?.entries() ?? []),
+      ];
+      // A deleted property (`-freshness.window`) is not written.
+      const properties = written.filter(([property]) =>
+         declaration.tag.has(group, property),
+      );
+      if (properties.length === 0 && written.length > 0) continue;
       if (properties.length === 0) {
          return {
             reason: `#(materialize) \`${group}\` takes properties, as \`${group}.<name>="…"\``,
          };
       }
       if (group === "freshness") {
-         const problem = freshnessValueProblem(declaration.tag.tag(group)!);
+         const problem = freshnessValueProblem(
+            routeGroup(declaration.tag, group)!,
+         );
          if (problem !== undefined)
             return { reason: `#(materialize) ${problem}` };
       }
       for (const [property, value] of properties) {
          const text = value.text();
-         // `freshness` is a closed group: `window` and `fallback`.
-         if (group === "freshness" && !FRESHNESS_PROPERTIES.has(property)) {
-            return {
-               reason: `#(materialize) \`freshness.${property}\` is not a key it reads; use freshness.window= or freshness.fallback=`,
-               code: MATERIALIZE_UNKNOWN_KEY_CODE,
-            };
-         }
          if (!PLAIN_PROPERTY.test(property) || text === undefined) {
             return {
                reason: `#(materialize) \`${group}.${property}\` must be a plain name with a string value`,
@@ -375,7 +387,11 @@ function carriedPersistKeys(
          persist[`${group}.${property}`] = text;
       }
    }
-   return watermarks ? { persist, watermarks } : { persist };
+   return {
+      persist,
+      ...(watermarks ? { watermarks } : {}),
+      ...(mergeKeys ? { mergeKeys } : {}),
+   };
 }
 
 /**
@@ -450,12 +466,23 @@ export function materializeColumns(
       leftOut?: ReadonlySet<string>;
       /** Stored computed dimensions the probe cleared of the time zone. */
       zoneFree?: ReadonlySet<string>;
+      /**
+       * The table cannot hold two column names that differ only by case
+       * ({@link foldsColumnCase}): a computed dimension the source's own
+       * `extend` writes, named like another column but for case, is left
+       * out and computed at read.
+       */
+      foldsCase?: boolean;
    } = {},
 ): MaterializeColumn[] {
    const out: MaterializeColumn[] = [];
    const perRead = currentTimeFields(def.fields);
    // A dimension that reads a given is never stored, whoever asks.
    const perCaller = givenReadingFields(def.fields);
+   const writesOwn = ownDeclarationWrites(def);
+   // Computed dimensions the served copy can compute at read if left out.
+   const leavable = new Set<string>();
+   const fieldOf = new Map<string, FieldLike>();
    for (const raw of def.fields ?? []) {
       const field = raw as FieldLike;
       const nested = storableNested(field);
@@ -487,6 +514,8 @@ export function materializeColumns(
             continue;
          }
       }
+      if (computed && writesOwn(field)) leavable.add(dimension);
+      fieldOf.set(dimension, field);
       out.push({
          dimension,
          column: dimension,
@@ -497,7 +526,172 @@ export function materializeColumns(
          ...(access ? { access } : {}),
       });
    }
-   return out;
+   if (!options.foldsCase) return out;
+   // A table that renames the second name (DuckDB) keeps both columns, and
+   // reading either reads the right values when one is only the other under
+   // another case (`order_id is ORDER_ID`): stored as before, as an
+   // inherited pair is ({@link caseFoldedInheritedDecline}), so a key or
+   // watermark naming it still finds its column.
+   if (capabilitiesOf(def.dialect).renamesCaseFoldedColumn) {
+      for (const d of [...leavable]) {
+         const field = fieldOf.get(d);
+         const twin = out.find(
+            (c) =>
+               c.dimension !== d &&
+               c.column.toLowerCase() === d.toLowerCase() &&
+               field !== undefined &&
+               (isBareReferenceTo(field, c.column) ||
+                  isBareReferenceTo(fieldOf.get(c.dimension) ?? {}, d)),
+         );
+         if (twin) leavable.delete(d);
+      }
+   }
+   return withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension));
+}
+
+/**
+ * Whether the table a source builds cannot hold two column names that differ
+ * only by case, as its dialect says ({@link Capabilities.caseBlindColumnNames}:
+ * BigQuery refuses the second, DuckDB renames it to `name_1`, so reading
+ * the name reads the other column). A Postgres or Snowflake table holds
+ * both, and stores them as before.
+ */
+function foldsColumnCase(dialect: unknown): boolean {
+   return capabilitiesOf(dialect).caseBlindColumnNames;
+}
+
+/**
+ * `columns` less each one `leavable` allows whose name another column's
+ * equals once case is ignored (`scientific_name is SCIENTIFIC_NAME`).
+ * DuckDB and BigQuery ignore the case of a
+ * column's name, so a table holding both fails its build as ambiguous or as
+ * a duplicate. A column left out is computed at read, so only one the served
+ * copy keeps the definition of may be: a source's own computed dimension.
+ * Every other column is kept, so of two that collide and neither may be left
+ * out, both are stored as before; of two leavable, the first is kept.
+ */
+function withoutCaseFoldedDuplicates(
+   columns: MaterializeColumn[],
+   leavable: (c: MaterializeColumn) => boolean,
+): MaterializeColumn[] {
+   const taken = new Set(
+      columns.filter((c) => !leavable(c)).map((c) => c.column.toLowerCase()),
+   );
+   return columns.filter((c) => {
+      if (!leavable(c)) return true;
+      const folded = c.column.toLowerCase();
+      if (taken.has(folded)) return false;
+      taken.add(folded);
+      return true;
+   });
+}
+
+/**
+ * The refusal of a source that inherits a computed dimension named like one
+ * of its stored columns but for case (`scientific_name is SCIENTIFIC_NAME`
+ * declared in a source it extends), where its table cannot hold both names.
+ * The source's own such dimension is left out and computed at read
+ * ({@link withoutCaseFoldedDuplicates}), but an inherited one is not in the
+ * served copy's text, so the build would fail, or on DuckDB read the other
+ * column's values. The source is answered live instead, and its warning
+ * says how to rename the dimension; the rest of the package is unaffected.
+ */
+function caseFoldedInheritedDecline(
+   def: PlannedDef,
+   columns: readonly MaterializeColumn[],
+   map: SourceMap,
+): Declined | undefined {
+   const writesOwn = ownDeclarationWrites(def);
+   const fieldOf = new Map<string, FieldLike>();
+   for (const raw of def.fields ?? []) {
+      const field = raw as FieldLike;
+      const dimension = storableDimension(field);
+      if (dimension !== undefined) fieldOf.set(dimension, field);
+   }
+   // A table that renames the second name keeps both columns; reading
+   // either name then reads one of them, which is right only when the two
+   // hold the same values: one is the other under another case.
+   const renames = capabilitiesOf(def.dialect).renamesCaseFoldedColumn;
+   // A field private in the source this one extends is never stored: no
+   // extension can select it, so its build copy drops it, and it clashes
+   // with nothing in the table. One this source makes private itself
+   // (`include { private: x }`) is lifted by its build copy and stored. A
+   // base that does not resolve here counts as keeping it, so a clash is
+   // never missed.
+   const baseFields = new Map<string, FieldLike>();
+   for (const raw of map.node(def.sourceID)?.base?.def?.fields ?? []) {
+      const field = raw as FieldLike;
+      const dimension = storableDimension(field);
+      if (dimension !== undefined) baseFields.set(dimension, field);
+   }
+   const stored = columns.filter((c) => {
+      if (c.access !== "private") return true;
+      const inBase = baseFields.get(c.dimension);
+      return !(inBase !== undefined && hiddenAccess(inBase) === "private");
+   });
+   for (const c of stored) {
+      // An inlined join's columns are the joined source's, not inherited.
+      if (!c.computed || c.join !== undefined) continue;
+      const field = fieldOf.get(c.dimension);
+      if (field === undefined || writesOwn(field)) continue;
+      const folded = c.column.toLowerCase();
+      const other = stored.find(
+         (d) => d !== c && d.column.toLowerCase() === folded,
+      );
+      if (!other) continue;
+      const otherField = fieldOf.get(other.dimension);
+      if (
+         renames &&
+         (isBareReferenceTo(field, other.column) ||
+            (otherField !== undefined &&
+               isBareReferenceTo(otherField, c.dimension)))
+      ) {
+         continue;
+      }
+      const where = `a ${describeDialects(new Set([String(def.dialect)]))} table`;
+      // `rename:` renames a column, so it is advice only when the other
+      // name is one.
+      const rename = other.computed
+         ? ""
+         : `, or, if it only renames the column, replace it there with ` +
+           `\`rename: ${c.dimension} is ${other.column}\``;
+      return new Declined(
+         `it inherits dimension "${c.dimension}" from a source it extends, ` +
+            `and its stored table would also hold ` +
+            `${other.computed ? "dimension" : "column"} "${other.column}", ` +
+            `a name ${where} treats as the same, so it cannot be built. ` +
+            `Rename the dimension where it is declared (for example ` +
+            `"${c.dimension}_value")${rename}`,
+         { refused: "column_name_case_collision" },
+      );
+   }
+   return undefined;
+}
+
+/** Whether `field` is `column` itself under another name (`x is COLUMN`). */
+function isBareReferenceTo(field: FieldLike, column: string): boolean {
+   return bareFieldPath(field.e)?.join(".") === column;
+}
+
+/**
+ * Whether the source's own declaration writes a field, so the served copy
+ * keeps its definition and can compute it at read; one a base declares is
+ * not in the served copy's text.
+ */
+function ownDeclarationWrites(
+   def: SourceDefLike,
+): (field: FieldLike) => boolean {
+   const declaration = declarationOf(def);
+   return (field) => {
+      const at = (
+         field as { location?: { url?: unknown; range?: MalloyRange } }
+      ).location;
+      return (
+         typeof at?.url === "string" &&
+         at.range !== undefined &&
+         withinDeclaration([{ url: at.url, range: at.range }], declaration)
+      );
+   };
 }
 
 /**
@@ -542,19 +736,9 @@ function callerDependentDimensions(
       }
    }
    const timeIR = currentTimeFields(def.fields);
-   const declaration = declarationOf(def);
    // The served copy keeps the field's definition only when the source's own
    // declaration writes it.
-   const kept = (field: FieldLike): boolean => {
-      const at = (
-         field as { location?: { url?: unknown; range?: MalloyRange } }
-      ).location;
-      return (
-         typeof at?.url === "string" &&
-         at.range !== undefined &&
-         withinDeclaration([{ url: at.url, range: at.range }], declaration)
-      );
-   };
+   const kept = ownDeclarationWrites(def);
    const leftOut: LeftOutDimension[] = [];
    const zoneFree = new Set<string>();
    for (const raw of def.fields ?? []) {
@@ -638,6 +822,7 @@ function inlinedJoinColumns(
    join: SourceJoin,
    path: readonly string[] = [join.name],
    access?: "private" | "internal",
+   foldsCase = false,
 ): MaterializeColumn[] {
    const joined = map.joinedReadsOf(join);
    const reads = joined.fieldJoins;
@@ -645,6 +830,9 @@ function inlinedJoinColumns(
    // Computed at read, like the source's own (Rolling windows).
    const perRead = currentTimeFields(join.fields);
    const out: MaterializeColumn[] = [];
+   // The joined source's computed dimensions: one left out is answered live
+   // (the served copy has no join to compute it through), never wrong.
+   const leavable = new Set<string>();
    for (const raw of join.fields) {
       const field = raw as FieldLike;
       const dimension = storableDimension(field);
@@ -658,6 +846,7 @@ function inlinedJoinColumns(
          if (r === undefined ? hasJoins : r.joins.size > 0 || r.nested) {
             continue;
          }
+         leavable.add(dimension);
       }
       out.push({
          dimension,
@@ -668,7 +857,9 @@ function inlinedJoinColumns(
          ...(access ? { access } : {}),
       });
    }
-   return out;
+   return foldsCase
+      ? withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension))
+      : out;
 }
 
 /** The Malloy types a pair table can store as a typed null (`null::<type>`). */
@@ -1070,7 +1261,7 @@ function unprovenGroupingRefusal(
  * distinct columns of a conjunction of equalities. Empty when the
  * condition is neither, which {@link inlineRefusal} has refused.
  */
-export function inlineKeyColumns(join: SourceJoin): string[] {
+function inlineKeyColumns(join: SourceJoin): string[] {
    if (join.keyColumn !== undefined) return [join.keyColumn];
    return "components" in join.keyComponents
       ? keyColumnsOf(join.keyComponents.components)
@@ -1689,7 +1880,8 @@ function planSource(
       free && !("malformed" in d.outcome) ? free : d;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
    if (inlined instanceof Declined) return declined(inlined);
-   const stored = storedColumnsOf(def, inlined, ctx);
+   const foldsCase = foldsColumnCase(def.dialect);
+   const stored = storedColumnsOf(def, inlined, ctx, foldsCase);
    if (stored instanceof Declined) return declined(stored);
    const { columns } = stored;
    const terms = readTermsOf(def, columns, inlined.inline, ctx.givens);
@@ -1707,6 +1899,11 @@ function planSource(
    });
    if (layout instanceof Declined) return declined(layout);
    if (free) return free;
+   // Last, so an invalid declaration still fails the load first.
+   const folded = foldsCase
+      ? caseFoldedInheritedDecline(def, columns, ctx.map)
+      : undefined;
+   if (folded) return folded;
    const { pair, pairBlocks, pairFullRefresh } = layout;
    const build = buildSourceName(name);
    const uniquenessChecks = [
@@ -1734,6 +1931,8 @@ function planSource(
            )
          : []),
    ];
+   const keyTypeProbe = keyTypeProbeOf(build, inlined, def.dialect);
+   if (keyTypeProbe instanceof Declined) return keyTypeProbe;
    const { window, readTime } = terms;
    const { inline } = inlined;
    const { dependence } = stored;
@@ -1741,8 +1940,15 @@ function planSource(
       sourceName: name,
       sourceID: def.sourceID,
       buildSourceName: build,
+      ...(relationReadsCurrentTime(def)
+         ? { buildReadsCurrentTime: true as const }
+         : {}),
       columns,
       persist,
+      // A pair table rebuilt in full has its incremental keys removed.
+      ...(placed.mergeKeys && !pairFullRefresh
+         ? { mergeKeys: placed.mergeKeys }
+         : {}),
       ...(window.terms.length + readTime.terms.length > 0
          ? { readTimeTerms: [...window.terms, ...readTime.terms] }
          : {}),
@@ -1760,11 +1966,72 @@ function planSource(
          ? { zoneFreeRows: true as const }
          : {}),
       ...(uniquenessChecks.length > 0 ? { uniquenessChecks } : {}),
+      ...(keyTypeProbe ? { keyTypeProbe } : {}),
       ...(pair ? { pair } : {}),
       ...(pairBlocks ? { pairBlocks } : {}),
       ...(pairFullRefresh ? { pairFullRefresh } : {}),
       ...(declaration.keys.includes("name") ? {} : { nameDefaulted: true }),
    };
+}
+
+/**
+ * The inlined joins' bigint key equalities whose native types a build reads
+ * ({@link KeyTypeProbe}), on a dialect where two integer types Malloy
+ * records alike compare through a DOUBLE; undefined elsewhere, or when no
+ * key compares a bigint to a bigint. A join_one's every key column, and each
+ * join of an inlined path, the other side read on the joined source before
+ * it. Declined when a bigint key's other side is not a field, which the
+ * probe cannot select.
+ */
+function keyTypeProbeOf(
+   build: string,
+   inlined: InlinedJoins,
+   dialect: unknown,
+): KeyTypeProbe | Declined | undefined {
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
+   const entries = [
+      ...inlined.ones.flatMap((name) =>
+         inlined.joins.filter((j) => j.name === name).map((j) => [j]),
+      ),
+      ...inlined.paths,
+   ];
+   const keys: KeyTypeProbe["keys"][number][] = [];
+   for (const path of entries) {
+      for (const [k, join] of path.entries()) {
+         const before = path.slice(0, k).map((j) => j.name);
+         const name = [...before, join.name].join(".");
+         const components =
+            "components" in join.keyComponents
+               ? join.keyComponents.components
+               : join.keyColumn !== undefined && join.keySides
+                 ? [{ column: join.keyColumn, ...join.keySides }]
+                 : [];
+         for (const c of components) {
+            const { label, type } = c.joining;
+            if (!bigintKeySides(c.joined, type)) continue;
+            // A bigint side the probe cannot name: its native type cannot
+            // be read, so the join is not inlined.
+            if (!("field" in label)) {
+               return new Declined(
+                  `inline= names ${quotedName(name)}, whose bigint key ` +
+                     `${quotedName(`${join.name}.${c.column}`)} is compared ` +
+                     "to something other than a field, whose native type a " +
+                     "build cannot read to rule out a HUGEINT against a " +
+                     "UHUGEINT; the join answers live",
+                  { refused: "inline_unsupported" },
+               );
+            }
+            keys.push({
+               join: name,
+               column: c.column,
+               joined: [...before, join.name, c.column],
+               joining: [...before, label.field],
+            });
+         }
+      }
+   }
+   if (keys.length === 0) return undefined;
+   return { queryName: `${build}__key_types`, keys };
 }
 
 type ReadDeclaration = NonNullable<
@@ -1774,7 +2041,7 @@ type ReadDeclaration = NonNullable<
 /**
  * The source's own `#(materialize)` declaration, read and checked for what
  * refuses it before anything else: a declaration that does not parse, a
- * retired or unknown key (malformed, refused at publish), a source that also
+ * retired or unknown key (malformed, failing publish and every load), a source that also
  * carries or inherits `#@ persist`, and a deferred key.
  */
 function materializeDeclarationOf(
@@ -1800,16 +2067,13 @@ function materializeDeclarationOf(
    // Before any other refusal: a retired key, or one outside the closed
    // set, is malformed (it fails the load), whatever else the source would
    // be refused for.
-   const retiredKey = retiredKeyRefusal(declaration);
-   if (retiredKey)
-      return new Declined(retiredKey, {
-         malformed: MATERIALIZE_RETIRED_KEY_CODE,
-      });
-   const unknownKey = unknownKeyRefusal(declaration);
-   if (unknownKey)
-      return new Declined(unknownKey, {
-         malformed: MATERIALIZE_UNKNOWN_KEY_CODE,
-      });
+   const key = declaration.keyFinding;
+   if (key) {
+      return new Declined(
+         `${key.message}${key.rewrite ? `; ${key.rewrite}` : ""}`,
+         { malformed: key.code },
+      );
+   }
    // Before anything else is read: the line's directives were dropped, so
    // building it would put a table where its author did not say.
    if (declaration.readsEnv) {
@@ -2077,6 +2341,7 @@ function storedColumnsOf(
    def: PlannedDef,
    inlined: InlinedJoins,
    ctx: Pick<PlanContext, "map" | "probed">,
+   foldsCase: boolean,
 ): Staged<{
    columns: MaterializeColumn[];
    joinedColumns: MaterializeColumn[];
@@ -2102,8 +2367,12 @@ function storedColumnsOf(
       hasJoins: joins.length > 0,
       leftOut: new Set(dependence.leftOut.map((d) => d.dimension)),
       zoneFree: dependence.zoneFree,
+      foldsCase,
    });
-   const ownColumns = new Set(columns.map((c) => c.column));
+   // Names compare as the table compares them.
+   const nameOf = (column: string) =>
+      foldsCase ? column.toLowerCase() : column;
+   const ownColumns = new Set(columns.map((c) => nameOf(c.column)));
    const joinedColumns = [
       ...ones.flatMap((j) =>
          inlinedJoinColumns(
@@ -2111,6 +2380,7 @@ function storedColumnsOf(
             joins.find((x) => x.name === j) as SourceJoin,
             undefined,
             joinAccess.get(j),
+            foldsCase,
          ),
       ),
       ...paths.flatMap((p) =>
@@ -2120,15 +2390,27 @@ function storedColumnsOf(
                j,
                p.slice(0, k + 1).map((x) => x.name),
                joinAccess.get(p[0].name),
+               foldsCase,
             ),
          ),
       ),
    ];
-   const clash = joinedColumns.find((c) => ownColumns.has(c.column));
+   const clash = joinedColumns.find((c) => ownColumns.has(nameOf(c.column)));
    if (clash) {
+      const own = columns.find(
+         (c) => nameOf(c.column) === nameOf(clash.column),
+      );
+      // Say when only case makes them one name, or the message reads as
+      // a clash the author cannot see.
+      const byCase =
+         own !== undefined && own.column !== clash.column
+            ? ` (\`${own.column}\`): a ` +
+              `${describeDialects(new Set([String(def.dialect)]))} table ` +
+              "ignores the case of a column's name"
+            : "";
       return new Declined(
          `the inlined column \`${clash.column}\` has the name of one of the ` +
-            "source's own dimensions",
+            `source's own dimensions${byCase}`,
          { refused: "inline_unsupported" },
       );
    }
@@ -2215,7 +2497,11 @@ function placedPersistOf(
    name: string,
    def: PlannedDef,
    declaration: ReadDeclaration,
-): Staged<{ persist: Record<string, string>; watermarks?: string[] }> {
+): Staged<{
+   persist: Record<string, string>;
+   watermarks?: string[];
+   mergeKeys?: string[];
+}> {
    const carried = carriedPersistKeys(declaration);
    if ("reason" in carried) {
       return new Declined(carried.reason, {
@@ -2258,6 +2544,7 @@ function placedPersistOf(
    return {
       persist,
       ...(carried.watermarks ? { watermarks: carried.watermarks } : {}),
+      ...(carried.mergeKeys ? { mergeKeys: carried.mergeKeys } : {}),
    };
 }
 
@@ -2557,14 +2844,14 @@ export function materializedUnbuiltReason(
  * Why an extension of a `#(materialize)` parent refused for an unbound
  * parameter is refused: the parent has no table to build over.
  */
-export const UNBUILT_PARENT =
+const UNBUILT_PARENT =
    "whose table is not built because it has an unbound parameter";
 
 /**
  * Why an extension of a `#(materialize)` parent refused
  * `bound_invocation_unkeyable` is refused: the parent has no table.
  */
-export const UNKEYABLE_PARENT =
+const UNKEYABLE_PARENT =
    "whose table is not built because it extends a bound invocation that cannot be keyed";
 
 /** The parent refusals an extension is refused over, with why. */
@@ -2588,7 +2875,7 @@ type ChainVerdict = { link: ChainMode } | { refuse: string };
  */
 export function storedParentOf(plan: MaterializePlan): StoredParent {
    const pairParent = plan.pair !== undefined || plan.pairBlocks !== undefined;
-   const mergeKey = plan.persist.merge_key?.trim() || undefined;
+   const mergeKeys = plan.mergeKeys;
    return {
       sourceID: plan.sourceID,
       sourceName: plan.sourceName,
@@ -2604,7 +2891,7 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
                  ...(plan.persist.watermark !== undefined
                     ? { watermark: plan.persist.watermark }
                     : {}),
-                 ...(mergeKey !== undefined ? { mergeKey } : {}),
+                 ...(mergeKeys !== undefined ? { mergeKeys } : {}),
               },
            }
          : {}),
@@ -2664,7 +2951,7 @@ export function persistParentOf(
       computed: false,
    }));
    const incremental = INCREMENTAL_KEYS.some((k) => k in declared);
-   const mergeKey = declared.merge_key?.trim() || undefined;
+   const mergeKeys = mergeKeyColumns(declared.merge_key);
    return {
       stored: {
          sourceID: source.sourceID,
@@ -2673,10 +2960,10 @@ export function persistParentOf(
          ...(incremental
             ? {
                  incremental: {
-                    ...(declared.watermark !== undefined
+                    ...(typeof declared.watermark === "string"
                        ? { watermark: declared.watermark }
                        : {}),
-                    ...(mergeKey !== undefined ? { mergeKey } : {}),
+                    ...(mergeKeys !== undefined ? { mergeKeys } : {}),
                  },
               }
             : {}),
@@ -2761,7 +3048,10 @@ function parentTermsLeftOut(
 
 /** Whether a materialized plan declares an incremental refresh. */
 function isIncremental(p: MaterializePlan): boolean {
-   return Object.keys(p.persist).some((k) => INCREMENTAL_KEYS.includes(k));
+   return (
+      p.mergeKeys !== undefined ||
+      Object.keys(p.persist).some((k) => INCREMENTAL_KEYS.includes(k))
+   );
 }
 
 /**
@@ -2796,7 +3086,7 @@ function chainIncremental(
    }
    if (!own) return {};
    if (!parent.incremental) return { incremental: { coordinate: "delta" } };
-   const { watermark: parentWatermark, mergeKey: parentMergeKey } =
+   const { watermark: parentWatermark, mergeKeys: parentMergeKeys } =
       parent.incremental;
    const ownWatermark = plan.persist.watermark;
    return {
@@ -2807,7 +3097,7 @@ function chainIncremental(
                ? "delta"
                : "reseed_on_parent_change",
          ...(parentWatermark !== undefined ? { parentWatermark } : {}),
-         ...(parentMergeKey !== undefined ? { parentMergeKey } : {}),
+         ...(parentMergeKeys !== undefined ? { parentMergeKeys } : {}),
       },
    };
 }
@@ -3175,18 +3465,19 @@ export function inlineColumnLiveFinding(
  * row's old copy the same way.
  */
 export function extensionKeepsMovedRowsFinding(
-   plan: Pick<MaterializePlan, "sourceName" | "persist" | "buildsOver">,
+   plan: Pick<MaterializePlan, "sourceName" | "mergeKeys" | "buildsOver">,
    model: string,
 ): PackageAnnotationFinding | undefined {
    const parent = plan.buildsOver;
    const incremental = parent?.mode.incremental;
    if (
       incremental?.coordinate !== "delta" ||
-      incremental.parentMergeKey === undefined ||
-      plan.persist.merge_key?.trim()
+      incremental.parentMergeKeys === undefined ||
+      plan.mergeKeys !== undefined
    ) {
       return undefined;
    }
+   const parentKey = `merge_key=${JSON.stringify(incremental.parentMergeKeys)}`;
    return {
       route: MATERIALIZE_ROUTE,
       outcome: "unservable",
@@ -3194,12 +3485,12 @@ export function extensionKeepsMovedRowsFinding(
       message:
          `#(materialize) on source "${plan.sourceName}" refreshes by range ` +
          `replace (it declares no merge_key=), over its parent ` +
-         `"${parent!.sourceName}", which merges by merge_key="` +
-         `${incremental.parentMergeKey}": a row whose watermark the parent's ` +
+         `"${parent!.sourceName}", which merges by ${parentKey}: a row ` +
+         `whose watermark the parent's ` +
          `merge moves keeps its old copy in "${plan.sourceName}", since a ` +
          `range replace deletes only the range it reads. That is its own ` +
-         `contract over raw too; declare merge_key="` +
-         `${incremental.parentMergeKey}" on it to replace such a row instead.`,
+         `contract over raw too; declare ${parentKey} on it to replace ` +
+         `such a row instead.`,
       subject: plan.sourceName,
       model,
    };

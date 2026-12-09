@@ -53,19 +53,19 @@ const ENV = "e1";
 const PKG = "pkg";
 
 const MODEL = `##! experimental { persistence }
-#@ persist name="n07b_g"
+#(materialize) name="n07b_g"
 source: gone is warehouse.table('up_gone') -> {
   group_by: cat
   aggregate: n is count()
 }
 
-#@ persist name="n07b_k"
+#(materialize) name="n07b_k"
 source: kept is warehouse.table('up_kept') -> {
   group_by: cat
   aggregate: n is count()
 }
 
-#@ persist name="n07b_s"
+#(materialize) name="n07b_s"
 source: side is warehouse.table('up_side') -> {
   group_by: cat
   aggregate: n is count()
