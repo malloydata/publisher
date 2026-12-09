@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { databaseTableUnreadWarnings } from "./package_warnings";
 import type { BuildPlan } from "./domain/types";
+import { testSourceID } from "../../test_helpers/test_file_url";
 
 /**
  * `database-table-unreadable`: one warning per bound database table the bind
@@ -14,12 +15,12 @@ describe("databaseTableUnreadWarnings", () => {
    const plan = {
       graphs: [],
       sources: {
-         "orders@file:///m.malloy": {
+         [testSourceID("orders", "m.malloy")]: {
             name: "orders",
             sourceEntityId: "addr1",
             modelPath: "m.malloy",
          },
-         "orders__rollup__r@file:///m.malloy": {
+         [testSourceID("orders__rollup__r", "m.malloy")]: {
             name: "orders__rollup__r",
             sourceEntityId: "addr2",
             modelPath: "m.malloy",

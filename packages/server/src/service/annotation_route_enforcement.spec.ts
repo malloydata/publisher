@@ -127,6 +127,7 @@ describe("##(filters), deprecated", () => {
          "deprecated-agent-hidden",
          "deprecated-filter",
          "deprecated-filters",
+         "preaggregate-retired",
          "text-retired",
       ]);
    });

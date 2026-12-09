@@ -238,16 +238,16 @@ describe("notebook lint through the real server (E2E)", () => {
       it("does not return them at append scope, where positions are in the concatenated file", async () => {
          const file = await compile(LINTY, "file");
          expect(
-            file.problems.filter((p) => /^notebook-/.test(p.code ?? "")),
+            file.problems.filter((p) => /^report-/.test(p.code ?? "")),
          ).not.toEqual([]);
          const { problems } = await compile(
             LINTY,
             "append",
             "run: a -> { select: x }",
          );
-         expect(
-            problems.filter((p) => /^notebook-/.test(p.code ?? "")),
-         ).toEqual([]);
+         expect(problems.filter((p) => /^report-/.test(p.code ?? ""))).toEqual(
+            [],
+         );
       });
 
       it("puts the fix-its beside the compile error of a broken file", async () => {

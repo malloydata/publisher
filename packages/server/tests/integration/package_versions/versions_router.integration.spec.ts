@@ -362,7 +362,6 @@ describe("versions routes", () => {
       expect(mine[0]).toMatchObject({
          versionId: "2.0.0",
          latestVersion: "2.0.0",
-         status: { serving: true },
       });
       const v1 = await call("GET", "?versionId=1.0.0");
       expect(v1.json).toMatchObject({

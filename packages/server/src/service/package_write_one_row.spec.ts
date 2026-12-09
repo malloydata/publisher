@@ -166,7 +166,6 @@ describe("a package write reads one row and loads one package", () => {
       expect(listed.find((p) => p.name === "beta")).toEqual({
          ...resident.getPackageMetadata(),
          name: "beta",
-         status: { serving: true, loading: false },
       });
       const notLoaded = listed.find((p) => p.name === "alpha");
       expect(notLoaded?.name).toBe("alpha");

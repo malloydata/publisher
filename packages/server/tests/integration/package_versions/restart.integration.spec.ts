@@ -396,25 +396,29 @@ describe("published versions across a restart", () => {
       expect(row.manifestLocation).toBe(manifestUri);
       const bound = (await (
          await fetch(`${pkgApi("kept")}?versionId=1.0.0`)
-      ).json()) as {
-         manifestLocation?: string;
-         manifestBindingStatus?: string;
-      };
+      ).json()) as { manifestLocation?: string };
       expect(bound.manifestLocation).toBe(manifestUri);
+      const bindingOf = async (versionId: string) => {
+         const res = await fetch(
+            `${pkgApi("kept")}/status?versionId=${versionId}`,
+         );
+         expect(res.status).toBe(200);
+         return ((await res.json()) as { manifestBindingStatus?: string })
+            .manifestBindingStatus;
+      };
       // It tried its own manifest, which cannot be fetched here.
-      expect(bound.manifestBindingStatus).toBe("bind_failed");
+      expect(await bindingOf("1.0.0")).toBe("bind_failed");
       const res = await fetch(`${pkgApi("kept")}?versionId=1.1.0`);
       expect(res.status).toBe(200);
       const other = (await res.json()) as {
          versionId?: string;
          manifestLocation?: string | null;
-         manifestBindingStatus?: string;
       };
       expect(other.versionId).toBe("1.1.0");
       expect(other.manifestLocation ?? null).toBeNull();
       // The binding in memory, not only the row: a restart that bound the
       // manifest onto every loaded version would leave the row right.
-      expect(other.manifestBindingStatus).toBe("unbound");
+      expect(await bindingOf("1.1.0")).toBe("unbound");
    });
 
    it("lists each version's materialization runs, which kept their version", async () => {
