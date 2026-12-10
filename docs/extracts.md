@@ -167,6 +167,25 @@ decide
 A `storage=` source does not build as one: the load rewrites it into an extract
 ([Rewritten `storage=` declarations](#rewritten-storage-declarations)).
 
+### Proposed: reading another package's extract through a handle
+
+> **A design proposal. Nothing in this subsection is built.** It follows the
+> [inputs](inputs.md) rule for supplying a source's data.
+
+- `into="<connection>.<target>"` would name a handle, `<target>`, scoped to the declaring package.
+  Its address already includes the environment and the package, so two packages can each own
+  `orders`.
+- A reader in another package MAY declare the extract as an input by naming its package,
+  `credible.virtual('<package>/<target>')::T`, and resolve to that package's `latest` generation.
+  This is additive: nothing that works today changes.
+- Reading by physical name keeps working, and keeps its `physical-table-read-by-name` warning.
+
+Two things must exist before such a read resolves. A reader of an extract reads one generation at
+one snapshot, so the resolver must hand Malloy a snapshot-pinned relation, not a table path. And a
+reader in another package must count as a reader in that generation's retention, so the generation
+is not reclaimed under it. Until both exist, a cross-package `virtual()` read of an extract does not
+resolve.
+
 ## Targets, and running them
 
 `#(extract)` annotates a query-shaped target, and nothing else (`extract-not-query`): an extract
