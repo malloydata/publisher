@@ -1,4 +1,0 @@
-key,workflow_run_id,target,run_id,simulation_id,source,kind,grain,measured_at,rows,bytes,method,error,counted_at,as_of
-feederwatch-dashboard|checklists|source|all|2026-12-10T06:17:47Z,261210054255_5b8717,feederwatch-dashboard,l-261210054255_5b8717-2,,checklists,source,all,2026-12-10T06:17:47Z,4072905,,replay_count,,2026-12-10T06:22:06.122Z,
-feederwatch-dashboard|observations|source|all|2026-12-10T06:17:47Z,261210054255_5b8717,feederwatch-dashboard,l-261210054255_5b8717-2,,observations,source,all,2026-12-10T06:17:47Z,44920641,,replay_count,,2026-12-10T06:22:06.144Z,
-feederwatch-dashboard|sites|source|all|2026-12-10T06:17:47Z,261210054255_5b8717,feederwatch-dashboard,l-261210054255_5b8717-2,,sites,source,all,2026-12-10T06:17:47Z,302560,,replay_count,,2026-12-10T06:22:06.468Z,

@@ -7,16 +7,17 @@ SPDX-License-Identifier: MIT
 
 The latency loop (`skills/eval-loop`, `workflows/improve-latency.md`) on every Project FeederWatch
 season since 1988-89: 45 million bird counts in local Parquet, read by Publisher's own DuckDB.
-It has three parts:
+It has two packages:
 
 | Folder | What it is |
 |---|---|
 | `feederwatch-slow/` | The model and a ten-tile dashboard (`dashboard.malloy`), with nothing stored. Every tile reads the counts live. The page takes about half a minute to fill. |
 | `feederwatch-fast/` | The same package after the loop: six annotations and two imports (`slow-to-fast.diff`). Once its tables are built, the same page fills in about a second, with the same rows. |
-| `feederwatch-latency-run/` | The recorded run that turned one into the other, as the history app. |
 
-`reports/` keeps what the loop printed at each step. `set/` is the set that drives it: no
-questions, one workload of 32 queries a team runs, 444 times a day.
+`set/` is the set that drives the loop: no questions, one workload of 32 queries a team runs, 444
+times a day. `reports/` keeps what the loop printed at each step. The run itself,
+`261210054255_5b8717`, is in the history app in `../recorded-run/`, and `../README.md` says how
+to open it.
 
 Every time here was measured on one machine, on Publisher 0.23.0, before and after. Use them to
 compare the two packages, not as what a hosted deployment would take.
@@ -105,32 +106,10 @@ The build prints six lines that end `bound; served from its table`. Then open bo
 
 Until the build runs, `feederwatch-fast` answers live and is as slow as `feederwatch-slow`.
 
-## Open the recording
-
-`feederwatch-latency-run/` needs no data and no build:
-
-```bash
-curl -s -X POST http://localhost:4000/api/v0/environments \
-  -H 'content-type: application/json' -d '{"name":"recordings"}'
-curl -s -X POST http://localhost:4000/api/v0/environments/recordings/packages \
-  -H 'content-type: application/json' \
-  -d "{\"name\":\"feederwatch-latency-run\",\"location\":\"$(pwd)/examples/feederwatch-evals/latency/feederwatch-latency-run\"}"
-```
-
-Then open
-`http://localhost:4000/environments/recordings/packages/feederwatch-latency-run/index.html?target=feederwatch-dashboard`,
-plus the part after `#` below.
-
-| What | Page |
-|---|---|
-| The run: measure, simulate, candidate, confirm | `#/run/261210054255_5b8717` |
-| The candidate, its diff and query-by-query times | `#/candidate/261210054255_5b8717_c1` |
-| Latency, before and after | `#/latency` |
-
-The run was recorded on a package named `feederwatch-dashboard`, the name the app shows.
-`feederwatch-slow` is that package as the run found it, and `feederwatch-fast` is the commit it
-confirmed. The only other changes are each package's name and description, and each dashboard's
-title and its paragraph about what is stored.
+The run was recorded on a package named `feederwatch-dashboard`. `feederwatch-slow` is that
+package as the run found it, and `feederwatch-fast` is the commit it confirmed. The only other
+changes are each package's name and description, and each dashboard's title and its paragraph
+about what is stored.
 
 ## Run it again
 

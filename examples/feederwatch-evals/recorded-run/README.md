@@ -3,53 +3,18 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A recorded optimize run on FeederWatch
+# The recorded quality run
 
-One run of the eval loop (`skills/eval-loop`) on the FeederWatch reference model, recorded on
-2026-12-10 and kept here so you can read it without running anything. It has three steps:
+One quality run of the eval loop (`skills/eval-loop`) on the FeederWatch reference model,
+`examples/feederwatch`, recorded on 2026-12-10. It has three steps:
 
 1. **Measure** the model on the 88-question set in `../quality/`.
 2. **Improve**: try one edit to the model, and let the keep rule decide.
 3. **Measure after**: the same 88 questions with the edit.
 
-Beside it is one latency run, which made the model's slow queries faster and confirmed the
-change by building the tables (section 4).
-
-Publisher never loads this folder by default. It is a worked example, not part of the runnable
-set: the set in `../quality/` is only questions and keys.
-
-## Open it
-
-`feederwatch-optimization/` is a package: the history app, its model, and the rows the runs
-recorded. It needs nothing but a running Publisher (0.22.1 or newer). No Python, no data
-download, no second server.
-
-```bash
-# 1. Any Publisher you already run will do. If you have none:
-npx @malloy-publisher/server@latest --port 4000
-
-# 2. Give the recording its own environment, then load the package by its absolute path.
-curl -s -X POST http://localhost:4000/api/v0/environments \
-  -H 'content-type: application/json' -d '{"name":"recordings"}'
-curl -s -X POST http://localhost:4000/api/v0/environments/recordings/packages \
-  -H 'content-type: application/json' \
-  -d "{\"name\":\"feederwatch-optimization\",\"location\":\"$(pwd)/examples/feederwatch-evals/recorded-run/feederwatch-optimization\"}"
-```
-
-Then open
-`http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch`.
-
-The app shows this recording. Nothing in it runs again live, and every page says so at the top.
-Each page below is that address plus the part after `#`.
-
-| What | Page |
-|---|---|
-| The quality run: measure, improve, measure after | `#/run/261210054637_6875a5` |
-| Its one candidate, kept | `#/candidate/261210054637_6875a5_c1` |
-| The latency run | `#/run/261209190903_915bf2`, `#/candidate/261209190903_915bf2_c1`, `#/latency` |
-
-The app shows answer keys and answers to the person reading it. That is fine here: every key is
-already in `../quality/`.
+This folder holds the history app (`feederwatch-optimization/`), this run's records (`runs/`) and
+its kept edit (`edits/`). The app also holds the latency run that `../latency/README.md` tells.
+`../README.md` says how to open the app.
 
 ## What it was recorded on
 
@@ -138,39 +103,6 @@ publish; `examples/feederwatch` here is unchanged.
 The key audit read the conducting agent's whole transcript at each decision and at the end, and
 found 0 reads of a held-out key.
 
-## 4. Latency: confirmed on released 0.22.2
-
-Workflow run `261209190903_915bf2`, no model spend. It started from an overnight replay of the
-workload (`l-261209092146_b6a14e-1`: 18 distinct queries, each counted as often as it ran in a
-morning of traffic). The app keeps that replay because the run compares with it.
-
-The change, `edits/latency-candidate-c1-confirmed.diff`:
-
-- `#(materialize)` on `checklists`;
-- `#(rollup)` of `species_richness` at season, species and state;
-- one line in the model's `index.malloy`, `import "observations_base.malloy"`. Without it,
-  Publisher could not find where `observations` inherits its `where:`, and refused the rollup's
-  query. The import is not exported: the package still lists only `observations`, `checklists`,
-  `species` and `sites`.
-
-1. The simulator scored the options from the overnight replay's times and chose these tables.
-   The dry run said both would serve.
-2. Publisher 0.22.2 built both: 2,476 ms.
-3. The confirm replay: 18 queries, 0 errors, every query's rows unchanged. The `checklists`
-   copy answered 3 queries and the rollup 1.
-4. The base model was replayed right after, on the same server, all live.
-
-Each query counted as often as it ran:
-
-| | Base, replayed beside | Candidate |
-|---|---|---|
-| p50 | 98 ms | 11 ms |
-| p95 | 1,849 ms | 400 ms |
-| Over 1 second | 11.5% | 0% |
-| Each query once | 3,781 ms | 1,344 ms |
-
-The change is `confirmed`: a person can now publish it.
-
 ## What it cost
 
 | Part | Cost |
@@ -180,14 +112,13 @@ The change is `confirmed`: a person can now publish it.
 | Candidate 1: two runs | $26.04 |
 | Reruns the keep rule asked for: 3 on each model | $6.18 |
 | Flip triage, two passes | not printed, about $1.50 |
-| The latency run | $0 (local DuckDB, no model calls) |
 
 About $63.50 in all. The conducting agent's own model use is not in these figures.
 
 ## Earlier runs
 
-Earlier runs on this model, on the 40-, 75- and 88-question sets, are in git history: their
-records, diffs, rows and write-ups.
+Earlier runs on this model, on the 40-, 75- and 88-question sets, and an older latency run, are in
+git history: their records, diffs, rows and write-ups.
 
 ## Left out, and why
 

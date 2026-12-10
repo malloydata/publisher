@@ -1,5 +1,5 @@
 {
   "name": "feederwatch-optimization",
-  "version": "1.0.3",
-  "description": "A recorded optimize run on the FeederWatch reference model: traffic and logs, quality measured and improved, latency measured and improved. The history app is index.html?target=feederwatch. Its data is the rows/ folder, as the eval loop recorded it. See ../README.md."
+  "version": "1.0.4",
+  "description": "Two recorded runs of the eval loop on FeederWatch: answer quality measured and improved on the reference model, and a slow dashboard made fast. The history app is index.html?target=feederwatch. Its data is the rows/ folder, as the eval loop recorded it. See ../../README.md."
 }

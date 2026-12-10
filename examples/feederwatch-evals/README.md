@@ -1,0 +1,64 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# FeederWatch evals
+
+Evaluation material for the FeederWatch models, and two recorded runs of the eval loop
+(`skills/eval-loop`) you can read without running anything. Publisher never loads this folder by
+default.
+
+| Folder | What it is |
+|---|---|
+| `quality/` | The 88-question set for `examples/feederwatch`: questions and answer keys only. |
+| `latency/` | A slow dashboard (`feederwatch-slow/`), the same one made fast (`feederwatch-fast/`), the change between them (`slow-to-fast.diff`), the workload that drives the loop (`set/`) and what the loop printed (`reports/`). Its README tells the latency run. |
+| `recorded-run/` | The history app (`feederwatch-optimization/`) with both runs' rows, the quality run's records (`runs/`) and its kept edit (`edits/`). Its README tells the quality run. |
+
+The two runs, as the app's Overview reports them:
+
+- **Quality**, run `261210054637_6875a5`: answers right went from 74–81 to 83–84 of 88, after one
+  edit to three field descriptions.
+- **Latency**, run `261210054255_5b8717`: the typical query went from 0.71 s to 0.03 s, and the
+  slowest 5% from 11.5 s to 2.02 s. The dashboard's ten tiles went from 27.1 s to 1.51 s.
+
+Earlier runs, including an older latency run on `examples/feederwatch`, are in git history.
+
+## Open the app
+
+`recorded-run/feederwatch-optimization/` is a package. It needs only a running Publisher (0.22.1
+or newer): no Python, no data download, no second server.
+
+```bash
+# 1. Any Publisher you already run will do. If you have none:
+npx @malloy-publisher/server@latest --port 4000
+
+# 2. Give the recording its own environment, then load the package by its absolute path.
+curl -s -X POST http://localhost:4000/api/v0/environments \
+  -H 'content-type: application/json' -d '{"name":"recordings"}'
+curl -s -X POST http://localhost:4000/api/v0/environments/recordings/packages \
+  -H 'content-type: application/json' \
+  -d "{\"name\":\"feederwatch-optimization\",\"location\":\"$(pwd)/examples/feederwatch-evals/recorded-run/feederwatch-optimization\"}"
+```
+
+Then open
+`http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch`.
+Every page says at the top that it is a recording. Each page below is that address plus the part
+after `#`.
+
+| What | Page |
+|---|---|
+| Both before-and-afters | `#/` |
+| The quality run: measure, improve, measure after | `#/run/261210054637_6875a5` |
+| Its one candidate, kept | `#/candidate/261210054637_6875a5_c1` |
+| The latency run: measure, simulate, candidate, confirm | `#/run/261210054255_5b8717` |
+| Its one candidate, with query-by-query times | `#/candidate/261210054255_5b8717_c1` |
+| Latency, before and after | `#/latency` |
+
+The app shows one target at a time, and its Overview shows that target's newest quality and
+latency results. The latency run was recorded on a package named `feederwatch-dashboard`. Its
+rows are filed here under `feederwatch`, the quality run's target, so one Overview shows both.
+That is the only change to its rows.
+
+The app shows answer keys and answers to the person reading it. That is fine here: every key is
+already in `quality/`.
