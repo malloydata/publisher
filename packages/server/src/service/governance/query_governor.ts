@@ -16,7 +16,6 @@
 import type { QueryBoundaryPolicy } from "../model_policy";
 import {
    GivenValue,
-   isJoined,
    isSourceDef,
    ModelDef,
    ModelMaterializer,
@@ -65,6 +64,7 @@ import {
 import {
    CallerJoinWalkError,
    collectCallerJoins,
+   declaredSourceJoinAliases,
    derivationTerminals,
    locateCallerJoin,
    resolveCallerJoin,
@@ -3746,20 +3746,6 @@ export class QueryGovernor {
    }
 
    /**
-    * The join names the model's `source` declares, read from its compiled
-    * definition. Empty when there is no such source.
-    */
-   private declaredJoinNames(source: string | undefined): Set<string> {
-      const def = source ? this.modelDef?.contents[source] : undefined;
-      if (!def || !isSourceDef(def)) return new Set();
-      return new Set(
-         def.fields
-            .filter((f) => isJoined(f))
-            .map((f) => (f as { as?: string }).as || f.name),
-      );
-   }
-
-   /**
     * Pre-decide every locked source, and every named query over one, whose
     * name appears in the code of `text` (not in a comment or a string
     * literal; see {@link collectIdentifierNames}) and is not already in
@@ -3789,7 +3775,10 @@ export class QueryGovernor {
       admittedRunTarget?: string,
    ): Promise<void> {
       if (!this.declaresAnyGate()) return;
-      const throughJoin = this.declaredJoinNames(admittedRunTarget);
+      const throughJoin = declaredSourceJoinAliases(
+         this.modelDef,
+         admittedRunTarget,
+      );
       const pathHeads =
          throughJoin.size > 0 ? namesOnlyAsPathHeads(text) : new Set<string>();
       for (const name of collectIdentifierNames(text)) {
