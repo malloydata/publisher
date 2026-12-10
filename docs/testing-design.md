@@ -8,10 +8,10 @@ SPDX-License-Identifier: MIT
 > **A design proposal. Nothing in it ships yet.** Every tag, file layout, command, endpoint and code
 > below is a sketch until it is built, unless the text says it exists today. Phases and dependencies
 > only, no estimates. It builds on the [dbt roadmap](dbt-roadmap.md), whose
-> [declared shapes](https://github.com/malloydata/publisher/blob/docs/dbt-roadmap-refresh/docs/dbt-roadmap.md#declared-shapes-the-binding-to-dbt-and-hermetic-tests) section
+> [declared shapes](dbt-roadmap.md#declared-shapes-the-binding-to-dbt-and-hermetic-tests) section
 > this extends, and on [extracts](extracts.md), which is on main. The
 > [appendix](#appendix-consistency-across-dbt-extracts-and-testing) lines the three up. Links into
-> sections of the dbt roadmap point at the version under review in #2063. Every finding and result is reported in the
+> sections of the dbt roadmap, and to [inputs](inputs.md), resolve once #2063 merges. Every finding and result is reported in the
 > [shared check format](check-format.md), and every tag follows the
 > [annotation rules](annotation-rules.md). How a source's data is supplied (interfaces, providers,
 > one resolution order, one contract check) is the shared rule in [inputs](inputs.md), which lands
@@ -84,7 +84,7 @@ SPDX-License-Identifier: MIT
   on the output of an extract or a stored table runs after the build and before the bind. When it
   fails, the previous generation keeps serving, and the run reports `test-failed` and the build's
   refusal. Nothing a test finds takes a serving table away. It is the rule the dbt roadmap's
-  [S6](https://github.com/malloydata/publisher/blob/docs/dbt-roadmap-refresh/docs/dbt-roadmap.md)
+  [S6](dbt-roadmap.md)
   applies to a failed dbt model, whose dependents keep their last good tables, extended to a failed
   test. Activating a code version is not gated ([open question 17](#7-open-questions-for-reviewers)).
 - **D9. Importing dbt's test results (the dbt roadmap's S9) comes after native data runs (T2).**
@@ -128,7 +128,8 @@ and what an agent is told can be tested, not only tables.
    producer; a provider's tag (`#(dbt)`, `#(ingest)`) sits on the injection point, the source. One
    resolver chooses the relation for each handle in the order [inputs](inputs.md#3-one-resolution-order)
    sets (a test fixture first, then the package's own provider, the environment's bindings, and last
-   the handle read as a table path), and that choice injects
+   the handle read as a table path, which applies only on a connection where the environment binds
+   nothing), and that choice injects
    the implementation: a fixture table in a unit
    test, generated rows in a property test, a captured sample, a pull request's schema, or the
    production relation when serving. The model never changes between them. This is dependency
@@ -183,7 +184,7 @@ As dbt documents it in December 2026; re-verify with each dbt release.
 
 dbt's hermetic story is hermetic _data_ with non-hermetic _compute and schema_: fixtures are injected,
 but the query runs in the warehouse and column types are read from live relations. The dbt roadmap's
-[comparison](https://github.com/malloydata/publisher/blob/docs/dbt-roadmap-refresh/docs/dbt-roadmap.md#against-dbts-testing-today) has the detail.
+[comparison](dbt-roadmap.md#against-dbts-testing-today) has the detail.
 
 Current practice for severity-routed checks is SQLMesh's audits: a query that returns bad rows,
 run after each model build, blocking by default and a warning when marked non-blocking. That is the
@@ -314,9 +315,10 @@ revenue.test.malloy
   per table, joined so keys line up, with classified columns masked by their
   [classification](classification.md). A reviewer sees the fixture in the pull request.
 - **Checked.** A fixture column missing from the declared shape, or of the wrong type, is a
-  `fixture-*` finding, never a silently passing test. `fixture-*` covers a fixture's own check; a
-  binding that fails at load reports the shared `load-*` codes
-  ([inputs](inputs.md#5-one-contract-check-one-code-family)).
+  `fixture-*` finding, never a silently passing test. Two checks, one each: `fixture-*` reports a
+  fixture file checked against its type on its own, when it is captured or edited and by the
+  static check; once a test run loads with it, the load's contract check reports `load-*`, as for
+  any provider ([inputs](inputs.md#5-one-contract-check-one-code-family)).
 - **Extract readers.** A reader of an extract (`credible.table('orders')`) compiles to the extract's
   destination, so its fixture is named for the destination (`credible.orders.csv`).
 
@@ -325,7 +327,7 @@ written `shop.table('orders')` compiles against whatever connection is registere
 DuckDB connection of that name holding an `orders` table stands in for the warehouse. Two limits come
 with it. Malloy then writes DuckDB SQL, so a warehouse-specific function or a `shop.sql(…)` source
 may not compile or may answer differently (the dbt roadmap's
-[connection swap and dialect fidelity](https://github.com/malloydata/publisher/blob/docs/dbt-roadmap-refresh/docs/dbt-roadmap.md#limits)); and every compile under this form
+[connection swap and dialect fidelity](dbt-roadmap.md#limits)); and every compile under this form
 still reads the fixture tables' columns, so it is hermetic but does not prove the model against a
 declared shape. Declared shapes (T3) add that.
 
@@ -366,7 +368,7 @@ source: orders is shop.table('orders')::OrdersT extend {
 ```
 
 What the compiler does today, probed on Malloy 0.0.442, the version main pins (the dbt roadmap's
-[`virtual_source` assumption](https://github.com/malloydata/publisher/blob/docs/dbt-roadmap-refresh/docs/dbt-roadmap.md#the-virtual_source-assumption)
+[`virtual_source` assumption](dbt-roadmap.md#the-virtual_source-assumption)
 reads the same code and has the same findings):
 
 - **`type:` and `::` exist only behind `##! experimental.virtual_source`.** Without the flag a
@@ -725,7 +727,7 @@ warehouse. The checks below are proposed.
   This is dbt's `state:modified+` without a production manifest or a warehouse.
 - **Data tests in CI** run in the pull request's own schema, deferring to the serving schema for
   relations it did not rebuild: dbt's `--defer`, and the dbt roadmap's
-  [S10](https://github.com/malloydata/publisher/blob/docs/dbt-roadmap-refresh/docs/dbt-roadmap.md#code-moves-forward-data-stays-put).
+  [S10](dbt-roadmap.md#code-moves-forward-data-stays-put).
 - **One pull-request check:** the check and fixture tests (`publisher --check --check-tests`), then
   optionally a data run against the pull request's schema, then reconciliation.
 - **Dialect confidence.** `--warehouse` reruns fixture tests in the warehouse with fixtures injected
