@@ -2425,6 +2425,10 @@ describe("assembleEnvironmentConnections — managed", () => {
       expect(() => assembleEnvironmentConnections([postgres(true)])).toThrow(
          "Connection 'wh' sets managed: true, which only a DuckLake connection takes",
       );
+      // A 400 an API caller can act on, not a 500.
+      expect(() => assembleEnvironmentConnections([postgres(true)])).toThrow(
+         BadRequestError,
+      );
    });
 
    it("accepts managed: false on any type", () => {
