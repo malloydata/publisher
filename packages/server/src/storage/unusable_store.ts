@@ -243,6 +243,9 @@ async function moveStoreInto(root: string, dir: string): Promise<string[]> {
    if (fs.existsSync(data)) {
       const target = path.join(dir, PUBLISHER_DATA_DIR);
       await fs.promises.mkdir(target, { recursive: true });
+      // The same mode as the folder it stands for, so a restriction an
+      // operator put on publisher_data/ still covers what was set aside.
+      await fs.promises.chmod(target, fs.statSync(data).mode & 0o7777);
       for (const entry of await fs.promises.readdir(data)) {
          await moveEntry(path.join(data, entry), path.join(target, entry));
          moved.push(`${PUBLISHER_DATA_DIR}/${entry}`);

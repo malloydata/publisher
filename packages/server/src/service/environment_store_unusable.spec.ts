@@ -109,7 +109,9 @@ describe("a boot that cannot use publisher.db", () => {
       expect(booted.storeUnusable?.code).toBe("PUBLISHER_STORE_UNREADABLE");
       expect(booted.initError).toMatch(/not a valid DuckDB database file/);
       expect(booted.initError).toContain("DuckDB cannot read it");
-      expect(booted.initError).toContain("To recover: restore the whole backup set");
+      expect(booted.initError).toContain(
+         "To recover: restore the whole backup set",
+      );
       expect(booted.initError).toContain("store.onUnusable=recreate");
       expect(fs.readFileSync(db).equals(before)).toBe(true);
       expect(fs.existsSync(path.join(root, UNUSABLE_DIR))).toBe(false);

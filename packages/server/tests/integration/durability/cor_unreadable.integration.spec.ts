@@ -193,7 +193,9 @@ describe.skipIf(process.platform === "win32")(
                const line = (outcome as { line: string }).line;
                expect(line).toMatch(damage.reason);
                expect(line).toContain("DuckDB cannot read it");
-               expect(line).toContain("To recover: restore the whole backup set");
+               expect(line).toContain(
+                  "To recover: restore the whole backup set",
+               );
 
                const status = await get(server, "/api/v0/status");
                expect(status.status).toBe(200);
@@ -268,9 +270,17 @@ describe.skipIf(process.platform === "win32")(
                   sha(path.join(root, ".unusable", moved, "publisher.db.wal")),
                ).toBe(damagedWal);
             }
+            // The package published over the API went with it, files and all.
             expect(
                fs.existsSync(
-                  path.join(root, ".unusable", moved, "publisher_data"),
+                  path.join(
+                     root,
+                     ".unusable",
+                     moved,
+                     "publisher_data",
+                     ENV,
+                     "apipkg",
+                  ),
                ),
             ).toBe(true);
          }, 200_000);

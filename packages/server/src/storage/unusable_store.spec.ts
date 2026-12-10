@@ -205,7 +205,10 @@ describe("setting the store aside", () => {
          const connection = await instance.connect();
          await connection.run("CREATE TABLE IF NOT EXISTS t AS SELECT 1 AS x");
          console.log("holding");
-         await new Promise((resolve) => setTimeout(resolve, 30_000));
+         // Held until the test kills it, however long the test takes: a promise
+         // that never settles keeps the instance (and its lock) reachable.
+         setInterval(() => undefined, 1 << 30);
+         await new Promise(() => undefined);
       `;
       const holder = Bun.spawn(["bun", "-e", script, file], {
          cwd: path.join(import.meta.dir, "..", ".."),
