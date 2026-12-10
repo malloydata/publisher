@@ -732,13 +732,17 @@ describe("a table path is pasted as its dialect reads it", () => {
       expect(
          pasteableTablePath("main.Order.main.x y", "main", "duckdb"),
       ).toBeUndefined();
-      // Bare, they need no boundaries and are written as listed.
+      // Bare parts do not settle it: the table's own name may hold a dot
+      // (Snowflake table "A.B", DuckDB table "main.x" in schema main).
+      expect(
+         pasteableTablePath("SALES.SALES.A.B", "SALES", "snowflake"),
+      ).toBeUndefined();
+      expect(
+         pasteableTablePath("main.main.x", "main", "duckdb"),
+      ).toBeUndefined();
       expect(
          pasteableTablePath("SALES.SALES.ORDERS", "SALES", "snowflake"),
-      ).toBe("SALES.SALES.ORDERS");
-      expect(pasteableTablePath("hive.hive.orders", "hive", "trino")).toBe(
-         "hive.hive.orders",
-      );
+      ).toBeUndefined();
       // A schema the path does not hold leaves the boundaries unknown.
       expect(
          pasteableTablePath("main.Order.Items X", "other", "duckdb"),

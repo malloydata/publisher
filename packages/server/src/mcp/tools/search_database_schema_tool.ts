@@ -164,8 +164,9 @@ function identifierSegments(
  * path of identifiers is written as it was listed when every segment is a
  * bare identifier of the dialect, and otherwise with each segment quoted:
  * DuckDB also accepts a file path without a `/` (`main.my-table`), which it
- * then cannot read as a table. Quoting needs the segments' boundaries, so a
- * path whose schema cannot be found in it gets none. A bare data-file name
+ * then cannot read as a table. Either form needs the segments' boundaries
+ * (a table name may hold a dot), so a path whose boundaries are not known
+ * gets none. A bare data-file name
  * (`orders.parquet`) gets none, since DuckDB reads it as schema `orders`,
  * table `parquet`.
  */
@@ -186,17 +187,13 @@ export function pasteableTablePath(
       const bare = (segment: string) =>
          dialect.tablePathBareIdentRegex.exec(segment)?.[0] === segment;
       const segments = identifierSegments(resource, schemaName);
-      let path: string | undefined;
-      if ((segments ?? resource.split(".")).every(bare)) {
-         path = resource;
-      } else if (segments) {
-         path = segments
-            .map((segment) => dialect.sqlQuoteIdentifier(segment))
-            .join(".");
-      }
-      return path !== undefined && dialect.sqlValidateTableName(path).ok
-         ? path
-         : undefined;
+      if (!segments) return undefined;
+      const path = segments.every(bare)
+         ? resource
+         : segments
+              .map((segment) => dialect.sqlQuoteIdentifier(segment))
+              .join(".");
+      return dialect.sqlValidateTableName(path).ok ? path : undefined;
    } catch {
       // An unknown dialect, or a segment the dialect cannot quote.
       return undefined;
