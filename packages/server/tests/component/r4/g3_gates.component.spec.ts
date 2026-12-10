@@ -582,7 +582,14 @@ for (const tier of [DATABASE, PERSIST]) {
             await patched(
                governor(),
                "probeEntryPointGates",
-               () => async () => [],
+               // Only the routed compile's re-proof finds no gate; the live
+               // retry's gates are collected and enforced as ever.
+               (original) =>
+                  async (...args: unknown[]) =>
+                     (args[3] as { atRunTarget?: boolean } | undefined)
+                        ?.atRunTarget
+                        ? []
+                        : original(...args),
                async () => {
                   for (const kase of guarded) {
                      const served = await fixture.run(
@@ -591,10 +598,24 @@ for (const tier of [DATABASE, PERSIST]) {
                         NORTH as Givens,
                      );
                      // Governance refused the served answer, so the query is answered
-                     // live, under live's own governance (patched here alike).
+                     // live, under live's own governance.
                      if ("error" in served) throw new Error(served.error);
                      expect(served.answer.servedBy).toBe("live");
                      expect(served.answer.via).toBeUndefined();
+                     // The live retry still enforces the gate: the caller's
+                     // own rows, exactly as live answers them.
+                     const l = live.get(key(kase.malloy, NORTH))!;
+                     if ("error" in l) throw new Error(l.error);
+                     expect(
+                        rowDifference(l.answer.rows, served.answer.rows),
+                     ).toBeUndefined();
+                     if (kase.rowsInCallersRegions) {
+                        for (const row of served.answer.rows) {
+                           expect(NORTH.REGIONS as string[]).toContain(
+                              row.region as string,
+                           );
+                        }
+                     }
                   }
                },
             );
