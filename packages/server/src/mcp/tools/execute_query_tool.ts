@@ -94,12 +94,6 @@ const executeQueryShape = {
       .describe(
          "Per-query given values that override model defaults. Keys are given names declared in the model's given: block.",
       ),
-   includeMetadata: z
-      .boolean()
-      .optional()
-      .describe(
-         "Set true to also return _meta's full Malloy schema and annotations (render tags, drill data). Default false: _meta lists each column's name and type.",
-      ),
    includeHiddenFilesAndSources: z
       .boolean()
       .optional()
@@ -124,15 +118,15 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 - query is RESTRICTED: no raw SQL/import/##! (see its param doc).
 
 ## Response
-JSON, Credible's execute_query names plus servedFrom and path:
+JSON, Credible's execute_query shape plus servedFrom and path:
 - rows: flat objects keyed by column name.
-- _meta: columns (name, type), connection_name, query_timezone; full schema and annotations need includeMetadata.
+- _meta: what flat rows drop (schema, render tags, annotations, connection_name, query_timezone).
 - _query_row_limit: the cap pushed into the SQL; _limit_source: "query" for the query's own limit:/top:, else "server_default".
 - _limit_hit: the row count equals a server_default cap; a query's own limit:/top: never sets it.
 - _rows_truncated / _total_rows / _returned_rows: only when the payload cap dropped rows.
 - _query_id: the warehouse query-history id, where enabled.
 - servedFrom: "database" (stored table), "extract" (partly or all) or "live_fallback"; null if live.
-- path.servedBy: kind, tier, tableId, via, mode (e.g. local, published, simulated). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
+- path.servedBy: kind, tier, tableId, via, mode (e.g. local, published; simulated under simulation). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
 - warning, renderLogErrors: only when they apply.
 
 Values above 2^53 come back as JSON strings.`;
@@ -188,7 +182,6 @@ export function registerExecuteQueryTool(
             queryName,
             filterParams,
             givens,
-            includeMetadata,
          } = params;
          // A caller can send the key even when the schema leaves it out, so
          // the setting decides, not the argument alone.
@@ -307,7 +300,6 @@ export function registerExecuteQueryTool(
                      rowLimitSource,
                      queryCorrelationId,
                      provenance,
-                     includeMetadata === true,
                   );
 
                   // A capped or truncated result, and a broken render tag, are the

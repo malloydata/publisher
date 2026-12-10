@@ -694,35 +694,3 @@ export async function highlight(
       theme: mode === "dark" ? DARK_THEME : LIGHT_THEME,
    });
 }
-
-/** One run of characters the highlighter colors alike. */
-export interface HighlightedToken {
-   content: string;
-   color?: string;
-   /** Shiki's font-style flags: 1 italic, 2 bold, 4 underline. */
-   fontStyle?: number;
-}
-
-/**
- * `code` split into lines of colored runs, for a caller that draws the lines
- * itself (to link part of one, or mark a range of them). The lines are the
- * code's own, split on newlines, so line `i` here is line `i` of the text.
- */
-export async function highlightTokens(
-   code: string,
-   lang: string,
-   mode: "light" | "dark" = "light",
-): Promise<HighlightedToken[][]> {
-   const highlighter = await getHighlighter();
-   const { tokens } = highlighter.codeToTokens(code, {
-      lang: lang as never,
-      theme: mode === "dark" ? DARK_THEME : LIGHT_THEME,
-   });
-   return tokens.map((line) =>
-      line.map(({ content, color, fontStyle }) => ({
-         content,
-         color,
-         fontStyle,
-      })),
-   );
-}

@@ -36,8 +36,7 @@ The [REST and MCP APIs](api-overview.md) expose this exact hierarchy; the Consol
 ## Navigating
 
 - **Left sidebar** — **Home**, then an **Environments** list. Pick an environment to see its
-  packages; pick a package to see its reports, data apps, and models. When the Console is shown
-  inside a frame, the sidebar starts collapsed; its toggle opens it.
+  packages; pick a package to see its reports, data apps, and models.
 - **Breadcrumbs** across the top track where you are: `environment › package › file`. They are the
   way back up; pages carry no separate "Back to" link.
 - **Sidebar footer** holds the things about the Console rather than the data in it: **Theme** (the
@@ -160,13 +159,6 @@ is a Console convenience.
   `#(index)` lists its most common values. Nothing runs until you open a row or a given's picker.
   The source and the given values are in the address (`?source=`, `?REGION=…`), so a link, and Copy
   link, opens on them.
-- **Read a file's Malloy** — every `.malloy` file's page has a **Model** / **Code** switch in the
-  header, and every report page a **View code** button. The Code view (`?view=code`) shows the
-  file's text, read-only and highlighted. Each `import` path links to that file's Code view, and
-  `?source=<name>` scrolls to that source's declaration and marks it. It shows the files and text the
-  package's `index.malloy` hides only for a package you can edit: one in watch mode, with no
-  published versions. A published version shows only what it publishes, and a hidden file there says
-  it is not on the published surface. The Code view runs nothing.
 - **Read a legacy notebook** — a `.malloynb` in a package renders as a linear report: its markdown,
   and its query cells run inline, including `# dashboard` views (KPI tiles + nested charts). The
   format is deprecated and the bundled examples no longer ship one, but the viewer stays for packages

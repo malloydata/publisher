@@ -15,11 +15,7 @@ const rows = (n: number) =>
 /** A minimal Malloy.Result: only the metadata the envelope reads. */
 const result = (extra: Partial<Malloy.Result> = {}): Malloy.Result =>
    ({
-      schema: {
-         fields: [
-            { kind: "dimension", name: "id", type: { kind: "number_type" } },
-         ],
-      },
+      schema: { fields: [{ kind: "dimension", name: "id" }] },
       connection_name: "duckdb",
       ...extra,
    }) as Malloy.Result;
@@ -35,34 +31,8 @@ describe("buildQueryEnvelope", () => {
       const e = buildQueryEnvelope(rows(3), 1000, result());
       expect(e.rows).toHaveLength(3);
       expect(e._meta.connection_name).toBe("duckdb");
-      expect(e._meta.schema?.fields).toHaveLength(1);
+      expect(e._meta.schema.fields).toHaveLength(1);
       expect(e._meta.annotations).toEqual([]);
-      expect(e._meta.columns).toEqual([{ name: "id", type: "number" }]);
-   });
-
-   it("without metadata keeps each column's name and type, and drops the schema and annotations", () => {
-      const e = buildQueryEnvelope(
-         rows(1),
-         1000,
-         {
-            ...result(),
-            query_timezone: "UTC",
-            annotations: [{ value: "# bar_chart\n" }],
-            model_annotations: [{ value: "## x=1\n" }],
-            source_annotations: [{ value: "# a\n" }],
-         } as Malloy.Result,
-         [],
-         undefined,
-         "server_default",
-         null,
-         undefined,
-         false,
-      );
-      expect(e._meta).toEqual({
-         columns: [{ name: "id", type: "number" }],
-         connection_name: "duckdb",
-         query_timezone: "UTC",
-      });
    });
 
    it("carries the Malloy metadata that flat rows drop", () => {

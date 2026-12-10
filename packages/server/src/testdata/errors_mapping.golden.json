@@ -3400,10 +3400,10 @@
       "logs": []
     },
     "mcp": {
-      "message": "No queryable source named orders",
+      "message": "Resource not found: env/pkg/m.malloy",
       "suggestions": [
-        "This is not transient: the same query is refused the same way.",
-        "Call get_context for this package and use the source names and model_path it returns, verbatim."
+        "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
+        "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
       "logs": []
     },

@@ -16,11 +16,7 @@ const rowLimitHits = lazyCounter(
  * The agent-facing shape for a query result. Field names (leading underscores,
  * `renderLogErrors` casing) match Credible's `execute_query` on purpose, so an
  * agent and a shared skill see one shape locally and in production. As in
- * Credible, truncation fields appear only when truncation happened. What goes in
- * `_meta` is Publisher's own: by default only the columns, since this server's MCP
- * clients are agents and nothing here draws from it. Credible builds its own full
- * `_meta` from the REST query result for its chat renderers (its
- * mcp/app/tools/execute_query_tool.py), so this default does not reach them.
+ * Credible, truncation fields appear only when truncation happened.
  *
  * Three things can shorten a result: the query row cap pushed into the SQL
  * (silent, hence `_limit_hit`), the hard maxRows/maxBytes ceiling (a loud 413),
@@ -28,15 +24,10 @@ const rowLimitHits = lazyCounter(
  */
 interface QueryEnvelope {
    rows: unknown;
-   /**
-    * Malloy metadata the flat rows drop. `columns` always; the full `schema`
-    * and the annotations (render tags, drill data) only when asked for, since
-    * they repeat per field and dwarf a small result.
-    */
+   /** Malloy metadata the flat rows drop: field types, render tags, timezone. */
    _meta: {
-      columns: EnvelopeColumn[];
-      schema?: Malloy.Schema;
-      annotations?: Malloy.Annotation[];
+      schema: Malloy.Schema;
+      annotations: Malloy.Annotation[];
       connection_name: string;
       model_annotations?: Malloy.Annotation[];
       query_timezone?: string;
@@ -74,36 +65,6 @@ interface QueryEnvelope {
    path?: McpQueryPath;
    warning?: string;
    renderLogErrors?: string[];
-}
-
-/** One result column: its name, and its Malloy type without the `_type` suffix. */
-interface EnvelopeColumn {
-   name: string;
-   type: string;
-}
-
-/**
- * The result's columns in order. A nested result (a `nest:`) is `array` or
- * `record` by its relationship.
- */
-function columnsOf(schema: Malloy.Schema): EnvelopeColumn[] {
-   return schema.fields.map((field) => {
-      switch (field.kind) {
-         case "dimension":
-         case "measure":
-            return {
-               name: field.name,
-               type: field.type.kind.replace(/_type$/, ""),
-            };
-         case "join":
-            return {
-               name: field.name,
-               type: field.relationship === "one" ? "record" : "array",
-            };
-         default:
-            return { name: field.name, type: field.kind };
-      }
-   });
 }
 
 /**
@@ -166,8 +127,6 @@ export function buildQueryEnvelope(
    rowLimitSource: QueryRowLimitSource = "server_default",
    queryCorrelationId: string | null = null,
    provenance?: QueryProvenance,
-   /** Also send the full schema and the annotations (execute_query's `includeMetadata`). */
-   includeMetadata = true,
 ): QueryEnvelope {
    const rowCount = Array.isArray(rows) ? rows.length : 0;
    // Equality, not >=: the cap is pushed into the SQL, so the database cannot
@@ -182,23 +141,18 @@ export function buildQueryEnvelope(
    const envelope: QueryEnvelope = {
       rows,
       _meta: {
-         columns: columnsOf(result.schema),
-         ...(includeMetadata && {
-            schema: result.schema,
-            annotations: result.annotations ?? [],
-         }),
+         schema: result.schema,
+         annotations: result.annotations ?? [],
          connection_name: result.connection_name,
-         ...(includeMetadata &&
-            result.model_annotations !== undefined && {
-               model_annotations: dedupeAnnotations(result.model_annotations),
-            }),
+         ...(result.model_annotations !== undefined && {
+            model_annotations: dedupeAnnotations(result.model_annotations),
+         }),
          ...(result.query_timezone !== undefined && {
             query_timezone: result.query_timezone,
          }),
-         ...(includeMetadata &&
-            result.source_annotations !== undefined && {
-               source_annotations: dedupeAnnotations(result.source_annotations),
-            }),
+         ...(result.source_annotations !== undefined && {
+            source_annotations: dedupeAnnotations(result.source_annotations),
+         }),
       },
       _query_row_limit: rowLimit,
       _limit_source: rowLimitSource,

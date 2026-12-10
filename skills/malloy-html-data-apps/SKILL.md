@@ -165,7 +165,7 @@ npx @malloy-publisher/server --root . --port 4000 --watch-env <env>
 
 If you did not start the server (someone handed you a running one), **probe before you build**: write a throwaway file into the package's `public/`, request it, and see whether you get 200 or 404. If it 404s, either restart with `--watch-env <env>`, or ship your files as a new version: bump the `version` in `publisher.json` and publish the package again. Never write into `publisher_data/`, which holds the published versions.
 
-`--watch-env <env>` (or `PUBLISHER_WATCH_ENVIRONMENTS=<env>`) mounts that environment's local-dir packages in place (a symlink, not a copy) and watches them: editing a `.malloy` recompiles the package, and editing a `public/` file live-reloads each open page that loaded it over an SSE stream. Nothing to wire in the page. The app is served at `http://localhost:4000/environments/<env>/packages/<pkg>/index.html`.
+`--watch-env <env>` (or `PUBLISHER_WATCH_ENVIRONMENTS=<env>`) mounts that environment's local-dir packages in place (a symlink, not a copy) and watches them: editing a `.malloy` recompiles the package, and editing a `public/` file live-reloads any open page over an SSE stream. Nothing to wire in the page. The app is served at `http://localhost:4000/environments/<env>/packages/<pkg>/index.html`.
 
 `publisher.config.json` (at `--root`) declares the environment, its packages, and its connections:
 

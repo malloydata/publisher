@@ -10,10 +10,6 @@
 
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
-import {
-   liveReloadEventData,
-   type WatchedChange,
-} from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
 import { readBypassAuthorize } from "../authorize_bypass_header";
@@ -215,8 +211,8 @@ function registerWatchModeRoutes(
       res.write(`event: mode\ndata: ${watching ? "enabled" : "disabled"}\n\n`);
 
       const key = `${envName}/${pkgName}`;
-      const send = (change: WatchedChange) => {
-         res.write(`event: changed\ndata: ${liveReloadEventData(change)}\n\n`);
+      const send = () => {
+         res.write("event: changed\ndata: changed\n\n");
       };
       watchModeController.events.on(key, send);
       // Keep the connection alive through idle proxies.

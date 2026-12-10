@@ -10,13 +10,11 @@ import useMediaQuery from "@mui/material/useMediaQuery";
 import { Suspense, useEffect, useState } from "react";
 import { Outlet } from "react-router-dom";
 import { layout } from "../../../theme";
-import { CodeViewToggle } from "../../common/CodeViewToggle";
 import { DocumentModeButton } from "../../common/DocumentModeButton";
 import { HeaderProps } from "../Header/Header";
 import BreadcrumbNav from "../BreadcrumbNav/BreadcrumbNav";
 import Sidebar from "../Sidebar/Sidebar";
 import SideMenuMobile from "../SideMenuMobile/SideMenuMobile";
-import { inFrame } from "./inFrame";
 
 interface MainPageProps {
    headerProps?: HeaderProps;
@@ -26,9 +24,7 @@ export default function MainPage({ headerProps }: MainPageProps) {
    const theme = useTheme();
    const isMdUp = useMediaQuery(theme.breakpoints.up("md"));
    const [mobileOpen, setMobileOpen] = useState(false);
-   // Framed (a presenter page showing Console pages), the sidebar starts
-   // collapsed to leave the frame to the page; the toggle still opens it.
-   const [collapsed, setCollapsed] = useState(() => inFrame());
+   const [collapsed, setCollapsed] = useState(false);
 
    useEffect(() => {
       if (isMdUp && mobileOpen) {
@@ -109,7 +105,6 @@ export default function MainPage({ headerProps }: MainPageProps) {
                      gap: 1,
                   }}
                >
-                  <CodeViewToggle />
                   <DocumentModeButton />
                   {headerProps?.endCap}
                </Box>

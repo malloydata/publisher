@@ -95,9 +95,7 @@ describe("execute_query on a served notebook", () => {
    it("does not admit the notebook's own named query by name", async () => {
       const result = await call({ queryName: "own_cells_query" });
       expect(result.isError).toBe(true);
-      expect(payload(result).error).toBe(
-         'No queryable query "own_cells_query".',
-      );
+      expect(payload(result).error).toContain("Resource not found");
    });
 
    it("refuses ad-hoc Malloy over a source the surface hides", async () => {
@@ -105,9 +103,6 @@ describe("execute_query on a served notebook", () => {
          query: "run: hidden -> { aggregate: c is count() }",
       });
       expect(result.isError).toBe(true);
-      expect(payload(result).error).toBe(
-         "No published source named 'hidden' in notebooks/cells.malloy. " +
-            "Published sources: filtered, gated, locked, orders. Fix: query one of those.",
-      );
+      expect(payload(result).error).toContain("Resource not found");
    });
 });

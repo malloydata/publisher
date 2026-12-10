@@ -1304,15 +1304,8 @@ source: locked is duckdb.sql("select 1 as id") extend {
             const model = pkg.getModel(modelPath)!;
             const hiddenRefusal = await refusal(model, `run: ${hidden} -> hv`);
             expect(hiddenRefusal).not.toBeInstanceOf(OffSurfaceError);
-            // Byte for byte the answer a name that does not exist gets, with
-            // only the caller's own word changed.
-            const missing = await refusal(model, "run: no_such_source -> hv");
             expect(hiddenRefusal.message).toBe(
-               missing.message.replace("'no_such_source'", `'${hidden}'`),
-            );
-            expect(hiddenRefusal.message).toBe(
-               `No published source named '${hidden}' in ${modelPath}. ` +
-                  `Published sources: customers. Fix: query one of those.`,
+               (await refusal(model, "run: no_such_source -> hv")).message,
             );
          }
 
@@ -1327,19 +1320,7 @@ source: locked is duckdb.sql("select 1 as id") extend {
             }),
          );
          expect(named).not.toBeInstanceOf(OffSurfaceError);
-         expect(named.message).toBe(
-            "No published source named 'helper' in index.malloy. " +
-               "Published sources: customers. Fix: query one of those.",
-         );
-         const namedMissing = await refusedBy(
-            model.runQuery(unrecordedAudit(), {
-               sourceName: "nope",
-               queryName: "hv",
-            }),
-         );
-         expect(named.message).toBe(
-            namedMissing.message.replace("'nope'", "'helper'"),
-         );
+         expect(named.message).toBe('No queryable source "helper".');
          const aliased = await refusal(
             model,
             "source: x is helper extend {}\nrun: x -> hv",
@@ -1368,14 +1349,6 @@ source: locked is duckdb.sql("select 1 as id") extend {
          // The generic sentence, the one `helper`'s alias gets: a sentence naming
          // base_locked would tell it apart from an ungated hidden source.
          expect(lockedAlias.message).toBe("Query target is not queryable.");
-         // The pre-compile lock scan's sentence is not reworded, and a source
-         // the caller declares over a missing base reads the same as one over
-         // a hidden locked base.
-         const missingAlias = await refusal(
-            model,
-            "source: y is no_such_base extend {\n  measure: c is count()\n  view: hv is { aggregate: c }\n}\nrun: y -> hv",
-         );
-         expect(missingAlias.message).toBe(lockedAlias.message);
       } finally {
          await duckdb.close();
       }
@@ -1406,10 +1379,7 @@ source: locked is duckdb.sql("select 1 as id") extend {
             // surface to point it at, and the advice would send a typo hunting.
             const missing = await refusal(model, "run: no_such_source -> hv");
             expect(missing).not.toBeInstanceOf(OffSurfaceError);
-            expect(missing.message).toBe(
-               `No published source named 'no_such_source' in ${modelPath}. ` +
-                  `Published sources: customers. Fix: query one of those.`,
-            );
+            expect(missing.message).toBe("Query target is not queryable.");
          }
 
          // helper is declared in index.malloy itself, so there is nothing to
@@ -1438,10 +1408,7 @@ source: locked is duckdb.sql("select 1 as id") extend {
             }),
          );
          expect(unknown).not.toBeInstanceOf(OffSurfaceError);
-         expect(unknown.message).toBe(
-            "No published source named 'nope' in index.malloy. " +
-               "Published sources: customers. Fix: query one of those.",
-         );
+         expect(unknown.message).toBe('No queryable source "nope".');
 
          // A whole hidden file names the file, then the sources in it.
          const hiddenFile = await refusal(
@@ -2214,10 +2181,7 @@ source: from_hidden is hidden extend { measure: c is count() }`,
                }),
             );
             expect(missing).not.toBeInstanceOf(OffSurfaceError);
-            expect(missing.message).toBe(
-               "No published source named 'r' in index.malloy. " +
-                  "Published sources: flights. Fix: query one of those.",
-            );
+            expect(missing.message).toBe('No queryable source "r".');
             // An ordinary model's unexported extension of a served source
             // stays refused, with today's hint.
             const ext = await refusedBy(

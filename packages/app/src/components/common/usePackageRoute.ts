@@ -33,11 +33,6 @@ export interface PackageRoute {
     * version-shaped never asks, and this is just `!versioned`.
     */
    writable: boolean;
-   /**
-    * The version listing has answered or failed, so `writable` is final.
-    * Read with `always`, like `writable`.
-    */
-   listed: boolean;
 }
 
 /**
@@ -76,6 +71,5 @@ export function usePackageRoute(
       undecided: candidate !== undefined && isError,
       retry: refetch,
       writable: !versioned && !isPending && !isError,
-      listed: !isPending,
    };
 }

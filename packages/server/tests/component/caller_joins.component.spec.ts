@@ -586,10 +586,11 @@ describe("a caller join into an #(access_filter) row gate", () => {
 
 describe("the query boundary reaches caller joins", () => {
    it("control: the hidden source is not queryable as a run target", async () => {
-      // A run target is refused by name, before the joins are read.
-      await expect(
-         run(boundaryModel, "run: helper -> { group_by: name }", ADMIT),
-      ).rejects.toThrow(/^No published source named 'helper' in m\.malloy\. /);
+      await expectNotQueryable(
+         boundaryModel,
+         "run: helper -> { group_by: name }",
+         ADMIT,
+      );
    });
 
    it("a join into a hidden source is 404", async () => {
