@@ -2035,6 +2035,8 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
       declaresRoute(own, "materialize") ||
       declaresRoute(own, "rollup") ||
       persistLine(own) ||
+      // A `#(materialize)` on a view inside it stores that view's table.
+      declaresRoute(inner, "materialize") ||
       declaresRoute(inner, "rollup") ||
       persistLine(inner)
    );

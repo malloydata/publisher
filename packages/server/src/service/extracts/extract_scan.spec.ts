@@ -1200,6 +1200,10 @@ source: viewed is st_reader extend {
   #@ persist storage="credible"
   view: v is { group_by: name }
 }
+source: m_viewed is st_reader extend {
+  #(materialize) name="m_viewed_v"
+  view: v is { group_by: name }
+}
 source: plain_inner is credible.table('customers') extend {
   #(rollup) grain=[customer_name] storage="credible"
   measure: t is count()
@@ -1247,6 +1251,8 @@ source: joined_many is credible.table('customers') extend {
          ["b.malloy", message("joins", "st_reader")],
          ["b.malloy", message("rolled", "st_reader")],
          ["b.malloy", message("viewed", "st_reader")],
+         // #(materialize) on a view inside it, as #@ persist is.
+         ["b.malloy", message("m_viewed", "st_reader")],
          // A dimension or a join alias named like a target or a reader is no
          // read of it; a join's source is, second in its list included.
          ["b.malloy", message("parens_join", "st_reader")],
