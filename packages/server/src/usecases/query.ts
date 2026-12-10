@@ -181,7 +181,14 @@ export async function resolveQueryTarget(
    if (options.refuseNotebook && (!model || model.getType() === "notebook")) {
       throw options.modelNotFound(command);
    }
-   if (options.eagerCompile && model) {
+   // A file off the surface answers the query route's 404 whether or not it
+   // compiles (ModelServing checks the surface first), so its compile error
+   // is never surfaced here.
+   if (
+      options.eagerCompile &&
+      model &&
+      (command.includeHiddenFilesAndSources || model.isFileOnSurface())
+   ) {
       try {
          // Surface a compilation error here rather than mid-query: the error
          // `getModel()` throws, without building and serializing the compiled

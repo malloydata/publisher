@@ -1628,6 +1628,10 @@ export class Model {
    }
 
    /** {@link assertFileOnSurface}'s test: no boundary, or this file is an entry point. */
+   public isFileOnSurface(): boolean {
+      return this.fileOnSurface();
+   }
+
    private fileOnSurface(): boolean {
       if (this.boundaryInert()) return true;
       return this.queryBoundary.isQueryEntryPoint || this.isNotebook();
@@ -3758,6 +3762,7 @@ export class Model {
          modelPath: this.modelPath,
          governor: this.governor,
          compilationError: () => this.compilationError,
+         assertFileOnSurface: () => this.assertFileOnSurface(),
          modelMaterializer: () => this.modelMaterializer,
          modelDef: () => this.modelDef,
          modelInfo: () => this.modelInfo,

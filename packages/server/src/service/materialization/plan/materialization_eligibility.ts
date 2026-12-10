@@ -47,6 +47,7 @@ import {
    unboundParameterReason,
 } from "./persist_source_fields";
 import {
+   isPersistedQuerySourceID,
    isPersistedResultSourceID,
    type PersistSourceGateOutcome,
    type TablePlan,
@@ -204,13 +205,20 @@ export function assertDatabasePersistNotAuthorizeGated(
        * only the gate refusal.
        */
       gateEnforcedAtRead?: boolean;
+      /**
+       * A persisted view or named query, named as its author wrote it, in
+       * place of its generated build source ({@link persistedResultSubject}).
+       */
+      subject?: PersistedResultSubject;
    } = {},
 ): void {
+   const subject = options.subject;
+   const source = subject?.label ?? `Source '${sourceName}'`;
    if (READ_ONLY_DIALECTS.has(persistSource.dialectName)) {
       const what =
          origin === "rollup"
             ? `Pre-aggregation rollup '${sourceName}'`
-            : `Source '${sourceName}'`;
+            : source;
       throw new MaterializationEligibilityError({
          reason: "connection_cannot_hold_table",
          message:
@@ -218,9 +226,12 @@ export function assertDatabasePersistNotAuthorizeGated(
             `connection '${persistSource.connectionName}' is on the ` +
             `'${persistSource.dialectName}' dialect, whose connection is ` +
             `read-only and creates no tables, so there is nowhere in the ` +
-            `source warehouse to write the result. The source serves live. ` +
-            `Remove the annotation, or persist a source on a connection that ` +
-            `can write.`,
+            `source warehouse to write the result. ` +
+            (subject
+               ? `${subject.answered} Remove its ${subject.line}, or ` +
+                 `store the result on a connection that can write.`
+               : `The source serves live. Remove the annotation, or persist ` +
+                 `a source on a connection that can write.`),
       });
    }
 
@@ -229,6 +240,7 @@ export function assertDatabasePersistNotAuthorizeGated(
       sourceName,
       origin,
       annotationFields,
+      subject,
    );
 
    // A given INSIDE the persisted query is frozen at its default and served to
@@ -260,7 +272,7 @@ export function assertDatabasePersistNotAuthorizeGated(
                `source that is not caller-scoped.`,
          });
       }
-      const what = `Source '${sourceName}'`;
+      const what = source;
       throw new MaterializationEligibilityError({
          reason: "reads_given",
          message:
@@ -289,9 +301,7 @@ export function assertDatabasePersistNotAuthorizeGated(
       persistSource,
       readTimeDynamicTerms(persistSource),
       annotationFields,
-      origin === "rollup"
-         ? `Pre-aggregation rollup '${sourceName}'`
-         : `Source '${sourceName}'`,
+      origin === "rollup" ? `Pre-aggregation rollup '${sourceName}'` : source,
    );
 
    if (!referencesAuthorize(persistSource)) return;
@@ -354,7 +364,7 @@ export function assertDatabasePersistNotAuthorizeGated(
    const what =
       origin === "rollup"
          ? `Pre-aggregation rollup '${sourceName}' cannot be built`
-         : `Source '${sourceName}' cannot be materialized (database)`;
+         : `${source} cannot be materialized (database)`;
    // Only true of a rollup: it GROUPS, so the gated column is not even
    // present to filter on afterwards.
    const alsoRollup =
@@ -387,6 +397,7 @@ function assertDatabaseTablePlaceable(
    sourceName: string,
    origin: "persist" | "rollup",
    annotationFields: AnnotationFields,
+   subject?: PersistedResultSubject,
 ): void {
    if (
       !capabilitiesOf(persistSource.dialectName).needsQualifiedTable ||
@@ -405,12 +416,23 @@ function assertDatabaseTablePlaceable(
               `names one. The measure serves live. Give the rollup a ` +
               `name= whose container is a dataset ` +
               `(name="analytics.orders_rollup").`
-            : `Source '${sourceName}' cannot be materialized (database): ` +
-              `its connection '${persistSource.connectionName}' is ` +
-              `BigQuery, where a table needs a dataset, and its name= ` +
-              `names none. The source serves live. Name a dataset on ` +
-              `\`#(materialize)\`: \`#(materialize) name="dataset.table"\`, ` +
-              `in place of a \`#@ persist\` line.`,
+            : subject
+              ? `${subject.label} cannot be materialized (database): ` +
+                `its connection '${persistSource.connectionName}' is ` +
+                `BigQuery, where a table needs a dataset, and its name= ` +
+                `names none. ${subject.answered} ` +
+                (subject.spelling === "materialize"
+                   ? `Name a dataset on its \`#(materialize)\`: ` +
+                     `\`#(materialize) name="dataset.table"\`.`
+                   : `Name a dataset on \`#(materialize)\`: ` +
+                     `\`#(materialize) name="dataset.table"\`, in place of ` +
+                     `its \`#@ persist\` line.`)
+              : `Source '${sourceName}' cannot be materialized (database): ` +
+                `its connection '${persistSource.connectionName}' is ` +
+                `BigQuery, where a table needs a dataset, and its name= ` +
+                `names none. The source serves live. Name a dataset on ` +
+                `\`#(materialize)\`: \`#(materialize) name="dataset.table"\`, ` +
+                `in place of a \`#@ persist\` line.`,
    });
 }
 
@@ -664,6 +686,8 @@ export interface TierGateInputs {
          Pick<TablePlan, "kind" | "materialize" | "rollup" | "gate"> & {
             /** The planned source, which the access-input rule reads. */
             source?: PersistSource;
+            /** A persisted view's or query's declared spelling. */
+            spelling?: "materialize";
          }
       >
    >;
@@ -679,6 +703,61 @@ export interface TierGateInputs {
     * reads the current time.
     */
    accessReads?: readonly string[];
+   /** Each persisted view's author names, by its build source's sourceID. */
+   persistedViews?: Readonly<
+      Record<string, { sourceName: string; viewName: string }>
+   >;
+   /** Each persisted named query's name, by its build source's sourceID. */
+   persistedQueries?: Readonly<Record<string, { queryName: string }>>;
+}
+
+/**
+ * A persisted view or named query as a refusal names it: as its author
+ * wrote it, in the spelling it was declared with.
+ */
+export interface PersistedResultSubject {
+   /** `#(materialize) view 'v' of source 's'`, `#@ persist query 'q'`. */
+   label: string;
+   spelling?: "materialize";
+   /** The author's line: `` `#(materialize)` line `` or `` `#@ persist` line ``. */
+   line: string;
+   /** What answers it instead. */
+   answered: string;
+}
+
+/**
+ * {@link PersistedResultSubject} of `source` when it is a persisted view's
+ * or named query's generated build source; undefined for any other source.
+ * A view the plan holds no names for is named by its build source.
+ */
+export function persistedResultSubject(
+   source: Pick<PersistSource, "sourceID" | "name">,
+   plan: TierGateInputs | undefined,
+): PersistedResultSubject | undefined {
+   if (!isPersistedResultSourceID(source.sourceID)) return undefined;
+   const spelling = plan?.tables?.[source.sourceID]?.spelling;
+   const sigil = spelling === "materialize" ? "#(materialize)" : "#@ persist";
+   const line = `\`${sigil}\` line`;
+   if (isPersistedQuerySourceID(source.sourceID)) {
+      const name =
+         plan?.persistedQueries?.[source.sourceID]?.queryName ??
+         source.name.replace(/__query$/, "");
+      return {
+         label: `${sigil} query '${name}'`,
+         ...(spelling ? { spelling } : {}),
+         line,
+         answered: "The query is answered live.",
+      };
+   }
+   const view = plan?.persistedViews?.[source.sourceID];
+   return {
+      label: view
+         ? `${sigil} view '${view.viewName}' of source '${view.sourceName}'`
+         : `The persisted view built as '${source.name}'`,
+      ...(spelling ? { spelling } : {}),
+      line,
+      answered: "The view is served live.",
+   };
 }
 
 /**
@@ -801,15 +880,21 @@ export function assertTierEligible(
    // `name=` for it while Malloy still plans it. Building would
    // write a table into the source warehouse its author never named, so it is
    // refused and serves live.
+   const subject = persistedResultSubject(source, plan);
    if (routeReadsEnv(source.annotations, "@")) {
       throw new MaterializationEligibilityError({
          reason: "env_reference",
-         message:
-            `'${source.name}' cannot be materialized: one of its '#@' lines ` +
-            `reads the server's environment (@env.), so Publisher ignores all ` +
-            `of its '#@' directives (name=, queryMetadata) and serves ` +
-            `it live rather than build a table where its author did not say. ` +
-            `Move the value out of the model.`,
+         message: subject
+            ? `${subject.label} cannot be materialized: its ${subject.line} ` +
+              `reads the server's environment (@env.), so Publisher ignores ` +
+              `all of its directives (name=, query_metadata) rather than ` +
+              `build a table where its author did not say. ` +
+              `${subject.answered} Move the value out of the model.`
+            : `'${source.name}' cannot be materialized: one of its '#@' lines ` +
+              `reads the server's environment (@env.), so Publisher ignores all ` +
+              `of its '#@' directives (name=, queryMetadata) and serves ` +
+              `it live rather than build a table where its author did not say. ` +
+              `Move the value out of the model.`,
       });
    }
    assertManagedBuildRunsMalloySql(source, plan);
@@ -821,7 +906,10 @@ export function assertTierEligible(
       rollup ? "rollup" : "persist",
       table?.gate,
       annotationFields,
-      { gateEnforcedAtRead: !!rollup && rollupGateEnforcedAtRead(rollup) },
+      {
+         gateEnforcedAtRead: !!rollup && rollupGateEnforcedAtRead(rollup),
+         ...(subject ? { subject } : {}),
+      },
    );
    // A database `#(materialize)` table is read only through the served copy
    // (never Malloy's compiler manifest), which keeps the entry point's own
@@ -857,11 +945,11 @@ export function assertTierEligible(
       throw new MaterializationEligibilityError({
          reason,
          message:
-            `'${source.name}' cannot be materialized (database): the ` +
-            `source it reads is protected by an ${gateKindsOf(source)} ` +
-            `gate, and a persisted view's or query's table ` +
-            `is not read past a gate, so it would be built and never read. ` +
-            `It is not built, and its queries are answered live.`,
+            `${subject?.label ?? `'${source.name}'`} cannot be materialized ` +
+            `(database): the source it reads is protected by an ` +
+            `${gateKindsOf(source)} gate, and a persisted view's or query's ` +
+            `table is not read past a gate, so it would be built and never ` +
+            `read. It is not built, and its queries are answered live.`,
       });
    }
    assertBuildReadsNoCurrentTime(source, plan);

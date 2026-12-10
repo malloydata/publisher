@@ -82,7 +82,7 @@ import {
    recordedTimezoneOf,
    timezoneOf,
 } from "../../governance/ir/compiled_model";
-import type { ModelDef, SourceDef } from "@malloydata/malloy";
+import type { DocumentLocation, ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateKindName,
@@ -112,6 +112,7 @@ import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    ROLLUP_RETIRED_KEY_CODE,
+   noteOnlyDeletes,
    routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
@@ -290,6 +291,8 @@ export type RollupRefusal = {
    /** The base source's name in the planning model. */
    sourceName: string;
    measure?: string;
+   /** Where the declaration is written, when it was read from a note. */
+   at?: DocumentLocation;
 } & ({ outcome: "malformed" } | { outcome: "unservable"; refused: RefusalKey });
 
 /**
@@ -436,6 +439,8 @@ interface Declaration {
    namespace?: string;
    /** Its `name=`'s leaf, the readable prefix of its table's name. */
    prefix?: string;
+   /** Its `name=` exactly as written, when it writes one. */
+   authorTableName?: string;
    /** Its `freshness` group (freshness_declaration.ts). */
    freshness?: DeclaredFreshness;
 }
@@ -453,12 +458,17 @@ function readDeclaration(
    measure: string,
    sourceName: string,
 ): Declaration | RollupRefusal {
+   // Placed at the note that declares it, never a note before it that
+   // only deletes keys (routeDeclarations).
+   const at = (notes.find((note) => !noteOnlyDeletes(note.text)) ?? notes[0])
+      ?.at;
    const refuse = (code: string, why: string): RollupRefusal => ({
       outcome: "malformed",
       code,
       message: `#(rollup) on measure "${measure}" of source "${sourceName}" ${why}`,
       sourceName,
       measure,
+      ...(at ? { at } : {}),
    });
    if (notes.some((note) => /@env\./.test(note.text))) {
       return refuse(
@@ -548,6 +558,9 @@ function readDeclaration(
       ),
       ...(namespace !== undefined ? { namespace } : {}),
       ...(placedIn.prefix !== undefined ? { prefix: placedIn.prefix } : {}),
+      ...(keyText("name") !== undefined
+         ? { authorTableName: keyText("name") }
+         : {}),
       ...(fresh.freshness ? { freshness: fresh.freshness } : {}),
    };
 }
@@ -1571,6 +1584,9 @@ function rollupPlanOf(
       grainDimensions: decl.grain,
       ...(decl.namespace !== undefined ? { namespace: decl.namespace } : {}),
       ...(decl.prefix !== undefined ? { prefix: decl.prefix } : {}),
+      ...(decl.authorTableName !== undefined
+         ? { authorTableName: decl.authorTableName }
+         : {}),
       // The v1 shape the build plan's wire entry reads (measure names).
       measures: sorted.map((m) => ({
          name: m.name,
@@ -1983,6 +1999,7 @@ export function rollupRefusalFinding(
          ? `${refusal.sourceName}.${refusal.measure}`
          : refusal.sourceName,
       model,
+      ...(refusal.at ? { at: refusal.at } : {}),
       ...(refusal.outcome === "unservable" ? { refused: refusal.refused } : {}),
    };
 }

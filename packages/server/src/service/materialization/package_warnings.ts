@@ -9,7 +9,6 @@
 
 import {
    findingSeverity,
-   MATERIALIZE_NOT_BUILT_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
 } from "../annotation_reader";
@@ -108,6 +107,7 @@ export function loadVerdictOfPlan(
       | "materializePlans"
       | "modelGateLines"
       | "persistedViews"
+      | "persistedQueries"
    >,
    judgement: { versionScoped: boolean },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
@@ -533,10 +533,18 @@ export function persistRefusalWarnings(
    refusedRollups: Record<string, RefusedRollup>,
    materializePlans: Record<string, MaterializePlan>,
    notices: RefusalNotices = {},
-   /** Each persisted view's names, by its build source's sourceID. */
-   persistedViews: Readonly<
-      Record<string, { sourceName: string; viewName: string }>
-   > = {},
+   /** Each persisted view's and named query's names and spelling, by its build source's sourceID. */
+   names: {
+      persistedViews?: Readonly<
+         Record<
+            string,
+            { sourceName: string; viewName: string; spelling?: "materialize" }
+         >
+      >;
+      persistedQueries?: Readonly<
+         Record<string, { queryName: string; spelling?: "materialize" }>
+      >;
+   } = {},
    /** Only the records it keeps; every one when absent. */
    only: (sourceID: string) => boolean = () => true,
 ): ApiPackageWarning[] {
@@ -568,12 +576,15 @@ export function persistRefusalWarnings(
          : undefined;
       const subject = preaggregate
          ? rollup?.baseSourceName
-         : authoredSubject(sourceID, source.name, persistedViews);
+         : authoredSubject(sourceID, source.name, names.persistedViews ?? {});
       const code = preaggregate
          ? ROLLUP_NOT_BUILT_CODE
-         : materializePlans[sourceID]
-           ? MATERIALIZE_NOT_BUILT_CODE
-           : refusalCodeOf(sourceID, source.name);
+         : refusalCodeOf(
+              sourceID,
+              source.name,
+              names,
+              !!materializePlans[sourceID],
+           );
       const warning: ApiPackageWarning = {
          message: preaggregate
             ? (rollup ? rollupLabel(rollup) : "A #(rollup) rollup") +

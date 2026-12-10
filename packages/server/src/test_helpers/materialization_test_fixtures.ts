@@ -446,6 +446,7 @@ export function makePlanOutcome(
       upstreamSchemas: {},
       addresses: {},
       persistedViews: {},
+      persistedQueries: {},
       eligibilityRefused: {},
       annotationFindings: [],
       modelGateLines: { nearMiss: [], nameProblems: [] },

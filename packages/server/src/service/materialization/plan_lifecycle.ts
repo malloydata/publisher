@@ -28,6 +28,7 @@ import type {
    AsOfBuildSource,
    DatabaseSourceEligibility,
    PackagePlan,
+   PersistedQueryName,
    PersistedViewName,
    RefusalNotices,
    RefusedRollup,
@@ -103,6 +104,7 @@ interface PlanRecord {
    incrementalPolicySources: IncrementalPolicySource[];
    incrementalDeclarations: Record<string, IncrementalDeclaration>;
    persistedViews: Record<string, PersistedViewName>;
+   persistedQueries: Record<string, PersistedQueryName>;
    /**
     * Every connection a persist source builds on, the skipped and refused
     * sources' included.
@@ -149,6 +151,7 @@ const EMPTY_RECORD: PlanRecord = {
    incrementalPolicySources: [],
    incrementalDeclarations: {},
    persistedViews: {},
+   persistedQueries: {},
    buildConnectionNames: new Set(),
    asOfBuild: {},
    upstreamSchemas: {},
@@ -372,6 +375,9 @@ export class PlanLifecycle {
    }
    get persistedViews(): Record<string, PersistedViewName> {
       return this.serving().persistedViews;
+   }
+   get persistedQueries(): Record<string, PersistedQueryName> {
+      return this.serving().persistedQueries;
    }
    /**
     * The readings of the tables the plan's sources read, as its load read
@@ -606,6 +612,7 @@ export class PlanLifecycle {
          ),
          incrementalDeclarations: outcome.incrementalDeclarations,
          persistedViews: outcome.persistedViews,
+         persistedQueries: outcome.persistedQueries ?? {},
          buildConnectionNames: new Set(outcome.buildConnectionNames),
          asOfBuild: outcome.asOfBuild ?? {},
          upstreamSchemas: outcome.upstreamSchemas ?? {},

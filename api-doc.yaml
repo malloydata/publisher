@@ -13651,6 +13651,27 @@ components:
       properties:
         name:
           type: string
+        authorName:
+          type: string
+          description: >-
+            The name the author wrote, for an entry that is a persisted view's
+            or named query's generated build source (whose `name`, such as
+            `tq__v1__view` or `q1__query`, appears in no model file):
+            `<source> -> <view>` for a view (`tq -> v1`), and the query's name
+            for a named query (`q1`), whether it was declared with
+            `#(materialize)` or `#@ persist`. A host shows it in place of
+            `name`. Absent for every other entry, a plain source's included,
+            whose `name` is the author's.
+        authorTableName:
+          type: string
+          description: >-
+            For a rollup's entry (`origin` `rollup`), the `name=` its author
+            wrote on the `#(rollup)` line, exactly as written
+            (`analytics.orders_by_day`). A host may use it to name the
+            rollup's table after the author's name. `name` is unchanged: it
+            still carries the container and the name Publisher generates.
+            Absent when the `#(rollup)` writes no `name=`, and on every entry
+            that is not a rollup's.
         neverLive:
           type: boolean
           description: >-
