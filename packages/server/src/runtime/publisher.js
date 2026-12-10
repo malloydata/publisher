@@ -628,6 +628,13 @@
       return false;
    }
 
+   // A hidden page closes its stream and opens a new one when it is shown again.
+   // A browser allows about six HTTP/1.1 connections to one origin, across every
+   // tab, and each open stream holds one for as long as the page lives; a few
+   // background tabs used to take all six, so a new page's requests queued and it
+   // froze. A framed page reads its top window's visibility, so the same rule
+   // covers a data app inside another page. A change saved while the page was
+   // hidden does not reload it on return: the route sends no marker to compare.
    function setUpLiveReload() {
       if (!inAppMatch) return;
       if (!ctx.environment || !ctx.package) return;
@@ -639,24 +646,51 @@
          "/packages/" +
          encodeURIComponent(ctx.package) +
          "/events";
-      try {
-         var es = new EventSource(url, { withCredentials: true });
-         var pending = false;
-         es.addEventListener("changed", function (e) {
-            if (pending) return;
-            if (!changeConcernsPage(e && e.data)) return;
-            pending = true;
-            // Tiny debounce to coalesce a flurry of saves
-            setTimeout(function () {
-               location.reload();
-            }, 100);
-         });
-         es.onerror = function () {
-            // Browser will auto-reconnect; nothing to do.
-         };
-      } catch (_e) {
-         // SSE may be blocked (e.g. corp proxy) — non-fatal.
+      var es = null;
+      var pending = false;
+      function open() {
+         if (es) return;
+         try {
+            es = new EventSource(url, { withCredentials: true });
+            es.addEventListener("changed", function (e) {
+               if (pending) return;
+               if (!changeConcernsPage(e && e.data)) return;
+               pending = true;
+               // Tiny debounce to coalesce a flurry of saves
+               setTimeout(function () {
+                  location.reload();
+               }, 100);
+            });
+            es.onerror = function () {
+               // Browser will auto-reconnect; nothing to do.
+            };
+         } catch (_e) {
+            // SSE may be blocked (e.g. corp proxy) — non-fatal.
+            es = null;
+         }
       }
+      function close() {
+         if (!es) return;
+         try {
+            es.close();
+         } catch (_e) {
+            // Already closed.
+         }
+         es = null;
+      }
+      function sync() {
+         if (document.visibilityState === "hidden") close();
+         else open();
+      }
+      if (document.addEventListener) {
+         document.addEventListener("visibilitychange", sync);
+      }
+      if (window.addEventListener) {
+         window.addEventListener("pagehide", close);
+         // A page restored from the back-forward cache gets pageshow, not visibilitychange.
+         window.addEventListener("pageshow", sync);
+      }
+      sync();
    }
 
    // --- Public API --------------------------------------------------------
