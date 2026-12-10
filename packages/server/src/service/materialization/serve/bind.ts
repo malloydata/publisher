@@ -232,7 +232,7 @@ interface DatabasePlanSource {
    sourceEntityId: string;
    connectionName: string;
    dialect?: string;
-   origin?: TableOrigin | "preaggregate";
+   origin?: TableOrigin;
    annotationFields?: AnnotationFields;
 }
 

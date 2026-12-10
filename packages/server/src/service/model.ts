@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { parseSourceID } from "./source_id";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -13,6 +14,7 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
+import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -40,6 +42,7 @@ import {
    ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
+   modelNotQueryableMessage,
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
@@ -230,7 +233,7 @@ import {
    type ColumnContract,
    parseContract,
 } from "./materialization/domain/column_contract";
-import { type AnnotationFinding } from "./annotation_reader";
+import { type AnnotationFinding, routeGroup } from "./annotation_reader";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -803,15 +806,6 @@ export class Model {
    }
 
    /**
-    * Whether the model declares any `#(authorize)` gate at all, on any
-    * source. Lets callers cheaply skip authorize work for ungated models
-    * without compiling a probe.
-    */
-   public hasAuthorize(): boolean {
-      return this.sources?.some((s) => (s.authorize?.length ?? 0) > 0) ?? false;
-   }
-
-   /**
     * This model's authorization: every gate a query passes after the query
     * boundary (see {@link QueryGovernor}). Built once in the constructor,
     * after the state it reads is set.
@@ -884,6 +878,13 @@ export class Model {
       ...args: Parameters<QueryGovernor["assertAuthorized"]>
    ): Promise<void> {
       return this.governor.assertAuthorized(...args);
+   }
+
+   /** See {@link QueryGovernor.lockOutcome}. */
+   public lockOutcome(
+      ...args: Parameters<QueryGovernor["lockOutcome"]>
+   ): ReturnType<QueryGovernor["lockOutcome"]> {
+      return this.governor.lockOutcome(...args);
    }
 
    /** See {@link QueryGovernor.assertAuthorizedForAllSources}. */
@@ -1171,6 +1172,7 @@ export class Model {
          | AnnotationFinding[]
          | undefined;
       model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
+      model.physicalReads = data.physicalTableReads;
       return model;
    }
 
@@ -1433,7 +1435,7 @@ export class Model {
       return this.authorSql;
    }
 
-   /** {@link physicalTableReads}'s memo; a model's IR never changes. */
+   /** {@link physicalTableReads}'s memo, or `SerializedModel.physicalTableReads`: the worker's read of this IR, which never changes. */
    private physicalReads: PhysicalTableRead[] | undefined;
 
    /** The reads this model makes of a Publisher-written table by its physical name; none when it did not compile. */
@@ -1540,11 +1542,11 @@ export class Model {
     * {@link getReportModelFacts} plus what each layout tile's compiled query
     * reads (`compiledTileGivens`), for the manifest discovery serves.
     *
-    * The static walk misses a given read through a joined source's `where:`, a
-    * dimension defined with `$X`, or a gate, and cannot resolve a refinement;
-    * Malloy's `givenUsage` has all of those. About a millisecond per tile, and
-    * cached for this Model's life. A tile that fails to compile keeps the
-    * static answer.
+    * What a view or a refinement reads is known only from its compile:
+    * Malloy's `PreparedQuery.givens` covers a given read through a joined
+    * source's `where:`, a dimension defined with `$X`, or a gate. About a
+    * millisecond per tile, and cached for this Model's life. A tile that fails
+    * to compile has no answer, so its report shows the whole control row.
     */
    public getCompiledReportModelFacts(): Promise<ReportModelFacts | undefined> {
       this.compiledReportFacts ??= this.compileReportModelFacts().then(
@@ -1568,11 +1570,8 @@ export class Model {
          // Discovery builds it again and reports the throw.
          return facts;
       }
-      const compiled = await compileTileGivens(
-         tiles,
-         materializer,
-         this.modelDef?.givens,
-         (source) => gateGivenSource(this.sources ?? [], source),
+      const compiled = await compileTileGivens(tiles, materializer, (source) =>
+         gateGivenSource(this.sources ?? [], source),
       );
       return { ...facts, compiledTileGivens: compiled };
    }
@@ -1607,7 +1606,7 @@ export class Model {
    public assertFileOnSurface(): void {
       if (!this.fileOnSurface()) {
          throw this.notQueryable(
-            `No queryable model "${this.modelPath}".`,
+            modelNotQueryableMessage(this.modelPath),
             true,
             "model",
          );
@@ -1783,6 +1782,30 @@ export class Model {
    private declaresSource(name: string): boolean {
       return this.sources?.some((s) => s.name === name) ?? false;
    }
+
+   /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= {
+         indexed: indexedFieldsOf(this.sourceInfos ?? []),
+         declarationOf: (name) => {
+            const def = this.modelDef?.contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            // `<declared name>@<declaring file URL>`, whatever name an
+            // import gives the source here.
+            const id = parseSourceID(def?.sourceID);
+            if (!id) return undefined;
+            return { name: id.name, url: def?.location?.url ?? id.url };
+         },
+      };
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
 
    /**
     * Stable identity of the definition `name` resolves to IN THIS MODEL's
@@ -2855,7 +2878,8 @@ export class Model {
       description?: string;
    } {
       const notes = this.modelDef ? ownModelNoteObjects(this.modelDef) : [];
-      const artifact = motlyTag(notes.map((note) => note.text))?.tag(
+      const artifact = routeGroup(
+         motlyTag(notes.map((note) => note.text)),
          "artifact",
       );
       const doc = docCommentTitleAndDescription(
@@ -4053,19 +4077,28 @@ export class Model {
       // and `imports` are keyed by file, not by source, and are kept.
       const runsPublished = (query: unknown) =>
          runReadsPublished(query, published);
+      // Identities are `<declared name>@<file>`: an export renamed on import
+      // (`orders is internal_orders`) is published as the source it declares.
+      const publishedIds = new Set<string>();
+      for (const name of published) {
+         const id = (
+            this.modelDef.contents?.[name] as { sourceID?: unknown } | undefined
+         )?.sourceID;
+         if (typeof id === "string") publishedIds.add(id);
+      }
       return {
          ...this.modelDef,
          contents: Object.fromEntries(
             Object.entries(this.modelDef.contents ?? {})
                .filter(([name]) => published.has(name))
-               .map(([name, def]) => [name, scrubHiddenIds(def, published)]),
+               .map(([name, def]) => [name, scrubHiddenIds(def, publishedIds)]),
          ),
          exports: (this.modelDef.exports ?? []).filter((name) =>
             published.has(name),
          ),
          sourceRegistry: Object.fromEntries(
             Object.entries(this.modelDef.sourceRegistry ?? {}).filter(([key]) =>
-               published.has(key.split("@")[0]),
+               publishedIds.has(key),
             ),
          ),
          queryList: (this.modelDef.queryList ?? []).filter(runsPublished),

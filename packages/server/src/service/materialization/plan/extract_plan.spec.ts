@@ -24,6 +24,7 @@ const planned = (
    sourceID: `${name}_extract@a.malloy`,
    target: `credible.${name}`,
    connection: "credible",
+   table: `${name}`,
    address: `${name}__x0123456789abcdef`,
    queryName: `${name}_extract`,
    modelPath: "a.malloy",

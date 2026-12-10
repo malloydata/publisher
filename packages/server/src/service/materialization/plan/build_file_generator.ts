@@ -219,9 +219,9 @@
  * Every name and value in the generated text goes through `malloy_text`.
  */
 
+import { parseSourceID } from "../../source_id";
 import { storesOwnOutput } from "../domain/identity_build";
 import {
-   splitSourceID,
    type MaterializePlan,
    type MaterializeColumn,
    type MaterializePair,
@@ -612,7 +612,7 @@ function checkImport(
    importPathForFile: ((url: string) => string | undefined) | undefined,
    buildCopyPaths: ReadonlyMap<string, string>,
 ): string {
-   const joined = splitSourceID(check.joinedSourceID);
+   const joined = parseSourceID(check.joinedSourceID);
    const own = check.pairLevel === 0 && check.joinedSourceID === plan.sourceID;
    const path = own
       ? (buildCopyPaths.get(plan.sourceID) ?? importPath)

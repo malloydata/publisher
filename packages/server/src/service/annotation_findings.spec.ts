@@ -687,14 +687,14 @@ describe("the load failure for invalid materialization annotations", () => {
       });
       expect(
          failureOf([
-            finding("preaggregate", "malformed", "rollup-invalid"),
+            finding("preaggregate", "malformed", "preaggregate-retired"),
             finding("materialize", "malformed", "materialize-unparseable"),
             finding("materialize", "unservable", "materialize-not-built"),
             finding("@", "malformed", "persist-unknown-key"),
             finding("@", "unservable", "persist-view-not-built"),
          ]).split("\n"),
       ).toEqual([
-         "m.malloy: rollup-invalid on preaggregate. [rollup-invalid]",
+         "m.malloy: preaggregate-retired on preaggregate. [preaggregate-retired]",
          "m.malloy: materialize-unparseable on materialize. [materialize-unparseable]",
          "m.malloy: persist-unknown-key on @. [persist-unknown-key]",
       ]);

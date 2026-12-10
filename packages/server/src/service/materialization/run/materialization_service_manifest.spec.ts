@@ -410,7 +410,7 @@ describe("commitManifest", () => {
             20,
          );
          await lateFinish?.({ metadata: { autoLoad: "loaded" } });
-         expect(counted.mock.calls).toEqual([["failure"]]);
+         expect(counted.mock.calls).toEqual([["failed"]]);
       } finally {
          counted.mockRestore();
       }

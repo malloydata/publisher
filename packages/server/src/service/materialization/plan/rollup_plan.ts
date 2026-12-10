@@ -74,6 +74,7 @@
  * readers are `governance/ir/source_graph.ts`'s single walk).
  */
 
+import { parseSourceID } from "../../source_id";
 import { refusalKey } from "./refusal_key";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {
@@ -110,8 +111,11 @@ import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
+   ROLLUP_RETIRED_KEY_CODE,
+   routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
+   writesPath,
    type PackageAnnotationFinding,
    type RefusalKey,
 } from "../../annotation_reader";
@@ -157,7 +161,6 @@ import {
    type Reaggregate,
 } from "../domain/rollup_measures";
 import {
-   splitSourceID,
    type GrainJoinKeyCheck,
    type ParentKeyCheck,
    type RollupKeyCheck,
@@ -304,7 +307,7 @@ export function measureRefusalKey(
    reason: RefusedReason,
    table?: { grain: readonly string[] },
 ): RefusalKey {
-   const url = splitSourceID(baseSourceID)?.url ?? "";
+   const url = parseSourceID(baseSourceID)?.url ?? "";
    const name = measure !== undefined ? `${baseName}.${measure}` : baseName;
    const at = table ? `[${[...table.grain].sort().join(",")}]` : "";
    // The tier its table would live in; a refusal of every rollup on a
@@ -435,14 +438,15 @@ interface Declaration {
 }
 
 /**
- * Read one note as a declaration, or a refusal. Unknown keys are malformed on
+ * Read one declaration (a note, with any notes that only delete its keys:
+ * `routeDeclarations`) as a declaration, or a refusal. Unknown keys are malformed on
  * this route (the key set is closed); so is a grain that is not a list of
  * names, a `name=` with no container to place its table in, and an `@env.`
  * reference,
  * which is never read from a route Publisher owns. Each fails the load.
  */
 function readDeclaration(
-   note: AnnotationNote,
+   notes: readonly AnnotationNote[],
    measure: string,
    sourceName: string,
 ): Declaration | RollupRefusal {
@@ -453,16 +457,13 @@ function readDeclaration(
       sourceName,
       measure,
    });
-   if (/@env\./.test(note.text)) {
+   if (notes.some((note) => /@env\./.test(note.text))) {
       return refuse(
          ROLLUP_INVALID_CODE,
          "reads the environment (`@env.`); write the value itself",
       );
    }
-   const { tag, log } = readNotes(
-      [note],
-      routeOfNote(note.text) ?? ROLLUP_ROUTE,
-   );
+   const { tag, log } = readNotes(notes, ROLLUP_ROUTE);
    const errors = log.filter((m) => m.severity === "error");
    if (errors.length > 0) {
       return refuse(
@@ -470,12 +471,14 @@ function readDeclaration(
          `does not parse (${errors.map((e) => e.message).join("; ")})`,
       );
    }
-   const keys = [...tag.entries()].map(([k]) => k);
+   // The keys it writes: a deleted key (`-name`) is not one.
+   const keys = [...tag.entries()]
+      .map(([k]) => k)
+      .filter((k) => writesPath(tag, k));
    // The retired `namespace=`, in any case, fails below with its rewrite.
    const namespaceKey = keys.find((k) => k.toLowerCase() === "namespace");
    // The `freshness` group is read below, by the freshness grammar.
    const unknown = unreadRouteKeys(tag, ROLLUP_ROUTE, {
-      countDeleted: true,
       countOldForms: true,
    })
       .filter((key) => key.group === undefined)
@@ -528,6 +531,9 @@ function readDeclaration(
             : (tag.text(namespaceKey) ?? ""),
       grain: grain as string[],
    });
+   if ("retiredKey" in placedIn) {
+      return refuse(ROLLUP_RETIRED_KEY_CODE, placedIn.retiredKey);
+   }
    if ("invalid" in placedIn) {
       return refuse(ROLLUP_INVALID_CODE, placedIn.invalid);
    }
@@ -604,7 +610,7 @@ export function planSourceRollups(
    ctx: RollupPlanContext,
 ): { plans: RollupVariantPlan[]; refused: RollupRefusal[] } {
    const def = node.def as SourceLike;
-   const sourceName = node.name ?? splitSourceID(node.sourceID)?.name ?? "";
+   const sourceName = node.name ?? parseSourceID(node.sourceID)?.name ?? "";
    const fields = (def.fields ?? []) as FieldLike[];
    const byName = new Map<string, FieldLike>();
    for (const f of fields) {
@@ -745,8 +751,8 @@ function rollupDeclarationsOf(
          refused.push(notAMeasure(name, sourceName));
          continue;
       }
-      for (const note of notes) {
-         const read = readDeclaration(note, name, sourceName);
+      for (const declaration of routeDeclarations(notes, ROLLUP_ROUTE)) {
+         const read = readDeclaration(declaration, name, sourceName);
          if ("outcome" in read) refused.push(read);
          else declarations.push(placed(read));
       }
@@ -856,7 +862,7 @@ function rollupFactsOf(
 ): RollupFacts {
    const joins = new Map(map.joinsOf(node.sourceID).map((j) => [j.name, j]));
    const joinUsage = map.fieldJoinsOf(node.sourceID);
-   const declaredName = splitSourceID(node.sourceID)?.name ?? sourceName;
+   const declaredName = parseSourceID(node.sourceID)?.name ?? sourceName;
    const gate = gateFieldNames(
       def,
       byName,
@@ -1918,7 +1924,7 @@ export function planModelRollups(
       byCodepoint(a.sourceID, b.sourceID),
    );
    for (const node of nodes) {
-      const declaredIn = splitSourceID(node.sourceID)?.url;
+      const declaredIn = parseSourceID(node.sourceID)?.url;
       if (declaredHere && declaredIn && !declaredHere(declaredIn)) continue;
       const planned = planSourceRollups(map, node, ctx);
       plans.push(...planned.plans);

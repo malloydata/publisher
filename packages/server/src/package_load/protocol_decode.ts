@@ -92,6 +92,7 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["governsAccess", "boolean"],
    ["annotationFindings", "array"],
    ["authorSql", "object"],
+   ["physicalTableReads", "array"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */
@@ -223,6 +224,20 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
          }
       }
    }
+   if (Array.isArray(raw.physicalTableReads)) {
+      for (const read of raw.physicalTableReads) {
+         if (
+            !isRecord(read) ||
+            typeof read.connection !== "string" ||
+            typeof read.table !== "string" ||
+            typeof read.what !== "string"
+         ) {
+            throw new PackageLoadProtocolError(
+               `${where} has a physical table read that is not { connection, table, what }`,
+            );
+         }
+      }
+   }
    if (isRecord(raw.entities)) {
       checkEntitiesPlan(where, raw.modelPath, raw.entities);
    }
@@ -330,6 +345,17 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
    ) {
       throw new PackageLoadProtocolError(
          `a load-package-result has fileDigests that are not strings`,
+      );
+   }
+   if (
+      raw.notebookDigests !== undefined &&
+      !(
+         isRecord(raw.notebookDigests) &&
+         Object.values(raw.notebookDigests).every((d) => typeof d === "string")
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has notebookDigests that are not strings`,
       );
    }
    if (

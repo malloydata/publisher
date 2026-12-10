@@ -37,4 +37,4 @@ Unchanged:
 
 **[fix] A `#(materialize)` source its file does not export is built.** That is, an `export { … }` list that names others. Its generated build could not import it, so it answered live as `generated_build_failed`.
 
-See [docs/materialization-migration.md](docs/materialization-migration.md#upgrading-to-0230-persist-on-a-source-is-materialize).
+See [docs/upgrading-to-0.24.md](docs/upgrading-to-0.24.md) for what changes by who has to act, and [docs/materialization-migration.md](docs/materialization-migration.md#upgrading-to-0240-persist-on-a-source-is-materialize).

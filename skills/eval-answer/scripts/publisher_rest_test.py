@@ -35,7 +35,7 @@ class PackageVersionTests(unittest.TestCase):
         got = self.read({
             "api/v0/environments/e/packages/p": {"versionId": "1.2.0", "latestVersion": "1.2.0"},
             "api/v0/environments/e/packages/p/versions/1.2.0":
-                {"id": "1.2.0", "latest": True, "contentHash": "h", "archiveStatus": "unarchive"}})
+                {"id": "1.2.0", "latest": True, "contentHash": "h", "archived": False}})
         self.assertEqual(got, {"id": "1.2.0", "latest": True, "contentHash": "h", "archived": False})
 
     def test_unversioned_package_has_no_id(self):

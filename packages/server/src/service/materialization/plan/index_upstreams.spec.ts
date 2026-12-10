@@ -166,6 +166,21 @@ describe("renderIndexes", () => {
       ).toBeNull();
    });
 
+   it("finds the declaring file of a source whose name holds @", () => {
+      // A backquoted name: `a@b` declared in m.malloy.
+      const atName = testSourceID("a@b", "p", "m.malloy");
+      expect(
+         render(
+            entry({ bound: [], reachable: [atName] }),
+            plan({
+               omittedFiles: [
+                  { file: testFileURL("p", "m.malloy"), reason: "x" },
+               ],
+            }),
+         ),
+      ).toBeNull();
+   });
+
    it("lists a reachable planned source (a #(materialize) table) and every rollup over the reach", () => {
       const e = entry({
          bound: [],

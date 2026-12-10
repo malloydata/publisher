@@ -646,5 +646,16 @@ class OldNode(unittest.TestCase):
         self.assertIsNone(serve.old_node("Error: listen EADDRINUSE :::4851\n"))
 
 
+class ServerEnv(unittest.TestCase):
+    def test_the_logs_store_is_off_on_every_harness_server(self):
+        # Even when the caller's shell turned it on.
+        for derived in (True, False):
+            env = serve.server_env({"PUBLISHER_LOGS_ENABLED": "true"},
+                                   pathlib.Path("/r"), derived)
+            self.assertEqual(env["PUBLISHER_LOGS_ENABLED"], "false")
+        self.assertEqual(serve.server_env({}, pathlib.Path("/r"), True)["PUBLISHER_ROOT"], "/r")
+        self.assertEqual(serve.server_env({}, pathlib.Path("/r"), False)["SERVER_ROOT"], "/r")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

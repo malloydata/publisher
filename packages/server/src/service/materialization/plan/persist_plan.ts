@@ -13,6 +13,7 @@
  * Pure: it reads a compiled model's contents.
  */
 
+import { parseSourceID } from "../../source_id";
 import { Annotations } from "@malloydata/malloy";
 import {
    PERSIST_NOT_BUILT_CODE,
@@ -24,7 +25,6 @@ import {
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import { refusalKey } from "./refusal_key";
 import { readNotes, readRouteIfAny, tableOwnerOf } from "./declaration";
-import { splitSourceID } from "../domain/table_plans";
 import { SourceMap } from "../text/source_map";
 
 /**
@@ -48,7 +48,7 @@ export function persistLineFindings(
       const def = object as Record<string, unknown> & { type?: unknown };
       const sourceID = def.sourceID;
       if (typeof sourceID !== "string" || def.type === "query") continue;
-      const at = splitSourceID(sourceID);
+      const at = parseSourceID(sourceID);
       if (!at || !inFile(at.url) || at.name !== name || seen.has(sourceID)) {
          continue;
       }

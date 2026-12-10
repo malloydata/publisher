@@ -290,7 +290,7 @@ describe("a run's instruments", () => {
       expect(
          await harness.collectCounter(
             "publisher_materialization_auto_load_total",
-            { outcome: "failure" },
+            { outcome: "failed" },
          ),
       ).toBe(1);
    });

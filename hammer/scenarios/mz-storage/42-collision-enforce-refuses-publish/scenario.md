@@ -51,6 +51,6 @@ source: beta is orders -> {
 ## Republish refused coe
 
 Publishing the colliding package is rejected, with the `#(materialize)`
-collision a `#@ persist` source is read as since 0.23.0.
+collision a `#@ persist` source is read as since 0.24.0.
 
 cites: also writes, so each build would overwrite the other

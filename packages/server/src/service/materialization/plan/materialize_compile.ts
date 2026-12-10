@@ -10,6 +10,7 @@
  * against the author's edits.
  */
 
+import { parseSourceID } from "../../source_id";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
 import type { RefusedReason } from "../domain/types";
@@ -65,7 +66,7 @@ import {
    materializedUnbuiltReason,
    type MaterializeRefusal,
 } from "./materialize_plan";
-import { splitSourceID, type MaterializePlan } from "../domain/table_plans";
+import { type MaterializePlan } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 import type { TermUse } from "../domain/read_time_terms";
 import {
@@ -872,7 +873,7 @@ async function copyDeclaredBuilds(
          ] as [string, string][];
       }),
    );
-   const urlOf = (id: string) => splitSourceID(id)?.url;
+   const urlOf = (id: string) => parseSourceID(id)?.url;
    const targets = await generated.runtime.getBuildTargets(generated.model);
    const groups = [
       ...targets.connections.flatMap((c) =>
@@ -894,7 +895,7 @@ async function copyDeclaredBuilds(
          const url = urlOf(id);
          const owner = url === undefined ? undefined : ownerByURL.get(url);
          if (owner === undefined) continue;
-         const name = splitSourceID(id)!.name;
+         const name = parseSourceID(id)!.name;
          const names = out.get(owner) ?? [];
          if (!names.includes(name)) names.push(name);
          out.set(owner, names.sort());
@@ -1234,7 +1235,7 @@ async function liftedColumnsOf(
       .catch(() => undefined);
    // The copy's own declaration of the source: its sourceID names
    // the copy's file in place of the author's (the keying rule).
-   const declared = splitSourceID(original.sourceID);
+   const declared = parseSourceID(original.sourceID);
    const copyID =
       compiled && declared ? `${declared.name}@${compiled.url}` : undefined;
    const fields = (
@@ -1644,7 +1645,7 @@ function nextRound(
          {
             modelPath,
             sourceName: plan.sourceName,
-            omitted: omitted.map((o) => splitSourceID(o.sourceID)?.name),
+            omitted: omitted.map((o) => parseSourceID(o.sourceID)?.name),
          },
       );
       const omit = omitted.map((o) => o.declaration);
@@ -1668,6 +1669,7 @@ function nextRound(
          {
             modelPath,
             sourceName: plan.sourceName,
+            count: 1,
             code: errorCodeOf(error),
             ...compileProblemFields(error),
          },
@@ -1712,10 +1714,11 @@ function nextRound(
       // refused, never built over the raw chain.
       reportPlanDiagnostic(
          "warn",
-         "extensions_not_over_parents",
+         "extension_not_over_parent",
          "Extension tables of a #(materialize) model did not compile over their parents' build sources; they are refused",
          {
             modelPath,
+            count: plans.filter((p) => p.buildsOver).length,
             code: errorCodeOf(error),
             ...compileProblemFields(error),
          },
@@ -2150,7 +2153,7 @@ function chainOver(
             return {
                refuse: extensionRefusal(
                   plan,
-                  splitSourceID(candidate.sourceID)?.name,
+                  parseSourceID(candidate.sourceID)?.name,
                   unbuiltWhy,
                ),
             };
@@ -2170,7 +2173,7 @@ function chainOver(
       )?.sourceID;
       const buildSourceURL =
          typeof buildSourceID === "string"
-            ? splitSourceID(buildSourceID)?.url
+            ? parseSourceID(buildSourceID)?.url
             : undefined;
       if (buildSourceURL === undefined) {
          return {

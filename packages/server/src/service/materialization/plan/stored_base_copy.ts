@@ -10,6 +10,7 @@
  * manifest (rollup_compile.ts, persisted_view_compile.ts).
  */
 
+import { parseSourceID } from "../../source_id";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import type { PersistSource } from "@malloydata/malloy";
@@ -20,7 +21,6 @@ import { overlayKey } from "../../overlay_key";
 import {
    type MaterializePlan,
    type OverStoredBase,
-   splitSourceID,
 } from "../domain/table_plans";
 import type { TermUse } from "../domain/read_time_terms";
 import { rollupStoredBaseCopyName } from "../text/read_text";
@@ -291,7 +291,7 @@ export function storedMaterializeUpstreams(
    // `#(materialize)` sources are reached, to say why they cannot be read.
    const ownFile = overlayKey(pathToFileURL(modelFile).href);
    const companionPlanned = (id: string) => {
-      const url = splitSourceID(id)?.url;
+      const url = parseSourceID(id)?.url;
       if (url === undefined) return false;
       if (overlayKey(url) === ownFile) {
          return (materialized?.plans.length ?? 0) > 0;
@@ -318,7 +318,7 @@ export function storedMaterializeUpstreams(
    const own = (root as { sourceID?: unknown } | undefined)?.sourceID;
    if (typeof own === "string" && ids.includes(own))
       ids.splice(0, ids.length, own);
-   const nameOf = (id: string) => splitSourceID(id)?.name ?? id;
+   const nameOf = (id: string) => parseSourceID(id)?.name ?? id;
    const bases: StoredMaterializeBase[] = [];
    for (const id of ids.sort()) {
       const def = map.node(id)?.def as
@@ -452,7 +452,7 @@ export function storedBaseBuildSource<
          .href,
    );
    const isBuildSource = (sourceID: string | undefined) => {
-      const at = sourceID === undefined ? undefined : splitSourceID(sourceID);
+      const at = sourceID === undefined ? undefined : parseSourceID(sourceID);
       return (
          at !== undefined &&
          at.name === base.plan.buildSourceName &&
@@ -465,7 +465,7 @@ export function storedBaseBuildSource<
    return sources.find((s) => {
       // By the name it is declared under: a companion may import it under
       // another.
-      if (splitSourceID(s.sourceID)?.name !== base.plan.sourceName) {
+      if (parseSourceID(s.sourceID)?.name !== base.plan.sourceName) {
          return false;
       }
       const edge = map.node(s.sourceID)?.base;

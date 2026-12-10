@@ -1914,11 +1914,11 @@ paths:
         stored source's named views compiled against a compile-only served copy (no table is built),
         and `materializationSummary`, one line per materialized item as the publish would leave
         it, in the shape a package's serving state carries. Since the dry run builds and binds
-        nothing, no item is `built` and none `serves`: each is `awaiting_build` (with `serves`
+        nothing, no item is `bound` and none `serves`: each is `awaiting_build` (with `serves`
         `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
         `refused` with its reason. The tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
-        `MANIFEST_VERSION_MISSING` or `MANIFEST_VERSION_INVALID`), and the 200 names it as
+        `PACKAGE_VERSION_MISSING` or `PACKAGE_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
         part of it, and the 200 carries no `latestVersion` or `status`, which describe the
         package being served. A frozen configuration refuses a dry run as it refuses a publish,
@@ -1937,8 +1937,8 @@ paths:
         bumping it is the release action.
 
         - A `publisher.json` with no `version` is refused with 400 (`reason`
-          `MANIFEST_VERSION_MISSING`), and one whose `version` is not a semantic version with
-          400 (`reason` `MANIFEST_VERSION_INVALID`). Nothing is written.
+          `PACKAGE_VERSION_MISSING`), and one whose `version` is not a semantic version with
+          400 (`reason` `PACKAGE_VERSION_INVALID`). Nothing is written.
         - Publishing a version the package already has, with different content, is refused with
           409 (`reason` `VERSION_CONFLICT`). The same content again succeeds and writes no
           files, so re-loading a version onto a server that already holds it is safe to retry;
@@ -1957,8 +1957,9 @@ paths:
         - The request's `description`, when sent, is the package's description. Each version
           keeps the `description` from its own publisher.json.
         - An environment whose version registry is not bound yet (its database row was not
-          written) refuses a publish, and a dry run, with 503 naming the environment. It never
-          installs the package in place instead.
+          written) refuses a publish, and a dry run, with 409 (`reason`
+          `VERSION_REGISTRY_UNBOUND`) naming the environment: retry once the environment is
+          added. It never installs the package in place instead.
 
         A request without a `location` registers a directory already in the environment as a
         single unversioned package. A
@@ -2046,6 +2047,7 @@ paths:
             A published version is immutable, so it has nothing to reload: on a
             versioned package `reload=true` returns the version as it is,
             neither recompiling nor re-fetching it.
+            The response's `reloadMode` says which path the reload took.
           required: false
           schema:
             type: boolean
@@ -2088,10 +2090,10 @@ paths:
         change content.
 
         A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
-        route: 400 `MANIFEST_NOT_FOUND` when nothing is at it, 422 `MANIFEST_INVALID` when what is
-        there is not a build manifest, 503 `MANIFEST_BIND_FAILED` when it failed on a transient
-        database error (the database had no session to read the tables it binds, say; send it
-        again shortly), and otherwise 500 `MANIFEST_BIND_FAILED`. That holds on a
+        route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what
+        is there is not a build manifest, 503 when it failed on a transient database error (the
+        database had no session to read the tables it binds, say; send it again shortly), and
+        otherwise 500. That holds on a
         versioned package, and on an unversioned one with nothing of the PATCH applied: its metadata and publisher.json stay as
         they were, and it serves what it served before, the manifest it had bound or, with none,
         live (or this server's own store, where the server restores unversioned packages from it).
@@ -2177,8 +2179,8 @@ paths:
         "422":
           description: >-
             The `manifestLocation` holds no build manifest: it does not parse,
-            or is not a manifest (`reason` `MANIFEST_INVALID`; nothing of the
-            PATCH was applied).
+            or is not a manifest (`reason` `MANIFEST_UNAVAILABLE`; nothing of
+            the PATCH was applied).
           content:
             application/json:
               schema:
@@ -2186,7 +2188,7 @@ paths:
         "500":
           description: >-
             The `manifestLocation` could not be fetched or bound (`reason`
-            `MANIFEST_BIND_FAILED`; nothing of it was applied), or another
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
             internal error.
           content:
             application/json:
@@ -2249,7 +2251,7 @@ paths:
       summary: List a package's published versions
       description: |
         Lists every version published to the package, highest version first, including archived
-        ones (marked by `archiveStatus`). The entry marked `latest` is the version served when a
+        ones (marked by `archived`). The entry marked `latest` is the version served when a
         request names no `versionId`. An unversioned package (one registered from a directory,
         mounted in a watched environment, or installed by an earlier release with versioning off) has no
         versions and returns an empty list.
@@ -2313,9 +2315,10 @@ paths:
       summary: Archive or unarchive a version
       description: |
         Changes a version's lifecycle state. Content is never edited here: a published version
-        is immutable.
+        is immutable. The body is `{"archived": true}` or `{"archived": false}`; any other
+        body answers 400.
 
-        - `archive` takes the version out of service: reads and queries that name it answer 410
+        - `archived: true` takes the version out of service: reads and queries that name it answer 410
           with `reason` `VERSION_ARCHIVED`, and it is unloaded from memory. The tables its own
           auto-runs built under `scope: version` are reclaimed in the background, with their run
           records; tables another version's run still references are kept, and so are an
@@ -2324,7 +2327,7 @@ paths:
           the same. Its
           files stay on disk, so it can be unarchived. To remove them, delete the version with
           `DELETE .../versions/{versionId}`.
-        - `unarchive` puts it back in service. It loads again on its next read, and serves live
+        - `archived: false` puts it back in service. It loads again on its next read, and serves live
           until it is built again.
 
         Archiving stops the version's materialization schedule, if it has one, and unarchiving
@@ -2460,13 +2463,12 @@ paths:
         they send. `manifestLocation` is the body's only field, so any other field is refused
         with 400 naming it, rather than read as a clear.
 
-        A manifest that cannot be fetched or bound is refused with the cause in the message:
-        400 with `reason` `MANIFEST_NOT_FOUND` when nothing is at the location (no such file, or
-        an object store's no such object or bucket); 422 with `reason` `MANIFEST_INVALID` when
-        what is there does not parse, is not a JSON object, or has an `entries` that is not an
-        object; 503 with `reason` `MANIFEST_BIND_FAILED` when it failed on a transient database
-        error (the database had no session to read the tables it binds, say), which the same
-        request may clear in a moment; and 500 with `reason` `MANIFEST_BIND_FAILED` otherwise (the
+        A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`
+        and the cause in the message, its status saying whose it is: 400 when nothing is at the
+        location (no such file, or an object store's no such object or bucket); 422 when what is
+        there does not parse, is not a JSON object, or has an `entries` that is not an object; 503
+        when it failed on a transient database error (the database had no session to read the
+        tables it binds, say), which the same request may clear in a moment; and 500 otherwise (the
         fetch timed out, the network failed, the store refused the server's credentials, or the
         bind threw). The first two are the caller's input and fail the same way until it changes;
         the last two are the server's. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
@@ -2515,8 +2517,8 @@ paths:
         "422":
           description: >-
             The manifest at `manifestLocation` does not parse, or is not a
-            build manifest (`reason` `MANIFEST_INVALID`; nothing of it was
-            applied).
+            build manifest (`reason` `MANIFEST_UNAVAILABLE`; nothing of it
+            was applied).
           content:
             application/json:
               schema:
@@ -2526,7 +2528,7 @@ paths:
         "500":
           description: >-
             The manifest could not be fetched or bound (`reason`
-            `MANIFEST_BIND_FAILED`; nothing of it was applied), or another
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
             internal error.
           content:
             application/json:
@@ -2993,7 +2995,7 @@ paths:
         diagnostic; the rest of the document compiles. A tile expression that
         uses a construct `append` refuses (a data root of its own, such as
         `duckdb.table(...)`) is refused with 400, and a tile that does not parse
-        is reported as a `tile-does-not-compile` problem. Submitted text that is a document (it carries the tag, at scope `append`) and writes a render tag turning a value
+        is reported as a `report-tile-compile-failed` problem. Submitted text that is a document (it carries the tag, at scope `append`) and writes a render tag turning a value
         into a URL (`# image`, `# link`), or HTML in a `# label`, is refused with 400
         before anything compiles, for a field, view or query alike, because other
         viewers run it; plain `append` text without the tag, and a model file,
@@ -4322,7 +4324,8 @@ paths:
         body (see CreateMaterializationRequest):
           * Orchestrated build — supply `buildInstructions`. The publisher builds directly
             into the caller-assigned names derived from the package's already-compiled build
-            plan (read off `Package.buildPlan`). Returns the materialization already building.
+            plan (read from `GET …/packages/{packageName}/build-plan` with the same
+            `versionId`). Returns the materialization already building.
           * Auto-run (standalone, default) — omit `buildInstructions`; the publisher
             self-assigns names and runs all phases in one pass.
 
@@ -4474,7 +4477,7 @@ paths:
       description: |
         Performs an action on a materialization. The action is specified via
         the `action` query parameter:
-          * `stop` - Cancels a PENDING or building materialization. Returns 200.
+          * `cancel` - Cancels a PENDING or building materialization. Returns 200.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -4485,12 +4488,12 @@ paths:
           schema:
             type: string
             enum:
-              - stop
+              - cancel
           description: Action to perform on the materialization
         - $ref: "#/components/parameters/versionId"
       responses:
         "200":
-          description: Materialization cancelled (action=stop)
+          description: Materialization cancelled (action=cancel)
           content:
             application/json:
               schema:
@@ -4868,12 +4871,6 @@ components:
             `group_by: d is ts.day`, say): the copy holds it in the build's
             zone. The message, and the body's `extract.field`, name the
             field. Not retried.
-          * EXTRACT_SQL_REFUSED: no longer returned. SQL on a managed
-            connection a package extracts into reads its `main`, its
-            `readableSchemas` and the destinations' `destinationSchema`,
-            read-only, at package scope as at environment scope. The
-            value stays for clients generated against it, until a later
-            breaking release removes it.
           * EXTRACT_TARGET_REFUSED: a package-scoped read of a declared
             extract target's table in `main` (its columns, collations or
             stats; `extract-target-introspection`), also through MCP
@@ -5045,6 +5042,15 @@ components:
             after a fatal error: `reason: STORE_UNRECOVERABLE` and
             `Retry-After: 30`. `/health/liveness` fails, so the server
             restarts, and a retry after that succeeds.
+        Every 503 carries a `reason` (except `/health/readiness`, a
+        Kubernetes probe, which answers `{"status":"DOWN"}` and keeps that
+        shape):
+        `ADMISSION_REFUSED` (with
+        `Retry-After: 5`) for the back-pressure cases above and the
+        initialization and draining states; `CONNECTION_POOL_EXHAUSTED` (with
+        `Retry-After: 5`) for one connection's full session pool;
+        `DATABASE_BUSY` (with `Retry-After: 5`) for a database too busy for a
+        package load's schema read; the others name their own.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
@@ -5073,10 +5079,11 @@ components:
         will not succeed. Raising the relevant cap is an option for the first
         two only. The rejection counter is exported as
         publisher_query_cap_exceeded_total{cap_type, source}, where cap_type is
-        rows, bytes, or unserializable.
+        rows, bytes, or unserializable; the body's `capType` names the same
+        cap.
         A compile request is also refused with 413 when its `files` overlay
         holds more than 500 files or 8 MiB of text;
-        the message names the bound.
+        the message names the bound, and the body carries no `capType`.
       content:
         application/json:
           schema:
@@ -5206,14 +5213,14 @@ components:
       type: object
       description: >-
         One published version of a package. Its content is immutable; what
-        changes over its life is its lifecycle state (`archiveStatus`), whether
+        changes over its life is its lifecycle state (`archived`), whether
         it is the package's `latest`, and the build manifest it is bound to.
       required:
         - resource
         - packageName
         - id
         - latest
-        - archiveStatus
+        - archived
         - archivedAt
         - promotedAt
         - demotedAt
@@ -5243,14 +5250,12 @@ components:
           description: >-
             Whether this is the package's `latest` version, the one served when a
             request names no `versionId`.
-        archiveStatus:
-          type: string
+        archived:
+          type: boolean
           readOnly: true
-          enum: [archive, unarchive]
           description: >-
-            `unarchive` while the version is in service; `archive` once it has
-            been taken out of service (reads that name it answer 410). Each
-            value is named for the action that sets it.
+            False while the version is in service; true once it has been taken
+            out of service (reads that name it answer 410).
         archivedAt:
           type: ["string", "null"]
           format: date-time
@@ -5320,13 +5325,12 @@ components:
       type: object
       description: A lifecycle change to a published version
       properties:
-        archiveStatus:
-          type: string
-          enum: [archive, unarchive]
+        archived:
+          type: boolean
           description: >-
-            `archive` takes the version out of service; `unarchive` puts it back.
+            True takes the version out of service; false puts it back.
       required:
-        - archiveStatus
+        - archived
 
     PackageVersionManifest:
       type: object
@@ -5378,7 +5382,7 @@ components:
             List of available environments. Each environment's `packages` lists
             one entry per package, as `GET .../packages` does, except that a
             versioned package is listed once for EVERY version this server holds,
-            each entry with its own `versionId`, `archiveStatus` and `loaded`. A
+            each entry with its own `versionId`, `archived` and `loaded`. A
             loaded version's entry also carries its manifest binding
             (`manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`,
             the last what confirms a bind a host sent); an unloaded one (an
@@ -5405,7 +5409,7 @@ components:
             queries to stay under PUBLISHER_MEMORY_MAX_BYTES (see the memory
             governor). Already-loaded packages remain serviceable while throttled;
             callers can treat a throttled server as unhealthy for new load.
-            Only reported when the memory governor is enabled.
+            `throttled` is reported only when the memory governor is enabled.
         version:
           type: string
           readOnly: true
@@ -5602,7 +5606,7 @@ components:
             the pod. A scope nothing live owns (a deleted environment, a package
             version not loaded, a connection test, a build session) is in
             neither; the server log
-            names it (`duckdb_connection_unrecoverable`).
+            names it (`duckdb_instance_unrecoverable`).
           items:
             type: object
             required:
@@ -5928,9 +5932,9 @@ components:
     MaterializationStateCounts:
       type: object
       description: How many items are in each `MaterializationItem.state`.
-      required: [built, awaiting_build, not_buildable, refused, failed]
+      required: [bound, awaiting_build, not_buildable, refused, failed]
       properties:
-        built:
+        bound:
           type: integer
         awaiting_build:
           type: integer
@@ -5959,9 +5963,8 @@ components:
             once built) or `builtAt` (when that table was built). Under
             simulated materialization also `storedTypes`, `collation`,
             `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
-            `sameCatalog`, `managed`, `buildCost` and `reuse`. `stringsCompare`
-            is retained, no longer produced. An open string: a client must skip a fact it
-            does not know.
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open string:
+            a client must skip a fact it does not know.
         value:
           type: string
         basis:
@@ -6049,14 +6052,13 @@ components:
           $ref: "#/components/schemas/MaterializationMode"
         state:
           type: string
-          enum: [built, awaiting_build, not_buildable, refused, failed]
+          enum: [bound, awaiting_build, not_buildable, refused, failed]
           description: >-
-            `built`: a table for it is bound. `awaiting_build`: it is valid
+            `bound`: a table for it is bound. `awaiting_build`: it is valid
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
             `reason` (`connection_cannot_hold_table`,
-            `materialization_off` or `upstream_unread`; `destination_missing`
-            is retained, no longer produced), so it is answered
+            `materialization_off` or `upstream_unread`), so it is answered
             live until that changes.
             `refused`: it is valid and the plan or the bind does not build or
             serve it here, for `reason`. `failed`: this server's last build of
@@ -6139,7 +6141,7 @@ components:
       type: object
       description: >-
         A package's `MaterializationSummary` cut down for a poll: counts of
-        every item by state, and the items that are not `built`, or are built
+        every item by state, and the items that are not `bound`, or are bound
         and answered live, each with its reason code. An item off the
         package's published surface is counted in `hiddenNotServed` rather
         than named. Built from the same function as the summary.
@@ -6181,7 +6183,7 @@ components:
                 enum: [database]
               state:
                 type: string
-                enum: [built, awaiting_build, not_buildable, refused, failed]
+                enum: [bound, awaiting_build, not_buildable, refused, failed]
               serves:
                 type: string
                 enum: [serves, after_build, live, extract, not_judged]
@@ -6217,15 +6219,11 @@ components:
             `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
             synthesized (`#(rollup)`). A string,
             not an enum, so a new kind of variant needs no client change.
-            `preaggregate` is retained, no longer produced: releases before
-            this one said it for `rollup`.
         tier:
           type: string
           description: >-
             Where its table lives: `database` (the source's own connection's
-            database), always. `colocated` is retained, no longer produced:
-            releases before this one said it for `database`, so a client
-            should accept both.
+            database), always.
         verdict:
           type: string
           description: >-
@@ -6239,9 +6237,7 @@ components:
             `extract_reader_stored`), which has no table of its own and whose
             queries are answered from the extract's copy, never live; it
             carries no `reason` and no `fixes` (releases before 0.23.0 said
-            `live` with `reason` `refused`). `not_built` is retained, no
-            longer produced: releases before this one said it for
-            `awaiting_build`.
+            `live` with `reason` `refused`).
         reason:
           type: string
           description: >-
@@ -6250,12 +6246,9 @@ components:
             reads it), `row_level_gate` (every query through it carries an
             `#(authorize)` or `#(access_filter)` gate its table cannot keep
             yet), `stale` (its table is past its freshness
-            window, and its fallback does not serve stale), `shadowed` and
-            `destination_missing` (retained, no longer produced),
+            window, and its fallback does not serve stale),
             `connection_cannot_hold_table` (database, on a connection whose
-            type creates no tables), `types_unrecorded` (retained, no longer
-            produced: an entry with no recorded types reads
-            `contract_missing` now), `materialization_off` (a
+            type creates no tables), `materialization_off` (a
             `#(materialize)` source, which only the served copy reads, in a
             package none of whose model files has a served copy: every one
             is a notebook or a report), `served_copy` (a source the served copy
@@ -6334,18 +6327,6 @@ components:
             while a served copy has yet to compile. Read from the same compile
             of record as the `served-copy-not-served` warnings, never by
             running a query.
-        servedCopyPending:
-          type: boolean
-          deprecated: true
-          description: >-
-            Retained, no longer produced. A bind compiles each model's served
-            copy over the new tables before they are swapped in. A freshness
-            window that lapses changes the tables a query reads with no bind:
-            from that edge, each query compiles its own copy without the
-            lapsed table, the package recompiles each served copy at the edge,
-            and until that compile lands a verdict leaves the lapsed table
-            out by its recorded window, judged against the clock. A verdict
-            is therefore never pending, and this field is never present.
         message:
           type: string
           description: What the verdict means for this source, in a sentence.
@@ -6379,13 +6360,6 @@ components:
             extension of a re-rooted source, left as written, which reads that
             source's table by name, a plan-refused one with `readsThrough`
             included). An open string.
-        views:
-          type: array
-          description: >-
-            Retained, no longer produced: each named view on a stored source,
-            and whether it compiles against a compile-only served copy.
-          items:
-            $ref: "#/components/schemas/ViewServeVerdict"
         readsThrough:
           $ref: "#/components/schemas/ReadsThrough"
           description: >-
@@ -6470,20 +6444,6 @@ components:
             reason at all, a Publisher defect; also `servePathReason`'s
             value for that case). Never empty. An open set: treat an
             unknown value as `not_rerooted`.
-    ViewServeVerdict:
-      type: object
-      required: [view, verdict]
-      properties:
-        view:
-          type: string
-          description: The named view.
-        verdict:
-          type: string
-          description: "`serves` or `live`."
-        detail:
-          type: string
-          description: For a `live` view, the compile error that sends it live.
-
     PackageServingState:
       type: object
       description: |
@@ -6514,9 +6474,8 @@ components:
             version that is not loaded (an archived one, or one not loaded since
             the server started) loads when a request next names it. Absent for a
             package without versions, whose `status.serving` says the same.
-        archiveStatus:
-          type: string
-          enum: [archive, unarchive]
+        archived:
+          type: boolean
           description: For a version, whether it is archived. Absent otherwise.
         status:
           $ref: "#/components/schemas/PackageStatus"
@@ -6563,16 +6522,13 @@ components:
             - unbound
             - bound
             - bind_failed
-            - live_fallback
           description: >-
             Server-computed, read-only: whether the CONFIGURED build manifest is
             currently bound to this package's served models. `unbound` = no
             manifest configured, so the package serves live. `bound` = the
             configured manifest was fetched and applied. `bind_failed` = a
             `manifestLocation` is configured but its fetch/bind failed or timed
-            out, so the configured manifest is NOT applied. `live_fallback` is
-            retained, no longer produced: releases before this one said it for
-            `bind_failed`, so a client should read both the same. Lets the caller
+            out, so the configured manifest is NOT applied. Lets the caller
             confirm the publisher actually bound the configured manifest rather
             than inferring it from logs.
 
@@ -6701,8 +6657,8 @@ components:
         manifest rewritten in place from the one bound. The rest of the
         package's serving state is at `GET …/packages/{packageName}/status`.
 
-        While `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this
-        release, an entry is the package's whole response, so it is declared as a
+        While `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default),
+        an entry is the package's whole response, so it is declared as a
         `Package`: every field beyond the ones below is deprecated on this entry
         and absent once the setting is off; a later release removes them.
       allOf:
@@ -6745,14 +6701,13 @@ components:
             in memory. A published version that is not loaded (an archived one, or
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
-            `latestVersion`, `archiveStatus` and `status`. It loads when a request
+            `latestVersion`, `archived` and `status`. It loads when a request
             next names it. A version still being published is listed only under
-            `includeLoading`, with `loaded: false`, no `archiveStatus`, and
+            `includeLoading`, with `loaded: false`, no `archived`, and
             `status.loading`.
-        archiveStatus:
+        archived:
           deprecated: false
-          type: string
-          enum: [archive, unarchive]
+          type: boolean
           description: >-
             Set only on a version's entry, except one still being published:
             whether the version is archived.
@@ -6766,7 +6721,6 @@ components:
             - unbound
             - bound
             - bind_failed
-            - live_fallback
           description: >-
             Whether the configured build manifest is bound to the served models.
             See `PackageServingState.manifestBindingStatus`, including the
@@ -6880,14 +6834,13 @@ components:
           type: boolean
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.loaded`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
-        archiveStatus:
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.loaded`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+        archived:
           deprecated: true
-          type: string
-          enum: [archive, unarchive]
+          type: boolean
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.archiveStatus`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.archived`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         description:
           type: string
           description: Package description
@@ -6922,9 +6875,11 @@ components:
             - package
           default: package
           description: >-
-            Package-level Malloy Persistence scope mode, declared once at the
-            publisher.json root and applied uniformly to every persist
-            source and index in the package. `package` (the default) =
+            Package-level Malloy Persistence scope mode, declared once in
+            publisher.json as `materialization.scope` (a root-level `scope`
+            is still read, with a deprecation warning, and must agree with
+            it) and applied uniformly to every persist source and index in
+            the package. `package` (the default) =
             persisted artifacts are package-scoped: reused across the package's
             published versions whenever they still satisfy freshness. `version`
             = version-scoped: each artifact is owned by one published version.
@@ -6984,7 +6939,7 @@ components:
             publish (`?dryRun=true`), when the package materializes anything:
             each materialized item, with its tier, destination, state, whether
             queries are answered from it, and why not. A dry run builds and
-            binds nothing, so none of its items is `built` or `serves`.
+            binds nothing, so none of its items is `bound` or `serves`.
             Ignored on create and update requests.
         warnings:
           type: array
@@ -7040,11 +6995,11 @@ components:
             each name their line and the fix and carry a `code`; they are
             computed at discovery and are also returned by `/compile` at file
             and package scope. These codes are `error` and fail `/compile`:
-            `notebook-markdown-opener-text` (more than a
+            `report-markdown-opener-text` (more than a
             name after `(markdown)` on a block's opener),
-            `notebook-markdown-attached-nowhere` (a `#(markdown)` annotation
-            with no statement to take it), `notebook-artifact-unparsed` (an
-            `## artifact` tag does not parse), and `notebook-cells-unreadable`
+            `report-markdown-attached-nowhere` (a `#(markdown)` annotation
+            with no statement to take it), `report-artifact-unparsed` (an
+            `## artifact` tag does not parse), and `report-cells-unreadable`
             (the reader could not read a linear report's cells), plus
             `report-kind-removed` (a tag that sets `kind=`, which is no longer
             read, so the file is not a report; the finding names the `layout=`
@@ -7076,7 +7031,7 @@ components:
             bundled skill that the set's `overrides` does not list (in a set
             that is not `default`, any such skill), a bad `overrides` value,
             an `overrides` name that matches no skill the set serves, and an
-            `overrides` on a set that is not `default`; and `skill-sets-unavailable` (no `subject`) when
+            `overrides` on a set that is not `default`; and `skill-sets-not-served` (no `subject`) when
             the walk failed, or the declaration could not be read at all (a
             `skillSets` or `workflows` that is not an object, or a declaration
             too large or too deeply nested), so no skill set or workflow is
@@ -7084,7 +7039,7 @@ components:
             skill sets or 64 workflows is refused whole, and each declared
             name, the first 100 of each kind, gets its own `skill-set-not-served`
             or `workflow-not-served`, and past 100 of a kind one
-            `skill-sets-unavailable` follows them. A `SkillSet.warnings` carries the set's own
+            `skill-sets-not-served` follows them. A `SkillSet.warnings` carries the set's own
             findings, and `Workflow.warnings` the workflow's `skill-shadowed`.
             Hard-break findings, all `warn`, each with a `code`: a manifest
             that declares `agents`, which is no longer read
@@ -7108,7 +7063,7 @@ components:
             BOTH gates and appear in this array. See the split below.
             Rejected are a `#(rollup)` anywhere but on a measure;
             a `#(rollup)` with no `grain=`; `#@ preaggregate` and
-            `#(preaggregate)`, its retired spellings (`rollup-invalid`,
+            `#(preaggregate)`, its retired spellings (`preaggregate-retired`,
             naming the exact `#(rollup)` line to write);
             a grain naming anything but a dimension the base source itself
             declares, which rules out an inline time truncation such as
@@ -7275,21 +7230,20 @@ components:
             - unbound
             - bound
             - bind_failed
-            - live_fallback
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestBindingStatus`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestBindingStatus`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         manifestEntryCount:
           deprecated: true
           type: integer
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestEntryCount`). Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestEntryCount`). Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         boundManifestUri:
           deprecated: true
           type: ["string", "null"]
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestUri`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestUri`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         boundManifestDigest:
           type: ["string", "null"]
           readOnly: true
@@ -7301,7 +7255,7 @@ components:
             - $ref: "#/components/schemas/PackageStatus"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         serveVerdicts:
           type: array
           readOnly: true
@@ -7322,20 +7276,19 @@ components:
             - type: "null"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/build-plan`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/build-plan`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
 
             Server-computed, read-only: the persist build plan for this package
             version (per-source sourceEntityId, output columns, build SQL,
             dependency graphs), exposed as a deterministic property of the
             compiled package.
-            A caller reads it directly off the load/get-package response, assigns
-            physical names/identity per source, and issues a single build call
-            (see `CreateMaterializationRequest.buildInstructions`) — no separate
-            plan round-trip. The plan is a pure function of the compiled model +
-            connection config (no warehouse access), so it is stable for a given
-            (package version, connection config). Returned by default whenever the
-            package is compiled; null only when the package declares no persist
-            source.
+            A caller reads it at `GET …/packages/{packageName}/build-plan` (a dry
+            run's response still carries its preview here), assigns physical
+            names/identity per source, and issues a single build call (see
+            `CreateMaterializationRequest.buildInstructions`). The plan is a pure
+            function of the compiled model + connection config (no warehouse
+            access), so it is stable for a given (package version, connection
+            config). Null only when the package declares no persist source.
         embeddingIndex:
           deprecated: true
           oneOf:
@@ -7343,37 +7296,48 @@ components:
             - type: "null"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/embedding-index`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/embedding-index`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         classification:
           deprecated: true
           allOf:
             - $ref: "#/components/schemas/ClassificationSummary"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/classification`. On the single-package read only (never a listing or `GET /status`), absent when nothing published is classified, and only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/classification`. On the single-package read only (never a listing or `GET /status`), absent when nothing published is classified, and only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
 
             Server-computed, read-only: the state of this package's semantic
             discovery index, which is what `get_context` ranks against
             when an embedding provider is configured. `status: lexical` when
             the server has no provider, because there is no index to describe.
+        reloadMode:
+          type: string
+          enum: [recompiled, reinstalled, unchanged]
+          readOnly: true
+          description: >-
+            Which path a `?reload=true` took, present only on that response.
+            `recompiled`: the package's files on disk were compiled again.
+            `reinstalled`: the package was fetched again from its install
+            location, which overwrites on-disk edits. `unchanged`: the package
+            is a published version, which is immutable, so nothing was
+            recompiled or fetched and an edit on disk was not applied.
         servedRevision:
           deprecated: true
           type: string
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.servedRevision`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it from all but the reload response.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.servedRevision`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it from all but the reload response.
         sourceContentSha:
           deprecated: true
           type: string
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.sourceContentSha`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it from all but the reload response.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.sourceContentSha`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it from all but the reload response.
         secureGivens:
           deprecated: true
           type: array
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/entities`, where each model's `givens` carries `secure` (`.malloy` models only). Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/entities`, where each model's `givens` carries `secure` (`.malloy` models only). Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
 
             Server-computed, read-only: every `#(secure)` given the package's
             compiled models surface, so a host that sets those values learns
@@ -7478,7 +7442,7 @@ components:
             `malloynb-cell-check-failed`: a notebook whose cell check
             could not run, so a refused cell of it may have no warning;
             the cause is in the server log (one per notebook, `warn`).
-            `deprecated-filter-annotation`: a source declaring
+            `deprecated-filter`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
             `filter-unparseable`: a `#(filter)` annotation that is read
@@ -7498,9 +7462,10 @@ components:
             so in a second `filter-invalid` (`error`, the package still
             loads); one per annotation, `model` naming its file and
             `subject` the source or field.
-            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, still
-            read (one per mark; `warn`); `index.malloy` curation replaces
-            it only where answering 404 by name is acceptable.
+            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
+            no effect and is ignored (one per mark; `warn`); `index.malloy`
+            curation keeps a source from agents, and also makes it
+            unqueryable by name.
             `deprecated-filters`: a model file's `##(filters)`, which
             nothing reads (one per note; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
@@ -7510,8 +7475,8 @@ components:
             `range_min`, `range_max`, `suggest` and its keys); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
-            `agent-hidden-invalid`: a `#(agent-hidden)` where nothing
-            reads it, on a field (`warn`).
+            `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
+            attach, on a field (`warn`).
             `workflow-not-served`: a workflow the manifest declares and
             Publisher refuses, or lists an undeclared or refused set
             (`subject` the workflow's name; the message is the refusal, and
@@ -7534,7 +7499,7 @@ components:
             not `default`), a bad `overrides` value, or an `overrides` on a
             set that is not `default` (`subject` the set's name). Each finding of a set is published
             once, however many workflows list it.
-            `skill-sets-unavailable`: the walk that reads the declared skill
+            `skill-sets-not-served`: the walk that reads the declared skill
             sets failed, or the declaration could not be read at all or
             declares more than 100 names of a kind, so no skill set or
             workflow is served until the package reloads (no
@@ -7551,7 +7516,7 @@ components:
             `#(classification)` while some field in the package does (one
             per source, `model` naming its file and `subject` the source;
             `warn`; see docs/classification.md).
-            `classification-malformed`: a `#(classification)` annotation
+            `classification-unread`: a `#(classification)` annotation
             that names no single class (one per field, `subject` the
             source; `warn`).
             `classification-downgrade`: a field that declares a lower
@@ -7608,21 +7573,12 @@ components:
             `#(agent-hidden)`, `##(filters)`) reports these codes as
             warnings instead;
             docs/annotation-reference.md lists where each route attaches.
-            `persist-not-materializable` is retained, no longer produced:
-            `#@ persist` on a source is read as `#(materialize)`, which
-            stores a table-shaped source too. `preaggregate-malformed` is retained and no
-            longer produced: it is `rollup-invalid` or
-            `rollup-unparseable` now. Retained, no longer produced:
-            `preaggregate-invalid`, `preaggregate-unknown-key`,
-            `preaggregate-unparseable`, `preaggregate-not-a-measure`,
-            `preaggregate-unknown-grain` and
-            `preaggregate-not-mergeable`, now `rollup-invalid`,
-            `rollup-unknown-key`, `rollup-unparseable`,
-            `rollup-not-a-measure`, `rollup-unknown-grain` and
-            `rollup-not-mergeable`. A note written in a retired spelling
-            of `#(rollup)`, `#@ preaggregate` or `#(preaggregate)`, is
-            `rollup-invalid`, its message naming the exact `#(rollup)`
-            line to write.
+            `persist-not-materializable` is no longer produced (since
+            0.24.0): `#@ persist` on a source is read as `#(materialize)`,
+            which stores a table-shaped source too.
+            A note written in a retired spelling of `#(rollup)`,
+            `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
+            its message naming the exact `#(rollup)` line to write.
             A VALID annotation Publisher cannot build here is refused
             alone, answered live, while the package loads, and is
             severity `warn`, never `error`. Every one is a
@@ -7637,22 +7593,7 @@ components:
             (a `#(rollup)` rollup; `subject`
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
-            bounded reason. `preaggregate-not-built` is
-            `rollup-not-built`'s former name, retained, no longer
-            produced: 0.15.0 and 0.16 repeated each `rollup-not-built`
-            warning under it. `persist-source-refused`, the former name
-            of `persist-not-built` repeated beside it in 0.14.0, is no
-            longer produced.
-            Retained, no longer produced: the rollup sub-family
-            `preaggregate-hidden-field`, `-access-filter`, `-time-zone`,
-            `-current-time`, `-reads-given`, `-unreadable-measure`,
-            `-join-level` and `-name-clash`, now each
-            `rollup-not-built` with the reasons `hidden_field`,
-            `access_filter` (or `authorize`), `time_zone`,
-            `current_time`, `reads_given`,
-            `inherited_where_with_given` or
-            `given_where_over_unstored_field`, `unreadable_measure`,
-            `join_not_in_grain` and `partial_name_collision`.
+            bounded reason.
             `materialization-unreachable` and
             `materialization-connection-cannot-hold-table`: a source
             whose serve verdict is `live` for the reason each names (no
@@ -7685,14 +7626,6 @@ components:
             the run's ledger entry nor the bound manifest records it;
             step reason `upstream_generation_skipped`) (`subject` the
             extension; `warn`).
-            `rollup-join-one-key-repeated`: a rollup's last build found
-            a `join_one` key repeated in the data, so queries that read
-            that join beside other aggregates, or, for a `join_one` the
-            rollup's grain reads, queries that read nothing through it,
-            are answered live (`subject` the rollup's base; `warn`). Its
-            former name,
-            `preaggregate-join-one-key-repeated`, is retained, no longer
-            produced.
             `served-copy-not-served`: the served copy (the author's own
             files, each stored source re-rooted on its table) leaves a
             source as written, so it answers live, or serves it with a
@@ -7728,8 +7661,10 @@ components:
             rather than an access rule keyed on the caller;
             `row-level-gate-negated-membership`: a source-line gate that
             negates a membership test, which an empty given turns into
-            match-all, or that is too deep to check for one (its message
-            then says it is too deep to check, not that it negates one)
+            match-all (a second check: the gate grammar already refuses
+            negation at load, so no accepted gate produces it today);
+            `row-level-gate-unchecked`: a source-line gate nested too
+            deeply for that check to finish, so it was not made
             (`model` the
             entry point's file, `subject` the entry point; `warn`; the
             model still loads).
@@ -7738,7 +7673,7 @@ components:
             one Publisher reads (`warn`); `annotation-gate-near-miss`: a
             misspelled gate annotation (`#(authorise)`), which
             `compile_model` refuses.
-            `persist-incremental-no-merge-key`: an incremental source
+            `incremental-no-merge-key`: an incremental source
             with no `merge_key=`, so each refresh replaces its watermark
             range (`subject` the source; `warn`).
             `persist-reads-current-time`: a view or named query
@@ -7754,11 +7689,11 @@ components:
             `where:`) reads the current time, or a view or named query
             declared with `#(materialize)` (`subject` the source, the
             view as `<source> -> <view>`, or the query; `warn`).
-            `persist-incremental-shared-address`: sources that compile to
+            `incremental-shared-address`: sources that compile to
             the same SQL on one connection, so they share one table and
             one boundary, where at least one is incremental (one per
             source; `warn`).
-            `persist-incremental-late-rows`: an incremental source whose
+            `incremental-late-rows`: an incremental source whose
             bound table a delta's late-row check found missing rows
             stamped just below where a delta started reading, which no
             later delta reads (its manifest entry's `lateRows`); it is
@@ -7773,19 +7708,15 @@ components:
             live, or, for a `join_one` its grain reads, a query reading
             nothing through it; it clears once a build finds the key
             unique (one per rollup and key; `warn`).
-            `preaggregate-join-one-key-repeated` is
-            retained, no longer produced: it is
-            `rollup-join-one-key-repeated` now.
             `join-bypass`: an author join from a published source to one
             with a stricter gate, which the join does not carry (one per
             join, or one for a walk cut short at the join bound; always
             a `warn`, never a load refusal; see docs/authorize.md).
-            `storage-column-type-mismatch` is retained, no longer
-            produced.
-            `database-column-type-mismatch` is retained, no longer
-            produced: a bound table altered outside a build is now
-            `materialization-table-incompatible`, answered live whole
-            until it is rebuilt, never read through a cast.
+            `gate-field-through-join-no-freshness`: a stored table read
+            past a row-level gate whose field reads through a join the
+            table stores, with no freshness window that falls back to
+            live, so a change in the joined source reaches the gate only
+            at the next rebuild (`warn`; see docs/row-level-access.md).
             `materialization-table-incompatible`: a bound table
             that no longer matches the column contract its
             build recorded (a column gone, retyped or recollated since,
@@ -7797,9 +7728,6 @@ components:
             entry carries no column contract (built before contracts
             were recorded); it is answered live until a build rebuilds
             it in full (one per source, `subject` the source; `warn`).
-            `materialization-types-unrecorded` is retained, no longer
-            produced: a table with no recorded types is
-            `materialization-contract-missing` now.
             `table-kept`: a table an auto-run replaced
             when its source's table was renamed or moved, which
             Publisher keeps rather than drops: one at an author's exact
@@ -7821,7 +7749,7 @@ components:
             `reason` the kept table's `author_name`,
             `destination_missing` or `may_be_served`; `warn`; see
             docs/materialization.md).
-            `database-table-unread`: a bound table in a source's own
+            `database-table-unreadable`: a bound table in a source's own
             database whose columns could not be read when it was bound
             (missing, unreadable, slower than the read's bound, or named
             in more than one schema), so its queries are answered live
@@ -7838,8 +7766,6 @@ components:
             `connection_failed`, `timed_out`, `catalog_query_failed`,
             `not_found`, `ambiguous`, `unparseable`, `not_read`; `warn`;
             see docs/materialization.md).
-            `storage-table-unread` and `stored-strings-compare-unknown`
-            are retained, no longer produced.
             `database-native-type-missing`: a database table is bound
             with no captured warehouse type (its manifest entry's
             `nativeSchema`) for a column whose field Malloy types as a big
@@ -7849,16 +7775,16 @@ components:
             full rebuild captures the types (one per source, `model` the
             first model binding it, `subject` the source, the message
             naming the columns and which applies; `warn`; see
-            docs/materialization.md). Its former name,
-            `stored-native-schema-missing`, is retained, no longer
-            produced.
+            docs/materialization.md).
             `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
             `entities-required-filter-missing-dimension`,
-            `entities-required-filter-non-public-dimension`): an
+            `entities-required-filter-non-public-dimension`, and
+            `entities-unknown` for an index finding of a kind this server
+            does not classify): an
             `#(index)` or required `#(filter)` an index cannot honor, left
             out of `GET …/entities` (`model` its file; `warn`). The per-file
-            report findings (`notebook-…`, `report-…`) and the report
+            report findings (`report-…`, docs/reports.md) and the report
             curation findings (`report-on-surface`,
             `index-is-not-a-report`). The message wording may change; the
             code does not.
@@ -7869,8 +7795,8 @@ components:
             rather than on the message (whose wording may change): the
             refusal record's `reason` on a `*-not-built` warning; the served copy's reason on
             `served-copy-not-served`; `compile_failed` on
-            `model-recompile-failed`; the unread reason on
-            `database-table-unread`; the kept table's reason on
+            `model-recompile-failed`; the `UnreadReason` on
+            `database-table-unreadable`; the kept table's reason on
             `table-kept`; the serve verdict's reason on a
             `materialization-*` verdict warning; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
@@ -7881,7 +7807,7 @@ components:
           description: >-
             The content address (its manifest key) of the stored table a
             finding is about, so a client routes it without reading the
-            message: set on `database-table-unread`,
+            message: set on `database-table-unreadable`,
             where `subject` names the source a query names (a rollup's
             base) and this names the table's own source. Absent on every
             other finding.
@@ -7891,7 +7817,7 @@ components:
             The name of the source whose stored table a finding is about,
             beside `sourceEntityId`: for a rollup's table, the rollup's
             own source (`<base>__rollup__…`), not the base `subject`
-            names. Set on `database-table-unread` when the build plan
+            names. Set on `database-table-unreadable` when the build plan
             knows the table; absent otherwise.
         severity:
           type: string
@@ -8339,8 +8265,6 @@ components:
             - indexing
             - ready
             - error
-            - cooldown
-            - too-many-entities
           description: >-
             `lexical` = no embedding provider is configured, or the embedding
             credential file says there is no key for now, so `get_context`
@@ -8365,41 +8289,21 @@ components:
             answers lexically from it meanwhile
             (`retrieval_reason: vectors-rebuild-failed`). A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
             `ready` package back to `indexing`.
-            `cooldown` and `too-many-entities` are deprecated. Earlier versions
-            reported them as the `status` itself; they are now the `reason` of
-            an `error`. They stay in this list so a client generated from an
-            earlier spec still understands every value, and they are never sent.
         reason:
           type: string
           enum:
             - cooldown
-            - too-many-entities
             - credential-withheld
           description: >-
-            Present when `status` is `error` for one of two reasons that earlier
-            versions reported as the `status` itself, and as `cooldown` with
-            `status: lexical` for an index built before its credential file held
-            a key, while a failed build of its vectors waits to be tried again.
+            `cooldown`, with `status: error`, or with `status: lexical` for an
+            index built before its credential file held a key: the provider
+            failed (after retries) and the package is waiting out a window
+            before the next try; `lastError.retryAt` says when.
             `credential-withheld` comes with `status: lexical` while the
             embedding credential file says there is no key for now; a `lexical`
-            with no `reason` means no embedding provider is configured. `cooldown` = the provider
-            failed (after retries) and the package is waiting out a window
-            before the next try; `lastError.retryAt` says when. `too-many-entities`
-            = the package has more entities than the embedding cap, which no
-            retry fixes. Absent for other errors, such as an invalid embedding
-            configuration, which `lastError.message` describes.
-        stage:
-          type: string
-          enum:
-            - keyphrase
-            - source_summary
-          description: >-
-            The sync stage that failed, when `status` is `error` because of one.
-            `keyphrase` = the LLM could not write the package's keyphrases
-            (after retries), so nothing was embedded; `source_summary` = the
-            LLM could not write the package's source summaries (after retries),
-            so nothing was embedded. `lastError.message` has the reason.
-            Absent when the embedding call itself failed.
+            with no `reason` means no embedding provider is configured. Absent
+            for other errors, such as an invalid embedding configuration, which
+            `lastError.message` describes.
         keyphraseProgress:
           type: object
           description: >-
@@ -8460,8 +8364,8 @@ components:
                 timer: the first `get_context` question about this package
                 after this time starts the retry, so a package nobody asks
                 about stays in `error` and a status poll alone never sees it
-                recover. Absent when no retry can start (for example
-                `too-many-entities`).
+                recover. Absent when no retry can start (for example an
+                invalid embedding configuration).
         startedAt:
           type: string
           format: date-time
@@ -8889,7 +8793,7 @@ components:
             False batches control changes behind an Apply button instead of
             re-running on every change. Defaults to true. Read from the
             notebook's file-level tags (`## autorun=@false`). The same flag, with
-            the same default, that `DashboardManifest.autorun` carries.
+            the same default, that `ReportManifest.autorun` carries.
         sources:
           type: array
           description: Sources defined in the notebook's model
@@ -8951,18 +8855,15 @@ components:
             full-screen apps like slide decks. Omitted for an ordinary
             content-driven app, which keeps content-height auto-sizing.
 
-    # ── DEPRECATED ────────────────────────────────────────────────────────
-    # The shapes the compile response's `manifest` still answers in.
-    # No report schema references them; each removal deletes its block here.
-
-    DashboardManifest:
+    CompiledReportManifest:
       type: object
-      deprecated: true
       description: |
-        DEPRECATED: use `ReportManifest`.
-        Everything a viewer needs to render one dashboard: the artifact tag's
+        The manifest a compiled report's text answers with
+        (`CompiledDocument.manifest`): a `ReportManifest`'s tiles and controls
+        without the identity of a saved file.
+        Everything a viewer needs to render one report: the artifact tag's
         declarations plus the control contract derived from the givens its query
-        references. Running needs no dashboard-specific endpoint — the query,
+        references. Running needs no report-specific endpoint — the query,
         each tile, and each control's suggest query all run through
         the ordinary model query endpoint with `givens`.
       properties:
@@ -9009,20 +8910,13 @@ components:
           description: >-
             The report's layout (see list-reports). A `linear` report is laid
             out as one column: `dashboardColumns` is 1 whatever the file says.
-        kind:
-          type: string
-          enum: [dashboard, notebook]
-          deprecated: true
-          description: >-
-            DEPRECATED: read `layout`. The same thing in the old vocabulary:
-            `dashboard` for a grid report, `notebook` for a linear one.
         tiles:
           type: array
           description: >-
             The dashboard's tiles, each run as its own query and combined into one
             grid. Absent on a dashboard listed with its compile `error`.
           items:
-            $ref: "#/components/schemas/DashboardTile"
+            $ref: "#/components/schemas/ReportTile"
         dashboardColumns:
           type: integer
           description: >-
@@ -9052,7 +8946,7 @@ components:
             can bind. The row widens to
             every given the entry file surfaces when any tile is one discovery
             cannot resolve, because that tile's givens are otherwise absent from
-            the row it filters by; see `DashboardTile.givenNames`. So an entry
+            the row it filters by; see `ReportTile.givenNames`. So an entry
             here is always bindable, but on a widened row it is not necessarily
             referenced by any tile. A given reachable only
             through an import chain the entry file does not import itself
@@ -9074,14 +8968,6 @@ components:
             untouched. `startingGivens` uses the same shape for the same reason.
           items:
             $ref: "#/components/schemas/Given"
-
-    DashboardTile:
-      deprecated: true
-      description: >-
-        DEPRECATED: `ReportTile`, under the name the removed dashboard
-        routes gave it.
-      allOf:
-        - $ref: "#/components/schemas/ReportTile"
 
     CompiledModel:
       type: object
@@ -9410,6 +9296,11 @@ components:
           $ref: "#/components/schemas/EntityJoin"
         indexFingerprint:
           $ref: "#/components/schemas/IndexFingerprint"
+        indexPolicy:
+          $ref: "#/components/schemas/IndexPolicy"
+          description: >-
+            Present on a dimension or column that carries `#(index)`, whether
+            or not `indexFingerprint` is: what its note declares.
     EntityTable:
       type: object
       readOnly: true
@@ -9516,9 +9407,10 @@ components:
           description: The source's own `#(doc)` text, when it has any.
         agentHidden:
           type: boolean
+          deprecated: true
           description: >-
-            The source, or the model file declaring it, carries
-            `#(agent-hidden)`.
+            Always false since 0.23.0, when `#(agent-hidden)` stopped having
+            any effect; removed no earlier than 0.24.0.
         queryable:
           type: boolean
           description: >-
@@ -9789,7 +9681,7 @@ components:
         The role it names: a surface's URL parameters and the starting values a
         document declares share this shape, so the two can merge and then be
         decoded once against the declarations and sent as `GivenValues`.
-        `ReportCells.startingGivens` and `DashboardManifest.startingGivens` are
+        `ReportCells.startingGivens` and `ReportManifest.startingGivens` are
         both typed as it and both populated, so this schema now describes live
         traffic rather than only the contract. A `filter<…>` value is unwrapped
         to its body and every other type is published as declared, keyed on the
@@ -9894,6 +9786,140 @@ components:
             see docs/authorize.md.
           items:
             type: string
+        materialization:
+          $ref: "#/components/schemas/SourceMaterialization"
+        annotatedFields:
+          type: array
+          description: >-
+            The source's fields with a fact Publisher reads from their
+            annotations, its joined sources' dimensions included by
+            join-qualified path. Absent when none has one. Reported on the
+            model that declares the source.
+          items:
+            $ref: "#/components/schemas/AnnotatedField"
+
+    SourceMaterialization:
+      type: object
+      readOnly: true
+      description: >-
+        How the package's build plan (`GET …/build-plan`) stores the source:
+        PLANNED storage, read from the plan entry of the file that declares
+        the source (a source a model imports reports its own file's entry),
+        so it always agrees with the plan. It does not say a query is
+        answered from a table: one not built yet, one stale past its window
+        whose fallback is live, and one the served copy cannot answer all
+        answer live while the plan still stores the source. What answers is
+        the source's serve verdict (`ServeVerdict.servePath`, and
+        `MaterializationItem.serves`, on `GET …/packages/{pkg}/status`). Absent when the plan does not store
+        the source: it plans no table for it, or refuses it for a reason
+        that answers it live. Also absent when the plan is not available
+        (`…/build-plan` answers `BUILD_PLAN_UNAVAILABLE` or asks the caller
+        to retry), so read the plan to tell that from a source it does not
+        store.
+      required: [origin, refresh]
+      properties:
+        origin:
+          type: string
+          enum: [persist, materialize, extract]
+          description: >-
+            What the source is stored as. `materialize` for a plan entry
+            with `origin: materialize` (`#(materialize)`, and, since 0.24.0,
+            `#@ persist` on a source, its synonym), and `extract` for a
+            query-shaped source annotated `#(extract) into=` (its entry
+            carries `extract`). `extract` also for two sources the plan
+            refuses but never answers live: an extract refused
+            `extract_finding`, whose readers fail closed, and a stored source
+            refused `extract_reader_stored` (serve verdict `extract`), which
+            is answered from the extract's copy. `persist` is no longer
+            produced: releases before 0.24.0 sent it for a `#@ persist`
+            source. A later release may add a value.
+        refresh:
+          type: string
+          enum: [full, incremental]
+          description: >-
+            The plan entry's `refresh`, with its null read as `full`; `full`
+            for a refused source, which is not built.
+
+    IndexPolicy:
+      type: object
+      readOnly: true
+      description: >-
+        What a dimension's `#(index)` note declares, each key present only
+        when the note writes it; an empty object for a bare `#(index)`.
+        Present exactly when the dimension carries `#(index)`, whether or not
+        its value-index query compiled. Parsed on the registry's `index`
+        route, as the load's `#(index)` checks parse it, so a host need not
+        parse the note itself.
+      properties:
+        refresh:
+          type: string
+          enum: [full, incremental]
+          description: The note's `refresh=`.
+        freshness:
+          type: object
+          description: The note's `freshness.*` keys.
+          properties:
+            window:
+              type: string
+              description: The note's `freshness.window=`, such as `1d`.
+            fallback:
+              type: string
+              enum: [live, stale_ok]
+              description: The note's `freshness.fallback=`.
+
+    FieldRollup:
+      type: object
+      readOnly: true
+      description: >-
+        One rollup the build plan stores a measure in: a plan entry with
+        `origin: rollup` whose `preaggregate.measures` names it.
+      required: [grain]
+      properties:
+        grain:
+          type: array
+          items:
+            type: string
+          description: The entry's `preaggregate.grainDimensions`.
+
+    AnnotatedField:
+      type: object
+      readOnly: true
+      description: >-
+        One field of a source with a fact Publisher reads from its
+        annotations: a dimension's `#(index)`, or the rollups a measure is
+        stored in.
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+          description: >-
+            The field's name, or its join-qualified path (`account.region`)
+            when it is reached through a join.
+        kind:
+          type: string
+          enum: [dimension, measure]
+        indexPolicy:
+          $ref: "#/components/schemas/IndexPolicy"
+        rollups:
+          type: array
+          description: >-
+            Each rollup the build plan stores this measure in, one per grain.
+            Absent when the plan stores it in none.
+          items:
+            $ref: "#/components/schemas/FieldRollup"
+
+    ExtractInto:
+      type: object
+      readOnly: true
+      description: The target an extract's `#(extract) into=` names.
+      required: [connection, table]
+      properties:
+        connection:
+          type: string
+          description: The managed connection `into=` names.
+        table:
+          type: string
+          description: The table name `into=` names on it, as written.
 
     OverlayFile:
       type: object
@@ -10209,12 +10235,10 @@ components:
             exactly that many rows is a complete answer.
         servedFrom:
           type: ["string", "null"]
-          enum: [storage, database, extract, live_fallback, null]
+          enum: [database, extract, live_fallback, null]
           description: >-
             Which tier answered this query, when a materialized table or an
             extract did.
-
-            `storage` is retained, no longer produced.
 
             `extract` — an extract answered this query, or part of it: the
             query's run read an extract's generation (a table in a managed
@@ -10229,7 +10253,7 @@ components:
             live warehouse, is that leg's `READ_FAILED` in the path report.
 
             `database` — served from a materialized table in the source's own
-            database (`colocated` in releases before this one): a database `#@ persist` table Malloy substituted, a
+            database: a database `#@ persist` table Malloy substituted, a
             database `#(materialize)` table the served copy read, or a
             database rollup or persisted view.
 
@@ -10254,8 +10278,7 @@ components:
 
             `live_fallback` here means the store failed at run time for this
             query. A configured `manifestLocation` whose fetch or bind failed is
-            `manifestBindingStatus: bind_failed` (releases before this one
-            spelled that `live_fallback` too).
+            `manifestBindingStatus: bind_failed`.
         executionTimeMs:
           type: integer
           description: >-
@@ -10383,9 +10406,8 @@ components:
             model file of the package has a served copy), `served_copy` (only the served copy reads
             it, and the served copy does not re-root it), `incompatible` (the
             table no longer matches the column contract its build recorded) or
-            `contract_missing` (its build recorded no usable contract);
-            `shadowed` and `destination_missing` are retained, no longer
-            produced. An open set: treat a code you do not
+            `contract_missing` (its build recorded no usable contract). An
+            open set: treat a code you do not
             know as a warning like any other.
         tableId:
           type: string
@@ -10568,11 +10590,6 @@ components:
             `NOT_SERVED` skip whose verdict is not known, and on a
             table the served copy declined for this query alone (its
             `detail` says why).
-
-
-            Retained, no longer produced (shipped in 0.14.0):
-            `served-copy-not-served`, now `served_copy`; `persist-opt-out`,
-            now the skip reason `OPTED_OUT`.
         detail:
           type: string
           description: >-
@@ -10699,7 +10716,6 @@ components:
         - ROW_LEVEL_GATE
         - GRAIN_TOO_COARSE
         - TIME_ZONE
-        - CROSS_CONNECTION
         - COUNT_SEMANTICS
         - COMPARISON_SEMANTICS
         - STALE
@@ -10745,9 +10761,7 @@ components:
         these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
         view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
         cover the query's groups or filters; `TIME_ZONE`, it was built in
-        another time zone than the query's; `CROSS_CONNECTION` (retained, no
-        longer produced: a stored table is read on its source's own
-        connection, so no join it keeps crosses connections); `COUNT_SEMANTICS`,
+        another time zone than the query's; `COUNT_SEMANTICS`,
         an aggregate the table cannot reproduce as the live query computes
         it; `STALE`, it is past its freshness window; `READ_FAILED`, it was
         chosen but reading it failed at run time and the query was answered
@@ -11843,8 +11857,11 @@ components:
             - composite_type
             - relation
           description: |
-            With `include=collations`: what the catalog says the relation is.
-            On BigQuery, read from the table's own metadata, `table` is a base
+            With `include=collations`: what the catalog says the relation is,
+            in the catalog's own words (Postgres's `relkind` names). An open
+            set that grows with the catalogs read: a client treats a value it
+            does not know as `relation`, and branches only on the kinds it
+            needs. On BigQuery, read from the table's own metadata, `table` is a base
             table, a snapshot or a clone, the only relations whose columns
             carry their own collation, and `foreign_table` is an external
             table. A view, a materialized view or an external table answers
@@ -11923,25 +11940,30 @@ components:
         message:
           type: string
           description: Human-readable error message describing what went wrong
-        details:
-          type: string
-          description: Additional error details or context
         refusalReason:
           type: string
           description: >-
             With `reason: MATERIALIZATION_REFUSED`: the refusal's bounded
             reason, from the same open set as `RefusedSource.reason`. Absent
             otherwise.
+        capType:
+          type: string
+          description: >-
+            On a 413 for a query result over a cap: which cap. `rows`
+            (PUBLISHER_QUERY_MAX_ROWS), `bytes`
+            (PUBLISHER_QUERY_MAX_RESPONSE_BYTES) or `unserializable` (the
+            response could not be serialized at all, so no cap helps). An
+            open set: read an unrecognized value as absent. Absent otherwise.
         unbuiltReason:
           type: string
           description: >-
             With `reason: INDEX_SOURCE_UNBUILT`: why the queried source's
-            stored table is not ready. `unbuilt` (none is built yet, or none
+            stored table is not ready. `awaiting_build` (none is built yet, or none
             is bound to the version that answered), `building` (a build of it
             is in progress), `failed` (its last build failed) or `refused`
             (the package's build plan refuses to build it; `refusedSources`
             says why). An open set: read an absent or unrecognized value as
-            `unbuilt`. Absent otherwise.
+            `awaiting_build`. Absent otherwise.
         extractFindings:
           type: array
           items:
@@ -11984,6 +12006,12 @@ components:
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
 
+            DUCKDB_STREAM_STALLED, on a 503 with `Retry-After: 5`, means a
+            DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`,
+            so its statement was interrupted and its connection serves the
+            next one. Retry it; if it repeats, a slow read is outlasting
+            that bound, which the operator can raise.
+
             EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
             the query reads an extract whose storage destination's catalog
             could not be read on this server just now, and no generation of
@@ -12006,6 +12034,26 @@ components:
             server's own database (publisher.db) could not be reopened after a
             fatal error. `/health/liveness` answers 503, so the server
             restarts; retry after that.
+
+            ADMISSION_REFUSED, on a 503 with `Retry-After: 5`, means this
+            server has no room for the request now: its memory limit, its
+            query concurrency or dry-run slots, its live-reload connections,
+            or the package-load memory governor. The request is fine; retry
+            it later, here or on another server.
+
+            CONNECTION_POOL_EXHAUSTED, on a 503 with `Retry-After: 5`, means
+            every session this server may open to one connection's database
+            was busy for the whole wait. The message names the connection;
+            the server's other connections are unaffected. Retry it later,
+            here or on another server. A package load whose schema read waited
+            out that cap answers it too.
+
+            DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
+            load's schema read found one connection's database itself out of
+            room (too many connections, out of memory, starting up, shutting
+            down or in recovery, a statement timeout) or lost its session.
+            The message names the connection. The database is shared, so
+            another server meets the same one: wait and retry.
 
             CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
             the request crashed its connection's DuckDB instance (an INTERNAL
@@ -12126,12 +12174,7 @@ components:
             query, means the query sets `timezone:` and reads
             a stored zone-dependent truncation of an extract that cannot be
             carried to read time; the message names the field.
-            EXTRACT_SQL_REFUSED is no longer returned: SQL on a managed
-            connection a package extracts into reads its `main`, its
-            `readableSchemas` and the destinations' `destinationSchema`,
-            read-only; the value
-            stays for generated clients until a later breaking release
-            removes it. EXTRACT_TARGET_REFUSED, on a 400 (in
+            EXTRACT_TARGET_REFUSED, on a 400 (in
             development), means a package-scoped read of a declared target's
             table in `main` (columns, collations, stats), which is not the
             extract. EXTRACT_DESCRIBE_ORIGIN_REFUSED, on a 400 from the
@@ -12155,12 +12198,12 @@ components:
             refusal) is in `metadata.refusedSources` instead, with its own
             reason, on a FAILED run too.
 
-            TABLE_OWNED_ELSEWHERE and TABLE_OWNERSHIP_UNVERIFIED, on a 400,
+            TABLE_OWNED_ELSEWHERE and TABLE_OWNERSHIP_UNVERIFIED, on a 409,
             mean a build was refused before it wrote because its `name=` is
             held by a table this package does not own, or because who holds
-            it could not be read. On a 409 from dropping a materialized table
-            (`drop-materialized-table`), they mean the drop was refused for
-            the same reasons: the table is another's, or nothing proves it is
+            it could not be read; from dropping a materialized table
+            (`drop-materialized-table`), that the drop was refused for the
+            same reasons: the table is another's, or nothing proves it is
             this package's.
 
             TABLE_IN_USE, on a 409 from dropping a materialized table
@@ -12193,15 +12236,18 @@ components:
             package's versions share (name tables of its own in
             `buildInstructions`). The message says which.
 
-            MANIFEST_BIND_FAILED, on a 500 (503 when it failed on a transient
-            database error, which a retry may clear) from
-            `set-package-version-manifest` or the deprecated `update-package`
-            PATCH that names a `manifestLocation` (on a versioned or an
-            unversioned package), means the manifest could not be fetched or
-            bound, so nothing of it was applied: the `manifestLocation` stays
-            what it was (an unversioned package's whole PATCH is undone,
-            publisher.json included), and the package or version serves what
-            it served before. The message carries the cause.
+            MANIFEST_UNAVAILABLE, from `set-package-version-manifest` or the
+            deprecated `update-package` PATCH that names a `manifestLocation`
+            (on a versioned or an unversioned package), means the manifest
+            could not be fetched or bound, so nothing of it was applied: the
+            `manifestLocation` stays what it was (an unversioned package's
+            whole PATCH is undone, publisher.json included), and the package
+            or version serves what it served before. The message carries the
+            cause, and the status says whose it is: 400 nothing is at the
+            location, 422 what is there does not parse or is not a build
+            manifest (both the caller's input, so sending it unchanged fails
+            the same way), 503 a transient database error a retry may clear,
+            and 500 any other server-side failure.
 
             SIMULATION_ACTIVE, on a 409, means the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
@@ -12216,13 +12262,6 @@ components:
             `set-package-version-manifest`). It fails the same way until the
             server restarts without simulation.
 
-            MANIFEST_NOT_FOUND, on a 400 from the same routes, means nothing
-            is at the `manifestLocation` (no such file, object or bucket),
-            and MANIFEST_INVALID, on a 422, that what is there does not parse
-            or is not a build manifest. Both are the caller's input: nothing
-            of the manifest was applied, as with MANIFEST_BIND_FAILED, and
-            sending it unchanged fails the same way.
-
             Deliberately an open string rather than an enum. Generators render
             an enum closed, so adding a second value here would break every
             client generated before it -- on the one field whose purpose is to
@@ -12231,9 +12270,9 @@ components:
             The package-version values let a caller tell "forgot to bump the
             version" from "the model is broken", which share a status code:
 
-              * MANIFEST_VERSION_MISSING (400): a publish whose publisher.json
+              * PACKAGE_VERSION_MISSING (400): a publish whose publisher.json
                 has no `version`.
-              * MANIFEST_VERSION_INVALID (400): such a publish whose `version`
+              * PACKAGE_VERSION_INVALID (400): such a publish whose `version`
                 is not a semantic version.
               * VERSION_CONFLICT (409): that version is already published with
                 different content.
@@ -12258,10 +12297,13 @@ components:
                 running, so it cannot be archived or deleted yet.
               * VERSION_ID_INVALID (400): a requested `versionId` is not a
                 semantic version.
-              * VERSION_NOT_LATEST (400): an auto-run of a version other than
+              * VERSION_NOT_LATEST (409): an auto-run of a version other than
                 `latest`, in a package whose versions share their tables. A
                 package with no `latest` yet refuses none.
               * VERSION_NOT_FOUND (404): the package has no such version.
+              * VERSION_REGISTRY_UNBOUND (409): the environment's version
+                registry is not bound yet, so it cannot publish a version;
+                retry once the environment is added.
               * VERSION_ARCHIVED (410): the version is archived.
               * SKILL_SETS_UNAVAILABLE (409): the package's skill sets could
                 not be read when it loaded, so its skill sets and workflows
@@ -12288,22 +12330,25 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
+            CONNECTION_REPLACING, DUCKDB_STREAM_STALLED, EXTRACT_CATALOG_UNREADABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
-            STORED_DATA_MISSING, ACCESS_DENIED,
+            STORED_DATA_MISSING, ADMISSION_REFUSED,
+            CONNECTION_POOL_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED,
+            EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
-            MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
+            MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
+            MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
+            VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE.
         problems:
@@ -12323,12 +12368,11 @@ components:
 
     MetadataMethod:
       type: string
-      enum: [catalog, counted, sampled, history, host]
+      enum: [catalog, counted, host]
       description: |
         How a connection metadata answer was read: `catalog`, from the
         warehouse's catalog or metadata tables; `counted`, by an aggregate
-        `count(*)` over the table; `sampled`, from a sample; `history`, from
-        query history; `host`, relayed from the remote connection a
+        `count(*)` over the table; `host`, relayed from the remote connection a
         `publisher` proxy names, which read it with its own credentials.
 
     TableStats:
@@ -12509,8 +12553,9 @@ components:
             result into the served package; with a source, importers compile
             against the replacement. It also reports the render-tag findings
             (code "render-tag", or "render-tag-check-failed" for a model whose
-            check did not finish), the dashboard, given and drill findings
-            (code "dashboard-lint") and each .malloynb code cell the query
+            check did not finish), the report, given and drill findings
+            (each under its own `report-…` code, docs/reports.md "Report
+            findings") and each .malloynb code cell the query
             route would refuse (code "malloynb-cell-refused", at most 10 per
             notebook and 50 per package, with the rest named in
             "malloynb-cells-unlisted" summaries, one per notebook that lists
@@ -12651,7 +12696,7 @@ components:
           description: >-
             Scope `package` only, when the package materializes anything: each
             materialized item of the package as the dry run plans it. Its
-            `serves` is `not_judged`, since a compile binds nothing; `built`
+            `serves` is `not_judged`, since a compile binds nothing; `bound`
             and `failed` read the tables the served package has bound and its
             last build's failures at the same address. Reload to judge serving.
 
@@ -12669,16 +12714,9 @@ components:
             The report's layout, by the one rule every report follows: the
             tag's `layout=`, else grid when it lists `tiles` or carries a
             `dashboard { … }` grid tag, else linear.
-        kind:
-          type: string
-          enum: [dashboard, notebook]
-          deprecated: true
-          description: >-
-            DEPRECATED: read `layout`. The same thing in the old vocabulary:
-            `dashboard` for grid, `notebook` for linear.
         manifest:
           allOf:
-            - $ref: "#/components/schemas/DashboardManifest"
+            - $ref: "#/components/schemas/CompiledReportManifest"
           description: >-
             Shaped like a served dashboard's manifest, with two differences:
             `path` is absent (the text runs on the model it was compiled on top
@@ -12741,7 +12779,8 @@ components:
         and runs all phases in one pass; (2) orchestrated build, supply
         `buildInstructions` and the publisher builds directly into the
         caller-assigned names from the package's already-compiled build plan
-        (read off `Package.buildPlan`).
+        (read from `GET …/packages/{packageName}/build-plan` with the same
+        `versionId`).
       properties:
         versionId:
           type: string
@@ -12765,7 +12804,7 @@ components:
             version builds the same table. Under
             `scope: "package"` (the default) the versions share the package's
             tables, so an auto-run (no `buildInstructions`) of a version other
-            than `latest` is refused with 400 (`reason` VERSION_NOT_LATEST): it
+            than `latest` is refused with 409 (`reason` VERSION_NOT_LATEST): it
             would rebuild the table `latest` serves. While the package has no
             `latest` (`explicit` promotion, before the first `PUT …/latest`),
             an auto-run of any named version builds. Pass `buildInstructions`
@@ -12787,7 +12826,7 @@ components:
             materialization already building these caller-assigned sources
             (table id, physical name, realization) into the exact names
             provided — the caller derived these instructions from
-            `Package.buildPlan` up front. Omit for auto-run (the publisher
+            `GET …/packages/{packageName}/build-plan` up front. Omit for auto-run (the publisher
             self-assigns names and builds all persist sources).
         forceRefresh:
           type: boolean
@@ -13284,9 +13323,7 @@ components:
           description: >-
             The mechanism that declared it, as `PersistSourcePlan.origin` names
             it: `persist`, `materialize`, `view`, `query`, or `rollup`. Read
-            this, not `tier`, to tell a rollup's refusal. Absent on a record a
-            release before this one wrote, where `tier: preaggregate` marked a
-            rollup.
+            this, not `tier`, to tell a rollup's refusal.
         name:
           type: string
           description: >-
@@ -13306,7 +13343,7 @@ components:
             model path could not be resolved.
         tier:
           type: string
-          enum: [database, extract, preaggregate]
+          enum: [database, extract]
           description: >-
             Which build path this declaration was evaluated against: `database`
             for a table built in its own connection's database (a `#@ persist`
@@ -13314,30 +13351,19 @@ components:
             proven row-level, fully-attributed gate), a rollup's included;
             `extract` for an extract's refusal (`reason` `extract_finding` or
             `extract_reader_stored`'s extract), whose table would be built in
-            the storage destination over its `into=` catalog. `preaggregate` is retained, no longer
-            produced: releases before this one said it for a rollup, whatever
-            its placement; read `origin` for the mechanism.
+            the storage destination over its `into=` catalog. Read `origin`
+            for the mechanism.
         reason:
           type: string
           enum:
             [
               free_parameter,
-              given,
-              given_in_persisted_query,
               inherited_where_with_given,
-              partition_without_storage,
-              partition_column_unknown,
-              partition_column_not_public,
               merge_key_scope_unresolved,
-              preaggregate_over_dynamic_source,
               authorize,
-              not_duckdb_portable,
-              public_surface_unknown,
-              read_only_dialect,
               connection_cannot_hold_table,
               managed_author_sql,
               env_reference,
-              rollup_name_collision,
               empty_storage,
               table_name_collision,
               current_time,
@@ -13360,7 +13386,6 @@ components:
               join_not_in_grain,
               partial_name_collision,
               given_where_over_unstored_field,
-              unreadable_grain,
               upstream_unread,
               upstream_table_unusable,
               container_not_found,
@@ -13532,31 +13557,13 @@ components:
             `join_not_in_grain` (a measure that aggregates through a join its
             grain does not key, or through a fan-out join),
             `partial_name_collision` (a field already takes the name of the
-            measure's stored partial). `unreadable_grain` is retained, no
-            longer produced.
+            measure's stored partial).
 
 
-            Retained, no longer produced: `given` (replaced by the positional
-            given reasons above), `given_in_persisted_query` (shipped in
-            0.14.0: a `#@ persist` source's persisted query, or a
-            `#(materialize)` source, whose build reads a given; now
-            `reads_given`, the one name every mechanism gives the case),
-            `preaggregate_over_dynamic_source` (shipped in 0.14.0: a rollup
-            over a caller-scoped source, now `reads_given`,
-            `given_where_over_unstored_field` or `inherited_where_with_given`,
-            as every mechanism names the same case), `not_duckdb_portable`, the three `partition_*` reasons (`partition=` is a
-            retired key, which fails the publish and the load as
-            `persist-retired-key` or `materialize-retired-key`), `env_reference`
-            and `empty_storage` (invalid annotations, which fail the publish
-            and the load, so no served package reports them; the plan keeps
-            refusing such a source as a backstop, so a plan computed without
-            the load's check can still carry one), and `rollup_name_collision` (a rollup's generated
-            name digests its declaring source, so no two rollups share one).
-            `read_only_dialect` (shipped in 0.14.0: now
-            `connection_cannot_hold_table`).
-            `public_surface_unknown` is raised by the build-time narrowing of a
-            stored table to the source's public columns, never by a plan; it
-            shares the enum with the eligibility metric.
+            `env_reference` and `empty_storage` are invalid annotations, which
+            fail the publish and the load, so no served package reports them;
+            the plan keeps refusing such a source as a backstop, so a plan
+            computed without the load's check can still carry one.
         message:
           type: string
           description: >-
@@ -13665,23 +13672,20 @@ components:
           type: string
         origin:
           type: string
-          enum: [persist, materialize, view, query, rollup, preaggregate]
+          enum: [persist, materialize, view, query, rollup]
           default: persist
           description: >-
             Which authoring annotation produced this plan entry. `persist` — the
             meaning of an absent value, and a query-shaped source's extract
-            (below); since 0.23.0 `#@ persist` on a source is read as
+            (below); since 0.24.0 `#@ persist` on a source is read as
             `#(materialize)` and reported `materialize`. `materialize` —
             `#(materialize)` on the source, or `#@ persist`, its synonym.
             `view` and `query` — `#@ persist` on a view or a named `query:`,
             whose generated build source this entry is. `rollup` — the
             modeler wrote `#(rollup)` on measures of
             `preaggregate.baseSourceName`, and the publisher SYNTHESIZED this
-            rollup source to serve them. Releases before this one said
-            `persist` for every entry that was not a rollup, and
-            `preaggregate` for a rollup: `preaggregate` is retained, no longer
-            produced. A client must accept a value it does not know as an
-            entry that is not a rollup. An extract's entry reports its
+            rollup source to serve them. A client must accept a value it
+            does not know as an entry that is not a rollup. An extract's entry reports its
             target's kind: `query` for a named query, `view` for a view, and
             `persist` for a query-shaped source, so `persist` also marks a
             query-shaped-source extract (`extract` says which entry is an
@@ -13692,7 +13696,7 @@ components:
             reach this plan, because synthesis emits one (see `annotationFields`).
             So this reports which surface the AUTHOR used, not which annotation
             sits on the source — which is the question worth answering, since a
-            `preaggregate` entry's `name` appears in no model file and without
+            `rollup` entry's `name` appears in no model file and without
             this field an operator or orchestrator sees a source nobody wrote with
             no way to tell it from one they did.
 
@@ -13728,17 +13732,6 @@ components:
           description:
             The source's build SQL (with the build manifest applied for upstream
             rewrites).
-        partition:
-          type: array
-          deprecated: true
-          items:
-            type: string
-          description: >-
-            Retired and no longer produced: always absent. It reported a
-            source's `#@ persist partition=` columns; `partition=` is now a
-            retired key, refused at publish, and every stored table is written
-            unpartitioned. Kept so generated clients that read it still
-            compile.
         strippedTerms:
           type: array
           items:
@@ -13962,6 +13955,30 @@ components:
             `#(rollup)` annotations it was synthesized from, which is where
             an author would go to change it.
 
+    UnreadReason:
+      type: string
+      enum:
+        - not_found
+        - ambiguous
+        - unparseable
+        - connection_failed
+        - timed_out
+        - catalog_query_failed
+        - not_read
+      description: >-
+        Why a table's columns could not be read: an upstream table a build
+        reads, at plan time (`UpstreamTableSchema.unread`), or a bound
+        table, at bind (`reason` on a `database-table-unreadable`
+        warning). What the catalog holds, which is stable: `not_found` (the
+        catalog holds no such table: a BigQuery wildcard table, a table not
+        created yet), `ambiguous` (an unqualified name the catalog holds in
+        more than one schema), `unparseable` (the name is not one the
+        catalog can read: an unqualified BigQuery name, a path the catalog
+        cannot parse). A failed read, which a later read may not repeat:
+        `connection_failed` (the connection could not be opened),
+        `timed_out` (the read took longer than its bound),
+        `catalog_query_failed` (the catalog query failed), `not_read` (the
+        table was not read).
     UpstreamTableSchema:
       type: object
       required: [connectionName, table]
@@ -13996,18 +14013,14 @@ components:
               nativeType:
                 type: string
         unread:
-          type: string
-          enum: [no_catalog, not_found, ambiguous, read_failed]
+          $ref: "#/components/schemas/UnreadReason"
           description: >-
-            Why the table has no columns here. `no_catalog`: its dialect gives
-            this table no catalog to read (an unqualified BigQuery name, a path
-            the catalog cannot parse). `not_found`: the catalog holds no such
-            table (a BigQuery wildcard table, a table not created yet).
-            `ambiguous`: an unqualified name the catalog holds in more than one
-            schema. These three are stable and fold into the address.
-            `read_failed`: the catalog read failed and no earlier reading of
-            the table was known in this process; the plan refuses each source
-            that reads it (`upstream_unread`), so no address folds it.
+            Why the table has no columns here. `not_found`, `ambiguous` and
+            `unparseable` are stable and fold into the address. A failed read
+            (`connection_failed`, `timed_out`, `catalog_query_failed`,
+            `not_read`) means no earlier reading of the table was known in
+            this process; the plan refuses each source that reads it
+            (`upstream_unread`), so no address folds it.
     TableRead:
       type: object
       required: [connectionName, table]
@@ -14051,7 +14064,7 @@ components:
         which is neither the number of annotated measures nor the number of
         annotations: a measure declared at two grains appears in two entries, and
         two measures sharing a grain appear in one. To recover the per-measure view
-        that was written, iterate `buildPlan.sources`, keep the `origin:
+        that was written, iterate the build plan's `sources` (`GET …/build-plan`), keep the `origin:
         rollup` entries (`preaggregate` from releases that wrote it), and invert each entry's grain-to-measures pairing.
 
 
@@ -14545,11 +14558,6 @@ components:
         physicalTableName:
           type: string
           description: The upstream table's logical (unquoted) name, as its entry holds it.
-        storageDestinationName:
-          type: string
-          description: >-
-            Retained, no longer produced: every upstream table a build reads
-            lives in its source's own warehouse.
         builtAt:
           type: string
           format: date-time
@@ -14786,8 +14794,8 @@ components:
           $ref: "#/components/schemas/ExtractFinding"
           description: >-
             Present on an
-            extract's build failure that carries an `ExtractFinding` (today
-            `extract-precision-lost`), so its fix reaches an agent. Absent
+            extract's build failure (`code` `extract_finding`): the finding,
+            its `code` saying which, with any fix for an agent. Absent
             otherwise.
         reason:
           type: string
@@ -14818,8 +14826,9 @@ components:
         storageDestinationName:
           type: string
           description: >-
-            Retained, no longer produced: a stored table builds only in its
-            source's own connection, `connectionName`.
+            For an extract's failure: the storage destination its generation
+            was headed for. Absent on every other failure, whose table is in
+            `connectionName`.
         refusalReason:
           type: string
           description: >-
@@ -14830,9 +14839,9 @@ components:
           type: string
           description: >-
             A bounded code for a failure a client may branch on, beside
-            `reason`'s prose: `table-owned-elsewhere` (the build's `name=` is
+            `reason`'s prose: `table_owned_elsewhere` (the build's `name=` is
             held by a table this package does not own),
-            `table-ownership-unverified` (who holds it could not be read), or
+            `table_ownership_unverified` (who holds it could not be read), or
             `contract_capture_failed` (the build wrote its table but could not
             read back its column contract, `ManifestEntry.contract`, which a
             table must carry to be served from). `contract_capture_failed` is
@@ -14849,8 +14858,6 @@ components:
             derives its plan again at once, and the next build either builds
             the source over the upstream's table as it is or the plan refuses
             it (`upstream_table_unusable`); the source is `retryable`.
-            `upstream_contract_insufficient` and `upstream_contract_unread`
-            are retained, no longer produced.
             `definition_changed` (an instruction matched to its source by
             `sourceID` whose definition no longer compiles to the
             `sourceEntityId` it was dispatched for: what it reads changed at
@@ -14881,32 +14888,31 @@ components:
             then `retryable: true`, and its `reason` says the digest could
             not be read.
             The source's table is not written.
-            `extract-precision-lost` (an extract's build met a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold; `reason` is the
-            finding's message and `extractFinding` carries it with its fix;
-            previous generations keep serving, and with none bound the extract
-            stays `awaiting_build`). It is not `retryable`: a rebuild fails the same
-            way until the origin's data or the model changes.
-            `extract-merge-key-invalid` (an orchestrated
-            incremental extract's staged delta held a null or duplicate merge
-            key, so nothing was written; not `retryable`, and the host reseeds
-            with a full generation). `extract-generation-unconfirmed` (in
-            development: the build's transaction committed but its snapshot
-            could not be confirmed; not `retryable`, since the generation may
-            exist: the host builds the next generation). `extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`.
-            `incremental-merge-key-null` (a stored incremental build's delta
+            `extract_finding` (an extract's build failed; `extractFinding`
+            carries the finding, its `code` saying which, and `reason` is its
+            message). Its codes: `extract-precision-lost` (a timestamp with a
+            digit past the microsecond, or a NaN in a Postgres `numeric`
+            column, which the copy's DECIMAL cannot hold; the finding carries
+            its fix; previous generations keep serving, and with none bound the
+            extract stays `awaiting_build`; not `retryable`: a rebuild fails the
+            same way until the origin's data or the model changes);
+            `extract-merge-key-not-unique` and `extract-merge-key-null` (an
+            orchestrated incremental extract's staged delta held a repeated or
+            a null merge key, so nothing was written; not `retryable`, and the
+            host reseeds with a full generation); `extract-generation-unconfirmed` (the
+            build's transaction committed but its snapshot could not be
+            confirmed; not `retryable`, since the generation may exist: the
+            host builds the next generation); `extract-build-conflict` (a
+            concurrent build of the address committed first, so nothing was
+            written; `retryable`, its `reason` `generation <n> of <address> was
+            not written: a concurrent build of <address> committed first. Build
+            again`). The last three carry `fix: []`.
+            `incremental_merge_key_null` (a stored incremental build's delta
             held a NULL merge key, which no merge can match to a stored row,
             so nothing was written and the table is left as it was;
             not `retryable`, and never rebuilt in full: filter NULL keys out
             of the source, or merge on a key that is never null). An open
             set; absent for a failure that has none.
-        staleUpstreams:
-          type: array
-          items:
-            type: string
-          description: >-
-            Retained, no longer produced: the stored upstreams to rebuild
-            behind `upstream_contract_insufficient` or
-            `upstream_contract_unread`.
         refused:
           type: boolean
           description: >-
@@ -15026,9 +15032,9 @@ components:
             from: `persist` for a source the modeler wrote `#@ persist` on, which
             is the meaning of an absent value, and `rollup` for a rollup
             synthesized from `#(rollup)` measures.
-            `preaggregate`, what releases before this one wrote for a rollup, is
-            retained, no longer produced, and still read as a rollup, since a
-            host echoes the entries it stored. The
+            `preaggregate` is input-only: Publisher never writes it, and reads
+            it as `rollup` on an entry a host stored from an older release and
+            echoes back. The
             plan's other values (`materialize`, `view`, `query`) are accepted;
             `persist` or an absent value stays valid for every entry that is not
             a rollup, since a host echoes the entries it stored, and Publisher
@@ -15073,8 +15079,9 @@ components:
         storageDestinationName:
           type: string
           description: >-
-            Retained, no longer produced: the storage destination an earlier
-            release's storage build recorded. An entry that names one is not
+            Input only: Publisher never writes it. An entry a host stored from
+            an older release may name the storage destination its storage
+            build recorded; such an entry is not
             bound (its source answers live until it is built in its own
             connection), and its table is reclaimed there. Never on an
             extract's entry, which names its place in `destination`.
@@ -15173,7 +15180,7 @@ components:
             path.
         upstreamReuse:
           type: string
-          enum: [reused, recomputed]
+          enum: [reused]
           description: >-
             For a source that reads another persisted source, how this table's
             rows were computed from it. `reused`: every persisted upstream was
@@ -15189,17 +15196,6 @@ components:
             cannot read fails that build (a missing upstream, a moved table
             as `schema_incompatible`, a shape the destination cannot carry);
             neither reports `upstreamReuse`.
-
-
-            `recomputed`: retained, and no longer planned. No build is
-            planned to read a persisted upstream's definition rather than its
-            table: a persisted view, named query or rollup that cannot be
-            built over its upstream's table is refused at plan. The value
-            stays for the run's own check, which labels a build whose SQL
-            inlined an upstream it should have read (with
-            `upstreamRecomputeReason` naming it); a strict build refuses such
-            a build before writing it, so an entry is not expected to carry
-            it.
 
 
             Not a location: it does not name the table the rows came from
@@ -15242,13 +15238,6 @@ components:
             contract (built before this field existed, or whose capture
             failed) is never served from: it answers live, with serve verdict
             reason `contract_missing`, and the next build rebuilds it in full.
-        upstreamRecomputeReason:
-          type: string
-          description: >-
-            Why a persisted upstream was not read from its table, present only
-            when `upstreamReuse` is `recomputed`: which upstream, and the
-            compiler's or engine's own words for what could not be expressed
-            over it, redacted against the connections involved.
         dataAsOf:
           type: string
           format: date-time
@@ -15271,7 +15260,7 @@ components:
             Effective freshness window (SLO). Absent => un-gated (never stale).
             A value that is not a whole number greater than zero is refused: a
             manifest at a `manifestLocation` carrying one answers 422
-            MANIFEST_INVALID, and nothing of it is applied.
+            MANIFEST_UNAVAILABLE, and nothing of it is applied.
         freshnessFallback:
           type: string
           enum: [live, stale_ok]
@@ -15279,7 +15268,7 @@ components:
             Per-version read-time policy when the entry is stale. Never combined
             across versions; each version's entries carry its own declared fallback.
             `fail` is retired: a manifest at a `manifestLocation` with an entry
-            carrying it is refused (422 MANIFEST_INVALID), and nothing of it is
+            carrying it is refused (422 MANIFEST_UNAVAILABLE), and nothing of it is
             applied.
         ledger:
           $ref: "#/components/schemas/LedgerEntry"
@@ -15349,7 +15338,7 @@ components:
             stopping its statement, and one that fails is
             logged and leaves what was carried. While the run's manifest is
             bound, the package also warns with code
-            `persist-incremental-late-rows`.
+            `incremental-late-rows`.
           properties:
             count:
               type: integer
@@ -15380,10 +15369,10 @@ components:
             rebuilds in full again. On Snowflake, whose merge carries no key
             guard, a delta that committed and left a key repeated reports it
             beside `refresh: delta`. It is the finding the package warning
-            `persist-incremental-merge-key-not-unique` names, carried here so
+            `incremental-merge-key-not-unique` names, carried here so
             a host reads it from the run, on any replica, rather than from a
             log. Absent when the key held, when the check could not run
-            (`persist-incremental-check-failed`), and for a source with no
+            (`incremental-check-failed`), and for a source with no
             `merge_key=`.
           properties:
             mergeKeys:
@@ -15531,12 +15520,11 @@ components:
         when generation N is already recorded, as a table or a snapshot, and
         that source's build fails (reported in `failures`). The check is made
         inside the commit, not only before it: each build of an address, full
-        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (v0 `code` `extract-build-conflict`; v1 `reason` `EXTRACT_BUILD_CONFLICT`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table. Each build tags its commit with its
+        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (`extractFinding.code` `extract-build-conflict`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table. Each build tags its commit with its
         address and generation; that commit is the generation's `snapshot`. A
         build whose transaction committed but whose snapshot could not be
-        confirmed fails, never retryable (v0 `code`
-        `extract-generation-unconfirmed`; v1 `reason`
-        `EXTRACT_GENERATION_UNCONFIRMED`): the host moves on to the next
+        confirmed fails, never retryable (`extractFinding.code`
+        `extract-generation-unconfirmed`): the host moves on to the next
         generation. In `auto` mode the run reports that failure and moves on:
         the next build is generation N+1, and it is full. A failed extract build changes nothing that
         serves: the previous generation keeps serving. A standalone run in
@@ -15568,9 +15556,8 @@ components:
         failed merge-key check (with `merge_key=`, every key of the staged
         delta must be non-null and unique within it) ends the incremental
         build. Orchestrated, the build fails, reported in `failures` (a failed
-        merge-key check never retryable, v0 `code`
-        `extract-merge-key-invalid`, v1 `reason`
-        `EXTRACT_MERGE_KEY_INVALID`), and the host reseeds with a full
+        merge-key check never retryable, `extractFinding.code`
+        `extract-merge-key-not-unique` or `extract-merge-key-null`), and the host reseeds with a full
         generation; in `auto` mode Publisher builds a full generation in the
         same run instead of failing (a head mismatch or a missing base
         snapshot included). That reseed takes the same generation number N
@@ -16043,6 +16030,10 @@ components:
         - extract-key-not-output
         - extract-watermark-unsupported
         - extract-upstream-refused
+        - extract-merge-key-not-unique
+        - extract-merge-key-null
+        - extract-generation-unconfirmed
+        - extract-build-conflict
       description: |
         The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
@@ -16067,11 +16058,16 @@ components:
         rollup's base, a persisted view or query), and an extract is built
         over that table, never from its origin's raw rows, so the extract
         alone is refused, whatever generation is bound, its readers failing
-        `EXTRACT_REFUSED` with a message naming that upstream. One exception:
-        `extract-precision-lost` appears only on a build failure, as that
-        build's `SourceFailure` (with `extractFinding`), never at load.
+        `EXTRACT_REFUSED` with a message naming that upstream.
 
-        `extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict` are not `ExtractFindingCode`s: each fails one build, as its `SourceFailure`'s code (v1 `reason` `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` or `EXTRACT_BUILD_CONFLICT`), with no `extractFinding`; the first two are never retryable, and `extract-build-conflict` is retryable.
+        Five codes are a build's failure, never decided at load:
+        `extract-precision-lost`, `extract-merge-key-not-unique`,
+        `extract-merge-key-null`, `extract-generation-unconfirmed` and
+        `extract-build-conflict`. Each
+        fails one build, as its `SourceFailure` (v0 `code` `extract_finding`,
+        v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`;
+        only `extract-build-conflict` is retryable, and only
+        `extract-precision-lost` may carry a fix.
 
         `extract-collation-order` is not an `ExtractFindingCode`: it is a
         notice, which refuses nothing and is never an `ExtractFinding`. It
@@ -16158,6 +16154,13 @@ components:
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
           items:
             $ref: "#/components/schemas/ExtractFix"
+        into:
+          $ref: "#/components/schemas/ExtractInto"
+          description: >-
+            The target the extract's `into=` names, on every finding about a
+            declared extract (a plan's refused source, a run's failure,
+            `/status`). Absent when the finding has no declared target, as on
+            a describe request that names none.
 
     ExtractFix:
       type: object
@@ -16458,6 +16461,14 @@ components:
             declaration's `into=` names: one the environment does not
             configure (or is still creating), or one no storage destination
             builds extracts for.
+        into:
+          $ref: "#/components/schemas/ExtractInto"
+          description: >-
+            The target the declaration's `into=` names, on every finding the
+            binder makes about a declaration whose `into=` parsed. Absent on a
+            finding with no such target: an `into=` that does not parse
+            (`extract-into-invalid`), and a note the scan cannot read as a
+            declaration.
         detail:
           type: string
           description: >-

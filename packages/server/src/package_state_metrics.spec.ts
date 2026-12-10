@@ -60,7 +60,7 @@ describe("package state metrics", () => {
    });
 
    it("counts reloads by trigger and outcome", async () => {
-      recordPackageReload("watch", "failure");
+      recordPackageReload("watch", "failed");
       recordPackageReload("mcp", "success");
       recordPackageReload("mcp", "success");
       const count = (trigger: string, outcome: string) =>
@@ -68,7 +68,7 @@ describe("package state metrics", () => {
             trigger,
             outcome,
          });
-      expect(await count("watch", "failure")).toBe(1);
+      expect(await count("watch", "failed")).toBe(1);
       expect(await count("mcp", "success")).toBe(2);
       expect(await count("rest", "success")).toBe(0);
    });

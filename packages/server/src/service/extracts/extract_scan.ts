@@ -55,7 +55,9 @@ import {
    governanceRouteOf,
    routeOfNote,
    sigilLineNames,
+   routeGroup,
    unreadRouteKeys,
+   writesPath,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -67,6 +69,10 @@ import {
 import { identifier, stringLiteral } from "../malloy_text";
 import type { QueryMetadata } from "../query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
+import {
+   type PackageManifestRead,
+   readPackageManifest,
+} from "../package_manifest";
 import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
@@ -299,6 +305,8 @@ export interface ExtractFinding {
    detail?: string;
    /** The connection the finding is about, when it names one. */
    connection?: string;
+   /** The target the declaration's `into=` names, when it parsed. */
+   into?: { connection: string; table: string };
 }
 
 /**
@@ -1664,18 +1672,21 @@ function isExtractNote(text: string): boolean {
  * (or the manifest does not parse, which the package's load reports).
  */
 async function packageWindowOf(root: string): Promise<string | undefined> {
-   const text = await readIfPresent(root, path.join(root, "publisher.json"));
-   if (text === undefined) return undefined;
+   let read: PackageManifestRead;
    try {
-      const window = (
-         JSON.parse(text) as {
-            materialization?: { freshness?: { window?: unknown } };
-         }
-      ).materialization?.freshness?.window;
-      return typeof window === "string" ? window : undefined;
-   } catch {
-      return undefined;
+      read = await readPackageManifest(root);
+   } catch (error) {
+      // No manifest: no package window. Any other failure to read it throws.
+      const code = (error as { code?: unknown }).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
    }
+   if (!("manifest" in read)) return undefined;
+   const materialization = read.manifest.materialization as
+      | { freshness?: { window?: unknown } }
+      | undefined;
+   const window = materialization?.freshness?.window;
+   return typeof window === "string" ? window : undefined;
 }
 
 /**
@@ -2555,12 +2566,17 @@ function declarationsOf(
          const read = extractTag(file.file, def);
          if (!read) continue;
          const line = (def.node.start?.line ?? 1) - 1;
-         const finding = (code: string, message: string) =>
+         const finding = (
+            code: string,
+            message: string,
+            into?: ExtractFinding["into"],
+         ) =>
             findings.push({
                code,
                modelPath: file.file.modelPath,
                message,
                line,
+               ...(into ? { into } : {}),
             });
          const rewrite = generated.get(`${file.file.modelPath}\u0000${line}`);
          /**
@@ -2573,9 +2589,11 @@ function declarationsOf(
             code: string,
             q: string,
             message: string,
+            /** The parsed `into=` target, once it has parsed. */
+            into?: ExtractFinding["into"],
          ) => {
             if (!rewrite) {
-               finding(code, `#(extract) on ${q}: ${message}`);
+               finding(code, `#(extract) on ${q}: ${message}`, into);
                return;
             }
             const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
@@ -2584,6 +2602,7 @@ function declarationsOf(
                modelPath: file.file.modelPath,
                line: at,
                message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
+               ...(into ? { into } : {}),
             });
          };
          // A rollup inside a hand-written extract: one inside a rewritten
@@ -2642,6 +2661,7 @@ function declarationsOf(
                "extract-invalid",
                q,
                `freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
+               { connection: declared.connection, table: declared.target },
             );
             continue;
          }
@@ -3413,6 +3433,7 @@ function declarationsOf(
             code: "extract-target-duplicate",
             modelPath: d.modelPath,
             line: d.at.line,
+            into: { connection: d.connection, table: d.target },
             message: `${d.queryName} extracts into ${d.connection}.${d.target}, as ${declared
                .filter((o) => o !== d)
                .map((o) => `${o.queryName} (${o.modelPath})`)
@@ -3621,8 +3642,8 @@ function readDeclaration(
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
-   const metadata = tag.has("query_metadata")
-      ? readQueryMetadataGroup(tag.tag("query_metadata"))
+   const metadata = writesPath(tag, "query_metadata")
+      ? readQueryMetadataGroup(routeGroup(tag, "query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
       fail(metadata.code ?? "extract-invalid", metadata.problem);

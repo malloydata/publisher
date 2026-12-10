@@ -12,6 +12,7 @@
  * strict miss by the author's source.
  */
 
+import { parseSourceID } from "../../source_id";
 import { errorCodeOf } from "../../../error_code";
 import { plannedModelDefOf } from "../../governance/ir/compiled_model";
 import type {
@@ -66,7 +67,6 @@ import {
 } from "./build_query_tag";
 import { compiledTextReader } from "../../../utils";
 import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
-import { splitSourceID } from "../domain/table_plans";
 
 /**
  * The persisted sources `persistSource` reads, from the author's model
@@ -402,7 +402,7 @@ function renderBuildSQL(
    // declare by the author's source it stands for, read from the
    // companion's own name for it or its declared name.
    const presentedMiss = (sourceID: string, name?: string) => {
-      for (const n of [name, splitSourceID(sourceID)?.name ?? sourceID]) {
+      for (const n of [name, parseSourceID(sourceID)?.name ?? sourceID]) {
          if (n === undefined) continue;
          const presented = presentedSourceName(n, planFacts);
          if (presented !== n) return presented;

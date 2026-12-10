@@ -158,18 +158,25 @@ function routeSection(route: string, spec: RouteSpec): string {
    const lines = [`### ${heading(route)}`, ""];
    if (spec.aliasOf && spec.retired) {
       lines.push(
-         `A retired spelling of \`#(${spec.aliasOf})\`, no longer read: any note on it fails the load as \`${routeCodeWord(route)}-invalid\`, with the rewrite to \`#(${spec.aliasOf})\`.`,
+         `A retired spelling of \`#(${spec.aliasOf})\`, no longer read: any note on it fails the load as ${code(deprecatedRouteCode(route))}, with the rewrite to \`#(${spec.aliasOf})\`.`,
       );
       return lines.join("\n");
    }
    if (spec.replacedBy) {
       const deprecated =
          spec.deprecation === "warn"
-            ? "which warns while the route is still read"
+            ? spec.ignored
+               ? "which warns; nothing reads the route"
+               : "which warns while the route is still read"
             : "which fails the load";
       lines.push(
          `Deprecated${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
          "",
+      );
+   }
+   // A deprecated route still read with its keys is checked as any other.
+   if (spec.replacedBy && (spec.deprecation === "fail" || !spec.keys)) {
+      lines.push(
          `- **Attaches to:** ${spec.deprecation === "fail" ? `Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells ${spec.aliasOf ? `\`#(${spec.aliasOf})\` where it attaches (${listed(PUBLISHER_ROUTES[spec.aliasOf]?.attachesTo ?? [])}), and removes the note anywhere else` : "what to write instead"}.` : attachesLine(route, spec)}`,
          `- **Payload:** ${spec.grammar}`,
       );
@@ -218,7 +225,7 @@ export function annotationReference(): string {
             spec.payload !== "tag" ||
             spec.reserved ||
             spec.retired ||
-            spec.replacedBy
+            (spec.replacedBy && !spec.keys)
                ? "none"
                : spec.keys
                  ? "closed"

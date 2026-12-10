@@ -24,6 +24,7 @@
  * onto its source's own table.
  */
 
+import { parseSourceID } from "../../source_id";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -72,7 +73,6 @@ import {
 } from "../text/read_text";
 import {
    pairLeafContractKeys,
-   splitSourceID,
    type OverStoredBase,
    type PersistedQueryPlan,
    type PersistedViewPlan,
@@ -397,7 +397,7 @@ function inheritedGateNoteRoutes(
 ): string[] {
    const map = SourceMap.of(modelDef);
    const node = map.node(sourceID);
-   const declaredIn = splitSourceID(sourceID)?.url;
+   const declaredIn = parseSourceID(sourceID)?.url;
    if (!node) return ["authorize"];
    const position = (n: AnnotationNote) =>
       n.at

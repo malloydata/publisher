@@ -22,10 +22,11 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import { parseSourceID } from "../../source_id";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal_key";
-import type { RefusedReason } from "../domain/types";
+import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
@@ -66,6 +67,7 @@ import {
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
    routeDeletesKey,
+   routeGroup,
 } from "../../annotation_reader";
 import {
    materializeNotes,
@@ -78,7 +80,7 @@ import { ownModelNoteObjects } from "../../annotations";
 import { persistNameProblems } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
-import { redactDriverText } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 import {
    createGateClassificationDeps,
@@ -105,7 +107,6 @@ import {
    materializeKindOf,
    isRollupOrigin,
    originOfTable,
-   splitSourceID,
    type TableOrigin,
    type MaterializePlan,
    type OverStoredBase,
@@ -702,7 +703,7 @@ async function collectGeneratedMaterialize(
    const unplannedGenerated = (id: string) =>
       !rename.has(id) &&
       (ownIDs.has(id) ||
-         generated.generatedURLs.has(splitSourceID(id)?.url ?? ""));
+         generated.generatedURLs.has(parseSourceID(id)?.url ?? ""));
    parts.builds.push(
       ...sourceBuildsOf(targets).map((b) =>
          renameBuildSourceIDs(withoutSourceIDs(b, unplannedGenerated), rename),
@@ -955,7 +956,7 @@ function viewUnusableUpstream(
          : [];
    if (declined.length === 0) return undefined;
    const names = declined
-      .map((id) => `'${splitSourceID(id)?.name ?? id}'`)
+      .map((id) => `'${parseSourceID(id)?.name ?? id}'`)
       .join(", ");
    return (
       `its build over the table of persisted upstream ${names} does not ` +
@@ -1358,7 +1359,7 @@ function addModelFreshnessFindings(
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
    for (const path of [["freshness"], ["materialization", "freshness"]]) {
-      const group = tag.tag(...path);
+      const group = routeGroup(tag, ...path);
       if (!group) continue;
       const problem = freshnessValueProblem(group);
       if (problem === undefined) continue;
@@ -1579,7 +1580,7 @@ function recordServedThroughFreshness(
       if (!def || typeof def !== "object") continue;
       const sourceID = def.sourceID;
       if (typeof sourceID !== "string" || def.type === "query") continue;
-      const at = splitSourceID(sourceID);
+      const at = parseSourceID(sourceID);
       if (!at || at.name !== name || !sameFile(at.url, href)) continue;
       let owner: string | undefined;
       try {
@@ -1625,7 +1626,7 @@ function addOwnFreshnessFindings(
 ): void {
    const tag = ownAtTag(annotations);
    if (!tag) return;
-   const group = tag.tag("freshness");
+   const group = routeGroup(tag, "freshness");
    const problem = group ? freshnessValueProblem(group) : undefined;
    if (problem !== undefined) {
       addAnnotationFinding(parts, {
@@ -1808,7 +1809,7 @@ function dotDirectoryFiles(
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
    const files = new Map<string, string>();
    for (const node of SourceMap.of(authorDef).nodes()) {
-      const at = splitSourceID(node.sourceID);
+      const at = parseSourceID(node.sourceID);
       if (!at || !at.url.startsWith("file:") || files.has(at.url)) continue;
       if (parts.tables[node.sourceID] !== undefined) continue;
       let relative: string;
@@ -1990,7 +1991,7 @@ async function withOtherFileBases(
       const at = (entry as { location?: { url?: unknown } }).location?.url;
       if (typeof at !== "string" || overlayKey(at) !== own) continue;
       for (const up of reachedUpstreams(entry, modelDef, map)) {
-         const url = splitSourceID(up.sourceID)?.url;
+         const url = parseSourceID(up.sourceID)?.url;
          if (url === undefined || overlayKey(url) === own) continue;
          try {
             files.add(path.resolve(fileURLToPath(url)));
@@ -2634,7 +2635,7 @@ function overMissingUpstreams(
             if (why === undefined) continue;
             const name =
                upstream?.source.name ??
-               splitSourceID(upstreamID)?.name ??
+               parseSourceID(upstreamID)?.name ??
                upstreamID;
             dropped.add(sourceID);
             changed = true;
@@ -2672,7 +2673,7 @@ function omittedIn(
    }
    return (sourceID) => {
       if (ids.has(sourceID)) return true;
-      const url = splitSourceID(sourceID)?.url;
+      const url = parseSourceID(sourceID)?.url;
       return url !== undefined && files.has(url);
    };
 }
@@ -3166,7 +3167,7 @@ const ANSWERED_FROM_EXTRACT =
 
 /**
  * The compiled plan less every source a table of whose `reads` has no
- * reading (`unread: "read_failed"`: its catalog read failed, after the
+ * reading (an `unread` failed read, {@link isFailedRead}: its catalog read failed, after the
  * reader's retries, and this process holds no earlier reading of it), each
  * refused alone as `upstream_unread` under its mechanism's `*-not-built`
  * warning naming the table. Its content address would fold an unknown
@@ -3176,7 +3177,7 @@ const ANSWERED_FROM_EXTRACT =
  * at its address. A table that is an extract's address is never read, since
  * no build writes it (a reader reads the extract's bound generation): a
  * source over it is never built, and is answered from the extract it reads.
- * A reading of what the catalog holds (`no_catalog`, `not_found`,
+ * A reading of what the catalog holds (`unparseable`, `not_found`,
  * `ambiguous`) is a stable fold and refuses nothing.
  */
 function upstreamUnread(
@@ -3190,7 +3191,7 @@ function upstreamUnread(
       const unread = (upstreamTablesOf(source) ?? []).filter((t) => {
          const reading = readings[upstreamTableKey(t)];
          return reading !== undefined && "unread" in reading
-            ? reading.unread === "read_failed"
+            ? isFailedRead(reading.unread)
             : false;
       });
       if (unread.length === 0) continue;
@@ -3214,7 +3215,7 @@ function upstreamUnread(
       const errors = unread.flatMap((t) => {
          const reading = readings[upstreamTableKey(t)];
          return reading && "unread" in reading && reading.detail
-            ? [`"${t.table}": ${redactDriverText(reading.detail)}`]
+            ? [`"${t.table}": ${redactSecrets(reading.detail)}`]
             : [];
       });
       const overExtract = unread.some((t) => namesExtractAddress(t.table));
@@ -3401,9 +3402,8 @@ const ORIGIN_OF_NOT_BUILT_CODE: Readonly<Record<string, TableOrigin>> = {
 
 /**
  * The plan with each refusal record's `origin`, the mechanism that declared
- * it, read off the plan and never off a name: a rollup's record (`tier`
- * `preaggregate`), a persisted view's or query's generated build source, the
- * planned table's kind, and, for a declaration refused before it was
+ * it, read off the plan and never off a name: a persisted view's or query's
+ * generated build source, the planned table's kind, and, for a declaration refused before it was
  * planned, the mechanism its `*-not-built` warning names.
  */
 function withRefusalOrigins(
@@ -3413,9 +3413,7 @@ function withRefusalOrigins(
 ): BuildPlan | null {
    const refused = plan?.refusedSources;
    if (!plan || !refused || Object.keys(refused).length === 0) return plan;
-   const originOf = (sourceID: string, tier: string): TableOrigin => {
-      // How a record before this release said rollup.
-      if (tier === "preaggregate") return "rollup";
+   const originOf = (sourceID: string): TableOrigin => {
       if (isPersistedResultSourceID(sourceID)) {
          return originOfTable("view", sourceID);
       }
@@ -3432,7 +3430,7 @@ function withRefusalOrigins(
       refusedSources: Object.fromEntries(
          Object.entries(refused).map(([sourceID, r]) => [
             sourceID,
-            { ...r, origin: originOf(sourceID, r.tier) },
+            { ...r, origin: originOf(sourceID) },
          ]),
       ),
    };

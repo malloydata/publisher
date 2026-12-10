@@ -59,7 +59,6 @@ import {
    wideIntegerColumns,
    isCastConversionError,
    keepsWarehouseType,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
    type DeclaredColumn,
 } from "../stored_column_types";
 import { recordStoredColumnTypeMismatch } from "./run_telemetry";
@@ -1093,8 +1092,8 @@ async function buildOnFederatedSession(
 
    // Qualified with the destination catalog: an unqualified name would land
    // in the session's throwaway in-memory catalog and vanish with it.
-   // quoteManifestTablePath, NOT quoteTablePath, to match how the serve side
-   // renders the path (an already-quoted name passes through). A mismatch
+   // quoteManifestTablePath, as the serve side renders the path (an
+   // already-quoted name is parsed and re-quoted). A mismatch
    // surfaces only at run time, past the live fallback, and 400s every query.
    const target = quoteManifestTablePath(
       storageTablePath(
@@ -1443,7 +1442,7 @@ export async function createTableWithDeclaredTypes(
       logger.warn(
          "A declared-type cast could not convert a stored value; the build fails",
          {
-            finding: STORED_COLUMN_TYPE_MISMATCH_CODE,
+            finding: "declared_type_cast_failed",
             physicalTableName: quotedTablePath,
             // Not the message: it quotes the value the cast refused.
             code: errorCode,

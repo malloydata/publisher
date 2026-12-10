@@ -21,9 +21,9 @@
  * Pure: it reads the compiled IR it is handed and nothing else.
  */
 
+import { parseSourceID } from "../../source_id";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { embeddedStructs } from "../../governance/ir/sql_embeds";
-import { splitSourceID } from "../domain/table_plans";
 import {
    columnComputedThroughJoin,
    fieldJoinUsage,
@@ -721,7 +721,7 @@ export function reachPersisted(
    ): { name: string; sourceID: string } | undefined => {
       for (const at of chain.refinementChain(sourceID).slice(1)) {
          const name =
-            ctx.sourceNameById.get(at) ?? splitSourceID(at)?.name ?? at;
+            ctx.sourceNameById.get(at) ?? parseSourceID(at)?.name ?? at;
          if (isPersisted(name, at)) return { name, sourceID: at };
       }
       return undefined;
@@ -743,7 +743,7 @@ export function reachPersisted(
    // A `sourceID` is `name@<model URL>`; only the name may appear in a reason,
    // since the URL is the server's file path.
    const nameOf = (sourceID: string): string =>
-      splitSourceID(sourceID)?.name ?? sourceID;
+      parseSourceID(sourceID)?.name ?? sourceID;
    // A reference is a sourceID, an embedded definition, or nothing usable.
    const follow = (ref: unknown, via: string): void => {
       if (typeof ref === "string") {
