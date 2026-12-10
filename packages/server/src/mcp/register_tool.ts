@@ -4,6 +4,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Tracer } from "@opentelemetry/api";
 import type { z } from "zod/v3";
+import { errorCodeOf } from "../error_code";
 import { logger, redactSensitive } from "../logger";
 import { settings } from "../settings";
 import { accessIdentityOf } from "../service/access_record";
@@ -178,9 +179,13 @@ function emitToolCallEvent(
    result: ToolResult | undefined,
 ): void {
    try {
-      const args = settings.get("logs.toolArguments.enabled")
-         ? clipped(storedArguments(params), MAX_STORED_ARGUMENT_CHARS)
-         : undefined;
+      // Only when the store is on: a collector alone never gets what users
+      // searched for unless the operator turned the store on as well.
+      const args =
+         settings.get("logs.enabled") &&
+         settings.get("logs.toolArguments.enabled")
+            ? clipped(storedArguments(params), MAX_STORED_ARGUMENT_CHARS)
+            : undefined;
       emitEvent("publisher.tool_call", {
          "publisher.tool_call.tool": tool,
          "publisher.tool_call.outcome": outcome,
@@ -198,7 +203,10 @@ function emitToolCallEvent(
          "publisher.tool_call.result_chars": resultChars(result),
       });
    } catch (error) {
-      logger.warn("MCP tool call event not emitted", { tool, error });
+      logger.warn("MCP tool call event not emitted", {
+         tool,
+         code: errorCodeOf(error),
+      });
    }
 }
 

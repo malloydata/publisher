@@ -2823,10 +2823,10 @@
       "logs": []
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
+      "message": "The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
       "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
+        "This is not transient: the logs environment is built into Publisher and is never written or queried with raw SQL, so retrying fails the same way.",
+        "Read it through the `logs` package (for example execute_query on its `queries` source), and make the change in another environment."
       ],
       "logs": []
     },

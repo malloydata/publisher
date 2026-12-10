@@ -634,8 +634,9 @@ environment has no gate of its own, and a path rule at a gateway does not cover 
 tool argument, so `execute_query` on `logs` answers there. Turn it on only where every caller may
 read every environment's activity, such as a server you run for yourself. To keep the history
 without serving it, leave the store off and send the events to a collector with
-`OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off.
-`PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false` drops tool arguments only.
+`OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off, and with
+the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
+drops tool arguments only.
 
 ## If isolation gets built
 

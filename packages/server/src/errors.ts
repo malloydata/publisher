@@ -3478,7 +3478,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    frozen_config: { status: 403, mcp: { advice: "internal" } },
-   builtin_environment: { status: 403, mcp: { advice: "internal" } },
+   builtin_environment: {
+      status: 403,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the logs environment is built into Publisher and is never written or queried with raw SQL, so retrying fails the same way.",
+            "Read it through the `logs` package (for example execute_query on its `queries` source), and make the change in another environment.",
+         ],
+      },
+   },
    simulation_active: {
       status: 409,
       reason: "SIMULATION_ACTIVE",

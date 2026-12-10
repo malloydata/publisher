@@ -122,8 +122,11 @@ export function sqlStringLiteral(value: string): string {
 export function duckdbStringExpression(value: string): string {
    const literal = sqlStringLiteral(value.replaceAll("\u0000", ""));
    if (!literal.includes(DUCKDB_STATEMENT_SEPARATOR)) return literal;
-   const [head] = DUCKDB_STATEMENT_SEPARATOR.split(" ", 1);
-   return `(${literal.replaceAll(head, `-' || '-`)})`;
+   // Each separator is cut after its first character. Matches do not
+   // overlap and the separator cannot overlap itself, so no separator is
+   // left, however many dashes precede one.
+   const cut = `${DUCKDB_STATEMENT_SEPARATOR[0]}' || '${DUCKDB_STATEMENT_SEPARATOR.slice(1)}`;
+   return `(${literal.replaceAll(DUCKDB_STATEMENT_SEPARATOR, cut)})`;
 }
 
 /**

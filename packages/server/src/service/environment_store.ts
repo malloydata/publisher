@@ -36,6 +36,7 @@ import {
    PublisherConfigError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
+import { errorCodeOf } from "../error_code";
 import { formatDuration, logger } from "../logger";
 import { lazyCounter } from "../telemetry";
 import {
@@ -1327,10 +1328,21 @@ export class EnvironmentStore
          let existingEnvironments: DbEnvironment[] = [];
          if (!reInit) {
             existingEnvironments = await repository.listEnvironments();
-            declaredEnvironments += existingEnvironments.length;
          }
+         // The rows the built-in logs environment wrote are the server's,
+         // not the operator's: a database holding only those is empty, so
+         // the config is read, as it was before the store was ever on.
+         const builtinRows: DbEnvironment[] = [];
+         const operatorRows: DbEnvironment[] = [];
+         for (const row of existingEnvironments) {
+            const builtin =
+               takesBuiltinName(row.name) &&
+               (await builtinDirectoryOwner(row.path)) === "builtin";
+            (builtin ? builtinRows : operatorRows).push(row);
+         }
+         declaredEnvironments += operatorRows.length;
 
-         if (existingEnvironments.length > 0) {
+         if (operatorRows.length > 0) {
             await Promise.all(
                existingEnvironments.map((dbEnvironment) =>
                   this.restoreEnvironmentFromDatabase(
@@ -1342,7 +1354,12 @@ export class EnvironmentStore
             );
          } else {
             // From the config: always on --init, else when the database is
-            // empty.
+            // empty. A configured `logs` takes the built-in row's place.
+            if (this.configTakesBuiltinName) {
+               for (const row of builtinRows) {
+                  await this.releaseBuiltinRow(row.path);
+               }
+            }
             await Promise.all(
                environmentManifest.environments.map(async (environment) => {
                   await this.addConfiguredEnvironment(environment);
@@ -1412,13 +1429,22 @@ export class EnvironmentStore
       );
       if (!configured) return;
       try {
-         await this.deleteEnvironmentFromDatabase(dbEnvironment.name);
-         await releaseBuiltinDirectory(dbEnvironment.path);
+         await this.releaseBuiltinRow(dbEnvironment.path);
       } catch (error) {
          this.recordEnvironmentInitializationFailure(configured.name, error);
          return;
       }
       await this.addConfiguredEnvironment(configured);
+   }
+
+   /**
+    * Hand the built-in environment's name and directory to another
+    * environment: its stored row (and the rows under it) goes, and so do the
+    * marker and the bundled package copies. logs.duckdb stays.
+    */
+   private async releaseBuiltinRow(directory: string): Promise<void> {
+      await this.deleteEnvironmentFromDatabase(LOGS_ENVIRONMENT);
+      await releaseBuiltinDirectory(directory);
    }
 
    /**
@@ -1447,9 +1473,15 @@ export class EnvironmentStore
             noLogsStore();
          }
       } catch (error) {
+         // A throw before the store opened never reached setup's own cleanup.
+         noLogsStore();
          const environment = this.environments.get(LOGS_ENVIRONMENT);
          this.environments.delete(LOGS_ENVIRONMENT);
-         await environment?.closeAllConnections().catch(() => {});
+         await environment?.closeAllConnections().catch((closeError) =>
+            logger.warn("Logs environment's connections not closed", {
+               code: errorCodeOf(closeError),
+            }),
+         );
          this.recordEnvironmentInitializationFailure(LOGS_ENVIRONMENT, error);
       }
    }
@@ -2737,6 +2769,19 @@ export class EnvironmentStore
             ...this.environments.keys(),
             ...this.failedEnvironments.keys(),
          ]);
+         // A `logs` created while the store is off would otherwise land in
+         // the directory an earlier boot marked as the built-in's, and the
+         // next boot would skip it as the server's own row.
+         if (takesBuiltinName(environmentName)) {
+            const directory = safeJoinUnderRoot(
+               this.serverRootPath,
+               PUBLISHER_DATA_DIR,
+               environmentName,
+            );
+            if ((await builtinDirectoryOwner(directory)) === "builtin") {
+               await this.releaseBuiltinRow(directory);
+            }
+         }
       }
       if (existingEnvironment) {
          const updatedEnvironment =

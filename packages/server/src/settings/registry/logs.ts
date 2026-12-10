@@ -36,6 +36,6 @@ export const logs = [
       default: true,
       description:
          "Store each MCP tool call's arguments, which hold what a user searched for and the queries an agent ran, in the logs store.",
-      notes: "Whether a `server.tool_call` row keeps the call's arguments, cut at 16,000 characters. They hold what a user searched for (`get_context` search text and example values) and the Malloy an agent ran. Off, the column is null and the rest of the row is kept.",
+      notes: "Whether a `server.tool_call` row keeps the call's arguments, cut at 16,000 characters. They hold what a user searched for (`get_context` search text and example values) and the Malloy an agent ran. Off, the column is null and the rest of the row is kept. Read only while `PUBLISHER_LOGS_ENABLED` is on: with the store off, a collector's `publisher.tool_call` records never carry arguments.",
    }),
 ];

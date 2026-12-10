@@ -136,7 +136,10 @@ export class LogStoreExporter implements LogRecordExporter {
                logger.error("Logs store write failed; the rows are dropped", {
                   table,
                   rows: tableRows.length,
-                  error: error instanceof Error ? error.message : String(error),
+                  // The class only: a DuckDB message can quote the
+                  // INSERT's values. Not errorCodeOf, which the preload
+                  // this module loads in must not pull in.
+                  error: error instanceof Error ? error.name : typeof error,
                });
             }
          }

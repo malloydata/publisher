@@ -33,6 +33,7 @@ import { fileURLToPath } from "url";
 import type { components } from "../../api";
 import { environmentResource } from "../../api_resource";
 import { PUBLISHER_DATA_DIR } from "../../constants";
+import { errorCodeOf } from "../../error_code";
 import { BuiltinEnvironmentError, FrozenConfigError } from "../../errors";
 import { logger } from "../../logger";
 import { safeJoinUnderRoot } from "../../path_safety";
@@ -263,8 +264,9 @@ export function startRetention(
             logger.info("Logs store pruned", { deleted, retentionDays: days });
          }
       } catch (error) {
+         // The code only: a DuckDB message can quote a stored value.
          logger.error("Logs store prune failed", {
-            error: error instanceof Error ? error.message : String(error),
+            code: errorCodeOf(error),
          });
       }
    };
@@ -386,13 +388,21 @@ async function mountBuiltinPackage(
    } catch (error) {
       await fs.promises
          .rm(target, { recursive: true, force: true })
-         .catch(() => {});
+         .catch((cleanup: unknown) =>
+            logger.warn(
+               "Partial copy of the bundled logs package not removed",
+               {
+                  package: pkg.name,
+                  code: errorCodeOf(cleanup),
+               },
+            ),
+         );
       const message = error instanceof Error ? error.message : String(error);
       logger.error(
          "Bundled logs package not copied; the store is still written",
          {
             package: pkg.name,
-            error: message,
+            code: errorCodeOf(error),
          },
       );
       environment.recordPackageAddFailure(

@@ -573,6 +573,67 @@ describe.skipIf(process.platform === "win32")("logs store", () => {
       );
    }, 300_000);
 
+   it("keeps a logs environment created over the API while the store is off, after an earlier boot had it on", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-reclaimed-");
+      cleanups.push(cleanup);
+      const off = { PUBLISHER_LOGS_ENABLED: "false" };
+      // An earlier boot with the store on marked publisher_data/logs.
+      await stopGracefully(await start(root, { config: config(source()) }));
+      const second = await start(root, { config: config(source()), env: off });
+      const created = await fetch(`${second.baseUrl}/api/v0/environments`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: "logs" }),
+      });
+      expect(created.status).toBeLessThan(300);
+      const published = await fetch(
+         `${second.baseUrl}/api/v0/environments/logs/packages`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: "logs", location: source() }),
+         },
+      );
+      expect(published.status).toBeLessThan(300);
+      await stopGracefully(second);
+      expect(
+         fs.existsSync(
+            path.join(root, "publisher_data", "logs", ".publisher-builtin"),
+         ),
+      ).toBe(false);
+
+      // The next boot restores it as the user's, not skipped as the server's.
+      const third = await start(root, { config: config(source()), env: off });
+      const answered = await restQuery(
+         third,
+         "logs",
+         "logs",
+         "nums.malloy",
+         "run: nums -> { aggregate: c }",
+      );
+      expect(answered.status).toBe(200);
+      expect(answered.rows).toEqual([{ c: 2 }]);
+      await stopGracefully(third);
+   }, 300_000);
+
+   it("reads the config's environments after a boot that stored only the built-in one", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-only-builtin-");
+      cleanups.push(cleanup);
+      await stopGracefully(
+         await start(root, {
+            config: { frozenConfig: false, environments: [] },
+         }),
+      );
+      const second = await start(root, { config: config(source()) });
+      const environments = await fetch(
+         `${second.baseUrl}/api/v0/environments`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(environments.map((e) => e.name).sort()).toEqual(
+         [ENV, "logs"].sort(),
+      );
+      await stopGracefully(second);
+   }, 300_000);
+
    it("rejects creating an environment named logs over the API", async () => {
       const { dir: root, cleanup } = tempDir("logs-component-api-");
       cleanups.push(cleanup);

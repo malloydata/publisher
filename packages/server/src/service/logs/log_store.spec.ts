@@ -244,26 +244,31 @@ describe("logs store", () => {
       ).toBe(1);
    });
 
-   it("keeps JSON, arrays and text holding Malloy's statement separator intact", async () => {
-      await exporter.attach(await LocalSink.open(db));
-      const awkward = `it's ${DUCKDB_STATEMENT_SEPARATOR} done \\ "quoted" é`;
-      emit("publisher.build_run", {
-         "publisher.build_run.run_id": awkward,
-         "publisher.build_run.counts": jsonAttribute({
+   // The separator starts with two dashes; more in front of it must not
+   // leave a whole separator behind once it is cut.
+   it.each(["", "-", "--", "---"])(
+      "keeps JSON and text holding Malloy's statement separator intact, with %p more dashes before it",
+      async (dashes) => {
+         await exporter.attach(await LocalSink.open(db));
+         const awkward = `it's ${dashes}${DUCKDB_STATEMENT_SEPARATOR} done \\ "quoted" é`;
+         emit("publisher.build_run", {
+            "publisher.build_run.run_id": awkward,
+            "publisher.build_run.counts": jsonAttribute({
+               built: 2,
+               note: awkward,
+            }),
+         });
+         await flush();
+         const [row] = await rows(
+            `SELECT run_id, counts::VARCHAR AS counts FROM "server"."build_run"`,
+         );
+         expect(row.run_id).toBe(awkward);
+         expect(JSON.parse(String(row.counts))).toEqual({
             built: 2,
             note: awkward,
-         }),
-      });
-      await flush();
-      const [row] = await rows(
-         `SELECT run_id, counts::VARCHAR AS counts FROM "server"."build_run"`,
-      );
-      expect(row.run_id).toBe(awkward);
-      expect(JSON.parse(String(row.counts))).toEqual({
-         built: 2,
-         note: awkward,
-      });
-   });
+         });
+      },
+   );
 
    it("prunes only its own tables, by age, and leaves another schema alone", async () => {
       const sink = await LocalSink.open(db);
