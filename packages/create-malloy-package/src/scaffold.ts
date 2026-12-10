@@ -1759,6 +1759,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--retrieval-embedding-credential-file",
    "--retrieval-llm-credential-file",
    "--mcp-app-origin",
+   "--logs-retention-days",
    "--duckdb-threads",
    "--duckdb-sessions-per-destination",
    "--duckdb-destination-memory-limit",

@@ -894,6 +894,18 @@ function buildCoreEntry(
    return dialect.coreEntry(connection, environmentPath);
 }
 
+/**
+ * DuckDB files the server itself writes (the logs store), by absolute path.
+ * An environment `duckdb` connection on one of them is exempt from the rule
+ * that a DuckDB connection declares attachedDatabases or setupSQL.
+ */
+const publisherOwnedDuckDBFiles = new Set<string>();
+
+/** Mark `databasePath` as a DuckDB file the server owns; see {@link publisherOwnedDuckDBFiles}. */
+export function registerPublisherOwnedDuckDBFile(databasePath: string): void {
+   publisherOwnedDuckDBFiles.add(databasePath);
+}
+
 export function assembleEnvironmentConnections(
    connections: ApiConnection[] = [],
    environmentPath = "",
@@ -926,18 +938,22 @@ export function assembleEnvironmentConnections(
             `${refusal} Publisher will not attach a database under it.`,
          );
       }
-      validateConnectionShape(connection, origin);
+      const isDuckLake = connection.type === "ducklake";
+      const isDuckdb = connection.type === "duckdb";
+      const databasePath = isDuckdb
+         ? path.join(environmentPath, `${connection.name}.duckdb`)
+         : undefined;
+      // A file Publisher owns (the logs store) needs no setup to be useful:
+      // the server writes it. Every other DuckDB connection must declare one.
+      if (!(databasePath && publisherOwnedDuckDBFiles.has(databasePath))) {
+         validateConnectionShape(connection, origin);
+      }
       warnOnConnectionQueryMetadata(connection);
 
       const apiConnection = cloneApiConnection(connection);
       apiConnection.attributes = getStaticConnectionAttributes(connection.type);
       const attachedDatabases =
          connection.duckdbConnection?.attachedDatabases ?? [];
-      const isDuckLake = connection.type === "ducklake";
-      const isDuckdb = connection.type === "duckdb";
-      const databasePath = isDuckdb
-         ? path.join(environmentPath, `${connection.name}.duckdb`)
-         : undefined;
 
       metadata.set(connection.name, {
          apiConnection,

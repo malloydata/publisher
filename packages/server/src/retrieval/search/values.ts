@@ -5,8 +5,9 @@
  * The lookup query behind value search: "which string does the data store for
  * what the user typed?" ("Home Gardeners" -> `Home Gardeners (In-Season)` on
  * `segment_name`). It reads a dimension's distinct values with a bounded
- * `group_by` through the NORMAL query path (`Model.runQuery`, the call
- * `execute_query` makes). The engine's value index (../index/values_index.ts)
+ * `group_by` through the NORMAL query path (`QueryUseCase`, the one
+ * `execute_query` runs through), so it carries the connection's
+ * query-metadata layers and is cancelled with its caller. The engine's value index (../index/values_index.ts)
  * and its response step (./respond.ts) both read through it.
  *
  * Why that shape: a value is data, and data has a gate. Going through the
@@ -18,23 +19,19 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import {
-   type AccessIdentity,
-   type QueryAudit,
-   runUnrecorded,
-   withAccessRecord,
-} from "../../service/access_record";
+import type { AccessIdentity } from "../../service/access_record";
 import { quotedIdentifier, stringLiteral } from "../../service/malloy_text";
 import type { PackageLookup } from "../../service/environment_ports";
-import { QueryPrivileges } from "../../service/model_query_request";
-import { runWithQueryTimeout } from "../../query_timeout";
-import { ModelNotFoundError } from "../../errors";
 import type { Environment } from "../../service/environment";
 import type { Model } from "../../service/model";
 import type { Package } from "../../service/package";
-import { resolveQueryModel } from "../../service/run_model_query";
 import type { SearchErrorDetails } from "../model/types";
 import type { QuerySlots } from "../../query_concurrency";
+import {
+   QueryUseCase,
+   REST_QUERY_OPTIONS,
+   resolveCommandModel,
+} from "../../usecases/query";
 
 /**
  * The model a value lookup queries, or why there is none: `error` is the
@@ -54,38 +51,13 @@ export type QueryModelResolver = (
 
 /**
  * What a value lookup runs on: the query-slot pool it takes a slot from, and
- * the resolver of the model it queries (undefined: the plain resolver). The
+ * the resolver of the model it queries (undefined: the query path's own). The
  * RetrievalRegistry is one.
  */
 export interface ValueQueryDeps {
    readonly querySlots: QuerySlots;
    readonly queryModelResolver: QueryModelResolver | undefined;
 }
-
-/**
- * The resolver with no adapter installed: a failure is its own error, unworded.
- * The composition root gives the RetrievalRegistry the MCP tools' resolver, whose
- * refusal is worded the way execute_query words it, because a value lookup's
- * refusal reaches the agent in a get_context warning.
- */
-const plainQueryModelResolver: QueryModelResolver = async (
-   environmentStore,
-   environmentName,
-   packageName,
-   modelPath,
-) => {
-   const { environment, pkg, model } = await resolveQueryModel(
-      environmentStore,
-      { environmentName, packageName, modelPath },
-   );
-   if (!model || model.getType() === "notebook") {
-      throw new ModelNotFoundError(
-         `model '${modelPath}' in package '${packageName}' for environment '${environmentName}' not found`,
-      );
-   }
-   await model.getModel();
-   return { model, environment, pkg };
-};
 
 /** What one lookup query returns. */
 interface DistinctValues {
@@ -112,6 +84,8 @@ interface ValueFetchRequest {
    timeoutMs: number;
    /** Who asked, from the request headers, for the access record. */
    identity?: AccessIdentity;
+   /** Aborted when the caller goes away: cancels the lookup. */
+   clientSignal?: AbortSignal;
 }
 
 export type ValueFetcher = (
@@ -151,6 +125,8 @@ interface DistinctValueQuery {
    routeLabel: string;
    /** Who asked, from the request headers, for the access record. */
    identity?: AccessIdentity;
+   /** Aborted when the caller goes away: cancels the lookup. */
+   clientSignal?: AbortSignal;
    /** The system's own read (the index build): no caller, so no access record. */
    system?: boolean;
    /**
@@ -194,88 +170,75 @@ export async function queryDistinctValues(
          "Only the index build reads a keyed source's values, and only with the givens that name its keys",
       );
    }
+   const { queryModelResolver } = deps;
    let refusal: SearchErrorDetails | undefined;
-   const queryModelResolver =
-      deps.queryModelResolver ?? plainQueryModelResolver;
+   // Each segment of a member's path is quoted on its own:
+   // `delivery.city` quoted whole is one name that does not exist.
+   const dim =
+      typeof request.dimension === "string"
+         ? quotedIdentifier(request.dimension)
+         : request.dimension.map(quotedIdentifier).join(".");
+   const where = request.stem
+      ? `${dim} != null and lower(${dim}) ~ ${stringLiteral(`%${request.stem}%`)}`
+      : `${dim} != null`;
+   // One row past the limit, to tell a full page from a truncated one.
+   const limit = Math.trunc(request.limit) + 1;
+   const keys = (request.partitionColumns ?? []).map(
+      (column, i) =>
+         `, k${i} is ${column.split(".").map(quotedIdentifier).join(".")}`,
+   );
+   const groupBy = `group_by: v is ${dim}${keys.join("")}`;
+   const body = request.counted
+      ? `where: ${where} ${groupBy} aggregate: n is count() order_by: n desc limit: ${limit}`
+      : `where: ${where} ${groupBy} limit: ${limit}`;
    try {
-      const run = async (audit: QueryAudit) => {
-         const found = await queryModelResolver(
-            request.environmentStore,
-            request.environmentName,
-            request.packageName,
-            request.modelPath,
-         );
-         if ("error" in found) {
-            refusal = found.error;
-            throw found.cause;
-         }
-         const version = found.pkg.getVersionId();
-         if (version) audit.version = version;
-         // Each segment of a member's path is quoted on its own:
-         // `delivery.city` quoted whole is one name that does not exist.
-         const dim =
-            typeof request.dimension === "string"
-               ? quotedIdentifier(request.dimension)
-               : request.dimension.map(quotedIdentifier).join(".");
-         const where = request.stem
-            ? `${dim} != null and lower(${dim}) ~ ${stringLiteral(`%${request.stem}%`)}`
-            : `${dim} != null`;
-         // One row past the limit, to tell a full page from a truncated one.
-         const limit = Math.trunc(request.limit) + 1;
-         const keys = (request.partitionColumns ?? []).map(
-            (column, i) =>
-               `, k${i} is ${column.split(".").map(quotedIdentifier).join(".")}`,
-         );
-         const groupBy = `group_by: v is ${dim}${keys.join("")}`;
-         const body = request.counted
-            ? `where: ${where} ${groupBy} aggregate: n is count() order_by: n desc limit: ${limit}`
-            : `where: ${where} ${groupBy} limit: ${limit}`;
-         const query = `run: ${quotedIdentifier(request.source)} -> { ${body} }`;
-         // The index build sends one set of givens to every model in the
-         // package, and Malloy refuses a given the model does not declare, so
-         // each model gets only its own. A caller's givens go as sent.
-         const givens = request.system
-            ? declaredOnly(request.givens, found.model.getGivens())
-            : request.givens;
-         const slot = deps.querySlots.tryAcquire(request.routeLabel);
-         try {
-            const { compactResult } = await runWithQueryTimeout(
-               (signal) =>
-                  found.model.runQuery(
-                     audit,
-                     {
-                        query,
-                        filterParams: request.filterParams,
-                        givens: givens as
-                           | Record<string, GivenValue>
-                           | undefined,
-                        abortSignal: signal,
-                        responseShape: "compact",
-                     },
-                     // MCP sends no #(authorize) bypass, ever; nor does value search.
-                     QueryPrivileges.none,
-                  ),
-               request.timeoutMs,
-            );
-            return compactResult as unknown as Array<Record<string, unknown>>;
-         } finally {
-            slot.release();
-         }
-      };
-      return request.system
-         ? await runUnrecorded(run)
-         : await withAccessRecord(
-              {
-                 environment: request.environmentName,
-                 package: request.packageName,
-                 modelPath: request.modelPath,
-                 requestedSource: request.source,
-                 adHoc: true,
-                 ...request.identity,
-              },
-              undefined,
-              run,
-           );
+      return await new QueryUseCase(
+         request.environmentStore,
+         deps.querySlots,
+      ).run(
+         {
+            environmentName: request.environmentName,
+            packageName: request.packageName,
+            modelPath: request.modelPath,
+            // Recorded as the source the lookup enters; the text names it.
+            recordedSource: request.source,
+            query: `run: ${quotedIdentifier(request.source)} -> { ${body} }`,
+            filterParams: request.filterParams,
+            givens: request.givens as Record<string, GivenValue> | undefined,
+            clientSignal: request.clientSignal,
+            timeoutMs: request.timeoutMs,
+            identity: request.identity ?? {},
+         },
+         {
+            refuseNotebook: true,
+            eagerCompile: true,
+            modelNotFound: REST_QUERY_OPTIONS.modelNotFound,
+            resolveModel: queryModelResolver
+               ? async (environmentStore, command) => {
+                    const found = await queryModelResolver(
+                       environmentStore,
+                       command.environmentName,
+                       command.packageName,
+                       command.modelPath,
+                    );
+                    if ("error" in found) {
+                       refusal = found.error;
+                       throw found.cause;
+                    }
+                    return found;
+                 }
+               : resolveCommandModel,
+            shape: "compact",
+            // MCP sends no #(authorize) bypass, ever; nor does value search.
+            honorBypassAuthorize: false,
+            querySlotLabel: request.routeLabel,
+            noLayersLogMessage:
+               "No query-metadata layers for connection (value search)",
+            system: request.system,
+         },
+         ({ result }) =>
+            result.compactResult as unknown as Array<Record<string, unknown>>,
+      );
    } catch (error) {
       if (refusal) throw new Error(refusal.message);
       throw error;
@@ -307,14 +270,3 @@ export const valueFetcherFor =
          truncated: rows.length > request.limit,
       };
    };
-
-/** `givens` cut to the ones `declared` names; undefined when none are left. */
-function declaredOnly(
-   givens: Record<string, unknown> | undefined,
-   declared: ReadonlyArray<{ name?: string }>,
-): Record<string, unknown> | undefined {
-   if (!givens) return undefined;
-   const names = new Set(declared.map((g) => g.name));
-   const kept = Object.entries(givens).filter(([name]) => names.has(name));
-   return kept.length > 0 ? Object.fromEntries(kept) : undefined;
-}

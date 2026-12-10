@@ -19,6 +19,7 @@
  * resolves the plan, once per file it serves.
  */
 
+import { pathToFileURL } from "node:url";
 import {
    type InfoConnection,
    type LookupConnection,
@@ -197,7 +198,7 @@ async function plan(
    const compiledModel = file.model;
    const explores = compiledModel.explores;
    const source = file.text;
-   const modelUrl = new URL("file://" + file.absolutePath);
+   const modelUrl = pathToFileURL(file.absolutePath);
    const boundary = new BoundaryDescents(options.provisional);
 
    // Every annotation the index refuses, so the load names them all.

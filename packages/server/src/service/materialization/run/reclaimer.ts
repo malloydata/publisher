@@ -82,7 +82,7 @@ import {
    dropStorageTable as dropDestinationTableSql,
    expireGenerationSnapshots,
 } from "./storage_admin";
-import { backupSuffix, stagingSuffix } from "./build_table_names";
+import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
@@ -481,7 +481,7 @@ async function dropStorageTable(
          ...(table.leftoversOf !== undefined
             ? {
                  alsoDrop: [
-                    `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
+                    backupNameOf(table.physicalTableName, table.leftoversOf),
                  ],
               }
             : {}),
@@ -1568,12 +1568,10 @@ export class Reclaimer {
          .find(
             (e) =>
                e.physicalTableName &&
-               [stagingSuffix, backupSuffix].some(
-                  (suffix) =>
+               [stagingNameOf, backupNameOf].some(
+                  (nameOf) =>
                      leafKey(physicalTableName) ===
-                     leafKey(
-                        `${e.physicalTableName}${suffix(e.sourceEntityId)}`,
-                     ),
+                     leafKey(nameOf(e.physicalTableName, e.sourceEntityId)),
                ),
          );
       if (copyOf) {
@@ -1857,10 +1855,10 @@ export class Reclaimer {
             (e) =>
                e.storageDestinationName === destinationName &&
                e.physicalTableName &&
-               [stagingSuffix, backupSuffix].some((suffix) =>
+               [stagingNameOf, backupNameOf].some((nameOf) =>
                   mayBeSameTable(
                      physicalTableName,
-                     `${e.physicalTableName}${suffix(e.sourceEntityId)}`,
+                     nameOf(e.physicalTableName, e.sourceEntityId),
                   ),
                ),
          );
@@ -2014,8 +2012,8 @@ export class Reclaimer {
       // that cannot be dropped is logged and counted as a failed drop.
       if (leftoversOf) {
          for (const copy of [
-            `${physicalTableName}${stagingSuffix(leftoversOf)}`,
-            `${physicalTableName}${backupSuffix(leftoversOf)}`,
+            stagingNameOf(physicalTableName, leftoversOf),
+            backupNameOf(physicalTableName, leftoversOf),
          ]) {
             await DATABASE.drop(tier, { physicalTableName: copy }).catch(
                (err: unknown) => {

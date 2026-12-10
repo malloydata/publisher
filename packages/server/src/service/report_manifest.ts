@@ -23,7 +23,11 @@
  * import: skipped, not an error.
  */
 
-import { isJoined, isSourceDef } from "@malloydata/malloy";
+import {
+   isJoined,
+   isSourceDef,
+   Model as MalloyModel,
+} from "@malloydata/malloy";
 import {
    marksSecure,
    OWNED_RESULT_TAGS,
@@ -34,12 +38,12 @@ import type {
    ModelDef,
    NamedModelObject,
    NamedQueryDef,
+   PreparedQuery,
    TurtleDef,
 } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import { ownModelNoteObjects } from "./annotations";
 import { referencedGivenNames } from "./authorize";
-import { queryGivenUsageIds } from "./governance/ir/prepared_query";
 import {
    dashboardDescriptionNotes,
    isMarkdownNote,
@@ -57,6 +61,7 @@ import {
    type GivenSuggestSpec,
    type MalloyGivenApi,
    collectGivenRefs,
+   givensInReadOrder,
    suggestGivenLookup,
    suggestGivenNames,
    type SuggestGivenLookup,
@@ -521,7 +526,11 @@ export interface ReportModelFacts {
    queries: {
       name: string;
       annotations: string[];
-      /** Names of the givens this query references. */
+      /**
+       * The givens this query reads, through its joins too, in the order it
+       * reads them, by the names this file binds them with (see
+       * `givensInReadOrder`).
+       */
       givens: string[];
       /**
        * The source this query reads, when it reads one BY NAME. A query imported
@@ -541,25 +550,28 @@ export interface ReportModelFacts {
     */
    givens: Map<string, ReportGivenDeclaration>;
    /**
-    * Given names each source view references, keyed by the run expression that
-    * names it (`"orders -> by_month"`, normalized), the form `tiles=[…]`
-    * entries are written in. Reference, not bindability: intersect with
-    * {@link ReportModelFacts.givens} before promising a control. Its key set
-    * doubles as "every view this file can run as a tile" for the lint.
-    */
-   viewGivens: Map<string, string[]>;
-   /**
     * What each tile's COMPILED query reads, keyed by normalized tile
-    * expression; preferred over {@link viewGivens} wherever present. Absent for
-    * a tile that did not compile, and entirely when the caller compiled
-    * nothing (a test, a sync reader). See `Model.getCompiledReportModelFacts`.
+    * expression. The only answer for a `source -> view` tile: what a view reads
+    * is known only once it compiles. Absent for a tile that did not compile,
+    * and entirely when the caller compiled nothing (a test, a sync reader). See
+    * `Model.getCompiledReportModelFacts`.
     */
    compiledTileGivens?: Map<string, CompiledTileGivens>;
    /**
-    * Annotation texts on each source view, keyed like
-    * {@link ReportModelFacts.viewGivens}: the per-tile layout tags. Raw rather
-    * than a {@link ReportTileLayout}, because the lint reports values the
-    * reader drops.
+    * The ORDER a `source -> view` tile's controls take, keyed like
+    * {@link viewAnnotations}: first use, the source's `where:` before the
+    * view's own. Never which givens a view reads (that is
+    * {@link compiledTileGivens}); a given missing here goes last. The SDK's
+    * builder orders its live row by the same rule (`reportGivenOrder.json`).
+    */
+   viewGivenOrder?: Map<string, string[]>;
+   /**
+    * Annotation texts on each source view, keyed by the run expression that
+    * names it (`"orders -> by_month"`, normalized), the form `tiles=[…]`
+    * entries are written in: the per-tile layout tags. Raw rather than a
+    * {@link ReportTileLayout}, because the lint reports values the reader
+    * drops. Its key set doubles as "every view this file can run as a tile"
+    * for the lint.
     */
    viewAnnotations: Map<string, string[]>;
    /**
@@ -583,7 +595,11 @@ export interface ReportModelFacts {
 
 /** The givens one compiled tile query depends on. */
 export interface CompiledTileGivens {
-   /** Malloy's `givenUsage`: every given the query reads, joins and dimensions included. */
+   /**
+    * Every given the query reads, joins and dimensions included, by the names
+    * this file binds; one it does not surface by its declared name (only the
+    * lint uses those). See `givensInReadOrder`.
+    */
    reads: string[];
    /**
     * Givens the run target's `#(authorize)`/`#(access_filter)` gates read.
@@ -624,9 +640,10 @@ export function normalizeTileExpression(tile: string): string {
 
 /**
  * Read the report-relevant facts off a compiled model: given declarations from
- * `ModelDef.givens` and each named query's `givenUsage`. Source views get the
- * same answer by walking (`collectGivenRefs`), since a `TurtleDef` carries no
- * `givenUsage`.
+ * `ModelDef.givens`, named by `Model.givens` where this file surfaces them, and
+ * each named query's `PreparedQuery.givens`. What a source view reads is left
+ * to its compile ({@link compileTileGivens}): Malloy answers it only for a
+ * query.
  *
  * `surfacedGivenNames` narrows the registry to what this file can be run with
  * ({@link ReportModelFacts.givens}).
@@ -643,14 +660,21 @@ export function readReportModelFacts(
    gatesBySource?: ReadonlyMap<string, readonly string[]>,
 ): ReportModelFacts {
    const registry = modelDef.givens ?? {};
+   const model = new MalloyModel(modelDef, [], []);
+   // A given renamed on import (`import { H is G }`) is bound as `H`; the
+   // registry holds its declaration, which still reads `G`.
+   const surfaceName = new Map(
+      Array.from(model.givens.values()).map((given) => [given.id, given.name]),
+   );
    const surfaced = new Set(surfacedGivenNames);
    const givens = new Map<string, ReportGivenDeclaration>();
-   for (const given of Object.values(registry)) {
-      if (!surfaced.has(given.name)) continue;
+   for (const [id, given] of Object.entries(registry)) {
+      const name = surfaceName.get(id) ?? given.name;
+      if (!surfaced.has(name)) continue;
       const type = given.type;
       const isFilter = type.type === "filter expression";
-      givens.set(given.name, {
-         name: given.name,
+      givens.set(name, {
+         name,
          type: isFilter ? `filter<${type.filterType}>` : type.type,
          // Raw as declared; `givenSpec` unwraps a filter literal when it publishes.
          default: given.defaultText,
@@ -667,22 +691,22 @@ export function readReportModelFacts(
 
    const isNamedQuery = (obj: NamedModelObject): obj is NamedQueryDef =>
       obj.type === "query";
-   const queries = Object.values(modelDef.contents)
-      .filter(isNamedQuery)
-      .map((query) => ({
+   const queries = Object.entries(modelDef.contents)
+      .filter((entry): entry is [string, NamedQueryDef] =>
+         isNamedQuery(entry[1]),
+      )
+      .map(([key, query]) => ({
          name: query.as || query.name,
          annotations: [
             ...(query.annotations?.blockNotes ?? []),
             ...(query.annotations?.notes ?? []),
          ].map((note) => note.text),
-         givens: (query.givenUsage ?? [])
-            .map((usage) => registry[usage.id]?.name)
-            .filter((name): name is string => name !== undefined),
+         givens: givensInReadOrder(model.getPreparedQueryByName(key)),
          sourceName:
             typeof query.structRef === "string" ? query.structRef : undefined,
       }));
 
-   const viewGivens = new Map<string, string[]>();
+   const viewGivenOrder = new Map<string, string[]>();
    const viewAnnotations = new Map<string, string[]>();
    const sourceFields = new Map<string, Set<string>>();
    const drills: ReportDrill[] = [];
@@ -691,12 +715,11 @@ export function readReportModelFacts(
       const sourceName = obj.as || obj.name;
       const fieldNames = new Set<string>();
       sourceFields.set(sourceName, fieldNames);
-
-      // A source-level `where:` reading a given scopes every view of the source
-      // but sits outside each view's pipeline; without unioning it in, a tile
-      // would show no control while silently filtered by the given's default.
-      const sourceGivens = new Set<string>();
-      collectGivenRefs(obj.filterList, sourceGivens);
+      // MALLOY-GAP: `PreparedQuery.givens` is in declaration order, and the
+      // control row is ordered by first use, which only the IR shows. Order
+      // only: what a view reads comes from its compile.
+      const sourceOrder = new Set<string>();
+      collectGivenRefs(obj.filterList, sourceOrder);
 
       for (const field of obj.fields) {
          const fieldName = field.as || field.name;
@@ -709,12 +732,12 @@ export function readReportModelFacts(
             }
          }
          if (field.type === "turtle") {
-            const refs = new Set(sourceGivens);
-            collectGivenRefs((field as TurtleDef).pipeline, refs);
             const key = normalizeTileExpression(
                `${sourceName} -> ${fieldName}`,
             );
-            viewGivens.set(key, Array.from(refs));
+            const order = new Set(sourceOrder);
+            collectGivenRefs((field as TurtleDef).pipeline, order);
+            viewGivenOrder.set(key, Array.from(order));
             viewAnnotations.set(
                key,
                [
@@ -745,7 +768,7 @@ export function readReportModelFacts(
       descriptionNotes: dashboardDescriptionNotes(modelNotes),
       queries,
       givens,
-      viewGivens,
+      viewGivenOrder,
       viewAnnotations,
       sourceFields,
       drills,
@@ -822,9 +845,10 @@ function tagTextArray(
  * resolve the tile.
  *
  * Its compiled query answers first ({@link CompiledTileGivens}). Without one,
- * the static walk covers `source -> view` and a bare named query, and leaves
- * anything else absent rather than guessing; a consumer then sends the whole
- * control row, which is safe since an unreferenced given is ignored.
+ * a bare named query still answers from its own `PreparedQuery.givens`, and
+ * anything else (a view, a refinement) is left absent rather than guessed; a
+ * consumer then sends the whole control row, which is safe since an
+ * unreferenced given is ignored.
  */
 function resolveTileGivens(
    tile: string,
@@ -873,14 +897,13 @@ function referencedTileGivens(
    facts: ReportModelFacts,
 ): string[] | undefined {
    const normalized = normalizeTileExpression(tile);
-   const statically =
-      facts.viewGivens.get(normalized) ??
-      facts.queries.find((query) => query.name === normalized)?.givens;
+   const named = facts.queries.find((query) => query.name === normalized);
    const compiled = facts.compiledTileGivens?.get(normalized)?.reads;
-   if (!compiled) return statically;
-   // Ordered as the static walk was, so the control row a tile feeds keeps its order.
+   if (!compiled) return named?.givens;
+   // Ordered by first use, so the control row a tile feeds keeps its order.
+   const order = facts.viewGivenOrder?.get(normalized) ?? named?.givens;
    const rank = (name: string) => {
-      const at = statically?.indexOf(name) ?? -1;
+      const at = order?.indexOf(name) ?? -1;
       return at === -1 ? Number.MAX_SAFE_INTEGER : at;
    };
    return [...compiled].sort((a, b) => rank(a) - rank(b));
@@ -1376,6 +1399,7 @@ export function lintReport(
       if (!parts) continue;
       const resolved =
          referencedTileGivens(tile, facts) !== undefined ||
+         facts.viewAnnotations.has(normalizeTileExpression(tile)) ||
          ("name" in parts &&
             facts.queries.some((query) => query.name === parts.name));
       if (
@@ -1811,46 +1835,40 @@ export function lintSelfDrills(
 
 /**
  * What each tile's COMPILED query reads, keyed by normalized tile expression.
- * A tile that does not compile is left out and keeps the static answer; one in
- * `skip` is never compiled, so a caller who may not read it gets no diagnostic.
- * `onPrepared` sees each compiled tile, for a caller that gates on it.
+ * A tile that does not compile is left out, so it has no answer (a bare named
+ * query keeps its own); one in `skip` is never compiled, so a caller who may
+ * not read it gets no diagnostic. `onPrepared` sees each compiled tile, for a
+ * caller that gates on it.
  */
 export async function compileTileGivens(
    tiles: readonly string[],
    materializer: {
-      loadQuery(text: string): { getPreparedQuery(): Promise<unknown> };
+      loadQuery(text: string): { getPreparedQuery(): Promise<PreparedQuery> };
    },
-   fallbackRegistry: ModelDef["givens"] | undefined,
    gatesOf: (sourceName: string) => readonly string[] | undefined,
    skip?: ReadonlySet<string>,
-   onPrepared?: (tile: string, prepared: unknown) => Promise<void>,
+   onPrepared?: (tile: string, prepared: PreparedQuery) => Promise<void>,
    onCompileError?: (tile: string, error: unknown) => void,
 ): Promise<Map<string, CompiledTileGivens>> {
    const compiled = new Map<string, CompiledTileGivens>();
    for (const tile of tiles) {
       const key = normalizeTileExpression(tile);
       if (compiled.has(key) || skip?.has(key)) continue;
-      let prepared: {
-         _query?: { givenUsage?: { id: string }[]; structRef?: unknown };
-         _modelDef?: ModelDef;
-      };
+      let prepared: PreparedQuery;
       try {
-         prepared = (await materializer
+         prepared = await materializer
             // malloy-text: a report tile's query, the author's Malloy, run as written
             .loadQuery(`run: ${tile}`)
-            .getPreparedQuery()) as typeof prepared;
+            .getPreparedQuery();
       } catch (error) {
          onCompileError?.(tile, error);
          continue;
       }
       await onPrepared?.(tile, prepared);
-      const usage = queryGivenUsageIds(prepared);
-      if (!usage) continue;
-      const registry = prepared._modelDef?.givens ?? fallbackRegistry ?? {};
-      const reads = usage
-         .map((id) => registry[id]?.name)
-         .filter((name): name is string => name !== undefined);
-      const target = prepared._query?.structRef;
+      const reads = givensInReadOrder(prepared);
+      // MALLOY-GAP: no public API names a query's run target (a future
+      // `PreparedQuery` accessor); the gates are keyed by that source's name.
+      const target: unknown = prepared._query.structRef;
       const sourceName =
          typeof target === "string"
             ? target

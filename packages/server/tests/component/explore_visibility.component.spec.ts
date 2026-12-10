@@ -472,6 +472,45 @@ export { customers }`,
       }
    });
 
+   it("the model GET keys a renamed export by the source it declares", async () => {
+      // `orders` here is base.malloy's `internal_orders`. base.malloy's own
+      // `orders`, imported as `base_orders`, is not exported.
+      writeManifest({});
+      fs.writeFileSync(
+         path.join(tempDir, "base.malloy"),
+         `source: orders is duckdb.sql("select 2 as secret_id")
+source: internal_orders is duckdb.sql("select 1 as id")`,
+      );
+      fs.writeFileSync(
+         path.join(tempDir, "index.malloy"),
+         `import { orders is internal_orders } from "base.malloy"
+import { base_orders is orders } from "base.malloy"
+export { orders }`,
+      );
+      const { malloyConfig, duckdb } = duckdbMalloyConfig();
+      try {
+         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const response = (await pkg.getModel("index.malloy")!.getModel()) as {
+            modelDef?: string;
+         };
+         const modelDef = JSON.parse(response.modelDef ?? "{}") as {
+            contents: Record<string, { sourceID?: string }>;
+            sourceRegistry?: Record<string, unknown>;
+         };
+         const registered = Object.keys(modelDef.sourceRegistry ?? {}).map(
+            (key) => key.slice(0, key.indexOf("@")),
+         );
+         expect(registered).toEqual(["internal_orders"]);
+         expect(modelDef.contents.orders?.sourceID).toStartWith(
+            "internal_orders@",
+         );
+         expect(Object.keys(modelDef.contents)).toEqual(["orders"]);
+         expect(response.modelDef).not.toContain("secret_id");
+      } finally {
+         await duckdb.close();
+      }
+   });
+
    it("the model GET shows only what the surface publishes", async () => {
       // index.malloy imports base.malloy whole, so its compiled model carries
       // `hidden` too. The GET must not name it, in any field.
