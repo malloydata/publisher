@@ -2342,7 +2342,7 @@ export class OffSurfaceError extends NotQueryableError {
    }
 }
 
-/** A test run (`GET …/testRuns/{runId}`) this server does not hold. */
+/** A test run (`GET …/test-runs/{runId}`) this server does not hold. */
 export class TestRunNotFoundError extends Error {
    get kind(): "test_run_not_found" {
       return "test_run_not_found";

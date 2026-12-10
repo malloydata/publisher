@@ -76,6 +76,7 @@ import {
    TEST_FILE_SUFFIX,
 } from "./test_files";
 import { authoredNotes } from "../annotation_near_miss";
+import { modelDefOf } from "../governance/ir/compiled_model";
 import { readTestNotes } from "./test_discovery";
 
 /** The tests a compiled model declares in its own file. */
@@ -540,7 +541,7 @@ async function discoverOnFixtures(
          try {
             const model = await runtime.loadModel(url).getModel();
             plan.models.push(
-               discovered(rel, model._modelDef, (f) =>
+               discovered(rel, modelDefOf(model), (f) =>
                   problems.push({
                      severity: "error",
                      code: f.code,
@@ -1342,7 +1343,7 @@ function truncate(text: string, max: number): string {
    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** A data run of one package a serving server holds (`POST …/testRuns`). */
+/** A data run of one package a serving server holds (`POST …/test-runs`). */
 export interface DataRunRequest {
    environment: string;
    packageName: string;

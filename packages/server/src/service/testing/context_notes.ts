@@ -5,7 +5,7 @@
  * What `get_context` says about a package's latest data run (D5): every
  * reader-facing test that failed or did not run, as a warning an agent
  * carries into its answer. A maintainer-facing result stays on the package's
- * warnings and `GET …/testResults`. Counts and codes only, never a value.
+ * warnings and `GET …/test-results`. Counts and codes only, never a value.
  */
 
 import { testResults } from "./results_store";

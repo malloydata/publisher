@@ -4,7 +4,7 @@
 /**
  * Fixture sets: the hermetic mechanism (testing design, 3.2).
  *
- *     tests/fixtures/<set>/<connection>.<table>.csv     (or .parquet, .json)
+ *     tests/fixtures/<set>/<connection>.<handle>.csv     (or .parquet, .json)
  *     tests/fixtures/<set>/fixture-set.json             (optional)
  *
  * A fixture run replaces each connection a package reads with an in-process
@@ -108,7 +108,7 @@ export function readFixtureSets(packageDir: string): {
                set: set.name,
                file: full,
                code: "fixture-name-invalid",
-               message: `${file} is not named <connection>.<table>${ext}, so no connection reads it`,
+               message: `${file} is not named <connection>.<handle>${ext}, so no connection reads it`,
             });
             continue;
          }
@@ -134,7 +134,7 @@ export function readFixtureSets(packageDir: string): {
             problems.push({
                set: set.name,
                code: "fixture-default-invalid",
-               message: `fixture-set.json gives defaults for "${table}", which is not named <connection>.<table>`,
+               message: `fixture-set.json gives defaults for "${table}", which is not named <connection>.<handle>`,
             });
          }
       }
@@ -291,7 +291,7 @@ export async function buildFixtureDatabases(
          if (parts.length < 2) {
             problems.push({
                code: "fixture-name-invalid",
-               message: `fixture_rows names table "${inline.table}", which is not <connection>.<table>`,
+               message: `fixture_rows names table "${inline.table}", which is not <connection>.<handle>`,
             });
             continue;
          }

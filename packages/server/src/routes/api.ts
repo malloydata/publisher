@@ -985,7 +985,7 @@ function registerTestRoutes(
    { testRunService }: AppServices,
 ): void {
    app.post(
-      `${pkg}/testRuns`,
+      `${pkg}/test-runs`,
       apiRoute(
          (req) =>
             testRunService.start(
@@ -1001,7 +1001,7 @@ function registerTestRoutes(
       ),
    );
    app.get(
-      `${pkg}/testRuns/:runId`,
+      `${pkg}/test-runs/:runId`,
       apiRoute(async (req) =>
          testRunService.get(
             req.params.environmentName,
@@ -1015,7 +1015,7 @@ function registerTestRoutes(
       ),
    );
    app.get(
-      `${pkg}/testResults`,
+      `${pkg}/test-results`,
       apiRoute((req) =>
          testRunService.latest(
             req.params.environmentName,

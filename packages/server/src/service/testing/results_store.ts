@@ -3,7 +3,7 @@
 
 /**
  * The latest result of every test, per package version (docs/testing.md,
- * "Results"; open question 6, option b): what `GET …/testResults`, the
+ * "Results"; open question 6, option b): what `GET …/test-results`, the
  * package's warnings and `get_context` read. A standalone server keeps it in
  * memory and in one JSON file per package version under its root, so a
  * restart keeps the last results. A hosted deployment with several replicas

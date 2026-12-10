@@ -4554,7 +4554,7 @@ paths:
         "410":
           $ref: "#/components/responses/Gone"
 
-  /environments/{environmentName}/packages/{packageName}/testRuns:
+  /environments/{environmentName}/packages/{packageName}/test-runs:
     post:
       tags:
         - tests
@@ -4602,7 +4602,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /environments/{environmentName}/packages/{packageName}/testRuns/{runId}:
+  /environments/{environmentName}/packages/{packageName}/test-runs/{runId}:
     get:
       tags:
         - tests
@@ -4637,7 +4637,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /environments/{environmentName}/packages/{packageName}/testResults:
+  /environments/{environmentName}/packages/{packageName}/test-results:
     get:
       tags:
         - tests

@@ -204,7 +204,7 @@ afterAll(async () => {
 
 async function finished(runId: string, headers: Record<string, string> = {}) {
    for (let i = 0; i < 120; i++) {
-      const { body } = await json(`${rest}${BASE}/testRuns/${runId}`, {
+      const { body } = await json(`${rest}${BASE}/test-runs/${runId}`, {
          headers,
       });
       if (body.status !== "running") return body;
@@ -216,7 +216,7 @@ async function finished(runId: string, headers: Record<string, string> = {}) {
 describe("data runs on a serving server (e2e)", () => {
    it("runs a package version's data tests over REST and finds the duplicate order", async () => {
       // The data-management bypass a system test runs through (D6).
-      const started = await json(`${rest}${BASE}/testRuns`, {
+      const started = await json(`${rest}${BASE}/test-runs`, {
          method: "POST",
          headers: { "x-publisher-bypass-authorize": BYPASS_SECRET },
          body: JSON.stringify({ seed: 3 }),
@@ -273,7 +273,7 @@ describe("data runs on a serving server (e2e)", () => {
    }, 60_000);
 
    it("keeps the latest result of each test, with no row value in it", async () => {
-      const { status, body } = await json(`${rest}${BASE}/testResults`);
+      const { status, body } = await json(`${rest}${BASE}/test-results`);
       expect(status).toBe(200);
       expect(body.versionId).toBe("1.0.0");
       const unique = body.results.find((r: any) => r.name === "orders.unique");
@@ -313,7 +313,7 @@ describe("data runs on a serving server (e2e)", () => {
    }, 30_000);
 
    it("runs a system test on a gated source only with the bypass, as any query", async () => {
-      const started = await json(`${rest}${BASE}/testRuns`, {
+      const started = await json(`${rest}${BASE}/test-runs`, {
          method: "POST",
          body: JSON.stringify({ select: ["gated_orders.*"] }),
       });
@@ -330,17 +330,17 @@ describe("data runs on a serving server (e2e)", () => {
       );
       // A run with less than the bypass does not replace what readers see.
       expect(run.recorded).toBe(false);
-      const latest = await json(`${rest}${BASE}/testResults`);
+      const latest = await json(`${rest}${BASE}/test-results`);
       expect(
          latest.body.results.find((r: any) => r.name === "gated_orders.rows"),
       ).toMatchObject({ status: "passed" });
    }, 60_000);
 
    it("shows a bypass run's detail only to a reader presenting the bypass", async () => {
-      const withBypass = await json(`${rest}${BASE}/testRuns/${firstRunId}`, {
+      const withBypass = await json(`${rest}${BASE}/test-runs/${firstRunId}`, {
          headers: { "x-publisher-bypass-authorize": BYPASS_SECRET },
       });
-      const without = await json(`${rest}${BASE}/testRuns/${firstRunId}`);
+      const without = await json(`${rest}${BASE}/test-runs/${firstRunId}`);
       const detailOf = (body: any) =>
          body.results.filter((r: any) => r.detail !== undefined).length;
       expect(detailOf(withBypass.body)).toBeGreaterThan(0);

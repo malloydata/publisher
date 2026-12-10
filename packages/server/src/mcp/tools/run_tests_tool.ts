@@ -42,7 +42,7 @@ const runTestsShape = {
 const RUN_TESTS_DESCRIPTION = `Run a package's data tests (its #(test) notes with on="data" or on="both") against its real connections, and report each test's result. Use it to check a package's data before you rely on it, or after its data changed.
 
 ## Behavior
-Tests run with the givens you pass and no authorize bypass, which MCP does not accept: a test that runs as the system (the default for a field, source or use= test) on a source gated by #(authorize) reports not_run with reason no-bypass, and runs over REST with the bypass header (POST …/testRuns) or in CI. Every test on an ungated source runs. Fixture tests run in CI (publisher --check --check-tests), not on a server. A run here reports to you only: the package's latest results, which get_context and the package's warnings read, are set by a REST run with the bypass header.
+Tests run with the givens you pass and no authorize bypass, which MCP does not accept: a test that runs as the system (the default for a field, source or use= test) on a source gated by #(authorize) reports not_run with reason no-bypass, and runs over REST with the bypass header (POST …/test-runs) or in CI. Every test on an ungated source runs. Fixture tests run in CI (publisher --check --check-tests), not on a server. A run here reports to you only: the package's latest results, which get_context and the package's warnings read, are set by a REST run with the bypass header.
 
 ## Response
 The run: status (passed, failed, error, or running when it took longer than ${WAIT_MS / 1000}s: call again with its runId), counts by status, and one result per test with its name, subject, status, failures, severity and message. Results carry counts and codes, never row values.`;

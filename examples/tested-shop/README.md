@@ -38,8 +38,8 @@ line in `models/orders.malloy`, and run again.
 ## On a server
 
 A serving server runs the same model's data tests against its real `shop`
-connection: `POST …/packages/tested-shop/testRuns` starts a run,
-`GET …/testResults` reads the latest result of each test, and a failure shows
+connection: `POST …/packages/tested-shop/test-runs` starts a run,
+`GET …/test-results` reads the latest result of each test, and a failure shows
 up in the package's warnings and, for a reader-facing test, in `get_context`
 ([docs/testing.md](../../docs/testing.md#on-a-server)). To watch it end to
 end, the server's own spec serves this package over a DuckDB warehouse with a

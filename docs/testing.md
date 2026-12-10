@@ -16,7 +16,7 @@ The run is hermetic by default. Every connection the config names is replaced
 by an in-process DuckDB connection of the same name, loaded from the package's
 fixture files, so CI needs no credentials and no warehouse. The same tests can
 run against real data with `--check-tests-on data`, or on a serving server
-with `POST …/testRuns` and MCP `run_tests` ([On a server](#on-a-server)). A
+with `POST …/test-runs` and MCP `run_tests` ([On a server](#on-a-server)). A
 table a build writes is tested before it serves ([The build
 gate](#the-build-gate)).
 
@@ -187,13 +187,18 @@ by name (`"orders.customer.join_one": { "severity": "warn" }`).
 tests/
   fixtures/
     small_shop/                 # a fixture set
-      shop.orders.csv           # <connection>.<table>.csv, .parquet or .json
+      shop.orders.csv           # <connection>.<handle>.csv, .parquet or .json
       shop.analytics.rates.csv  # a schema-qualified table: shop.table('analytics.rates')
       fixture-set.json          # optional
   expected/
     revenue_by_region.csv       # golden files
 orders.test.malloy              # unit and access tests
 ```
+
+A fixture is named for what it stands in for, `<connection>.<handle>`. The
+connection is the part before the first dot, and the rest is the handle as
+written, dots included. Until declared shapes (T3), a `conn.table('x')`
+source's handle is its table path `x`.
 
 `fixture-set.json` holds the set's frozen clock and per-table column defaults:
 
@@ -388,22 +393,22 @@ A serving server runs a package version's data tests (`on="data"` and
 caller takes:
 
 ```bash
-curl -X POST localhost:4000/api/v0/environments/shop/packages/tested-shop/testRuns \
+curl -X POST localhost:4000/api/v0/environments/shop/packages/tested-shop/test-runs \
   -H "content-type: application/json" -d '{"select": ["source:orders"]}'
 # 202 {"id": "8f0c…", "status": "running", "versionId": "1.0.0", …}
 
-curl localhost:4000/api/v0/environments/shop/packages/tested-shop/testRuns/8f0c…
+curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-runs/8f0c…
 # {"status": "failed", "counts": {…}, "results": [{"name": "orders.unique", "status": "failed", …}]}
 
-curl localhost:4000/api/v0/environments/shop/packages/tested-shop/testResults
+curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-results
 # the latest result of every test of the version
 ```
 
 | Route | What it does |
 |---|---|
-| `POST …/packages/{pkg}/testRuns` | starts a run, 202. Body: `select` (as `--check-tests-select`), `givens` (over `publisher.json`'s), `seed`; `?versionId=` as every package route. 409 while a run of the version is in progress |
-| `GET …/packages/{pkg}/testRuns/{runId}` | the run as its caller reads it: status, counts, each result, and `detail` where the runner said more. The server keeps its last 100 runs |
-| `GET …/packages/{pkg}/testResults` | the latest result of each test of the version, `test-not-applicable` included |
+| `POST …/packages/{pkg}/test-runs` | starts a run, 202. Body: `select` (as `--check-tests-select`), `givens` (over `publisher.json`'s), `seed`; `?versionId=` as every package route. 409 while a run of the version is in progress |
+| `GET …/packages/{pkg}/test-runs/{runId}` | the run as its caller reads it: status, counts, each result, and `detail` where the runner said more. The server keeps its last 100 runs |
+| `GET …/packages/{pkg}/test-results` | the latest result of each test of the version, `test-not-applicable` included |
 
 **Where the results go.** A run with the bypass and the package's own givens
 records its results as the version's latest (`recorded: true` on the run). A
@@ -420,7 +425,7 @@ places:
 - **`get_context`**: the failures whose `audience` is `readers`, as a warning
   that names the fields, views and queries a failure affects, so an agent
   caveats the answers that read them.
-- **`GET …/testResults`.**
+- **`GET …/test-results`.**
 
 A version starts with no results, and results are kept against the content
 they ran on: a watched package saved since a run reads none until the next.
@@ -430,7 +435,7 @@ restart keeps them.
 **Who a test runs as.** A system test (the default for a field, source or
 `use=` test) skips `#(authorize)` only through the [data-management
 bypass](authorize.md#authorize-bypass-for-trusted-data-management-callers), as
-any query does: a `testRuns` request that presents the bypass header runs it
+any query does: a `test-runs` request that presents the bypass header runs it
 bypassed. Without the header, a system test on an ungated source runs as
 usual, and one on a gated source is refused by the gate and reported
 `not_run` with reason `no-bypass`, saying so. A test run never grants
@@ -488,7 +493,7 @@ same name in another model.
 
 ## Result records
 
-`--check-tests-json` writes one record per test, the shape `GET …/testResults`
+`--check-tests-json` writes one record per test, the shape `GET …/test-results`
 serves:
 
 ```json
@@ -565,9 +570,16 @@ The design left these open, or building showed they needed changing:
   or with givens of its own, reports to its caller and leaves the version's
   latest results alone.
 - **A server run bypasses only with the bypass header.** The design had a
-  system run always bypass, and `testRuns` restricted at the gateway; a run
+  system run always bypass, and `test-runs` restricted at the gateway; a run
   that grants nothing its request does not carry needs no new rule, and lets
   MCP run every test on an ungated source.
+- **`affects` is filled, not reserved.** The design held it until Malloy
+  reports lineage. Walking the compiled model's field usage already gives
+  the views, named queries and fields that read a tested field, so a warning
+  names what a failure puts in doubt.
+- **A result shows only the settings its name leaves out.** `orders.unique`
+  carries `Columns order_id`; `orders.region_code.not_null` carries nothing
+  beyond its expected and actual values.
 
 ## What is built, and what is not
 
@@ -578,7 +590,7 @@ Built:
   source, custom and access test, with `cases=`, tolerance and strict
   `xfail`. Golden files with review and orphan checks, the shuffled order and
   seed, key-aligned diffs, JUnit and the result records.
-- **T2, standalone.** Data runs from the CLI, `POST …/testRuns`, MCP
+- **T2, standalone.** Data runs from the CLI, `POST …/test-runs`, MCP
   `run_tests`, the latest results per version, test warnings on the package
   and in `get_context`, `testRun` on the access record, and `publisher.json`
   overrides and givens.
@@ -595,8 +607,8 @@ Not built yet:
   `testRun` as a column of the logs store's `publisher.query` event.
 - The table checks (`unique`, `rows`, `recency`) on an incremental stored
   table's delta.
-- Declared shapes (T3), and the contracts, logic coverage and doc tests that
-  build on them (T4).
+- Declared shapes (T3), and the contracts that build on them (T4).
+- Logic coverage and doc tests (T4), which need only T1.
 - Pull-request-schema data runs with deferral and `--warehouse` (T6), which
   wait on the dbt roadmap's S10.
 - Reconciliation (T7) and generated fixtures and property tests (T8).
@@ -607,7 +619,9 @@ Not built yet:
 A forced full rebuild (`forceRefresh`) carries no earlier entry forward, so a
 source the gate refuses in one answers live until it builds again, as a source
 any build failure refuses there does. An ordinary run keeps the refused
-source's previous table serving.
+source's previous table serving. [Inputs §5](inputs.md#5-serving-and-refusal)
+replaces this for every build failure: nothing falls back to live while the
+upstream is broken, and the stored table serves within its freshness bound.
 
 A `#(test)` note above `primary_key:`, which Malloy drops, is caught by a
 fixture run as `test-invalid`, not yet by the load.

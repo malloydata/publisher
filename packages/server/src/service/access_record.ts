@@ -520,7 +520,7 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    traceId?: string;
    /**
     * The test run that issued the query (docs/testing.md): a `#(test)`
-    * note's query, run by `POST …/testRuns`, MCP `run_tests` or
+    * note's query, run by `POST …/test-runs`, MCP `run_tests` or
     * `--check-tests`, so an audit tells a test's reads from a caller's and
     * joins them to the run. `decision: "bypassed"` marks a system run. Not
     * yet a column of the logs store's `publisher.query` event.

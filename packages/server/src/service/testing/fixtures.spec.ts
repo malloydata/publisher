@@ -94,7 +94,7 @@ describe("readFixtureSets", () => {
       });
    });
 
-   it("a file not named <connection>.<table> is fixture-name-invalid", () => {
+   it("a file not named <connection>.<handle> is fixture-name-invalid", () => {
       const dir = packageWith({
          s: {
             "orders.csv": "a\n1\n",
@@ -154,7 +154,7 @@ describe("readFixtureSets", () => {
       );
    });
 
-   it("defaults for a table not named <connection>.<table> is fixture-default-invalid", () => {
+   it("defaults for a table not named <connection>.<handle> is fixture-default-invalid", () => {
       const dir = packageWith({
          s: {
             "fixture-set.json": JSON.stringify({
@@ -324,7 +324,7 @@ describe("buildFixtureDatabases", () => {
       ).rejects.toThrow();
    });
 
-   it("an inline table not named <connection>.<table> is a problem", async () => {
+   it("an inline table not named <connection>.<handle> is a problem", async () => {
       const { problems } = await buildFixtureDatabases(
          { inline: [{ table: "orders", rows: [{ a: 1 }] }] },
          ["shop"],

@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Data runs on a serving server (T2): `POST …/packages/{pkg}/testRuns`
+ * Data runs on a serving server (T2): `POST …/packages/{pkg}/test-runs`
  * starts a run of a package version's data tests (`on="data"` and
- * `on="both"`) as a job, `GET …/testRuns/{runId}` reads it, and MCP's
+ * `on="both"`) as a job, `GET …/test-runs/{runId}` reads it, and MCP's
  * `run_tests` starts one and waits for it. Each finished run records its
  * results as the latest of each test ({@link testResults}), which the
- * package's warnings, `get_context` and `GET …/testResults` read.
+ * package's warnings, `get_context` and `GET …/test-results` read.
  *
  * A run's own record is for the caller who started it: its messages may
  * quote the data (a refused query's text, a recency age). Everything another
@@ -250,7 +250,7 @@ export class TestRunService {
          record.package !== packageName
       ) {
          throw new TestRunNotFoundError(
-            `This server holds no test run ${runId} of ${packageName}; it keeps the last ${KEPT_RUNS} runs, and none across a restart. The latest result of each test is at GET …/testResults.`,
+            `This server holds no test run ${runId} of ${packageName}; it keeps the last ${KEPT_RUNS} runs, and none across a restart. The latest result of each test is at GET …/test-results.`,
          );
       }
       const started = this.startedBy.get(runId) ?? { bypass: true };
