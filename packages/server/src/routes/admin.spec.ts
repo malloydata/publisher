@@ -385,14 +385,18 @@ describe("the admin listener", () => {
          "INVALID_REQUEST",
       ]);
       expect(seen).toHaveLength(4);
-      for (const limit of ["0", "1001", "1.5", "x"]) {
-         const refused = await request(app).get(`${path}?limit=${limit}`);
+      for (const limit of ["0", "1001", "1.5", "x", "0x10", "1e2", " 5"]) {
+         const refused = await request(app).get(
+            `${path}?limit=${encodeURIComponent(limit)}`,
+         );
          expect([limit, refused.status, refused.body.reason]).toEqual([
             limit,
             400,
             "INVALID_REQUEST",
          ]);
+         expect(refused.body.message).toContain(JSON.stringify(limit));
       }
+      expect(seen).toHaveLength(4);
    });
 
    it("routes a schema PUT to 201 or 200, passes If-None-Match, and maps a refusal to its reason", async () => {

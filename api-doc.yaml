@@ -128,7 +128,8 @@ paths:
             `name` and `status` only. Off by default: a listed package has
             always meant one that can serve here, and only a caller that reads
             `Package.status` can tell the two apart. A package being reloaded
-            while it serves is listed either way.
+            while it serves is listed either way. `true` or `false`; any other
+            value (`1`, `TRUE`) is a 400 quoting it.
       responses:
         "200":
           description: Returns server status
@@ -4422,7 +4423,9 @@ paths:
           schema:
             type: integer
             minimum: 0
-          description: Number of materializations to skip
+          description: Number of materializations to skip, in base-10 digits.
+            Any other value (`abc`, `-1`, `1.5`) is a 400 quoting it; an empty
+            value reads as absent.
         - $ref: "#/components/parameters/versionId"
       responses:
         "200":

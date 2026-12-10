@@ -1110,7 +1110,8 @@ components:
       name: limit
       in: query
       required: false
-      description: How many, from 1 to 1000.
+      description: How many, from 1 to 1000, in base-10 digits. Any other value (`0`, `0x10`, `1e2`, `abc`)
+        is a 400 `INVALID_REQUEST` quoting it; an empty value reads as absent.
       schema:
         type: integer
         minimum: 1

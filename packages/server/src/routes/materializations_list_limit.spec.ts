@@ -60,3 +60,40 @@ describe("GET …/materializations ?limit", () => {
       );
    });
 });
+
+describe("GET …/materializations ?offset", () => {
+   it("reads an absent or empty offset as the first page", async () => {
+      const { app: a, seen } = app();
+      expect((await request(a).get(LIST)).status).toBe(200);
+      expect((await request(a).get(`${LIST}?offset=`)).status).toBe(200);
+      expect(seen.map((o) => (o as { offset?: number }).offset)).toEqual([
+         undefined,
+         undefined,
+      ]);
+   });
+
+   it("passes zero through", async () => {
+      const { app: a, seen } = app();
+      expect((await request(a).get(`${LIST}?offset=0`)).status).toBe(200);
+      expect(seen[0]).toMatchObject({ offset: 0 });
+   });
+
+   for (const bad of ["abc", "-1", "1.5", "5x", "0x10", "1e2", " 5"]) {
+      it(`refuses offset=${JSON.stringify(bad)} with a 400 quoting it, rather than the first page`, async () => {
+         const { app: a, seen } = app();
+         const res = await request(a).get(
+            `${LIST}?offset=${encodeURIComponent(bad)}`,
+         );
+         expect(res.status).toBe(400);
+         expect(res.body.message).toContain(JSON.stringify(bad));
+         expect(seen).toHaveLength(0);
+      });
+   }
+
+   it("refuses a repeated offset", async () => {
+      const { app: a } = app();
+      expect((await request(a).get(`${LIST}?offset=1&offset=2`)).status).toBe(
+         400,
+      );
+   });
+});
