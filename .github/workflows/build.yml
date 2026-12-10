@@ -658,3 +658,49 @@ jobs:
     with:
       linux: true
       macos_windows: false
+
+  # On a push to main, this workflow's result is a release gate,
+  # `publisher/build`, which a release requires as it does the other gate marks
+  # (scripts/release/statuses.mjs, GATES). A PR merged around the merge queue
+  # reaches main untested as merged; this run is what tests it. So this push
+  # run is load-bearing: dropping `push` from the triggers stops every release.
+  mark:
+    name: Mark the build gate
+    needs: [lint, lint_format, runtime_test, docker_smoke_test, cross_platform_test]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci-evidence
+    permissions:
+      contents: read
+    steps:
+      - name: CI evidence App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
+          private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # Every job must have run and passed: a skipped job proves nothing, so it
+      # fails the gate. A cancelled run says nothing about the commit, so it
+      # leaves no mark.
+      - name: Mark the commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case " $RESULTS " in
+            *" cancelled "*) echo "a job was cancelled: no mark"; exit 0 ;;
+            *" failure "* | *" skipped "*) state=failure ;;
+            *) state=success ;;
+          esac
+          node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context publisher/build \
+            --state "$state" --description "$state" --url "$RUN_URL"

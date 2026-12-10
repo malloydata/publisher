@@ -9,9 +9,10 @@
 #
 #   push to main      a status comment on every PR the push carries (the next
 #                     canary has it), and the "Next release" issue rewritten.
-#                     The gates (macOS and Windows,
-#                     the main-thread check) run on main as it moves, from
-#                     release-gates.yml, and mark each commit they test
+#                     The gates run on main as it moves and mark each
+#                     commit they test: build.yml's push run
+#                     (publisher/build), and release-gates.yml's macOS and
+#                     Windows suite and main-thread check
 #                     (publisher/cross-platform, publisher/main-thread)
 #   on its schedule   the release: the newest commit since the last release
 #                     whose gate marks pass is staged (built, packed, checked
