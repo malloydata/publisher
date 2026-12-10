@@ -1,7 +1,10 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
+  SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
+  DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
+  triesBand, qualityOverTime, pointLabel, repairMarks, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -774,14 +777,34 @@ test('a recording says so, dated from its runs; a live install says nothing', as
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
   assert.match(app, /if \(!document\.documentElement\.dataset\.recording/)
 })
-test('every page past its lead folds under More detail', async () => {
+test('every page leads with its result, and the rest is summary cards or folds under More detail', async () => {
   const { readFileSync } = await import('node:fs')
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
-  for (const [page, lead] of [['overview', 'overviewLeadBlock'], ['qualityPage', 'qualityLeadBlock'], ['latencyPage', 'latencyLeadBlock'], ['candidatePage', 'candidateLeadBlock']]) {
-    const body = app.slice(app.indexOf(`function ${page}(`))
-    const first = body.indexOf('blocks(')
-    assert.ok(body.slice(first, first + 40).includes(lead), `${page} leads with ${lead}`)
-    assert.ok(body.indexOf('detail(') > first && body.indexOf('detail(') < body.indexOf('\n}\n'), `${page} folds the rest under More detail`)
+  const body = (page) => { const b = app.slice(app.indexOf(`function ${page}(`)); return b.slice(0, b.indexOf('\n}\n')) }
+  for (const [page, lead] of [['overview', 'overviewLeadBlock'], ['candidatePage', 'candidateLeadBlock']]) {
+    const b = body(page)
+    const first = b.indexOf('blocks(')
+    assert.ok(b.slice(first, first + 40).includes(lead), `${page} leads with ${lead}`)
+    assert.ok(b.indexOf('detail(') > first, `${page} folds the rest under More detail`)
+  }
+  // Quality and Latency: the chart over time first, then the newest result, then a card per detail page.
+  for (const [page, kind, lead, cards] of [['qualityPage', 'quality', 'qualityLeadBlock', 'qualityCards'], ['latencyPage', 'latency', 'latencyResultBlock', 'latencyCards']]) {
+    const b = body(page)
+    const first = b.indexOf('blocks(')
+    assert.ok(b.slice(first).startsWith(`blocks(overTimeBlock('${kind}'), ${lead}()`), `${page} leads with its chart over time, then ${lead}`)
+    assert.ok(b.includes(`summaryCards(${cards}())`), `${page} shows its detail as cards`)
+    assert.ok(!b.includes('detail('), `${page} has no endless More detail scroll`)
+  }
+})
+// The Quality page's cards cannot be looked at with real rows here, so their wiring is checked in the source: one
+// card per Quality detail page, each opening a page the app registers.
+test('every detail page has a card on its page and a renderer', async () => {
+  const { readFileSync } = await import('node:fs')
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
+  for (const d of DETAIL_PAGES) {
+    const cards = app.slice(app.indexOf(`function ${d.parent}Cards(`))
+    assert.ok(cards.slice(0, cards.indexOf('\n}\n')).includes(`page: '${d.id}'`), `${d.parent}Cards() has a card for ${d.id}`)
+    assert.match(app, new RegExp(`'${d.id}': \\w+Page`), `${d.id} has a renderer in DETAIL_RENDER`)
   }
 })
 
@@ -813,4 +836,179 @@ test('a one-group chart says which split its runs were decided on', async () => 
   assert.equal(noHoldoutLine(Array(40).fill({ split: 'dev' }), 40), 'These runs had no holdout questions.')
   assert.equal(noHoldoutLine([], 40), 'These runs had no holdout questions.')
   assert.equal(noHoldoutLine([{ split: 'dev', questions: 26 }, { split: 'holdout', questions: 7 }], 40), 'These runs used a split of 26 working, 7 holdout and 7 test questions when they were decided; the app now shows them rescored as one group.')
+})
+
+
+// ---- Where an answer came from ----
+test('each servedFrom value has its own words, and none is the bare word database', () => {
+  assert.equal(servedFromWords(null), 'live (raw data)')
+  assert.equal(servedFromWords(''), 'live (raw data)')
+  assert.equal(servedFromWords('warehouse'), 'live (raw data)')
+  assert.equal(servedFromWords('database'), 'a stored table')
+  assert.equal(servedFromWords('storage'), 'a stored table (in storage)')
+  assert.equal(servedFromWords('live_fallback'), 'live, after a stored table failed')
+  for (const w of Object.values(SERVED_FROM)) assert.doesNotMatch(w, /database/)
+})
+
+// ---- A query's short name, and where the time goes ----
+test('a query is named by its view, else its first group_by and aggregate, else its id', () => {
+  assert.equal(queryShort({ query_text: 'run: observations -> season_summary' }), 'season_summary')
+  assert.equal(queryShort({ view_name: 'by_day', query_text: 'whatever' }), 'by_day')
+  assert.equal(queryShort({ query_text: "run: checklists -> { group_by: season; aggregate: checklists is count(); }" }), 'by season: checklists')
+  assert.equal(queryShort({ query_text: 'run: o -> { group_by: species.common_name; aggregate: birds_counted, checklist_count }' }), 'by common_name: birds_counted')
+  assert.equal(queryShort({ query_id: 'adhoc-1', query_text: 'run: o -> { select: * }' }), 'adhoc-1')
+})
+test('total time is runs times typical time, and shares add up to the whole', () => {
+  const s = timeShares([{ query_id: 'a', median_ms: 460, times_run: 40 }, { query_id: 'b', median_ms: 4820, times_run: 5 }, { query_id: 'c', median_ms: 100 }, { query_id: 'd', median_ms: null }])
+  assert.deepEqual(s.map((r) => [r.query_id, r.total_ms]), [['b', 24100], ['a', 18400], ['c', 100]])
+  assert.equal(s[0].share, 24100 / 42600)
+  assert.equal(s.at(-1).running, 1)
+  assert.equal(Math.round(s.reduce((n, r) => n + r.share, 0) * 1e9) / 1e9, 1)
+  const many = timeShares(Array.from({ length: 12 }, (_, i) => ({ query_id: `q${i}`, median_ms: 1000, times_run: i < 5 ? 10 : 1 })))
+  assert.equal(topShareLine(many, 5), 'The top 5 queries are 88% of the time.')
+  assert.equal(topShareLine(many.slice(0, 5), 5), null)
+  assert.equal(moreShareLine(many.slice(10)), '2 more, 4% of the time')
+})
+
+// ---- The Latency page's result ----
+const pair = (query_id, base, cand, extra = {}) => ({ query_id, base_ms: base, candidate_ms: cand, base_kind: 'baseline', ...extra })
+test('the result splits table-answered queries from live ones, on one scale, before from the baseline', () => {
+  const pairs = [pair('dash-a', 11477, 51), pair('dash-b', 459, 456), pair('heavy', 16234, 16039), pair('dash-c', 3859, 14),
+    pair('dash-c', 3000, 14, { base_kind: 'beside_confirm' })]
+  const r = latencyResult(pairs, new Set(['dash-a', 'dash-c']), new Set(['dash-a', 'dash-b', 'dash-c']))
+  assert.deepEqual(r.stored.map((p) => p.query_id), ['dash-a', 'dash-c'])
+  assert.deepEqual(r.live.map((p) => p.query_id), ['heavy', 'dash-b'])
+  assert.equal(r.stored[1].before, 3859)
+  assert.equal(r.max, 16234)
+  assert.deepEqual(r.total, { before: 11477 + 459 + 3859, after: 51 + 456 + 14, n: 3, of: 'tiles' })
+  assert.equal(resultLine(r.total), 'The dashboard’s 3 tiles, added up: 15.8 s → 0.52 s.')
+  const all = latencyResult(pairs, new Set(['dash-a']))
+  assert.equal(all.total.of, 'workload')
+  assert.equal(resultLine(all.total), 'The 4 workload queries, each run once, added up: 32.0 s → 16.6 s.')
+  assert.equal(resultLine(null), null)
+  assert.equal(savedWords(r.stored[0]), '11.5 s → 0.05 s, 11.4 s saved')
+  assert.equal(unchangedWords(r.live[1]), `0.46 s → 0.46 s, ${UNCHANGED_LIVE}`)
+  assert.equal(UNCHANGED_LIVE, 'unchanged (still live)')
+})
+test('a tile is a timing row tagged dashboard', () => {
+  assert.ok(isTile('dashboard'))
+  assert.ok(isTile('surface:dashboard, other'))
+  assert.ok(!isTile('dashboards'))
+  assert.ok(!isTile(null))
+})
+test('what a set of tables left slow: one line a reason, the costliest first', () => {
+  const live = [{ query_id: 'a', before: 16000 }, { query_id: 'b', before: 800 }, { query_id: 'c', before: 450 }, { query_id: 'd', before: 300 }]
+  const why = new Map([['a', 'DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID in the grain'], ['b', 'NOT_MERGEABLE: x is an average'], ['c', 'SOMETHING_NEW: the router said no']])
+  const g = slowReasons(live, why)
+  assert.deepEqual(g.map((x) => [x.code, x.n, x.ms]), [['DISTINCT_NOT_IN_GRAIN', 1, 16000], ['NOT_MERGEABLE', 1, 800], ['SOMETHING_NEW', 1, 450], ['UNKNOWN', 1, 300]])
+  assert.equal(g[0].words, SLOW_REASON.DISTINCT_NOT_IN_GRAIN)
+  assert.equal(g[2].words, 'The router said no.')
+  assert.equal(slowReasonLine(g[1]), `1 query, 0.80 s together: ${SLOW_REASON.NOT_MERGEABLE}`)
+  assert.equal(reasonCode('JOINED_FIELD: …'), 'JOINED_FIELD')
+  assert.equal(reasonCode('no code here'), null)
+})
+
+// ---- Long text: the first sentence, the rest behind "more" ----
+test('a reason splits at its first sentence', () => {
+  assert.deepEqual(firstSentence('Not kept: one query was refused. A later try was kept.'), ['Not kept: one query was refused.', 'A later try was kept.'])
+  assert.deepEqual(firstSentence('Confirmed.'), ['Confirmed.', ''])
+  assert.deepEqual(firstSentence('It took 0.5 s. Then 2.'), ['It took 0.5 s.', 'Then 2.'])
+  assert.deepEqual(firstSentence(null), ['', ''])
+})
+
+// ---- Cards and detail pages ----
+test('every card opens a detail page with a breadcrumb and a way back', () => {
+  const ids = DETAIL_PAGES.map((d) => d.id)
+  assert.equal(new Set(ids).size, ids.length)
+  for (const want of ['latency-workload', 'latency-replays', 'latency-options', 'latency-tables', 'latency-queries', 'latency-slow', 'quality-questions', 'quality-score', 'quality-failures', 'quality-candidates']) assert.ok(ids.includes(want), want)
+  for (const d of DETAIL_PAGES) assert.ok(['latency', 'quality'].includes(d.parent), d.id)
+  assert.equal(crumbText(DETAIL_PAGES.find((d) => d.id === 'latency-replays')), 'Latency › Replays')
+  assert.equal(crumbText(DETAIL_PAGES.find((d) => d.id === 'quality-score')), 'Quality › Score over time')
+  assert.equal(backText(DETAIL_PAGES.find((d) => d.id === 'quality-failures')), 'Back to Quality')
+})
+test('the glossary goes back where it came from, else to the Overview', () => {
+  assert.equal(backFromGlossary('#/latency-replays'), '#/latency-replays')
+  assert.equal(backFromGlossary('#/glossary'), '#/')
+  assert.equal(backFromGlossary(''), '#/')
+})
+test('the Latency cards say two or three numbers and one sentence', () => {
+  const w = workloadCard(32, 444, 444)
+  assert.deepEqual(w.numbers, [['Queries', '32'], ['Runs a day', '444'], ['Optimized for', '444 runs a day']])
+  assert.match(workloadCard(32, 500, 444).say, /differs from the 444 runs a day/)
+  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['Baseline', '0.71 s typical, 11.6 s slowest 5%'], ['Confirm', '0.03 s typical, 2.02 s slowest 5%']])
+  const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '0.71 s → 0.03 s')
+  assert.deepEqual(o.numbers, [['Chosen', 'fastest'], ['Forecast, typical query', '0.71 s → 0.10 s'], ['Measured', '0.71 s → 0.03 s']])
+  assert.match(o.say, /21 sets of tables/)
+  assert.deepEqual(tablesCard([{ build_ms: 14044, rows: 4072905 }, { build_ms: 3190, rows: 109 }, { build_ms: 1, status: 'failed' }]).numbers, [['Tables', '2'], ['Build time', '17 s'], ['Rows stored', '4.1M']])
+  assert.deepEqual(tablesCard([{ build_ms: 1000, stored_bytes: 12400 }]).numbers[2], ['Size', '12 KB'])
+  const r = latencyResult([pair('a', 2000, 20), pair('b', 1500, 1490), pair('c', 100, 99)], new Set(['a']))
+  assert.deepEqual(queriesCard(r).numbers, [['Faster, from a stored table', '1'], ['Unchanged, still live', '2']])
+  assert.deepEqual(slowCard(r, slowReasons(r.live, new Map([['b', 'NOT_MERGEABLE: avg']]))).numbers, [['Still over 1 s', '1'], ['Reasons', '2']])
+  for (const c of [workloadCard(0), replaysCard(null, null), optionsCard(null), tablesCard([]), queriesCard(null), slowCard(null)]) assert.deepEqual(c.numbers, [])
+})
+test('the Quality cards say two numbers and one sentence', () => {
+  assert.deepEqual(questionsCard(40, 38).numbers, [['Questions', '40'], ['Can be scored', '38']])
+  assert.deepEqual(scoreCard(3, '37 of 40').numbers, [['Measurements', '3'], ['Newest', '37 of 40']])
+  assert.deepEqual(failuresCard(2, 1).numbers, [['Search missed something', '2'], ['Search found everything', '1']])
+  assert.deepEqual(candidatesCard(4, 1).numbers, [['Tried', '4'], ['Kept', '1']])
+  for (const c of [questionsCard(0), scoreCard(0), failuresCard(null, null), candidatesCard(0)]) { assert.deepEqual(c.numbers, []); assert.match(c.say, /\.$/) }
+})
+
+// ---- Over time: synthetic rows, three measurements of two tries each and one key repair ----
+const check = (workflow_run_id, check_n, role, at, extra = {}) => ({ workflow_run_id, check_n, role, at, verdict: 'VALID', run_a: `${workflow_run_id}-${check_n}a`, ...extra })
+const split = (workflow_run_id, check_n, side, s, passed, scored) => ({ workflow_run_id, check_n, side, split: s, passed, scored })
+const CHECKS = [check('r1', 1, 'baseline', '2026-12-01T05:00:00Z'), check('r1', 2, 'candidate', '2026-12-01T07:00:00Z', { candidate_id: 'c1' }),
+  check('r1', 3, 'candidate', '2026-12-01T08:00:00Z', { candidate_id: 'c2' }), check('r1', 4, 'baseline', '2026-12-01T09:00:00Z', { verdict: 'INVALID' }),
+  check('r2', 1, 'baseline', '2026-12-03T05:00:00Z')]
+const SPLITS = [split('r1', 1, 'a', 'dev', 20, 30), split('r1', 1, 'b', 'dev', 22, 30), split('r1', 1, 'a', 'holdout', 8, 10), split('r1', 1, 'b', 'holdout', 8, 10),
+  split('r1', 2, 'a', 'dev', 25, 30), split('r1', 2, 'b', 'dev', 26, 30), split('r1', 2, 'a', 'holdout', 9, 10), split('r1', 2, 'b', 'holdout', 8, 10),
+  split('r1', 3, 'a', 'dev', 1, 30), split('r2', 1, 'a', 'dev', 27, 30), split('r2', 1, 'b', 'dev', 27, 30), split('r2', 1, 'a', 'holdout', 10, 10), split('r2', 1, 'b', 'holdout', 9, 10)]
+test('quality over time: a point per valid check of the model in use or a kept edit, each a band over its tries', () => {
+  const pts = qualityOverTime(CHECKS, SPLITS, new Set(['c1']))
+  assert.deepEqual(pts.map((p) => `${p.workflow_run_id}/${p.check_n}`), ['r1/1', 'r1/2', 'r2/1'])
+  assert.deepEqual(pts[0].dev, { lo: 20 / 30, hi: 22 / 30, mid: 21 / 30, text: '20–22 of 30' })
+  assert.equal(pts[1].holdout.text, '8–9 of 10')
+  assert.equal(pts[2].dev.text, '27 of 30')
+  assert.equal(pts[2].dev.lo, pts[2].dev.hi)
+  assert.equal(pts[0].run_id, 'r1-1a')
+  assert.deepEqual(pts.map(pointLabel), ['baseline', 'after a kept candidate', 'baseline'])
+  assert.equal(qualityTrendLine(pts), 'Answers right went from 20–22 of 30 to 27 of 30, from the first measurement to the latest.')
+  assert.equal(qualityTrendLine(pts.slice(0, 1)), 'Answers right: 20–22 of 30, at the only measurement so far.')
+  assert.equal(qualityTrendLine([]), null)
+  assert.deepEqual(triesBand([null, 3, 5]), { lo: 3, hi: 5, mid: 4 })
+  assert.equal(triesBand([]), null)
+})
+test('a key repair is its own mark, so a score that moved because a key changed says so', () => {
+  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-02', workflow_run_id: 'r2', n: 2 }, { what: 'added', on_day: '2026-12-02', n: 5 }, { what: 'key_revised', on_day: '2026-12-02', workflow_run_id: 'r2', n: 1 }])
+  assert.deepEqual(m, [{ at: '2026-12-02', after: true, kind: 'repair', n: 3, workflow_run_id: 'r2', text: '3 keys repaired' }])
+  assert.equal(repairMarks([{ what: 'key_revised', on_day: '2026-12-02', n: 1 }])[0].text, '1 key repaired')
+  const pts = qualityOverTime(CHECKS, SPLITS, new Set(['c1']))
+  assert.deepEqual(marksOn(pts.map((p) => p.at), m).map((x) => x.index), [2])
+  assert.equal(shortLabel('Document species totals so search finds them', 28), 'Document species totals so…')
+  assert.equal(shortLabel('species totals doc'), 'species totals doc')
+})
+test('latency over time: a point per usable replay, with the dashboard tiles when they are tagged', () => {
+  const reps = [{ run_id: 'l2', started_at: '2026-12-10T06:17:00Z', usable_replay: true, p50_ms: 26, p95_ms: 2020 }, { run_id: 'l1', started_at: '2026-12-10T05:43:00Z', usable_replay: 'true', p50_ms: 709, p95_ms: 11562 },
+    { run_id: 'lx', started_at: '2026-12-10T05:50:00Z', usable_replay: false, p50_ms: 1 }]
+  const tags = [{ run_id: 'l1', query_id: 'a', median_ms: 11477, tags: 'dashboard' }, { run_id: 'l1', query_id: 'b', median_ms: 5000, tags: '' }, { run_id: 'l2', query_id: 'a', median_ms: 51, tags: 'dashboard' }]
+  const pts = latencyOverTime(reps, tags)
+  assert.deepEqual(pts.map((p) => p.run_id), ['l1', 'l2'])
+  assert.deepEqual(pts.map((p) => p.tiles?.mid), [11477, 51])
+  assert.equal(latencyOverTime(reps, [])[0].tiles, null)
+  assert.equal(latencyTrendLine(pts), 'The typical query went from 0.71 s to 0.03 s, from the first replay to the latest.')
+  assert.equal(firstLatest(pts, 'p95').latest.mid, 2020)
+})
+test('the Overview compares the first measurement with the latest, and reads as one step with one step', () => {
+  const q = qualityOverTime(CHECKS, SPLITS, new Set(['c1']))
+  const l = latencyOverTime([{ run_id: 'l1', started_at: '2026-12-10T05:43:00Z', usable_replay: true, p50_ms: 709 }, { run_id: 'l2', started_at: '2026-12-10T06:17:00Z', usable_replay: true, p50_ms: 26 }])
+  assert.equal(overviewTrendSentence(q, l), 'Answers right went from 20–22 of 30 to 27 of 30, and the typical query from 0.71 s to 0.03 s, from the first measurement to the latest.')
+  assert.equal(overviewTrendSentence([], l), 'The typical query went from 0.71 s to 0.03 s, from the first measurement to the latest.')
+  assert.equal(overviewTrendSentence([], []), 'Nothing has been measured yet.')
+  assert.equal(sparkPoints([1, 2, 3], 80, 22), '2,20 40,11 78,2')
+  assert.equal(sparkPoints([5], 80, 22), '40,11')
+  assert.equal(sparkPoints([]), null)
+})
+test('a set of tables is never "set of tabless"', () => {
+  assert.equal(plural(21, 'set of tables', 'sets of tables'), '21 sets of tables')
+  assert.equal(plural(1, 'set of tables', 'sets of tables'), '1 set of tables')
 })
