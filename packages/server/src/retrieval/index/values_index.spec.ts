@@ -1014,6 +1014,68 @@ export { obs }
       ]);
    });
 
+   it("reads a join name that holds a dot as one segment", async () => {
+      const dotted = await compileFcjFixture(
+         {
+            "m.malloy": FILES["m.malloy"].replace(
+               "join_one: species on sid = species.sid",
+               "join_one: `sp.x` is species on sid = `sp.x`.sid",
+            ),
+         },
+         {},
+      );
+      const got: IndexValueRequest[] = [];
+      await buildValueIndex({
+         catalog: dotted.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async (req) => {
+            got.push(req);
+            return { values: [], truncated: false };
+         }),
+      });
+      expect(got.map((r) => r.dimension)).toEqual([["sp.x", "species_name"]]);
+   });
+
+   it("skips a copy whose join path passes a deny-all source", async () => {
+      // With no `export`, `species` is listed, and its deny-all gate drops it
+      // from the catalog, so `obs` holds the copy.
+      const denied = await compileFcjFixture(
+         {
+            "m.malloy": FILES["m.malloy"]
+               .replace("#(authorize) 'admin' = $ROLE", "#(authorize) false")
+               .replace("export { obs }\n", ""),
+         },
+         {},
+      );
+      expect(denied.catalog.nodes.get(COPY)).toMatchObject({
+         indexed: true,
+         passesDenyAll: true,
+      });
+      const got: IndexValueRequest[] = [];
+      const { index, report } = await buildValueIndex({
+         catalog: denied.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async (req) => {
+            got.push(req);
+            return {
+               values: [{ value: "Pine Siskin", count: 4 }],
+               truncated: false,
+            };
+         }),
+      });
+      expect(got).toEqual([]);
+      expect(report.skipped).toEqual([
+         {
+            dimension: COPY,
+            reason:
+               "a field reached through a join to a source whose gate denies every caller; its values are not read",
+         },
+      ]);
+      expect(index.search("Pine Siskin")).toEqual([]);
+   });
+
    it("keeps the joining source's own gate rule", async () => {
       const joined = await compileFcjFixture(FILES, {});
       joined.catalog.sources.get("obs@m.malloy")!.gated = true;
