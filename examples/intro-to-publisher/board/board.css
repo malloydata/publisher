@@ -77,3 +77,6 @@ a { color: var(--accent); }
   .side { border-right: 0; border-bottom: 1px solid var(--line); }
   #frame { min-height: 70vh; }
 }
+
+body.is-framed { display: block; height: auto; }
+.framed-note { margin: 16px; font-size: 15px; }

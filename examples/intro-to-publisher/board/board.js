@@ -161,7 +161,11 @@ function renderEarlier() {
 function renderShow(progress) {
   const show = progress?.show && typeof progress.show === 'object' ? progress.show : null
   const raw = typeof show?.url === 'string' ? show.url : ''
-  const url = raw ? onThisServer(raw) : null
+  // The board never frames itself (its own address, or the Console's page for it): show the
+  // package page instead.
+  const own = (u) => { try { return new URL(u).pathname.endsWith('/board.html') } catch { return false } }
+  let url = raw ? onThisServer(raw) : null
+  if (url && own(url)) url = new URL(`/${encodeURIComponent(ctx.environment)}/${encodeURIComponent(ctx.package)}`, location.origin).href
   const why = typeof show?.why === 'string' ? show.why : ''
   const offsite = $('offsite')
   offsite.hidden = !(raw && !url)
@@ -255,11 +259,27 @@ async function pollStatus() {
 
 // ---- the page ----
 
-$('where').textContent = `${ctx.environment} / ${ctx.package}`
-renderTasks(null)
-renderEarlier()
-readProgress()
-listen()
-setInterval(readProgress, TOUR.progressPollSeconds * 1000)
-pollStatus()
-setInterval(pollStatus, TOUR.statusPollSeconds * 1000)
+// Inside another page's frame (the Console's app viewer, or the board itself), the board does not
+// try to fit: it is meant to have its own tab. It shows one line and a button, and reports its
+// height the way a data app does, so the host sizes the frame to it.
+let framed = false
+try { framed = window.self !== window.top } catch { framed = true }
+if (framed) {
+  document.body.replaceChildren(h('p', { class: 'framed-note' },
+    'The tour board opens in its own tab. ',
+    h('a', { href: location.href, target: '_blank', rel: 'noopener', text: 'Open the tour board' })))
+  document.body.classList.add('is-framed')
+  const post = () => { try { window.parent.postMessage({ type: 'publisher:resize', height: Math.ceil(document.body.scrollHeight) + 24 }, '*') } catch {} }
+  post(); setTimeout(post, 200)
+}
+
+if (!framed) {
+  $('where').textContent = `${ctx.environment} / ${ctx.package}`
+  renderTasks(null)
+  renderEarlier()
+  readProgress()
+  listen()
+  setInterval(readProgress, TOUR.progressPollSeconds * 1000)
+  pollStatus()
+  setInterval(pollStatus, TOUR.statusPollSeconds * 1000)
+}
