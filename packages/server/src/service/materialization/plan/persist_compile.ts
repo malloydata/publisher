@@ -31,13 +31,13 @@
  * caller reports as `persist_companion_failed`.
  */
 
+import { parseSourceID } from "../../source_id";
 import {
    MalloyError,
    type BuildTarget,
    type PersistSource,
 } from "@malloydata/malloy";
 import { overlayKey } from "../../overlay_key";
-import { splitSourceID } from "../domain/table_plans";
 import { routeOfNote } from "../../annotation_reader";
 import type { GeneratedFiles } from "../text/generated_files";
 import { noteSpanKey } from "../text/persist_blanking";
@@ -298,7 +298,7 @@ function collectTargets(
    >();
    // A build source is ours by its sourceID: an appended name, in this file.
    const ours = (source: PersistSource): string | undefined => {
-      const at = splitSourceID(source.sourceID);
+      const at = parseSourceID(source.sourceID);
       if (at === undefined || overlayKey(at.url) !== overlayKey(href)) {
          return undefined;
       }
@@ -324,7 +324,7 @@ function collectTargets(
 
 /** Whether `sourceID` names the source `name` declared in the file at `href`. */
 function sameSourceID(sourceID: string, name: string, href: string): boolean {
-   const at = splitSourceID(sourceID);
+   const at = parseSourceID(sourceID);
    return (
       at !== undefined &&
       at.name === name &&

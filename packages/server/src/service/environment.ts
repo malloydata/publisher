@@ -87,7 +87,6 @@ import {
    confinedPackagePath,
    errMessage,
    ImportOutsidePackageError,
-   readPackageURL,
 } from "../utils";
 import { isDeepStrictEqual } from "util";
 import { pathToFileURL } from "url";
@@ -130,6 +129,7 @@ import {
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
+import { declaredPackageScope, readPackageManifest } from "./package_manifest";
 import type { ExtractEnvironment } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { resolvePatchedSettings } from "./package_patch";
@@ -3605,7 +3605,7 @@ export class Environment {
          const stored =
             manifest || version.hostOwned
                ? undefined
-               : this.versionOwnership(versionPath).then((scope) =>
+               : declaredPackageScope(versionPath).then((scope) =>
                     this.storeExtractEntries(packageName, {
                        versionId: version.versionId,
                        ...(scope === "version"
@@ -4582,8 +4582,16 @@ export class Environment {
 
    public async addPackage(
       packageName: string,
-      /** `refreshSchemas`: a publish refetches the schemas the package reads. */
-      options: { allowAdmission?: boolean; refreshSchemas?: boolean } = {},
+      /**
+       * `refreshSchemas`: a publish refetches the schemas the package reads.
+       * `validate`: the publish checks, run before the package is served; a
+       * message refuses it (400) and nothing is committed.
+       */
+      options: {
+         allowAdmission?: boolean;
+         refreshSchemas?: boolean;
+         validate?: (pkg: Package) => string | undefined;
+      } = {},
    ) {
       assertSafePackageName(packageName);
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
@@ -4611,17 +4619,26 @@ export class Environment {
       );
 
       return this.withPackageLock(packageName, () =>
-         this._addPackageLocked(packageName, options.refreshSchemas === true),
+         this._addPackageLocked(
+            packageName,
+            options.refreshSchemas === true,
+            options.validate,
+         ),
       );
    }
 
    private async _addPackageLocked(
       packageName: string,
       refreshSchemas: boolean,
+      validate: ((pkg: Package) => string | undefined) | undefined,
    ): Promise<Package | undefined> {
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
       const existingPackage = this.packages.get(packageName);
       if (existingPackage !== undefined) {
+         // Already served: the checks answer the request, and the served
+         // copy stays.
+         const refusal = validate?.(existingPackage);
+         if (refusal) throw new BadRequestError(refusal);
          return existingPackage;
       }
       await this.assertNotVersionedLocked(packageName, existingPackage);
@@ -4641,6 +4658,14 @@ export class Environment {
                },
             );
             this.attachDeploymentFacts(addedPackage);
+            const refusal = validate?.(addedPackage);
+            if (refusal) {
+               await Environment.releasePackageConnections(
+                  addedPackage,
+                  `refused load of ${packageName}`,
+               );
+               throw new BadRequestError(refusal);
+            }
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
@@ -5934,16 +5959,9 @@ export class Environment {
       if (simulationActive()) return [];
       let location: unknown;
       try {
-         location = (
-            JSON.parse(
-               await readPackageURL(
-                  packagePath,
-                  pathToFileURL(
-                     safeJoinUnderRoot(packagePath, "publisher.json"),
-                  ),
-               ),
-            ) as { manifestLocation?: unknown }
-         ).manifestLocation;
+         const read = await readPackageManifest(packagePath);
+         if (!("manifest" in read)) return [];
+         location = read.manifest.manifestLocation;
       } catch {
          return [];
       }
@@ -5983,27 +6001,6 @@ export class Environment {
       }
    }
 
-   /** The materialization `scope` a version's publisher.json declares, if any. */
-   private async versionOwnership(
-      versionPath: string,
-   ): Promise<string | undefined> {
-      try {
-         const scope = (
-            JSON.parse(
-               await readPackageURL(
-                  versionPath,
-                  pathToFileURL(
-                     safeJoinUnderRoot(versionPath, "publisher.json"),
-                  ),
-               ),
-            ) as { scope?: unknown }
-         ).scope;
-         return typeof scope === "string" ? scope : undefined;
-      } catch {
-         return undefined;
-      }
-   }
-
    private async writePackageManifest(
       packageName: string,
       metadata: PackageManifestUpdate,
@@ -6028,10 +6025,13 @@ export class Environment {
          let existingManifest: Record<string, unknown> = {};
          let existingRead = false;
          try {
-            existingManifest = JSON.parse(
-               await readPackageURL(packagePath, pathToFileURL(manifestPath)),
-            );
-            existingRead = true;
+            const read = await readPackageManifest(packagePath);
+            if ("manifest" in read) {
+               existingManifest = read.manifest;
+               existingRead = true;
+            } else {
+               logger.warn(`Could not read manifest for ${packageName}`);
+            }
          } catch (_err) {
             logger.warn(`Could not read manifest for ${packageName}`);
          }

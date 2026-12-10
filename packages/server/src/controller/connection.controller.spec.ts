@@ -2693,6 +2693,12 @@ describe("ConnectionController getTable DuckLake paths", () => {
          '"lake"."main"."orders"',
       );
    });
+
+   it("prefixes a schema whose name only begins with the catalog's", async () => {
+      expect(await describedPath("lakehouse", "lakehouse.orders")).toBe(
+         '"lake"."lakehouse"."orders"',
+      );
+   });
 });
 
 describe("raw SQL on a managed database", () => {

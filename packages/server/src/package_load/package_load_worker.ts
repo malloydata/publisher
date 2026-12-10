@@ -47,7 +47,6 @@ import {
    NOTEBOOK_FILE_SUFFIX,
    installRecordPath,
    normalizeModelPath,
-   PACKAGE_MANIFEST_NAME,
 } from "../constants";
 import { isReportEligiblePath, readReportTagOfText } from "../service/report";
 import { HackyDataStylesAccumulator } from "../data_styles";
@@ -85,6 +84,7 @@ import {
    assertQueryMetadataStrings,
    resolveExplores,
    resolvePackageQueryMetadata,
+   readPackageManifest,
    resolvePackageScope,
 } from "../service/package_manifest";
 import {
@@ -894,23 +894,11 @@ async function readPackageMetadata(
    /** What the walk read that the source content sha covers; the sha itself waits for the compile. */
    walked?: Walked;
 }> {
-   const manifestPath = path.join(packagePath, PACKAGE_MANIFEST_NAME);
-   // Inside the package only, and one answer for any manifest that cannot be
-   // read (a link out of the package, a directory, no permission), naming
-   // nothing it holds or where it leads.
-   let contents: string;
-   try {
-      contents = await readPackageURL(packagePath, pathToFileURL(manifestPath));
-   } catch (error) {
-      // The package's own file it may not read keeps its errno for the
-      // operator; a refusal (a link out, to anything or nothing) says nothing.
-      if (!(error instanceof ImportOutsidePackageError)) throw error;
-      throw new PackageManifestError(
-         `${PACKAGE_MANIFEST_NAME} could not be read. It must be a readable ` +
-            `file inside the package.`,
-      );
-   }
-   let parsed: {
+   // A manifest that is not a readable JSON object is a PackageManifestError
+   // (424), not a bare SyntaxError the pool would report as a worker outage.
+   const read = await readPackageManifest(packagePath);
+   if (!("manifest" in read)) throw new PackageManifestError(read.message);
+   const parsed = read.manifest as {
       name?: string;
       description?: string;
       location?: unknown;
@@ -925,25 +913,6 @@ async function readPackageMetadata(
       skillSets?: unknown;
       workflows?: unknown;
    };
-   try {
-      parsed = JSON.parse(contents);
-   } catch {
-      // A PackageManifestError (424), not a bare SyntaxError the pool would
-      // report as a worker outage. The parser's message quotes the text, so
-      // it is not repeated.
-      throw new PackageManifestError(
-         `Invalid ${PACKAGE_MANIFEST_NAME}: it is not valid JSON. ` +
-            `The package is not served until the file parses. Fix: make it ` +
-            `valid JSON; a trailing comma or an unquoted key is the usual cause.`,
-      );
-   }
-   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new PackageManifestError(
-         `Invalid ${PACKAGE_MANIFEST_NAME}: expected a JSON object, got ` +
-            `${Array.isArray(parsed) ? "an array" : parsed === null ? "null" : `a ${typeof parsed}`}. ` +
-            `Fix: { "name": "my-package" }.`,
-      );
-   }
    // Read before the compile, which answers the main thread's schema fetches
    // between awaits that a synchronous walk would stall.
    let workflowsRead: WorkflowsRead | undefined;

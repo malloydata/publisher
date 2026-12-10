@@ -593,9 +593,7 @@ export interface HttpErrorAnswer {
  * response, and its log line, to the route handler. `onLogged` is called when
  * the mapping logged the error itself, so a route logs only what it did not.
  *
- * The answer is the {@link ERROR_TABLE} row for the error's {@link errorKind},
- * after one check no kind expresses: a refused filesystem access anywhere on
- * the `cause` chain.
+ * The answer is the {@link ERROR_TABLE} row for the error's {@link errorKind}.
  */
 export function internalErrorToHttpError(
    error: Error,
@@ -617,23 +615,11 @@ function mappedHttpError(
       onLogged?.();
    };
    if (log) countDuckDBRefusal(error);
-   const access = filesystemAccessFailure(error);
-   if (access) {
-      // Must precede the table: a PackageNotFoundError wrapping an EACCES
-      // would otherwise answer 404 and hide which path is unreadable.
-      logInternal("Filesystem access refused", error, "warn");
-      return httpError(
-         500,
-         `The server cannot access a path it needs (${describeFilesystemAccessFailure(access)}). ` +
-            `Give the user the server runs as access to it.`,
-      );
-   }
    const row = errorMapping(error);
    const logged = resolve(row.log, error);
    if (logged) logInternal(logged.summary, error, logged.level);
    const status = resolve(row.status, error);
-   const message =
-      row.message === undefined ? error.message : resolve(row.message, error);
+   const message = answeredMessage(error);
    const headers = row.headers?.(error);
    const fields = errorDetailFields(error);
    // A compile failure's body is its problems alone, with no reason.
@@ -642,6 +628,55 @@ function mappedHttpError(
       : httpError(status, message, errorReason(error));
    Object.assign(answer.json, fields);
    return headers ? { ...answer, headers } : answer;
+}
+
+/**
+ * The message `error`'s table row answers with: the row's own, or the
+ * error's text when the row has none. Every transport answers with it.
+ */
+export function answeredMessage(error: Error): string {
+   const row = errorMapping(error);
+   return row.message === undefined
+      ? error.message
+      : resolve(row.message, error);
+}
+
+/**
+ * The text an internal failure answers with on a transport that has no
+ * status to carry (MCP), as the HTTP mapping answers it: the table row's
+ * message, with what it withholds logged under `<summary> during <operation>`.
+ * A thrown non-Error answers the generic message.
+ */
+export function internalFailureText(
+   error: unknown,
+   operation: string,
+   { log = true }: { log?: boolean } = {},
+): string {
+   const failure = error instanceof Error ? error : new Error(String(error));
+   const row = error instanceof Error ? errorMapping(error) : UNHANDLED;
+   const logged = resolve(row.log, failure);
+   if (logged && log) {
+      logInternalFailure(
+         `${logged.summary} during ${operation}`,
+         failure,
+         logged.level,
+      );
+   }
+   return error instanceof Error
+      ? answeredMessage(error)
+      : GENERIC_INTERNAL_MESSAGE;
+}
+
+/**
+ * What a refused filesystem access answers: which access, and what to fix.
+ * The path names the server's own layout, which the operator needs.
+ */
+function filesystemAccessMessage(error: Error): string {
+   const access = filesystemAccessFailure(error)!;
+   return (
+      `The server cannot access a path it needs (${describeFilesystemAccessFailure(access)}). ` +
+      `Give the user the server runs as access to it.`
+   );
 }
 
 /**
@@ -1051,6 +1086,20 @@ export class ModelNotFoundError extends Error {
    constructor(message: string) {
       super(message);
    }
+}
+
+/**
+ * The refusal of a model nobody may query: no such file, a notebook, or a
+ * file off the package's surface. One wording for all of them, so a 404
+ * cannot tell a hidden file from a missing one.
+ */
+export function modelNotQueryableMessage(modelPath: string): string {
+   return `No queryable model "${modelPath}".`;
+}
+
+/** A {@link ModelNotFoundError} worded as {@link modelNotQueryableMessage}. */
+export function modelNotQueryable(modelPath: string): ModelNotFoundError {
+   return new ModelNotFoundError(modelNotQueryableMessage(modelPath));
 }
 
 /**
@@ -3041,13 +3090,20 @@ interface ErrorByKind {
    malloy: MalloyError;
    /** A request body body-parser refused (an http-errors error with `expose`). */
    body_parser: Error;
+   /**
+    * A refused filesystem access (EACCES, EPERM, EROFS) anywhere on the
+    * `cause` chain. It wins over the error's own kind: a PackageNotFoundError
+    * wrapping an EACCES would otherwise answer 404 and hide which path is
+    * unreadable.
+    */
+   filesystem_access: Error;
    /** Anything else, including a thrown non-Error. */
    unknown: unknown;
 }
 
 /** A stable name for what an error is, shared by every transport that answers it. */
 export type ErrorKind = keyof ErrorByKind;
-type ForeignKind = "malloy" | "body_parser" | "unknown";
+type ForeignKind = "malloy" | "body_parser" | "filesystem_access" | "unknown";
 type ClassKind = Exclude<ErrorKind, ForeignKind>;
 
 /**
@@ -3159,6 +3215,7 @@ export const ERROR_CLASSES_FOR_TESTS: Readonly<
 /** What `error` is, for the error table. */
 export function errorKind(error: unknown): ErrorKind {
    if (error instanceof Error) {
+      if (filesystemAccessFailure(error)) return "filesystem_access";
       const kind = (error as { kind?: unknown }).kind;
       if (
          typeof kind === "string" &&
@@ -3954,6 +4011,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // internal failure; the OpenAPI spec documents 501 on those routes.
    body_parser: {
       status: (error) => bodyParserClientStatus(error)!,
+      mcp: { advice: "internal" },
+   },
+   filesystem_access: {
+      status: 500,
+      message: filesystemAccessMessage,
+      log: { summary: "Filesystem access refused", level: "warn" },
       mcp: { advice: "internal" },
    },
    // No specific answer: a generalized 500, its detail only logged.
