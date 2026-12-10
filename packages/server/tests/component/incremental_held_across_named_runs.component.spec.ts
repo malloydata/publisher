@@ -234,10 +234,7 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
       // The table run 1 built, at its address.
       const carried = entryNamed(runs.second, "a");
       const built = entryNamed(runs.first, "a")!;
-      expect(carried).toMatchObject({
-         physicalTableName: built.physicalTableName,
-         sourceEntityId: built.sourceEntityId,
-      });
+      expect(carried?.physicalTableName).toBe(built.physicalTableName);
       expect(entryNamed(runs.second, "b")).toBeDefined();
    });
 

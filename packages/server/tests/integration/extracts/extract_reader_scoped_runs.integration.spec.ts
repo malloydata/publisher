@@ -305,7 +305,7 @@ describe.skipIf(!URL)("a standalone run of named sources", () => {
       const [sourceID] = Object.entries(plan.sources).find(
          ([, s]) => s.sourceEntityId === built![0],
       )!;
-      expect(plan.refusedSources[sourceID]?.reason).toBe("authorize");
+      expect(plan.refusedSources?.[sourceID]?.reason).toBe("authorize");
       const run = await x.build(PKG, {
          sourceNames: ["other"],
          forceRefresh: true,
