@@ -2011,7 +2011,7 @@
       "message": "Query execution failed: this query needed more memory than the server allows.",
       "suggestions": [
         "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
-        "Ask the operator to raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query (fewer groups, a tighter filter); retrying unchanged fails the same way."
+        "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory."
       ],
       "reason": "QUERY_RESOURCES_EXHAUSTED",
       "logs": []

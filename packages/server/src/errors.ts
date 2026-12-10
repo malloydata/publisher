@@ -144,7 +144,8 @@ export type ErrorReason =
    | "CONNECTION_POOL_EXHAUSTED"
    // 503 (no Retry-After): the database engine could not finish the query in
    // the memory it may use, or could not spill to disk (a package sandbox
-   // cannot). The query is fine; the same query fails the same way here.
+   // cannot). The query is fine. A retry can succeed once other queries
+   // sharing the memory finish; a query that alone needs more fails each time.
    | "QUERY_RESOURCES_EXHAUSTED"
    // 503 (with Retry-After): a package load's schema read found one
    // connection's database itself out of room (sessions, memory or time) or
@@ -3888,8 +3889,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    // The query is fine and the server is the one short of room, so not a
-   // 400. No Retry-After: the same query needs the same memory, so it fails
-   // again here until the limit is raised; another replica may have more.
+   // 400. The memory limit is per instance and a package's queries share it,
+   // so a retry can succeed once the others finish. No Retry-After all the
+   // same: nothing says when, and a query that alone needs more never fits.
    query_resources_exhausted: {
       ...CONNECTION,
       status: 503,
@@ -3902,7 +3904,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
-            "Ask the operator to raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query (fewer groups, a tighter filter); retrying unchanged fails the same way.",
+            "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory.",
          ],
       },
    },

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { MalloyError } from "@malloydata/malloy";
+import { markDuckDBSpillRefusal } from "../../duckdb_spill";
 import { describe, expect, it } from "bun:test";
 import * as os from "os";
 import * as path from "path";
@@ -65,6 +66,19 @@ describe("classifyBuildError", () => {
       ],
    ])("reads %s as transient", (_label, message) => {
       expect(classifyBuildError(new Error(message))).toBe(true);
+   });
+
+   it("reads DuckDB's read-only crypto refusal as transient only when its connection marked it a spill", () => {
+      const refusal = () =>
+         new Error(
+            "Invalid Configuration Error:  DuckDB currently has a read-only crypto module loaded. " +
+               "Please ensure httpfs is loaded using `LOAD httpfs`, or for DuckDB database files consider READONLY mode.",
+         );
+      // Unmarked, it may be an encrypted write a setupSQL makes, which fails every attempt.
+      expect(classifyBuildError(refusal())).toBeUndefined();
+      const spill = refusal();
+      markDuckDBSpillRefusal(spill);
+      expect(classifyBuildError(spill)).toBe(true);
    });
 
    it("prefers a deterministic signature over a transient word the message echoes", () => {

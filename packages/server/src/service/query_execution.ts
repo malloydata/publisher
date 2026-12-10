@@ -30,8 +30,10 @@ import {
    StoredDataMissingError,
    QueryResourcesExhaustedError,
 } from "../errors";
-import { isMissingFile } from "../driver_errors";
+import { isDuckDBOutOfMemory, isMissingFile } from "../driver_errors";
+import { isDuckDBSpillRefusal } from "./duckdb_spill";
 import { redactSecrets } from "../redaction";
+import { settings } from "../settings";
 import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
@@ -325,43 +327,44 @@ function throwingFrameOf(err: Error): string {
 }
 
 /**
- * DuckDB's words when a query needed more memory than it may use: out of
- * memory, a block it could not offload or pin, the temp directory's cap.
+ * What to raise, in the advice of a query that ran out of memory: a stored
+ * table's reads run on its storage destination's instance, which
+ * `duckdb.destinationMemoryLimit` sizes when it is set.
  */
-const DUCKDB_MEMORY_EXHAUSTED =
-   /Out of Memory Error|failed to offload|failed to pin block|max_temp_directory_size/;
-
-/**
- * DuckDB's words when it had to spill and could not write the encrypted
- * temp file: Malloy's `sandboxed` policy forces `temp_file_encryption`, and
- * a sandbox cannot load the crypto module that writes one.
- */
-const DUCKDB_SPILL_REFUSED = /read-only crypto module/;
+function memoryLimitToRaise(readsStoredData: boolean | undefined): string {
+   return readsStoredData &&
+      settings.get("duckdb.destinationMemoryLimit") !== undefined
+      ? "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"
+      : "PUBLISHER_DUCKDB_MEMORY_LIMIT";
+}
 
 /**
  * The 503 for a query the database engine could not finish in the memory it
- * may use, or undefined when `message` is some other failure. The query is
- * well formed, so this is never the caller's 400.
+ * may use, or undefined when `err` is some other failure. The query is well
+ * formed, so this is never the caller's 400.
  */
 export function resourcesExhaustedOf(
-   message: string,
+   err: unknown,
    prefix: string,
-   cause: unknown,
+   readsStoredData?: boolean,
 ): QueryResourcesExhaustedError | undefined {
-   if (DUCKDB_SPILL_REFUSED.test(message)) {
+   const message = err instanceof Error ? err.message : String(err);
+   if (isDuckDBSpillRefusal(err)) {
+      // Only a package sandbox encrypts its temp files, and the general
+      // limit sizes it.
       return new QueryResourcesExhaustedError(
          `${prefix}: this query needed more memory than the server allows, and the database ` +
             "engine could not spill to disk: a package's sandboxed DuckDB cannot write the " +
             "encrypted temp file a spill needs. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow " +
             "the query.",
-         { spillRefused: true, cause },
+         { spillRefused: true, cause: err },
       );
    }
-   if (DUCKDB_MEMORY_EXHAUSTED.test(message)) {
+   if (isDuckDBOutOfMemory(message)) {
       return new QueryResourcesExhaustedError(
          `${prefix}: this query needed more memory than the server allows. Raise ` +
-            "PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
-         { cause },
+            `${memoryLimitToRaise(readsStoredData)}, or narrow the query.`,
+         { cause: err },
       );
    }
    return undefined;
@@ -468,13 +471,21 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
       throw new StoredDataMissingError(ctx.subject, { cause: err });
    }
 
-   const exhausted = resourcesExhaustedOf(errorMessage, ctx.failurePrefix, err);
+   const exhausted = resourcesExhaustedOf(
+      err,
+      ctx.failurePrefix,
+      ctx.readsStoredData,
+   );
    if (exhausted) {
+      // DuckDB's first line only: its own words and sizes, which quote no
+      // value. A spill refusal's text is fixed, so it adds nothing.
       logger.warn("A query exceeded the database engine's memory", {
          packageName: ctx.packageName,
          modelPath: ctx.modelPath,
          spillRefused: exhausted.spillRefused,
-         driverText: redactSecrets(errorMessage, "operator"),
+         ...(exhausted.spillRefused
+            ? {}
+            : { duckdbError: errorMessage.split("\n")[0] }),
       });
       throw exhausted;
    }

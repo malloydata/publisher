@@ -40,6 +40,33 @@ export function hasDeterministicMarker(message: string): boolean {
 }
 
 /**
+ * Whether `message` is DuckDB's out-of-memory error: a block it could not
+ * allocate, pin or offload, or the `max_temp_directory_size` cap. DuckDB opens
+ * every one with its error type, so the type is matched at the start of the
+ * message. Matched anywhere, the words would also match a conversion error
+ * quoting a value that says "Out of Memory Error", or a binder error naming a
+ * `max_temp_directory_size` column.
+ */
+export function isDuckDBOutOfMemory(message: string): boolean {
+   return message.startsWith("Out of Memory Error: ");
+}
+
+/**
+ * Whether `message` is DuckDB's refusal to write an encrypted file because its
+ * crypto module is read-only (httpfs is not loaded). The words are the same
+ * for every encrypted write: a spill to an encrypted temp file, an encrypted
+ * database attached, an encrypted parquet file written. So the text alone
+ * never says which; duckdb_spill.ts marks a spill where the connection knows
+ * it is one.
+ */
+export function isDuckDBReadOnlyCryptoRefusal(message: string): boolean {
+   // DuckDB puts two spaces after the colon.
+   return /^Invalid Configuration Error:\s+DuckDB currently has a read-only crypto module loaded\./.test(
+      message,
+   );
+}
+
+/**
  * Node's codes for a socket that could not connect or was cut. Postgres,
  * MySQL and Snowflake all surface these, on the error itself or on its `cause`.
  *
