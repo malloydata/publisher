@@ -550,7 +550,9 @@ carries `#(dbt) unique_id`, which `dbt check` diffs against the manifest. The ha
 per-connection `virtualMap`, as a bare name like `orders` could. Publisher resolves the handle by
 [the inputs resolution order](inputs.md#3-one-resolution-order): a fixture in a test run, then the
 package's own `#(dbt)` provider, which maps it to the dbt relation for this environment (a
-candidate mechanism for S10, whose design is still open), then the environment's bindings. That form needs four more things, none built yet:
+candidate mechanism for S10, whose design is still open), then the environment's bindings. An
+environment binding of a handle the package's `#(dbt)` provides is a load warning, and the
+package keeps reading its dbt relation. That form needs four more things, none built yet:
 
 - **A policy for the flag.** Package files already accept `##!` flags (the bundled examples use
   `##! experimental.givens`), and a flag does not cross an import (probed for materialization v2),

@@ -97,8 +97,10 @@ For each `{connection, handle}` a load resolves, the first match wins:
 
 A package's own provider comes before the environment because it is the author's explicit choice
 inside the package. The environment binds what no package provides, which is how a dev environment
-swaps a production table for a sample. An environment binding of a handle a package provides does
-not reach that package; it is listed with a warning on the package's inputs.
+swaps a production table for a sample. Environment bindings are for handles no package provides.
+An environment binding of a handle the package provides is a load warning, not an error: it is
+visible configuration drift, and the package's readers keep reading what the package wrote. The
+warning is also listed on the package's inputs.
 
 **Cross-package references are not supported; they are on ice.** No step resolves a handle to
 another package's provider. So publishing one package can never redirect another package's readers:
@@ -198,14 +200,16 @@ Each plan that uses this rule waits on the same Malloy work:
 
 To confirm (open, for Kyle):
 
-1. **A package's own provider before the environment** (steps 2 and 3), with an environment binding
-   of a provided handle only warning.
-2. **The precision rule and ingest.** Applied to ingest, an integer id from a sync is declared
+1. **The precision rule and ingest.** Applied to ingest, an integer id from a sync is declared
    `string` until Malloy carries integer types, or the load refuses it. The alternative exempts
    ingest until then.
 
 Decided:
 
+2. **A package's own provider comes before the environment** (steps 2 and 3). An environment
+   binding of a handle the package provides is a load warning, not an error: visible configuration
+   drift, while the package's readers keep reading what the package wrote. Environment bindings are
+   for handles no package provides.
 3. **The type steers dlt.** An ingest passes the type's declared columns and types to dlt as
    column hints, so the table is created in the declared types from the first run, and a field
    declared `string` lands as a string. Two guards: the sync sets dlt's schema contract to
