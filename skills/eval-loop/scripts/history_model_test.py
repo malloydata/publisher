@@ -4,6 +4,7 @@ record.py writes. Most of the model's tests live in record_test.py, beside
 the verbs that write the rows."""
 import contextlib
 import io
+import re
 import pathlib
 import shutil
 import subprocess
@@ -63,6 +64,13 @@ class RetrievalPoints(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), 'r_a1,2,"r_a1,r_a2"')
+        # Every view the app reads a point from selects it.
+        text = history_model.build({}, "db", "t")
+        block = text[text.index("source: retrieval_points is"):text.index("source: timings is")]
+        selects = re.findall(r"view: (\w+) is \{.*?select:(.*?)order_by", block, re.S)
+        self.assertEqual(sorted(v for v, _ in selects), ["by_target", "in_run", "trend"])
+        for view, cols in selects:
+            self.assertIn("run_ids", [c.strip() for c in cols.split(",")], view)
 
 
 if __name__ == "__main__":

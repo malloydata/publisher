@@ -1712,7 +1712,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   // score after the baseline it beat; every other reader keeps to `in_use`.
   view: trend is {{
     where: in_use = true or full_candidate = true
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
@@ -1721,7 +1721,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   }}
   // Every try of one workflow run, filtered by workflow_run_id.
   view: in_run is {{
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
@@ -1731,7 +1731,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   // Each target's newest try of a model people use.
   view: by_target is {{
     where: is_latest = true
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
