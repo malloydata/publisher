@@ -170,7 +170,12 @@ function CodeLines({
    const marked = (line: number) =>
       declared !== undefined && line >= declared.first && line <= declared.last;
    return (
-      <Box data-testid="model-code">
+      // Set once the highlighted lines replace the plain ones, which redraws
+      // every line: a test waits for it before holding an element.
+      <Box
+         data-testid="model-code"
+         data-highlighted={tokens ? true : undefined}
+      >
          {sourceName && parsed && !declared && !pending && (
             <CodeNote testId="model-code-not-declared">
                <Box component="span" sx={{ fontFamily: MONO_FONT_FAMILY }}>

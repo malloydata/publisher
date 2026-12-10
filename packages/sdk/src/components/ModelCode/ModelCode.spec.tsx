@@ -63,7 +63,14 @@ describe("ModelCode", () => {
          />,
          { wrapper: serverWrapper },
       );
-      const link = await screen.findByTestId("model-code-import");
+      // Highlighting redraws every line, so a link found before it lands is
+      // a stale element that a click no longer reaches.
+      await waitFor(() =>
+         expect(screen.getByTestId("model-code").dataset.highlighted).toBe(
+            "true",
+         ),
+      );
+      const link = screen.getByTestId("model-code-import");
       expect(link.textContent).toBe("shared/base.malloy");
       expect(link.getAttribute("href")).toBe(
          "/env/pkg/shared/base.malloy?view=code",
