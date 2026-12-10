@@ -149,7 +149,8 @@ the same question and shares the codes. Each finding carries `detail.provider`:
 | `load-table-missing` | the input names a relation that does not exist (`detail.virtualName`) |
 | `load-table-unreadable`, `load-connection-unavailable` | the relation, or its connection, cannot be read at load |
 | `load-type-field-missing` | a field the type declares is absent from the relation |
-| `load-type-field-mismatch` | the field is present with another type. A `number` field matches a bigint or other integer column until Malloy can declare a bigint ([§9](#9-decided-and-open), item 6) |
+| `load-type-field-mismatch` | the field is present with another type |
+| `load-type-field-precision` | a warning, not an error: a `number` declared over a bigint, or over a decimal beyond 2^53. The input is accepted, and values beyond 2^53 are rounded when read through `virtual()::T` ([§9](#9-decided-and-open), item 6) |
 
 A failed input refuses the sources that read its handle, and the rest of the package serves. The
 exception is `load-virtual-source-bound-twice`, a configuration conflict, which fails the load. A dbt
@@ -244,14 +245,17 @@ Decided:
    is the worst kind of wrong answer. The cost: when Malloy is fixed, switching back is a
    column-type change, so the table needs a rebuild or a migration; until then a join to an integer
    id needs a cast, and arithmetic on an amount needs one too.
-6. **A `number` field matches a bigint column** (and any other integer column) until Malloy can
-   declare a bigint in a `type:`
-   ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216)). A source over that
-   column already reads it as `number` today, so refusing the pair would refuse what is already
-   served. Values above 2^53 can lose digits; that is true of every bigint read through Malloy, and
-   the match does not add it. For ids known to be that large, an ingest declares them `string`
-   (item 5). When #3216 lands, the type can say bigint and the match becomes exact. Any other
-   mismatch is still refused as `load-type-field-mismatch`.
+6. **A `number` over a bigint or a wide decimal warns, for every provider.** Until Malloy can
+   declare a bigint ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216))
+   and decimal precision and scale
+   ([malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)), a `number`
+   declared over a bigint, or over a decimal beyond 2^53, on a virtual source is accepted with a
+   warning, `load-type-field-precision`, not refused as `load-type-field-mismatch`. It carries
+   `detail.provider`, says that values beyond 2^53 are rounded when read through `virtual()::T`,
+   repeats on each load and shows in `/status`. A source over that column already reads it as
+   `number` today, so refusing the pair would refuse what is already served. Ids known to exceed
+   2^53, and exact money, are still declared `string` (item 5). Ingest is unaffected: its hints map
+   `number` to `double`. When #3216 and #3330 land, the type can say the kind and the warning goes.
 
 No design item is open. Pending elsewhere: freshness and schedule keys on providers, and which
 checks subscribe to "new data arrived", wait for the annotation pass.

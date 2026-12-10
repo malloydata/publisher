@@ -873,15 +873,15 @@ P4 follows. The Snowflake track follows P2b.
   token, and a freshness verdict never treats a replica read as proof that a table is current; the
   docs state the lag.
 
-**P4, drift with column pins.** **A dbt `BIGINT` column** (decided): until Malloy can declare a
-bigint in a `type:` ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216)),
-a `number` pin matches a `BIGINT` or other integer column. A source over that column already reads
-it as `number` today, so refusing the pair would refuse what is already served. Caveat: values
-above 2^53 can lose digits; that is true of every bigint read through Malloy, and the pin does not
-add it. For ids known to be that large, declare them `string` where the table is ingested
-([ingest, integer ids and money](#who-fills-a-shape)). When #3216 lands, the pin can say bigint and
-the match becomes exact. Every other mismatch is still refused as `load-type-field-mismatch`
-([inputs](inputs.md#9-decided-and-open), item 6). `malloy-pub dbt import` already writes `bindings/`, one binding
+**P4, drift with column pins.** **A dbt `BIGINT` column** (decided): the general rule in
+[inputs](inputs.md#9-decided-and-open) (item 6) applies. Until Malloy can declare a bigint and
+decimal precision ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216),
+[malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)), a `number` pin over a
+`BIGINT`, or over a decimal beyond 2^53, is accepted with the warning `load-type-field-precision`
+(`detail.provider: "dbt"`): values beyond 2^53 are rounded when read through `virtual()::T`, as
+they are for every bigint read through Malloy today. Ids known to be that large, and exact money,
+are declared `string` where the table is ingested. Every other mismatch is still refused as
+`load-type-field-mismatch`. `malloy-pub dbt import` already writes `bindings/`, one binding
 source per selected model; P4 adds column pins to them, in Malloy types only (no `#(column) type=`
 until Malloy can declare number kinds and decimal precision in a `type:`), and `malloy-pub dbt check` becomes a full
 regenerate-and-diff drift gate, so schema drift stays a reviewable file diff, reported with the
