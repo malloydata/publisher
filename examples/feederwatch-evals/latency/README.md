@@ -15,9 +15,9 @@ It has two packages:
 | `feederwatch-fast/` | The same package after the loop: six annotations and two imports (`slow-to-fast.diff`). Once its tables are built, the same page fills in about a second, with the same rows. |
 
 `set/` is the set that drives the loop: no questions, one workload of 32 queries a team runs, 444
-times a day. `reports/` keeps what the loop printed at each step. The run itself,
-`261210054255_5b8717`, is in the history app in `../recorded-run/`, and `../README.md` says how
-to open it.
+times a day. `reports/` keeps what the loop printed at each step. Both runs, `261210054255_5b8717`
+(the dashboard) and `261210155008_1f735c` (the slow ad hoc queries, below), are in the history app
+in `../recorded-run/`, and `../README.md` says how to open it.
 
 Every time here was measured on one machine, on Publisher 0.23.0, before and after. Use them to
 compare the two packages, not as what a hosted deployment would take.
@@ -64,9 +64,45 @@ compare the two packages, not as what a hosted deployment would take.
   drops the checklist, which no rollup can add up. A stored copy of `observations` would be the
   same 45 million rows, so it would read no faster.
 - **The ad hoc queries.** A stored view answers only a call of that view by name, never the same
-  query written out. That is why the dashboard's tiles are views. The simulator stores an ad hoc
-  query only with `--answers`, because the change would have to rewrite its callers, and a replay
-  of the workload could not confirm it.
+  query written out. That is why the dashboard's tiles are views. Storing an ad hoc query means
+  rewriting its callers to run it by name, which the second run does.
+
+## The second run: storing the slow ad hoc queries
+
+Run `261210155008_1f735c` started from `feederwatch-fast` and took on the slow ad hoc queries the
+first run left. `simulate --rewrite-callers` proposed a stored named query for each one no table
+answered. The candidate kept the six that a named query could store, and the workload was
+rewritten so their callers run them by name (`R measure --confirm ... --rewritten <qids>` compares
+each with the baseline's rows for its old text). `heavy-group-trend` stays live: its query nests,
+and Publisher never stores a nested result.
+
+It took two candidates (`reports/5-*` to `9-*`):
+
+1. **Candidate 1 put the six named queries in `index.malloy`. Not kept.** The six queries were
+   fast, but four dashboard tiles went back to reading the counts live: `map-grid-cells` 19 ms to
+   5.6 s, and the ten tiles 1.48 s to 15.0 s. To check whether a stored view or rollup answers a
+   query, Publisher 0.23.0 compiles the model again with `observations` read from that table. A
+   named query over `observations` anywhere but its own file then fails that compile, so every
+   stored view and rollup on it is declined (`view_missing_field`). The answers were all the same,
+   so the loop first recorded it as confirmed. It now records a candidate with any query slower
+   beyond the band as `slower`, not kept, as `reference/acceptance-check.md` says.
+2. **Candidate 2 declared them in `feederwatch.malloy`, beside `observations`. Confirmed.** Every
+   stored view and rollup is served again, and the five queries stay fast:
+
+| | before | after |
+|---|---|---|
+| `widespread-species` | 4.94 s | 15 ms |
+| `heavy-yoy-growth` | 4.08 s | 23 ms |
+| `by-month-since-2010` | 2.02 s | 14 ms |
+| `export-site-seasons` | 1.93 s | 164 ms |
+| `near-lab-by-season` | 1.82 s | 31 ms |
+| the dashboard's ten tiles, added up | 1.48 s | 1.50 s |
+| all 32 queries, added up | 47.2 s | 32.6 s |
+
+`calendar-2023-by-date` stays at about 2 s even by name: it groups by nothing, so it returns one
+row, and Publisher never serves such a query from a stored table (an empty result would come back
+as one row). The packages here are still the first run's; the second run's edit is in the history
+app's candidate page.
 
 ## Open the dashboards
 
