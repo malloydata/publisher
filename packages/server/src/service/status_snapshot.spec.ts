@@ -330,10 +330,10 @@ for (const inline of ["on", "off"]) {
          await versions.setLatest("sales", "1.1.0");
          await expectSnapshotEqualsFresh("latest moved");
 
-         await versions.setArchiveStatus("sales", "1.0.0", "archive");
+         await versions.setArchived("sales", "1.0.0", true);
          await expectSnapshotEqualsFresh("archived");
 
-         await versions.setArchiveStatus("sales", "1.0.0", "unarchive");
+         await versions.setArchived("sales", "1.0.0", false);
          await expectSnapshotEqualsFresh("unarchived, not loaded");
 
          await versions.getLoaded("sales", "1.0.0");
@@ -435,7 +435,7 @@ describe("/status snapshot version rows", () => {
       expect(await sales()).toMatchObject({
          versionId: "1.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
          latestVersion: null,
       });
 
@@ -510,7 +510,7 @@ describe("/status snapshot version rows", () => {
       expect(sales).toMatchObject({
          versionId: "1.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
          latestVersion: null,
       });
       listAll.restore();

@@ -600,8 +600,8 @@ async function catalogRows(
 ): Promise<Row[]> {
    const result = await runAsInternalStatement(sql, () =>
       connection.runSQL(sql, {
-         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
          ...(signal ? { abortSignal: signal } : {}),
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
       }),
    );
    return (result.rows ?? []) as Row[];

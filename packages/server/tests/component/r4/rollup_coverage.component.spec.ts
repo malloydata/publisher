@@ -5,11 +5,11 @@
  * R4 for rollup cases the other specs do not reach, each answered against
  * live and, where it must be, from the rollup:
  *
- *  - join-to-rollup through a v1 `#@ preaggregate`, the joining source
+ *  - join-to-rollup through a `#(rollup)`, the joining source
  *    live and stored by `#@ persist`;
  *  - a rollup on a zoned source read through a join from a source in the
- *    same zone, the one reader a zoned rollup has (v1 and v2);
- *  - the column types a rollup stores (v1 and v2): a BIGINT partial past
+ *    same zone, the one reader a zoned rollup has;
+ *  - the column types a rollup stores: a BIGINT partial past
  *    2^53, a TIMESTAMPTZ grain, a DECIMAL partial and grain; all exact.
  */
 
@@ -62,7 +62,7 @@ for (const [label, stored] of [
    ["the joining source live", false],
    ["the joining source stored", true],
 ] as const) {
-   describe(`R4: join-to-rollup through a v1 #@ preaggregate [${label}]`, () => {
+   describe(`R4: join-to-rollup through a #(rollup) [${label}]`, () => {
       let restore: () => void;
       let fixture: R4Fixture;
       beforeAll(async () => {
@@ -72,9 +72,9 @@ for (const [label, stored] of [
                "m.malloy": `##! experimental { persistence }
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #@ preaggregate grain="flight_id"
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
-  #@ preaggregate grain="flight_id"
+  #(rollup) grain=["flight_id"]
   measure: seg_count is count()
 }
 ${
@@ -114,8 +114,7 @@ source: flights is duckdb.table('flights_raw') -> { select: * } extend {`
 }
 
 for (const [label, route] of [
-   ["v2 #(rollup)", `#(rollup) grain=["flight_id"]`],
-   ["v1 #@ preaggregate", `#@ preaggregate grain="flight_id"`],
+   ["#(rollup)", `#(rollup) grain=["flight_id"]`],
 ] as const) {
    describe(`R4: a ${label} rollup on a zoned source, read through a same-zone join`, () => {
       let restore: () => void;
@@ -191,8 +190,7 @@ const TYPED_SEED = [
 ];
 
 const ROUTES = {
-   v2: (grain: string) => `#(rollup) grain=["${grain}"]`,
-   v1: (grain: string) => `#@ preaggregate grain="${grain}"`,
+   "#(rollup)": (grain: string) => `#(rollup) grain=["${grain}"]`,
 };
 
 for (const [route, annotate] of Object.entries(ROUTES)) {

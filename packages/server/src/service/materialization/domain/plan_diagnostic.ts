@@ -31,19 +31,20 @@ export const PLAN_FINDING_CODES = [
    "chained_copy_omits_declarations",
    "extension_not_over_parent",
    "generated_build_failed",
-   "extensions_not_over_parents",
    "cross_file_parent_unplanned",
    "cross_file_parent_not_rerooted",
    "cross_file_columns_differ",
    "companion_failed",
    "persist_columns_underived",
    "rollup_base_copy_failed",
-   "rollup_bases_copy_failed",
    "rollups_from_warehouse",
    "parent_key_check_uncompiled",
    "grain_join_unchecked",
    "grain_join_check_uncompiled",
    "rollup_key_check_uncompiled",
+   // A source refused because a table it reads could not be read from its
+   // warehouse's catalog (`upstream_unread`).
+   "upstream_unread",
 ] as const;
 export type PlanFindingCode = (typeof PLAN_FINDING_CODES)[number];
 

@@ -57,8 +57,6 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2n",
    "service/model.ts -> service/materialization/plan/build_plan": "2n",
    "service/model.ts -> service/materialization/plan/persisted_view": "2n",
-   "service/model.ts -> service/materialization/plan/preaggregate_synonym":
-      "2n",
    "service/model.ts -> service/materialization/plan/rollup_plan": "2n",
    "service/model.ts -> service/materialization/serve/rollup_variants": "2n",
    "service/model.ts -> service/materialization/serve/serve_verdict": "2n",
@@ -380,7 +378,6 @@ export const RATCHET_TABLE_IDENTITY = {
       step: "2q",
    },
    "service/materialization/run/reclaimer.ts": { count: 1, step: "2q" },
-   "service/materialization/run/warehouse_sql.ts": { count: 1, step: "2q" },
    "service/materialization/serve/query_path.ts": { count: 1, step: "2q" },
 };
 /** Stored-type regexes outside stored_column_types.ts, per file. */

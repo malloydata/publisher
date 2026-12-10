@@ -2,22 +2,114 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Pure parsing of publisher.json's `materialization` block and discovery
- * surface (`explores`). No fs or worker dependencies, so it unit-tests alone.
+ * Reading publisher.json: {@link readPackageManifest} is the one reader of the
+ * file, and the rest is pure parsing of its `materialization` block and
+ * discovery surface (`explores`), which unit-tests alone.
  */
 
+import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    INDEX_MODEL_NAME,
    normalizeModelPath,
    PACKAGE_MANIFEST_NAME,
 } from "../constants";
 import { PackageManifestError } from "../errors";
+import { ImportOutsidePackageError, readPackageURL } from "../utils";
+import { codedLine } from "./annotation_reader";
+import {
+   PLAIN_PROPERTY,
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "./materialization/domain/query_metadata_group";
 import {
    freshnessFallbackProblem,
    freshnessKeyProblem,
    type FreshnessFallback,
    isFreshnessFallback,
 } from "./materialization/domain/freshness";
+
+/** A package's publisher.json as read, or why it cannot be read as a manifest. */
+export type PackageManifestRead =
+   | { manifest: Record<string, unknown> }
+   | {
+        /** `unreadable`: a link out of the package, to anything or nothing. */
+        problem: "unreadable" | "not_json" | "not_object";
+        /** The load's refusal, naming the fix. */
+        message: string;
+     };
+
+/**
+ * Read the publisher.json of the package at `packagePath`: inside the package
+ * only, and a JSON object or nothing. Every reader of the file goes through
+ * here, so a file one reader refuses is never read as a manifest by another.
+ * A filesystem error (ENOENT for no manifest, EACCES) is thrown as it is.
+ */
+export async function readPackageManifest(
+   packagePath: string,
+): Promise<PackageManifestRead> {
+   let text: string;
+   try {
+      text = await readPackageURL(
+         packagePath,
+         pathToFileURL(path.join(packagePath, PACKAGE_MANIFEST_NAME)),
+      );
+   } catch (error) {
+      // The package's own file it may not read keeps its errno for the
+      // operator; a refusal (a link out, to anything or nothing) says nothing
+      // of what it holds or where it leads.
+      if (!(error instanceof ImportOutsidePackageError)) throw error;
+      return {
+         problem: "unreadable",
+         message:
+            `${PACKAGE_MANIFEST_NAME} could not be read. It must be a readable ` +
+            `file inside the package.`,
+      };
+   }
+   let parsed: unknown;
+   try {
+      parsed = JSON.parse(text);
+   } catch {
+      // The parser's message quotes the text, so it is not repeated.
+      return {
+         problem: "not_json",
+         message:
+            `Invalid ${PACKAGE_MANIFEST_NAME}: it is not valid JSON. ` +
+            `The package is not served until the file parses. Fix: make it ` +
+            `valid JSON; a trailing comma or an unquoted key is the usual cause.`,
+      };
+   }
+   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+         problem: "not_object",
+         message:
+            `Invalid ${PACKAGE_MANIFEST_NAME}: expected a JSON object, got ` +
+            `${Array.isArray(parsed) ? "an array" : parsed === null ? "null" : `a ${typeof parsed}`}. ` +
+            `Fix: { "name": "my-package" }.`,
+      };
+   }
+   return { manifest: parsed as Record<string, unknown> };
+}
+
+/**
+ * The materialization scope the package at `packagePath` declares, read as a
+ * load resolves it (both homes, see {@link resolvePackageScope}); undefined
+ * when the manifest cannot be read or resolved, which its load reports.
+ */
+export async function declaredPackageScope(
+   packagePath: string,
+): Promise<PackageScope | undefined> {
+   try {
+      const read = await readPackageManifest(packagePath);
+      if (!("manifest" in read)) return undefined;
+      return resolvePackageScope(
+         read.manifest.scope,
+         read.manifest.materialization,
+      ).scope;
+   } catch {
+      return undefined;
+   }
+}
 
 /**
  * Package-level Malloy Persistence scope, applied to every persist source and
@@ -256,36 +348,40 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
 
 /**
  * String-valued `queryMetadata` properties verbatim; null when there are none.
- * A non-string value cannot be a property, so it is dropped and reported (the
- * drop happens before the validation that would otherwise name it).
+ * A name that is not plain or a value that is not a string fails the load
+ * (`query-metadata-invalid`), as one in a model's `query_metadata` does: it
+ * is refused, never dropped.
  */
 function parseQueryMetadata(
    raw: unknown,
    label = QUERY_METADATA_HOME_LABELS.envelope,
-): {
-   metadata: Record<string, string> | null;
-   warnings: string[];
-} {
-   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { metadata: null, warnings: [] };
-   }
+): Record<string, string> | null {
+   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
    const out: Record<string, string> = {};
-   const warnings: string[] = [];
    for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof value === "string") {
-         out[name] = value;
-      } else {
-         warnings.push(
-            `${label}: property '${name}' must be a ` +
-               `string (got ${value === null ? "null" : typeof value}); it is ` +
-               `not attached to any statement`,
+      if (typeof value !== "string" || !PLAIN_PROPERTY.test(name)) {
+         throw new PackageManifestError(
+            codedLine(
+               `${label} in ${PACKAGE_MANIFEST_NAME}: ${queryMetadataValueProblem(name)}`,
+               QUERY_METADATA_INVALID_CODE,
+            ),
+            400,
          );
       }
+      out[name] = value;
    }
-   return {
-      metadata: Object.keys(out).length > 0 ? out : null,
-      warnings,
-   };
+   return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Fail the load for a property of the winning `queryMetadata` home whose
+ * value is not a string, named after that home.
+ */
+export function assertQueryMetadataStrings(
+   raw: unknown,
+   home: QueryMetadataHome = "root",
+): void {
+   parseQueryMetadata(raw, QUERY_METADATA_HOME_LABELS[home]);
 }
 
 /**
@@ -306,7 +402,7 @@ export function parsePackageMaterialization(
    return {
       schedule: typeof schedule === "string" ? schedule : null,
       freshness: parseFreshness(freshness),
-      queryMetadata: parseQueryMetadata(queryMetadata).metadata,
+      queryMetadata: parseQueryMetadata(queryMetadata),
    };
 }
 
@@ -319,21 +415,16 @@ export function materializationWithQueryMetadata(
    parsed: PackageMaterializationConfig | null,
    queryMetadataRaw: unknown,
 ): PackageMaterializationConfig | null {
-   const queryMetadata = parseQueryMetadata(queryMetadataRaw).metadata;
+   const queryMetadata = parseQueryMetadata(
+      queryMetadataRaw,
+      QUERY_METADATA_HOME_LABELS.root,
+   );
    if (!parsed && !queryMetadata) return null;
    return {
       schedule: parsed?.schedule ?? null,
       freshness: parsed?.freshness ?? null,
       queryMetadata,
    };
-}
-
-/** Properties the winning `queryMetadata` home declared but could not keep, named after that home. */
-export function queryMetadataParseWarnings(
-   raw: unknown,
-   home: QueryMetadataHome = "root",
-): string[] {
-   return parseQueryMetadata(raw, QUERY_METADATA_HOME_LABELS[home]).warnings;
 }
 
 // ──────────────────────────────────────────────────────────────────────

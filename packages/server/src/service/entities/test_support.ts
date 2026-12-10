@@ -23,6 +23,7 @@ import { readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { errMessage } from "../../utils";
 import { Package } from "../package";
 import {
@@ -144,9 +145,9 @@ async function compileModelFile(
 ): Promise<EntitiesModelFile> {
    try {
       const text = await readFile(file.absolutePath, "utf-8");
-      const url = new URL("file://" + file.absolutePath);
-      const importBaseURL = new URL(
-         "file://" + path.dirname(file.absolutePath) + "/",
+      const url = pathToFileURL(file.absolutePath);
+      const importBaseURL = pathToFileURL(
+         path.dirname(file.absolutePath) + "/",
       );
       const urlReader = new FileURLReader();
       const model: Model = await Malloy.compile({
@@ -328,9 +329,7 @@ export async function compileEntryModel(
          urlReader: new FileURLReader(),
          connection,
       });
-      return await runtime.getModel(
-         new URL("file://" + path.join(root, entry)),
-      );
+      return await runtime.getModel(pathToFileURL(path.join(root, entry)));
    } finally {
       await connection.close();
    }

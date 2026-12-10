@@ -72,7 +72,7 @@ export async function streamSqlWithBudget(
    const capAc = new AbortController();
    const rows: QueryRecord[] = [];
    let byteTotal = 0;
-   let overflowMessage: string | undefined;
+   let overflow: PayloadTooLargeError | undefined;
 
    // Both the caller's signal (query timeout → 504) and the cap abort
    // (→ 413) must cancel the iterator. The typeof guard falls back to
@@ -107,14 +107,20 @@ export async function streamSqlWithBudget(
             );
             if (byteTotal > maxBytes) {
                recordQueryCapExceeded("bytes", "connection_sql");
-               overflowMessage = `Query response exceeded ${maxBytes} bytes (had at least ${byteTotal}). Refine the query (project fewer columns, add a LIMIT, or filter wide values) or raise PUBLISHER_QUERY_MAX_RESPONSE_BYTES.`;
+               overflow = new PayloadTooLargeError(
+                  `Query response exceeded ${maxBytes} bytes (had at least ${byteTotal}). Refine the query (project fewer columns, add a LIMIT, or filter wide values) or raise PUBLISHER_QUERY_MAX_RESPONSE_BYTES.`,
+                  "bytes",
+               );
                capAc.abort();
                break;
             }
          }
          if (maxRows > 0 && rows.length > maxRows) {
             recordQueryCapExceeded("rows", "connection_sql");
-            overflowMessage = `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`;
+            overflow = new PayloadTooLargeError(
+               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
+               "rows",
+            );
             capAc.abort();
             break;
          }
@@ -123,10 +129,10 @@ export async function streamSqlWithBudget(
       // Some `pg-query-stream` versions surface our own abort as an error.
       // Swallow it only when we aborted; anything else (a connection error,
       // the caller's timeout) must propagate.
-      if (!overflowMessage) throw err;
+      if (!overflow) throw err;
    }
 
-   if (overflowMessage) throw new PayloadTooLargeError(overflowMessage);
+   if (overflow) throw overflow;
    // A driver ends quietly on abort; without this a timed-out query answers 200 with the rows it had.
    // A quiet end can't be told from an abort cut, so a stream that finished as the timer fired also gets the 504, despite runWithQueryTimeout's "a completed query beats a 504".
    externalSignal?.throwIfAborted();

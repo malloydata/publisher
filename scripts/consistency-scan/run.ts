@@ -24,16 +24,17 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 const WARNING_CODES = new Set([
   "deprecated-persist-keys",
   "storage-rewritten",
+  "annotation-deleted-key-reset",
   "reserved",
 ]);
 
 /** The code the server fails a bad freshness declaration with, by where it is written. */
 const FRESHNESS_CODES: Record<string, string> = {
   "#@ persist": "persist-invalid",
-  "#@ preaggregate": "rollup-invalid",
+  "#@ preaggregate": "preaggregate-retired",
   "#(materialize)": "materialize-invalid",
   "#(rollup)": "rollup-invalid",
-  "#(preaggregate)": "rollup-invalid",
+  "#(preaggregate)": "preaggregate-retired",
   "#(index)": "index-invalid",
   "model file ##": "materialize-invalid",
 };
@@ -126,10 +127,10 @@ async function scan(checkout: string, root: string) {
   });
   const [index, oldForms, persist, freshness, statements, placement] =
     await Promise.all([
-      runScanner("index-rule.ts", [root, "--json"]),
+      runScanner("index-rule.ts", [checkout, root, "--json"]),
       runScanner("old-key-forms.ts", [checkout, root, "--json"]),
-      runScanner("persist-keys.ts", [root]),
-      runScanner("freshness.ts", [root, "--json"]),
+      runScanner("persist-keys.ts", [checkout, root]),
+      runScanner("freshness.ts", [checkout, root, "--json"]),
       runScanner("statement-notes.ts", [checkout, root, "--json"]),
       runScanner("annotation-placement.ts", [checkout, root, "--json"]),
     ]);
@@ -154,7 +155,7 @@ async function scan(checkout: string, root: string) {
         f.file,
         f.line,
         f.code,
-        `\`${f.written}\`: ${f.rewrite}`,
+        `${f.message}: ${f.rewrite}`,
       ),
     );
   }
@@ -166,7 +167,7 @@ async function scan(checkout: string, root: string) {
         f.file,
         f.line,
         f.code,
-        `\`${f.text}\`: ${f.rewrite.startsWith("remove") ? "" : "write "}${f.rewrite}`,
+        `\`${f.text}\`: ${f.rewrite}`,
       ),
     );
   }

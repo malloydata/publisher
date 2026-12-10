@@ -48,12 +48,18 @@ The history is where cost lives. Each run records its trigger, timing, and per s
   - `metadata.durationMs`: how long the whole run took.
   - `metadata.sourcesBuilt` / `sourcesReused` / `sourcesFailed`: how much work the run did. A run that reused most sources was cheap. **A scheduler run never reuses**: every scheduled fire is forced, so its `sourcesReused` is 0 by construction; judge a scheduled run by its duration and its per-source entries instead. An incremental source is counted as built even when its refresh applied nothing.
   - `metadata.sourcesRefused` and `metadata.refusedSources` (present only when a source was refused, and only on a run the publisher planned itself): sources the eligibility gate skipped. Each one serves live on every query, so a refused source the user expected to be persisted is a finding in its own right; its entry's `message` says what to change.
-  - `manifest.entries` - a map keyed by `sourceEntityId`. Each entry carries `sourceName`, `physicalTableName`, `realization`, and the per-source cost signals: `buildDurationMs`; `queryCostBytes` where the warehouse reports it; `refresh: delta | full | none` for an incremental source (a `full` on an unchanged source every run is a source that never advances); `upstreamReuse: reused | recomputed` for a chained source (a `recomputed` with `upstreamRecomputeReason` is a chain that went back to the warehouse).
+  - `manifest.entries` - a map keyed by `sourceEntityId`. Each entry carries `sourceName`, `physicalTableName`, `realization`, and the per-source cost signals: `buildDurationMs`; `queryCostBytes` where the warehouse reports it; `refresh: delta | full | none` for an incremental source (a `full` on an unchanged source every run is a source that never advances); `upstreamReuse: reused` for a chained source that read its upstreams' tables.
   - `manifest.failures`: sources the run lost while still finishing ready.
 
 Look across several runs, not one: the pattern over the recent history (how often it rebuilds, how long each source takes, what reuses) is the signal.
 
 - **How queries were routed.** `publisher_query_route_total{leg, outcome, reason}` on the metrics endpoint counts each serving leg the router considered: `used` when it answered, `skipped` with the reason, and `fallback` when its stored run failed and live answered, plus `leg="extract"` for a query that read an extract, and each query response's `servedFrom` (`database` when a stored table answered) says it per query.
+
+**Proving a persist changed no answer.** When the package has an evaluation
+set, run the queries behind its passing answers before and after the edit, time
+them, and compare their rows: a persist that changes any row is wrong however
+much faster it is. Publisher's eval tooling does this as a query replay. It backs
+a recommendation with measured times on real questions.
 
 ## Step 3: Analyze and recommend
 

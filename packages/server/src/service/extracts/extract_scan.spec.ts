@@ -268,6 +268,16 @@ query: g_extract is pg.table('t') -> { select: * }
       expect(scan.findings.at(-1)?.message).toBe(
          "#(extract) on g_extract: freshness.max= is shorter than its freshness window (1d): an extract would fail before it is ever stale",
       );
+      // A finding made once into= has parsed carries its target; the
+      // into-invalid one, and the key checks before it parses, carry none.
+      expect(scan.findings.map((f) => f.into)).toEqual([
+         undefined,
+         undefined,
+         undefined,
+         undefined,
+         undefined,
+         { connection: "credible", table: "g" },
+      ]);
    });
 
    it("reads an incremental extract's keys, and refuses each that is wrong", async () => {
@@ -381,6 +391,10 @@ query: again is pg.table('public.orders') -> { select: id }`,
       expect(scan.findings.map((f) => f.message)).toEqual([
          "orders_extract extracts into credible.orders, as again (n.malloy) does: give each extract its own into= target",
          "again extracts into credible.ORDERS, as orders_extract (m.malloy) does: give each extract its own into= target",
+      ]);
+      expect(scan.findings.map((f) => f.into)).toEqual([
+         { connection: "credible", table: "orders" },
+         { connection: "credible", table: "ORDERS" },
       ]);
    });
 
@@ -1182,10 +1196,6 @@ source: rolled is st_reader extend {
   #(rollup) grain=[name] storage="credible"
   measure: t is count()
 }
-source: preaggregated is st_reader extend {
-  #@ preaggregate storage="credible"
-  measure: t is count()
-}
 source: viewed is st_reader extend {
   #@ persist storage="credible"
   view: v is { group_by: name }
@@ -1236,7 +1246,6 @@ source: joined_many is credible.table('customers') extend {
          ["b.malloy", message("by_full", "by_full")],
          ["b.malloy", message("joins", "st_reader")],
          ["b.malloy", message("rolled", "st_reader")],
-         ["b.malloy", message("preaggregated", "st_reader")],
          ["b.malloy", message("viewed", "st_reader")],
          // A dimension or a join alias named like a target or a reader is no
          // read of it; a join's source is, second in its list included.
@@ -1774,19 +1783,13 @@ query: ok is pg.table('public.orders') -> { select: id }
       expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
    });
 
-   it("fails the load for a #(rollup) or #@ preaggregate inside a definition that declares #(extract) (extract-and-stored)", async () => {
+   it("fails the load for a #(rollup) inside a definition that declares #(extract) (extract-and-stored)", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `##! experimental.persistence
 #(extract) into="credible.r"
 source: r is pg.table('public.orders') -> { select: id, amount } extend {
   #(rollup) grain=[id]
-  measure: total is amount.sum()
-}
-
-#(extract) into="credible.p"
-source: p is pg.table('public.orders') -> { select: id, amount } extend {
-  #@ preaggregate
   measure: total is amount.sum()
 }
 
@@ -1803,12 +1806,25 @@ source: ok is pg.table('public.orders') -> { select: id, amount } extend {
             2,
             "r declares both #(extract) and #(rollup): an extract is a copy that replaces its origin, and #(rollup) stores a table in the source's own database, so keep one",
          ],
-         [
-            "extract-and-stored",
-            8,
-            "p declares both #(extract) and #@ preaggregate: an extract is a copy that replaces its origin, and #@ preaggregate stores a table in the source's own database, so keep one",
-         ],
       ]);
       expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
+   });
+
+   it("reads a block-form #(rollup) inside the definition, as the compiler does", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+#(extract) into="credible.r"
+source: r is pg.table('public.orders') -> { select: id, amount } extend {
+  #|(rollup) grain=[id]
+  |#
+  measure: total is amount.sum()
+}
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line])).toEqual([
+         ["extract-and-stored", 2],
+      ]);
    });
 });

@@ -59,7 +59,6 @@ import {
    wideIntegerColumns,
    isCastConversionError,
    keepsWarehouseType,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
    type DeclaredColumn,
 } from "../stored_column_types";
 import { recordStoredColumnTypeMismatch } from "./run_telemetry";
@@ -106,6 +105,7 @@ import {
 } from "../domain/storage_table_path";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
+import { runSQLBounded } from "../../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -1092,8 +1092,8 @@ async function buildOnFederatedSession(
 
    // Qualified with the destination catalog: an unqualified name would land
    // in the session's throwaway in-memory catalog and vanish with it.
-   // quoteManifestTablePath, NOT quoteTablePath, to match how the serve side
-   // renders the path (an already-quoted name passes through). A mismatch
+   // quoteManifestTablePath, as the serve side renders the path (an
+   // already-quoted name is parsed and re-quoted). A mismatch
    // surfaces only at run time, past the live fallback, and 400s every query.
    const target = quoteManifestTablePath(
       storageTablePath(
@@ -1337,7 +1337,8 @@ async function assertDestinationSchemaExists(
 ): Promise<void> {
    const schema = destinationSchemaOf(destinationConnection);
    if (schema === DEFAULT_DESTINATION_SCHEMA) return;
-   const result = await session.runSQL(
+   const result = await runSQLBounded(
+      session,
       `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(attachName)}' ` +
          // DuckDB resolves identifiers case-insensitively, as the CTAS would.
          `AND lower(schema_name) = lower('${escapeSQL(schema)}')`,
@@ -1441,7 +1442,7 @@ export async function createTableWithDeclaredTypes(
       logger.warn(
          "A declared-type cast could not convert a stored value; the build fails",
          {
-            finding: STORED_COLUMN_TYPE_MISMATCH_CODE,
+            finding: "declared_type_cast_failed",
             physicalTableName: quotedTablePath,
             // Not the message: it quotes the value the cast refused.
             code: errorCode,
@@ -1699,7 +1700,7 @@ async function readCollationsOrFail(
    let read: TableCollations | undefined;
    if (batch) {
       try {
-         const result = await session.runSQL(batch.sql);
+         const result = await runSQLBounded(session, batch.sql);
          const rows = Array.isArray(result) ? result : (result.rows ?? []);
          read = batch.collationsOf(rows as Record<string, unknown>[]).get("t");
       } catch {
@@ -1725,7 +1726,8 @@ async function countStoredRows(
    quotedTablePath: string,
 ): Promise<number | null> {
    try {
-      const result = await session.runSQL(
+      const result = await runSQLBounded(
+         session,
          `SELECT count(*) AS n FROM ${quotedTablePath}`,
       );
       const n = Number(resultRows(result)[0]?.n);
@@ -1743,7 +1745,7 @@ async function describeTable(
    session: DuckDBConnection,
    quotedTablePath: string,
 ): Promise<WireColumn[]> {
-   const result = await session.runSQL(`DESCRIBE ${quotedTablePath}`);
+   const result = await runSQLBounded(session, `DESCRIBE ${quotedTablePath}`);
    const rows = Array.isArray(result) ? result : (result.rows ?? []);
    const columns: WireColumn[] = [];
    for (const row of rows as Record<string, unknown>[]) {

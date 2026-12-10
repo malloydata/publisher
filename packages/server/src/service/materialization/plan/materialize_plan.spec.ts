@@ -725,7 +725,7 @@ source: orders is orders_raw
          ).toEqual([
             ["misspelt", "materialize-unknown-key", "malformed", "m.malloy"],
          ]);
-         // A misspelt name= is malformed (refused at publish), never defaulted
+         // A misspelt name= is malformed (it fails the load), never defaulted
          // to the source's name.
          expect(findings[0].message).toContain("`nmae=`");
          expect(findings[0].message).toContain("did you mean `name=`?");
@@ -795,7 +795,7 @@ source: orders is orders_raw
             ["materialize-retired-key", "malformed"],
          ]);
          expect(findings[0].message).toContain(
-            "#(materialize) no longer reads `partition=`; remove it",
+            "`partition=` is no longer read on `#(materialize)`; remove it",
          );
       },
       { timeout: 30000 },

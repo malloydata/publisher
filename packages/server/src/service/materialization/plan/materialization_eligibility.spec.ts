@@ -368,7 +368,7 @@ source: mz_authz_annotated_join is joiner extend {
    it("refuses a pre-aggregation ROLLUP whose base is #(authorize)-gated", async () => {
       // The shape `synthesizePreaggregationModel` emits: the author's gated source
       // imported under an alias, rolled up as a `#@ persist`. This refusal is what
-      // keeps `#@ preaggregate` + a row-level gate safe — a rollup groups ACROSS
+      // keeps `#(rollup)` + a row-level gate safe — a rollup groups ACROSS
       // the gated column, so a frozen one could not be row-filtered afterwards at
       // all. The serve path does not rely on it (see `preaggregation_seams.spec.ts`
       // and the routing pre-check in `model.ts`), but nothing else refuses it.
@@ -563,8 +563,7 @@ source: scoped__preagg__category is scoped -> {
       } catch (caught) {
          err = caught as MaterializationEligibilityError;
       }
-      // The one reason every mechanism gives a build that reads a given;
-      // `preaggregate_over_dynamic_source` is retained, no longer produced.
+      // The one reason every mechanism gives a build that reads a given.
       expect(err?.reason).toBe("reads_given");
       // Not the advice that leads nowhere.
       expect(err?.message).not.toContain("extend block");

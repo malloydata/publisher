@@ -13,24 +13,28 @@
  * Pure.
  */
 
-import { sigilLineOpens } from "../../annotation_reader";
+import { routeDeletesKey } from "../../annotation_reader";
 import type { Binding } from "../domain/binding";
 import type { DerivedSourceDef } from "../text/author_model";
 
 /**
  * Whether a source opts out of the pre-built table with `#@ -persist`.
  *
- * Read from the source's OWN block notes, not the `persistent` flag, which is
- * also false for a source that never inherited `#@ persist`.
+ * Read from the source's OWN notes, block and line, as Malloy merges the `@`
+ * route (`#@ name="t" -persist` deletes it too), not the `persistent` flag,
+ * which is also false for a source that never inherited `#@ persist`.
  */
 export function optsOutOfPersist(def: DerivedSourceDef): boolean {
-   const notes = (
-      def.annotations as { blockNotes?: { text?: unknown }[] } | undefined
-   )?.blockNotes;
-   return (notes ?? []).some(
-      (note) =>
-         typeof note?.text === "string" &&
-         sigilLineOpens(note.text, "@", "-persist"),
+   const { blockNotes = [], notes = [] } = (def.annotations ?? {}) as {
+      blockNotes?: { text?: unknown }[];
+      notes?: { text?: unknown }[];
+   };
+   return routeDeletesKey(
+      [...blockNotes, ...notes].flatMap((note) =>
+         typeof note?.text === "string" ? [note.text] : [],
+      ),
+      "@",
+      "persist",
    );
 }
 

@@ -19,6 +19,12 @@ the servers and paths every step of a run needs:
     [paths]
     workdir = "~/.malloy-eval/storefront-tour"   # runs, packages, server roots
 
+    [performance]              # query_replay.py; all optional
+    budget_ms    = 2000        # a query slower than this is marked slow
+    repeats      = 5           # timed calls per query, after one warm-up
+    latency_band = 0.2         # a change under 20% is noise, not faster or slower
+    table_storage = "warehouse"  # where a materialized table may live: warehouse, lake, either
+
 A value is taken from a flag first, then this file, then `set.json`, then a
 built-in. Relative paths in the file resolve against the file's own directory,
 so a command reads the same from any working directory.
@@ -58,10 +64,144 @@ CLONE = pathlib.Path(__file__).resolve().parents[3]
 # the file's directory.
 SCHEMA: dict[str, dict[str, Any]] = {
     "model": {"environment": str, "package": str, "repo": "path",
-              "port": int, "mcp_port": int, "publisher": str, "mcp_url": str},
+              "port": int, "mcp_port": int, "publisher": str, "mcp_url": str,
+              # PUBLISHER_PACKAGE_VERSIONING for the model server: true
+              # publishes each edit as the version publisher.json names,
+              # false installs it in place. Unset, the server's default (on).
+              "versioning": bool,
+              # A JSON file of the model environment's `connections` and
+              # `storageDestinations`, which `eval.py serve model` writes into
+              # the server's config: a managed DuckLake connection and its
+              # destination, to dry-run or build an #(extract) locally. Kept
+              # out of this file because it holds credentials.
+              "environment_file": "path"},
+    # `version`: the published version of the truth package to read (on a
+    # published server, the history package). Unset, `latest`. Name it when the newest
+    # version is not latest: a version whose search index failed to build is
+    # served but never made latest. Every read of the history package takes it:
+    # the truth model, its queries, the set and the stored answers.
     "truth": {"environment": str, "port": int, "mcp_port": int,
-              "publisher": str, "package_dir": "path"},
-    "paths": {"publisher_dir": "path", "skills_root": "path", "workdir": "path"},
+              "publisher": str, "package_dir": "path", "version": str},
+    # `publisher_version`: the npm release `eval.py serve` runs through npx
+    # when there is no built clone. Pin it: a run records which server answered.
+    "paths": {"publisher_dir": "path", "skills_root": "path", "workdir": "path",
+              "publisher_version": str},
+    # `manifest`: the manifest (or `name#group`) whose skills the answerer
+    # loads, read from [paths] skills_root's manifests/ (else this checkout's).
+    # Unset, eval-loop's agent_harness.default_manifest picks. The
+    # --answerer-manifest flag wins over it; run.json records the one used.
+    "answerer": {"manifest": str},
+    # Where finished runs are shared (eval-loop's run_store.py): a folder, or
+    # commands for anything else. Unset, runs stay in the workdir.
+    "store": {"path": "path", "push": str, "pull": str, "list": str},
+    # How a query replay times queries (eval-loop's query_replay.py), and the
+    # speed objective a simulation scores options against (simulate.py).
+    # `budget_ms` marks a query slow; unset, a replay only reports times.
+    # `objective` is what to aim for: `targets` (the default: the cheapest
+    # option that meets every domain's freshness and tail targets,
+    # domains.py), `latency` (the share of queries over `slow_query_ms`,
+    # then the p95, then the p50, each query counted as often as it runs),
+    # `weighted_ms` (each query's time by how often it ran) or `p95_ms`. The `max_*` keys are limits an option must
+    # meet; the `usd_*` keys are prices, which turn build time and bytes into
+    # money; `table_read_ms` is the time assumed for a query a small table
+    # answers before one is built and measured.
+    #
+    # Build time is a limit, never netted against query time: tables refresh
+    # every `max_staleness_hours` (24, daily, by default; 1 is hourly) and all
+    # the builds of a day must fit `max_build_ms_per_day` (one hour of
+    # warehouse time by default).
+    "performance": {"budget_ms": "count", "repeats": "count", "latency_band": "fraction",
+                    "objective": str, "max_staleness_hours": "positive",
+                    "max_build_ms_per_day": "positive", "max_usd_per_day": "positive",
+                    "usd_per_compute_hour": "positive", "usd_per_tb_scanned": "positive",
+                    # BigQuery's own unit: dollars per TiB (2^40 bytes) scanned.
+                    # usd_per_tb_scanned is per 10^12 bytes; set one of the two.
+                    "usd_per_tib_scanned": "positive",
+                    "usd_per_gb_month": "positive", "table_read_ms": "positive",
+                    # What the managed lake charges to read a table it stores, and to
+                    # store it: a table read is priced here, a live query and
+                    # a build at the warehouse's price.
+                    "lake_usd_per_compute_hour": "positive",
+                    "lake_usd_per_gb_month": "positive",
+                    "max_query_ms": "positive",
+                    # A query slower than this is one a person waits for: the
+                    # default objective lowers the share of them first.
+                    "slow_query_ms": "positive",
+                    # How fast a stored copy of a source is read, in rows a
+                    # second, for a table too large to assume small and not
+                    # yet measured: a plain aggregate, and a distinct count.
+                    # The defaults are what a hosted deployment measured (costmodel.py).
+                    "stored_scan_rows_per_second": "positive",
+                    "stored_distinct_rows_per_second": "positive",
+                    # Each source's table size in bytes, from the warehouse
+                    # (`bq show --format=json` numBytes on BigQuery). A stored
+                    # copy's build reads all of it, and stores about as much.
+                    "source_bytes": "sizes",
+                    # How the source warehouse bills (simulate.py's costmodel):
+                    # "bytes" (BigQuery on demand), "time" (per second a query
+                    # runs), "uptime" (per second the warehouse runs:
+                    # Snowflake, Databricks SQL) or "fixed" (Postgres and the
+                    # like: no cost a query). The rest shape that bill.
+                    "warehouse_billing": str, "min_bytes_per_query": "positive",
+                    "auto_suspend_seconds": "positive", "min_resume_seconds": "positive",
+                    "active_hours_per_day": "positive",
+                    # The share of each tag's runs a result cache answers, such
+                    # as { dashboard = 0.2 }, and how long a cached run takes.
+                    "cache_hit_rate": "fractions", "cache_ms": "positive",
+                    # A budget as a share of today's cost: 1.1 is 110%.
+                    "max_cost_vs_baseline": "positive",
+                    "lake_free_compute_hours_per_month": "positive",
+                    "lake_free_storage_gb": "positive",
+                    # A table this many rows or fewer is read in about
+                    # table_read_ms; a larger one must be measured.
+                    "small_table_rows": "positive",
+                    # Whether the simulator may pick a table that changes the
+                    # model (a new source queries are rewritten to read).
+                    # Default no: it can change what the agent finds.
+                    "allow_model_changes": bool,
+                    # Whether a rollup may hold a distinct count whose field
+                    # is in its grain (Publisher #2140). Default yes; false
+                    # for a server older than that.
+                    "rollup_distinct_counts": bool,
+                    # The person said yes to replaying the workload against
+                    # this warehouse (eval-loop's optimizing-locally.md): the
+                    # conductor asks once and records it here. Read by no script.
+                    "replay_approved": bool,
+                    # Where a materialized table may live: "warehouse" (the
+                    # source's own), "lake" (an `#(extract)` in the
+                    # managed lake), or "either". `serving` is the newer key,
+                    # "lake" by default. Improve mode refuses an edit that
+                    # puts one anywhere else, and `storage=` everywhere.
+                    "table_storage": str,
+                    # The targets a person sets (eval-loop's domains.py):
+                    # how old each domain's data may be, and how slow its
+                    # slowest 5% of runs, each tile and each report's load
+                    # may be. `domain` overrides them for one domain, as
+                    # [performance.domain.<source>]. `serving` is where
+                    # stored tables live: "lake" (the default) or
+                    # "warehouse". The slots are how many of a report's
+                    # tiles run at once in each place.
+                    "freshness_hours": "positive", "tail_ms": "positive",
+                    "domain": "domains", "serving": str,
+                    "lake_slots": "count", "warehouse_slots": "count"},
+    # The optimization package (eval-loop's optimization_package.py): where its
+    # tables, both models and both apps live; the environments whose traffic is
+    # the loop's own and never production (ingest_logs.py); and how many
+    # production turns a night's judging samples (judge_sample.py).
+    # The server that holds the target's published version: its address
+    # and environment. With it, record.py checks before a baseline that the
+    # served model is the published version (a host may hand a run an open
+    # draft), and pull_set.py can read the set from the history package there.
+    "published": {"publisher": str, "environment": str},
+    # Where record.py's rows go (eval-loop's record.py, "storage"): `local`
+    # files in `dir` (default <[truth] package_dir>/rows), a `command`
+    # loader your host gives you (`append`, `create`, `database`), or
+    # `manual` (your host loads what R prints). Unset, R push refuses and
+    # the conductor asks the person which they want.
+    "storage": {"kind": str, "dir": "path", "database": str, "append": str, "create": str, "exists": str,
+                "rebuild": str},
+    "optimization": {"package_dir": "path", "production_environment": str,
+                     "exclude_environments": "names", "judge_sample": "count"},
 }
 
 BUILTIN: dict[tuple[str, str], Any] = {
@@ -70,7 +210,64 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("truth", "port"): 4881,
     ("truth", "mcp_port"): 4882,
     ("truth", "environment"): "truth",
+    ("performance", "repeats"): 5,
+    ("performance", "latency_band"): 0.2,
+    # The cheapest option that meets every domain's targets (eval-loop's
+    # domains.py): fast first, then cheap.
+    ("performance", "objective"): "targets",
+    ("performance", "slow_query_ms"): 1000.0,
+    # Daily refresh, and an hour of warehouse time a day to build in.
+    ("performance", "max_staleness_hours"): 24.0,
+    ("performance", "max_build_ms_per_day"): 3_600_000.0,
+    # A warm read of a stored table: 33 to 78 ms measured on a hosted stored
+    # copy (FeederWatch, 302,560 rows, 2026-12-03; eval-loop's costmodel.py).
+    ("performance", "table_read_ms"): 40.0,
+    ("performance", "serving"): "lake",
+    ("performance", "tail_ms"): 1000.0,
+    ("optimization", "judge_sample"): 25,
 }
+
+
+TABLE_STORAGE = ("warehouse", "lake", "either")
+
+# The two targets a domain may set for itself (eval-loop's domains.py).
+DOMAIN_KEYS = ("freshness_hours", "tail_ms")
+
+
+def table_storage(cfg: Any) -> str:
+    """Where a stored table may live: `[performance] serving` ("lake",
+    the default, or "warehouse"). `table_storage` is the older key, read
+    when the file sets it; it also allows "either". The two set to
+    different places is refused."""
+    data = getattr(cfg, "data", None)
+    given = data.get("performance", {}) if isinstance(data, dict) else {}
+    serving = cfg.get("performance", "serving") or "lake"
+    v = cfg.get("performance", "table_storage")
+    if v is None:
+        if serving not in ("lake", "warehouse"):
+            raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected lake or "
+                             f"warehouse, got {serving!r}. Fix: serving = \"lake\"")
+        return serving
+    if v not in TABLE_STORAGE:
+        raise SystemExit(f"Invalid eval.toml on 'performance.table_storage': expected one of "
+                         f"{', '.join(TABLE_STORAGE)}, got {v!r}. Fix: table_storage = \"warehouse\"")
+    if "serving" in given and v != "either" and v != serving:
+        raise SystemExit(f"Invalid eval.toml on 'performance': serving is {serving!r} and table_storage "
+                         f"is {v!r}. Fix: keep serving = \"{serving}\" and delete table_storage, "
+                         f"its older name")
+    return v
+
+
+def malloy_files(root: pathlib.Path, recursive: bool = True) -> list[pathlib.Path]:
+    """The model files of a package folder, never a copy of them. A folder
+    whose name starts with "." (a host's dev command writes its server root,
+    with its own copy of every package, into `.<host>/` in the folder it
+    serves) and `node_modules` are skipped, as are AGENTS.md, CLAUDE.md and
+    .mcp.json, which are not models."""
+    found = root.rglob("*.malloy") if recursive else root.glob("*.malloy")
+    return sorted(f for f in found
+                  if not any(p.startswith(".") or p == "node_modules"
+                             for p in f.relative_to(root).parts))
 
 
 def within(path: pathlib.Path, directory: pathlib.Path) -> bool:
@@ -195,6 +392,12 @@ class Config:
     def truth_package_dir(self) -> pathlib.Path:
         return self.get("truth", "package_dir") or (self.set_dir / "truth-package")
 
+    def optimization_dir(self) -> pathlib.Path:
+        """The optimization package: production history, eval runs, both models
+        and both apps. Never inside the served package: it holds the answer key."""
+        return (self.get("optimization", "package_dir")
+                or self.workdir() / "packages" / f"optimization-{self.set_name}")
+
     def workdir(self) -> pathlib.Path:
         """Where runs, built packages and server roots go: never the repository.
 
@@ -224,6 +427,9 @@ class Config:
             return given
         here = CLONE / "packages" / "server"
         return here if (here / "dist" / "server.mjs").exists() else None
+
+    def versioned(self) -> bool:
+        return bool(self.get("model", "versioning"))
 
     def summary(self) -> dict[str, Any]:
         """What run.json records: the file read, and what it said."""
@@ -291,6 +497,63 @@ def _check(path: pathlib.Path, raw: dict[str, Any]) -> dict[str, dict[str, Any]]
                 p = pathlib.Path(value).expanduser()
                 out[section][key] = (p if p.is_absolute()
                                      else path.parent / p).resolve()
+            elif kind == "count":
+                if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected a whole number of at least 1, got {value!r}.")
+                out[section][key] = value
+            elif kind == "fraction":
+                if (isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not 0 < value < 1):
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected a fraction between 0 and 1, such as 0.2, "
+                                      f"got {value!r}.")
+                out[section][key] = float(value)
+            elif kind == "positive":
+                if (isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not value > 0):
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected a number above 0, such as 24, got {value!r}.")
+                out[section][key] = float(value)
+            elif kind == "names":
+                if (not isinstance(value, list) or not value
+                        or not all(isinstance(v, str) and v for v in value)):
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected a list of names, such as [\"evals\"], "
+                                      f"got {value!r}.")
+                out[section][key] = list(value)
+            elif kind == "sizes":
+                if (not isinstance(value, dict) or not value or not all(
+                        isinstance(k, str) and k and not isinstance(v, bool)
+                        and isinstance(v, (int, float)) and v > 0 for k, v in value.items())):
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected a table of source names to sizes in bytes, "
+                                      f"such as {{ orders = 9.2e9 }}, got {value!r}.")
+                out[section][key] = {k: float(v) for k, v in value.items()}
+            elif kind == "fractions":
+                if (not isinstance(value, dict) or not value or not all(
+                        isinstance(k, str) and k and not isinstance(v, bool)
+                        and isinstance(v, (int, float)) and 0 <= v <= 1 for k, v in value.items())):
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected a table of tags to fractions from 0 to 1, "
+                                      f"such as {{ dashboard = 0.2 }}, got {value!r}.")
+                out[section][key] = {k: float(v) for k, v in value.items()}
+            elif kind == "domains":
+                bad = (not isinstance(value, dict) or not value or not all(
+                    isinstance(k, str) and k and isinstance(v, dict) and v
+                    and all(dk in DOMAIN_KEYS and not isinstance(dv, bool)
+                            and isinstance(dv, (int, float)) and dv > 0 for dk, dv in v.items())
+                    for k, v in value.items()))
+                if bad:
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': expected a table per "
+                                      f"domain of {' and '.join(DOMAIN_KEYS)}, each above 0, such as "
+                                      f"[performance.domain.orders] tail_ms = 800, got {value!r}.")
+                out[section][key] = {k: {dk: float(dv) for dk, dv in v.items()} for k, v in value.items()}
+            elif kind is bool:
+                if not isinstance(value, bool):
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected true or false, got {value!r}.")
+                out[section][key] = value
             elif kind is int:
                 if isinstance(value, bool) or not isinstance(value, int):
                     raise ConfigError(f"Invalid {path} on '{section}.{key}': "

@@ -133,7 +133,7 @@ describe("VersionService.resolve", () => {
       await addPackage(repo, "sales");
       await publish(repo, "sales", "1.0.0", true);
       await publish(repo, "sales", "2.0.0", true);
-      await repo.setVersionArchiveStatus(ENV_ID, "sales", "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, "sales", "1.0.0", true);
       const service = new VersionService(repo, ENV_ID);
       await expectReason(
          service.resolve("sales", "3.0.0"),

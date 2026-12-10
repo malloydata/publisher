@@ -105,7 +105,6 @@ export function sendRouteError(
       refused(status);
    } else if (
       !logged &&
-      status !== 501 &&
       !(error instanceof WriteRolledBackError) &&
       !(error instanceof WriteRollbackFailedError)
    ) {

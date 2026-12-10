@@ -40,7 +40,7 @@ describe("an `#(index)` note", () => {
       const [finding, ...rest] = indexNoteFindings("#(index_values) n=200");
       expect(rest).toEqual([]);
       expect(finding).toMatchObject({
-         code: "index-invalid",
+         code: "index-values-retired",
          outcome: "malformed",
          message:
             "`#(index_values) n=200`: `#(index_values)` is no longer read",
@@ -51,7 +51,7 @@ describe("an `#(index)` note", () => {
          "#( index_values n=200 )",
          "#(index_values)n=200",
       ]) {
-         expect([text, codes(text)]).toEqual([text, ["index-invalid"]]);
+         expect([text, codes(text)]).toEqual([text, ["index-values-retired"]]);
          expect(indexNoteFindings(text)[0]?.message).toContain(
             "`#(index_values)` is no longer read",
          );
@@ -392,7 +392,7 @@ describe("the index rule in the annotation scan", () => {
       ]);
       expect(findings.map((f) => [f.code, f.subject])).toEqual([
          ["index-invalid", "s.a"],
-         ["index-invalid", "s.b"],
+         ["index-values-retired", "s.b"],
       ]);
    });
 
@@ -484,7 +484,7 @@ describe("the index rule on a loaded package", () => {
          expect(error).toBeInstanceOf(BadRequestError);
          const message = (error as Error).message;
          expect(message).toContain(
-            "model.malloy line 3: `#(index_values) n=200`: `#(index_values)` is no longer read; write `#(index)` without n=, which it does not read. [index-invalid]",
+            "model.malloy line 3: `#(index_values) n=200`: `#(index_values)` is no longer read; write `#(index)` without n=, which it does not read. [index-values-retired]",
          );
          expect(message).toContain(
             'model.malloy line 5: `#(index) #(doc) "The amount"`',
@@ -556,7 +556,7 @@ describe("the index rule at compile_model's append scope", () => {
             .filter((p) => p.code?.startsWith("index-"))
             .map((p) => [p.code, p.severity]),
       ).toEqual([
-         ["index-invalid", "error"],
+         ["index-values-retired", "error"],
          ["index-invalid", "error"],
       ]);
       expect(problems.map((p) => p.message).join("\n")).toContain(

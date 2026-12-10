@@ -1,18 +1,19 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import { createHash } from "node:crypto";
 import { components } from "../api";
 import {
    BadRequestError,
    CompileRefusedError,
-   DashboardNotFoundError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    InstalledFromLocationError,
    InvalidModelPathError,
    PackageNotFoundError,
    PackageVersionError,
+   ReportNotFoundError,
    WriteConflictError,
    WriteRollbackFailedError,
    WriteRolledBackError,
@@ -93,8 +94,10 @@ function outcomeOf(error: Error): {
    if (error instanceof WriteRolledBackError)
       return { outcome: "rolled_back", reason: "reload_failed" };
    const reason: ReportWriteReason =
-      error instanceof InstalledFromLocationError
-         ? "installed_from_location"
+      error instanceof InstalledFromLocationError ||
+      (error instanceof PackageVersionError &&
+         error.reason === "PACKAGE_IS_VERSIONED")
+         ? "versioned"
          : error instanceof ReportWriteRefusedError
            ? error.reason
            : error instanceof InvalidModelPathError
@@ -160,7 +163,7 @@ export class ReportController {
             ? await p.getReport(reportPath)
             : undefined;
       if (!report) {
-         throw new DashboardNotFoundError(
+         throw new ReportNotFoundError(
             `Report ${reportPath} does not exist in package ${packageName}`,
          );
       }
@@ -228,11 +231,12 @@ export class ReportController {
       body: ApiModelSourceWrite,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiModelSourceWriteResult> {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError(
-            'Cannot write a report: publisher.config.json has "frozenConfig": true.',
-         );
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "writing a report",
+         'Cannot write a report: publisher.config.json has "frozenConfig": true.',
+      );
       try {
          assertSafeRelativeModelPath(modelPath);
       } catch (error) {
