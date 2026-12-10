@@ -1,5 +1,5 @@
 // Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.
-// Do not edit: write it again. Batches read: workflow 1, step 1, measurement 1, answer 1, answer_override 1, judge_check 1, timing 1, timing_call 1, tool_call 1, search_target 1, search_hit 1, retrieval_need 1, host_build 1, host_build_unit 1, message 1, issue 1, flip 1, check 1, check_run 1, check_split 1, candidate 1, candidate_run 1, candidate_target 1, candidate_event 1, decision 1, decision_question 1, model_edit 1, log_sample 1, option 1, option_query 1, domain_result 1, build 1, source_size 1, price_card 1, set_version 1, set_member 1, set_audit 1, case 1, golden 1, review 1, case_ask 1, set_meta 1, target 1.
+// Do not edit: write it again. Target: feederwatch. Batches read: workflow 1, step 1, measurement 1, answer 1, answer_override 1, judge_check 1, timing 1, timing_call 1, tool_call 1, search_target 1, search_hit 1, retrieval_need 1, host_build 1, host_build_unit 1, message 1, issue 1, flip 1, check 1, check_run 1, check_split 1, candidate 1, candidate_run 1, candidate_target 1, candidate_event 1, decision 1, decision_question 1, model_edit 1, log_sample 1, option 1, option_query 1, domain_result 1, build 1, source_size 1, price_card 1, set_version 1, set_member 1, set_audit 1, case 1, golden 1, review 1, case_ask 1, set_meta 1, target 1.
 // Tables read: 4efba5eff6abb61c.
 
 // The eval set. Only modelers can read this package: `goldens` holds every
@@ -33,6 +33,7 @@ source: goldens is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/golden/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
   """) extend {
@@ -55,6 +56,7 @@ source: golden_reviews is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/review/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "revision" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
   """) extend {
@@ -74,6 +76,7 @@ source: set_meta is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/set_meta/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
   """) extend {
@@ -96,6 +99,7 @@ source: case_asks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case_ask/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "sample_id" order by "__part" desc) = 1
     )
   """) extend {
@@ -123,6 +127,7 @@ source: questions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -152,6 +157,7 @@ source: questions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/golden/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -171,6 +177,7 @@ source: questions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/review/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "revision" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -215,6 +222,7 @@ source: questions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -235,6 +243,7 @@ source: questions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -263,6 +272,7 @@ source: questions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case_ask/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "sample_id" order by "__part" desc) = 1
     )
     )
@@ -375,6 +385,7 @@ source: question_stability is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -419,6 +430,7 @@ source: question_stability is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -439,6 +451,7 @@ source: question_stability is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -471,6 +484,7 @@ source: question_stability is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -542,6 +556,7 @@ source: set_noise is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -559,6 +574,7 @@ source: set_noise is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -610,6 +626,7 @@ source: set_noise is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     )
@@ -655,6 +672,7 @@ source: set_versions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/set_version/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "set_sha" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -698,6 +716,7 @@ source: set_versions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     )
@@ -746,6 +765,7 @@ source: set_audits is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/set_audit/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
   """) extend {
@@ -774,6 +794,7 @@ source: set_members is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/set_member/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "set_sha", "qid" order by "__part" desc) = 1
     )
   """) extend {
@@ -815,6 +836,7 @@ source: key_history is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/golden/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "revision" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -834,6 +856,7 @@ source: key_history is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/review/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "revision" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -881,6 +904,7 @@ source: set_events is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "revision" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -910,6 +934,7 @@ source: set_events is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/golden/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "revision" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -929,6 +954,7 @@ source: set_events is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/review/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "revision" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -990,6 +1016,7 @@ source: set_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -1007,6 +1034,7 @@ source: set_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -1074,6 +1102,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -1094,6 +1123,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -1148,6 +1178,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -1171,6 +1202,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/flip/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_a", "run_b", "qid" order by "__part" desc) = 1
     )
     ),
@@ -1214,6 +1246,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -1238,6 +1271,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -1253,6 +1287,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -1274,6 +1309,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -1298,6 +1334,7 @@ source: answers is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -1470,6 +1507,7 @@ source: measurement_splits is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -1490,6 +1528,7 @@ source: measurement_splits is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -1567,6 +1606,7 @@ source: retrieval_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -1591,6 +1631,7 @@ source: retrieval_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -1606,6 +1647,7 @@ source: retrieval_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -1627,6 +1669,7 @@ source: retrieval_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -1651,6 +1694,7 @@ source: retrieval_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -1750,6 +1794,7 @@ source: retrieval_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -1770,6 +1815,7 @@ source: retrieval_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -1909,6 +1955,7 @@ source: timings is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -1952,6 +1999,7 @@ source: timings is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -1976,6 +2024,7 @@ source: timings is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -1991,6 +2040,7 @@ source: timings is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -2012,6 +2062,7 @@ source: timings is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -2036,6 +2087,7 @@ source: timings is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -2192,6 +2244,7 @@ source: timing_calls is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing_call/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id", "seq" order by "__part" desc) = 1
     )
   """) extend {
@@ -2229,6 +2282,7 @@ source: tool_calls is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/tool_call/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt", "seq" order by "__part" desc) = 1
     )
   """) extend {
@@ -2279,6 +2333,7 @@ source: search_targets is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/search_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt", "seq", "target_index" order by "__part" desc) = 1
     )
   """) extend {
@@ -2319,6 +2374,7 @@ source: search_hits is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/search_hit/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt", "seq", "target_index", "entity_id" order by "__part" desc) = 1
     )
   """) extend {
@@ -2356,6 +2412,7 @@ source: retrieval_needs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/retrieval_need/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt", "need" order by "__part" desc) = 1
     )
   """) extend {
@@ -2403,6 +2460,7 @@ source: messages is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/message/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt", "seq", "part" order by "__part" desc) = 1
     )
   """) extend {
@@ -2434,6 +2492,7 @@ source: query_pairs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -2471,6 +2530,7 @@ source: query_pairs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     )
@@ -2577,6 +2637,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/option_query/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -2623,6 +2684,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/option/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option" order by "__part" desc) = 1
     )
     ),
@@ -2647,6 +2709,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -2662,6 +2725,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -2683,6 +2747,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -2715,6 +2780,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_event/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -2732,6 +2798,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -2776,6 +2843,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -2796,6 +2864,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -2848,6 +2917,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -2940,6 +3010,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -2998,6 +3069,7 @@ source: forecast_measured is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -3376,6 +3448,7 @@ source: needs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -3396,6 +3469,7 @@ source: needs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -3428,6 +3502,7 @@ source: needs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -3500,6 +3575,7 @@ source: issues is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/issue/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "issue_id", "qid" order by "__part" desc) = 1
     )
   """) extend {
@@ -3545,6 +3621,7 @@ source: judge_checks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/judge_check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "run_id" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
   """) extend {
@@ -3602,6 +3679,7 @@ source: measurements is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -3626,6 +3704,7 @@ source: measurements is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -3641,6 +3720,7 @@ source: measurements is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -3662,6 +3742,7 @@ source: measurements is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -3686,6 +3767,7 @@ source: measurements is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -3785,6 +3867,7 @@ source: measurements is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -3805,6 +3888,7 @@ source: measurements is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -3851,6 +3935,7 @@ source: measurements is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     )
@@ -3960,6 +4045,7 @@ source: checks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -3977,6 +4063,7 @@ source: checks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -4028,6 +4115,7 @@ source: checks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -4052,6 +4140,7 @@ source: checks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -4067,6 +4156,7 @@ source: checks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -4088,6 +4178,7 @@ source: checks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -4112,6 +4203,7 @@ source: checks is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -4217,6 +4309,7 @@ source: check_splits is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_split/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "side", "split" order by "__part" desc) = 1
     )
   """) extend {
@@ -4254,6 +4347,7 @@ source: quality_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_split/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "side", "split" order by "__part" desc) = 1
     )
     ),
@@ -4284,6 +4378,7 @@ source: quality_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -4301,6 +4396,7 @@ source: quality_points is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -4367,6 +4463,7 @@ source: recently_asked is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -4384,6 +4481,7 @@ source: recently_asked is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -4436,6 +4534,7 @@ source: recently_asked is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -4456,6 +4555,7 @@ source: recently_asked is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -4484,6 +4584,7 @@ source: recently_asked is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case_ask/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "sample_id" order by "__part" desc) = 1
     )
     ),
@@ -4514,6 +4615,7 @@ source: recently_asked is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/log_sample/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "sample_id" order by "__part" desc) = 1
     )
     )
@@ -4576,6 +4678,7 @@ source: candidate_runs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -4619,6 +4722,7 @@ source: candidate_runs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     )
@@ -4661,6 +4765,7 @@ source: candidate_events is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_event/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
   """) extend {
@@ -4697,6 +4802,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_event/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -4714,6 +4820,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -4758,6 +4865,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -4778,6 +4886,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -4830,6 +4939,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -4854,6 +4964,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -4869,6 +4980,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -4890,6 +5002,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -4989,6 +5102,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -5047,6 +5161,7 @@ source: candidate_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -5311,6 +5426,7 @@ source: candidate_evidence is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/decision_question/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "round", "qid" order by "__part" desc) = 1
     )
     ),
@@ -5341,6 +5457,7 @@ source: candidate_evidence is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/decision/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "round" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -5358,6 +5475,7 @@ source: candidate_evidence is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -5402,6 +5520,7 @@ source: candidate_evidence is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -5422,6 +5541,7 @@ source: candidate_evidence is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -5454,6 +5574,7 @@ source: candidate_evidence is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -5496,6 +5617,14 @@ source: candidate_evidence is duckdb.sql("""
       candidate_failed, candidate_attempts, failed_answer_key, failed_judge_reason, decision_statistic
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
+  }
+  // How many questions of each split one candidate's decision compared,
+  // filtered by candidate_id: the split the keep rule ran on, which a later
+  // rescore of the runs does not change.
+  view: splits is {
+    group_by: split
+    aggregate: questions is count()
+    order_by: split
   }
   // Every candidate's targets, regressions and lost questions, with its
   // decision's gained, lost and net and the conductor's explanation: what
@@ -5557,6 +5686,7 @@ source: model_edits is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/model_edit/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "edit_id" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -5605,6 +5735,7 @@ source: decisions is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/decision/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "round" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
   """) extend {
@@ -5633,6 +5764,7 @@ source: check_runs is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
   """) extend {
@@ -5651,6 +5783,7 @@ source: candidate_targets is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
   """) extend {
@@ -5679,6 +5812,7 @@ source: candidates is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -5694,6 +5828,7 @@ source: candidates is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -5715,6 +5850,7 @@ source: candidates is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     )
@@ -5806,6 +5942,7 @@ source: flips is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/flip/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_a", "run_b", "qid" order by "__part" desc) = 1
     )
     )
@@ -5881,6 +6018,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/option/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option" order by "__part" desc) = 1
     )
     ),
@@ -5905,6 +6043,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -5920,6 +6059,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -5941,6 +6081,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -5973,6 +6114,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_event/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -5990,6 +6132,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -6034,6 +6177,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -6054,6 +6198,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -6106,6 +6251,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -6198,6 +6344,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -6256,6 +6403,7 @@ source: options is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -6541,6 +6689,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/option_query/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -6587,6 +6736,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/option/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option" order by "__part" desc) = 1
     )
     ),
@@ -6611,6 +6761,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -6626,6 +6777,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -6647,6 +6799,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -6679,6 +6832,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_event/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -6696,6 +6850,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -6740,6 +6895,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -6760,6 +6916,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -6812,6 +6969,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -6904,6 +7062,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -6962,6 +7121,7 @@ source: option_rows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -7275,6 +7435,7 @@ source: builds is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/build/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "build_id" order by "__part" desc) = 1
     )
   """) extend {
@@ -7328,6 +7489,7 @@ source: built_tables is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/build/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "build_id" order by "__part" desc) = 1
     )
     ),
@@ -7365,6 +7527,7 @@ source: built_tables is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     )
@@ -7421,6 +7584,7 @@ source: host_builds is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/host_build/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "build_id" order by "__part" desc) = 1
     )
   """) extend {
@@ -7454,6 +7618,7 @@ source: host_build_units is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/host_build_unit/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "build_id", "unit_kind", "name" order by "__part" desc) = 1
     )
   """) extend {
@@ -7503,6 +7668,7 @@ source: prices is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/price_card/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -7524,6 +7690,7 @@ source: prices is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -7561,6 +7728,7 @@ source: prices is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -7607,6 +7775,7 @@ source: prices is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/option/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option" order by "__part" desc) = 1
     )
     )
@@ -7648,6 +7817,7 @@ source: source_sizes is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/source_size/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "source", "kind", "grain", "measured_at" order by "__part" desc) = 1
     )
   """) extend {
@@ -7702,6 +7872,7 @@ source: domain_results is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/domain_result/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option", "domain", "recorded_from" order by "__part" desc) = 1
     )
     ),
@@ -7723,6 +7894,7 @@ source: domain_results is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -7769,6 +7941,7 @@ source: domain_results is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/option/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option" order by "__part" desc) = 1
     )
     )
@@ -7840,6 +8013,7 @@ source: names is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -7863,6 +8037,7 @@ source: names is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -7962,6 +8137,7 @@ source: names is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -7986,6 +8162,7 @@ source: names is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -8001,6 +8178,7 @@ source: names is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -8025,6 +8203,7 @@ source: names is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -8103,6 +8282,7 @@ source: names is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -8154,6 +8334,7 @@ source: log_samples is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/log_sample/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "sample_id" order by "__part" desc) = 1
     )
     ),
@@ -8173,6 +8354,7 @@ source: log_samples is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case_ask/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "sample_id" order by "__part" desc) = 1
     )
     )
@@ -8231,6 +8413,7 @@ source: steps is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -8305,6 +8488,7 @@ source: kind_status is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -8416,6 +8600,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -8505,6 +8690,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -8529,6 +8715,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -8544,6 +8731,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -8565,6 +8753,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -8589,6 +8778,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -8688,6 +8878,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -8708,6 +8899,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -8754,6 +8946,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -8819,6 +9012,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -8836,6 +9030,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -8869,6 +9064,7 @@ source: timeline is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_event/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -8980,6 +9176,7 @@ source: targets is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -9003,6 +9200,7 @@ source: targets is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9026,6 +9224,7 @@ source: targets is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9088,6 +9287,7 @@ source: targets is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "environment", "target" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     )
@@ -9177,6 +9377,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -9200,6 +9401,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9229,6 +9431,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/golden/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9248,6 +9451,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/review/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "revision" order by try_cast("revision" as integer) desc nulls last, try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9292,6 +9496,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -9312,6 +9517,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9340,6 +9546,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/case_ask/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "target", "qid", "sample_id" order by "__part" desc) = 1
     )
     ),
@@ -9396,6 +9603,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9413,6 +9621,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -9444,6 +9653,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9534,6 +9744,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_event/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -9551,6 +9762,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -9594,6 +9806,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -9618,6 +9831,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -9633,6 +9847,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -9732,6 +9947,7 @@ source: attention is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -10017,6 +10233,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -10047,6 +10264,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -10064,6 +10282,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/check_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "check_n", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -10115,6 +10334,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/measurement/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id" order by "__part" desc) = 1
     )
     ),
@@ -10139,6 +10359,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id" order by "__part" desc) = 1
     )
     ),
@@ -10154,6 +10375,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_target/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "qid" order by "__part" desc) = 1
     )
     ),
@@ -10178,6 +10400,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/candidate_run/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "candidate_id", "run_id" order by "__part" desc) = 1
     )
     ),
@@ -10282,6 +10505,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by "__part" desc) = 1
     )
     ),
@@ -10302,6 +10526,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/answer_override/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "qid", "attempt" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -10348,6 +10573,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/timing/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_id", "query_id" order by "__part" desc) = 1
     )
     ),
@@ -10406,6 +10632,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/flip/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "run_a", "run_b", "qid" order by "__part" desc) = 1
     )
     ),
@@ -10429,6 +10656,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),
@@ -10501,6 +10729,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/log_sample/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "sample_id" order by "__part" desc) = 1
     )
     ),
@@ -10547,6 +10776,7 @@ source: run_facts is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/option/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "simulation_id", "option" order by "__part" desc) = 1
     )
     )
@@ -10630,6 +10860,7 @@ source: workflows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/workflow/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id" order by "__part" desc) = 1
     )
     ),
@@ -10653,6 +10884,7 @@ source: workflows is duckdb.sql("""
         union all by name
         select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/step/*.csv', all_varchar = true, union_by_name = true, filename = true)
     )
+    where "target" = 'feederwatch'
     qualify row_number() over (partition by "workflow_run_id", "seq", "event" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
     )
     ),

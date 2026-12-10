@@ -38,7 +38,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, retrievalWords, entityName, freshnessWords,
-  searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, notKeptSentence, BEFORE_LINE, keptWhat, triesRange, qualitySentence, latencySentence, overviewSentence, recordingLine } from './words.js'
+  searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, timesShown, sameShown, noHoldoutLine, notKeptSentence, BEFORE_LINE, keptWhat, triesRange, qualitySentence, latencySentence, overviewSentence, recordingLine } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -103,6 +103,7 @@ const Q = {
   life: (id) => one('candidate_events', 'life', 'candidate_id', id),
   decisions: (id) => one('decisions', 'by_round', 'candidate_id', id),
   changes: (id) => one('candidate_evidence', 'by_change', 'candidate_id', id),
+  evidenceSplits: (id) => one('candidate_evidence', 'splits', 'candidate_id', id),
   // A candidate's change to the model's files, the change it undoes, and a run's own (a flaw planted for a demo).
   candidateEdits: (id) => one('model_edits', 'every', 'candidate_id', id),
   undoneEdits: (id) => one('model_edits', 'every', 'undone_by', id),
@@ -494,8 +495,9 @@ function pairChart(body, cands, pairRows, replays) {
     // A small table per candidate: the same model before and after its tables, on one server. No bars: a bar
     // scaled within its own row reads longer for a smaller number in another row.
     const table = (p) => plainTable([['Typical query', 'p50'], ['Slowest 5%', 'p95']].map(([name, k]) => ({ name, k, p })), [
-      { label: '', cell: (r) => r.name }, { label: 'Before', cell: (r) => secs(r.p.before[r.k]) ?? 'not recorded', num: true },
-      { label: 'After', cell: (r) => secs(r.p.after[r.k]) ?? 'not recorded', num: true }, { label: 'Faster by', cell: (r) => fasterBy(r.p.before[r.k], r.p.after[r.k]) ?? '' }])
+      { label: '', cell: (r) => r.name }, { label: 'Before', cell: (r) => timesShown(r.p.before[r.k], r.p.after[r.k])?.[0] ?? secs(r.p.before[r.k]) ?? 'not recorded', num: true },
+      { label: 'After', cell: (r) => timesShown(r.p.before[r.k], r.p.after[r.k])?.[1] ?? secs(r.p.after[r.k]) ?? 'not recorded', num: true },
+      { label: 'Faster by', cell: (r) => (sameShown(r.p.before[r.k], r.p.after[r.k]) ? 'the same' : fasterBy(r.p.before[r.k], r.p.after[r.k]) ?? '') }])
     const laterKept = (p) => list.find((x) => x.kept && new Date(x.at) > new Date(p.at))?.title || null
     put(body, h('p', { class: 'trend-key', text: 'Before: the published model, replayed on the same server just before. After: with the candidate’s tables. Typical query: half the queries finish within it. Slowest 5%: one query in twenty takes this long or longer.' }),
       h('ol', { class: 'lpairs' }, list.map((p) => h('li', { class: `lpair lpair--${p.kept ? 'kept' : 'not-kept'}` },
@@ -556,7 +558,12 @@ function qualityFigure(slot, c, points, title = null) {
   const draw = (splits) => {
     const groups = qualityGroups(c, points, splits)
     if (!groups.length) return put(slot, state('Not measured yet.'))
-    put(slot, baChart(groups, { title }), groups.some((g) => g.split === 'dev') && !groups.some((g) => g.split === 'holdout') ? h('p', { class: 'missing', text: 'These runs had no holdout questions.' }) : null)
+    const note = h('p', { class: 'missing' })
+    put(slot, baChart(groups, { title }), groups.some((g) => g.split === 'dev') && !groups.some((g) => g.split === 'holdout') ? note : null)
+    if (slot.contains(note)) {
+      const say = (ev) => { note.textContent = noHoldoutLine(ev, c.out_of) }
+      kitQuery(Q.evidenceSplits(c.candidate_id)).then(say, () => say([]))
+    }
   }
   kitQuery(Q.checkSplits(c.workflow_run_id)).then(draw, () => draw([]))
 }
