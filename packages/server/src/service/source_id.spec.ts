@@ -25,6 +25,15 @@ describe("parseSourceID", () => {
       });
    });
 
+   it("keeps a path segment that reads as `@scheme:` inside the URL", () => {
+      expect(
+         parseSourceID(testSourceID("orders", "x", "@scope:pkg", "m.malloy")),
+      ).toEqual({
+         name: "orders",
+         url: testFileURL("x", "@scope:pkg", "m.malloy"),
+      });
+   });
+
    it("reads any URL scheme, with or without //", () => {
       expect(parseSourceID("x@urn:y")).toEqual({ name: "x", url: "urn:y" });
    });
