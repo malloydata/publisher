@@ -137,7 +137,7 @@ effect is measured by a confirm replay over the built tables.
       Do it before any build that writes into a warehouse; on a local
       package's own DuckDB it is optional, because a build and confirm there
       cost about the same. Restart the model server with
-      `EVAL serve --role model --set <set> --watch-env <env>
+      `EVAL serve model --set <set> --watch-env <env>
       --materialize-simulate` (`--stop` it first), replay the workload
       (`R exec -- EVAL query-replay --set <set> --queries <workload> --label
       <sim label>`; its cost rule applies, since every query runs live), and

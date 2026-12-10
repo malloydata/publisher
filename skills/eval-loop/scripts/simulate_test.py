@@ -569,6 +569,28 @@ class DryRun(unittest.TestCase):
         self.assertEqual(errors, ["bad drill"])
         self.assertEqual(old, ["m.malloy:3: storage= is rewritten"])
 
+    def test_a_stored_view_in_the_plan_answers_the_calls_of_that_view(self):
+        # Publisher plans a view's table as `<source>__<view>__view`; it is not a
+        # copy of a source by that name, and it answers `run: s -> v` as written.
+        body = {"buildPlan": {"sources": {
+                    "observations__season_summary__view@f": {"name": "observations__season_summary__view",
+                                                             "origin": "view", "preaggregate": None},
+                    "top_sellers__query@f": {"name": "top_sellers__query", "origin": "query",
+                                             "preaggregate": None}}},
+                "serveVerdicts": [{"sourceName": "observations__season_summary__view",
+                                   "verdict": "awaiting_build"}]}
+        with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=self.reply(body)):
+            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
+        rows = [{"qid": "tile", "query": "run: observations -> season_summary", "n_rows": 37, "median_ms": 3800},
+                {"qid": "adhoc", "query": "run: observations -> { group_by: season }", "median_ms": 900},
+                {"qid": "named", "query": "run: top_sellers", "n_rows": 10, "median_ms": 1200}]
+        sim.stored_view_answers(tables, rows)
+        view, query = tables
+        self.assertEqual((view["kind"], view["name"], view["answers"], view["rows"], view["build_ms"]),
+                         ("answer", "stored view observations.season_summary", ["tile"], 37, 3800))
+        self.assertEqual(view["verdict"], "awaiting_build")
+        self.assertEqual((query["name"], query["answers"]), ("stored query top_sellers", ["named"]))
+
     def test_a_package_that_will_not_load_is_one_refused_option_with_the_servers_words(self):
         err = urllib.error.HTTPError("u", 400, "Bad", {},
                                      io.BytesIO(b'{"message": "[rollup-not-mergeable]"}'))

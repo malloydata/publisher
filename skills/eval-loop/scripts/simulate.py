@@ -1590,6 +1590,16 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
             t.update(kind="rollup", source=pre.get("baseSourceName"),
                      grain=list(pre.get("grainDimensions") or []),
                      measures=list(pre.get("measures") or []))
+        elif s.get("origin") in ("view", "query"):
+            # A stored view or named query: Publisher names it
+            # `<source>__<view>__view` or `<query>__query`. It answers only a
+            # call of that view or query by name (stored_view_answers).
+            base_name = re.sub(r"__(view|query)$", "", str(s.get("name") or ""))
+            src, _, view = base_name.partition("__") if s.get("origin") == "view" else (None, "", base_name)
+            t.update(kind="answer", form=s.get("origin"), source=src or base_name, grain=[], measures=[],
+                     answers=[], view=view, stored_result=True, plan_name=s.get("name"),
+                     name=(f"stored view {src}.{view}" if s.get("origin") == "view"
+                           else f"stored query {view}"))
         else:
             t.update(kind="materialized", source=s.get("name"), grain=[], measures=[])
         tables.append(t)
@@ -1616,6 +1626,25 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
            and (w.get("code") in OLD_FORM_WARNINGS
                 or any(f"[{c}]" in str(w.get("message")) for c in OLD_FORM_WARNINGS))]
     return tables, errors, old
+
+
+def stored_view_answers(tables: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
+    """Fill each dry-run stored view or query with the replayed queries it
+    answers: a call of it by name, as written (`run: s -> v`, `run: q`), with
+    its rows and its live time as the build time, the way stored_results
+    scores one it proposes."""
+    for t in tables:
+        if t.get("kind") != "answer" or t.get("tier") != "dry-run":
+            continue
+        for r in rows:
+            code = rules.code_only(r.get("query") or "").strip()
+            v, q = VIEW_CALL.match(code), QUERY_CALL.match(code)
+            hit = ((t["form"] == "view" and v and (v.group(1), v.group(2)) == (t["source"], t["view"]))
+                   or (t["form"] == "query" and q and q.group(1) == t["view"]))
+            if hit:
+                t["answers"].append(r["qid"])
+                t["rows"] = r.get("n_rows")
+                t["build_ms"] = max(t.get("build_ms") or 0, r.get("median_ms") or 0)
 
 
 NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?")
@@ -1655,7 +1684,8 @@ def apply_summary(tables: list[dict[str, Any]], summary: Any) -> None:
             continue
         sid = str(it.get("sourceID") or "").split("@")[0]
         names = {it.get("name"), sid}
-        t = next((x for x in tables if x.get("name") in names and x.get("kind") != "refused"), None)
+        t = next((x for x in tables if (x.get("name") in names or x.get("plan_name") in names)
+                  and x.get("kind") != "refused"), None)
         if t is None:
             continue
         t["state"] = it.get("state")
@@ -4019,6 +4049,7 @@ def main(argv: list[str] | None = None) -> int:
         tables, errors, old_forms = dry_run_tables(
             cfg.model_publisher(), cfg.get("model", "environment"),
             f"{cfg.get('model', 'package')}-sim", a.candidate.resolve())
+        stored_view_answers(tables, rows)
     elif a.tables:
         tables = hand_tables(json.loads(a.tables.read_text()))
     else:
