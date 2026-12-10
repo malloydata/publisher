@@ -205,6 +205,22 @@ class OneGroup(unittest.TestCase):
         cs[0]["question"] = "Which five species were reported on the most checklists in the 2023-24 season?"
         cs[1]["question"] = "Which five species were reported at the most sites in the 2023-24 season?"
         self.assertEqual(A.audit(cs)["checks"]["duplicates"]["status"], "ok")
+        # A long question whose only change is the year: still a new instance.
+        long = ("In the FeederWatch data, which five species were reported at the most distinct count sites "
+                "across all of the checklists submitted during the {} season?")
+        cs[0]["question"], cs[1]["question"] = long.format(2022), long.format(2023)
+        self.assertEqual(A.audit(cs)["checks"]["duplicates"]["status"], "ok")
+
+    def test_spaces_inside_a_quoted_value_make_a_different_key_query(self):
+        cs = self.one(2)
+        cs[0]["key_query"] = "run: t -> { where: name = 'A  B'; aggregate: n is count() }"
+        cs[1]["key_query"] = "run: t -> { where: name = 'A B';  aggregate: n is count() }"
+        self.assertEqual(A.audit(cs)["checks"]["duplicates"]["status"], "ok")
+
+    def test_a_pattern_named_twice_counts_once(self):
+        cs = self.one(2, pattern=lambda i: "count")
+        cs[0]["patterns"] = ["count", "rank", "rank"]
+        self.assertEqual(A.pattern_counts(cs)["rank"]["dev"], 1)
 
 
 class Cli(unittest.TestCase):
@@ -220,6 +236,15 @@ class Cli(unittest.TestCase):
         (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
         self.assertEqual(A.main(["--set", str(d)]), 1)
         self.assertEqual(A.main(["--set", str(d / "missing")]), 2)
+
+    def test_the_same_key_query_is_found_from_the_case_file(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        rows = two_groups()
+        for c in rows[:2]:
+            c["golden"] = {"canonicalQuery": "run: t -> { aggregate: n is count() }"}
+        (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
+        whats = [g["what"] for g in A.audit(A.read_cases(d))["gaps"] if g["check"] == "duplicates"]
+        self.assertEqual(whats, ["d0 and d1 have the same key query"])
 
 
 if __name__ == "__main__":
