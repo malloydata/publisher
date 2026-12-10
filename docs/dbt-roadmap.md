@@ -629,13 +629,19 @@ settle it. Ownership is one package per sync, decided by the ownership marks on 
 commits, so a stream that drifts from the type fails that run and never lands in the table readers
 see.
 
-**Ingest and `#(column) type=`.** The type carries any physical-type constraint, and every provider
-meets it ([inputs](inputs.md#1-the-pieces)); ingestion never writes one. A type with no
-`#(column) type=` takes whatever physical types dlt lands, checked only against the Malloy types.
-A type that declares `#(column) type="decimal(10,2)"` holds the stream to it at the pre-commit
-check. Whether the ingest also passes that type to dlt as a column hint, so dlt lands it in that
-form rather than failing the check, is **open, for Kyle**: (a) no, the check only refuses;
-(b) yes, the type drives dlt's column hints; (c) yes, but only where dlt's own type is wider.
+**Ingest and `#(column) type=`** (decided). The type steers dlt. An ingest passes the type's
+declared columns and types to dlt as column hints, so the table is created in the declared types
+from the first run; a field the type declares `string` lands as a string. Ingestion writes no
+`#(column) type=` of its own. Two guards keep the hints honest:
+
+- **A type mismatch stops the run.** The sync sets dlt's schema contract to `data_type: "freeze"`,
+  so a value that does not fit a hinted column fails the run, instead of dlt creating a variant
+  column beside it (`amount__v_text`).
+- **The check before commit still runs.** It catches what hints cannot: a declared column the
+  source never sent, and nullability.
+
+Hinting only where dlt's own type is wider was rejected: the table's types would then depend on the
+first batch.
 
 **Ingest and integer ids: open, for Kyle.** The load refuses a field declared `number` over a
 bigint, which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).

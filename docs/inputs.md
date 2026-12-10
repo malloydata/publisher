@@ -35,8 +35,9 @@ package, that providers and readers both import.
 field is written by the type's author, or by `malloy-pub dbt import`, never by a provider. Every
 provider must meet it: the load checks a dbt relation against it, and ingest and extracts check
 their staged rows against it before they commit ([§5](#5-one-contract-check-one-code-family)). A
-provider whose own types differ (dlt's raw types, an origin's types) fails that check; it does not
-widen the type.
+provider whose own types differ (an origin's types, say) fails that check; it does not widen the
+type. An ingest goes further: it passes the type's columns and types to dlt as column hints, so the
+table is created in the declared types from its first run ([§9](#9-open), item 3).
 
 ```malloy
 // contracts/orders.malloy
@@ -205,11 +206,18 @@ To confirm (open, for Kyle):
 
 Decided:
 
-3. **Cross-package references are on ice.** No reader resolves another package's provider, so no
+3. **The type steers dlt.** An ingest passes the type's declared columns and types to dlt as
+   column hints, so the table is created in the declared types from the first run, and a field
+   declared `string` lands as a string. Two guards: the sync sets dlt's schema contract to
+   `data_type: "freeze"`, so a value that does not fit a hinted column fails the run rather than
+   landing in a variant column (`amount__v_text`); and the check before commit still runs, for a
+   declared column the source never sent and for nullability. Hinting only where dlt's own type is
+   wider was rejected, because the table's types would then depend on the first batch.
+4. **Cross-package references are on ice.** No reader resolves another package's provider, so no
    resolution step and no spelling exists for one.
 
 Open:
 
-4. A contracts package: a convention only, or a package kind with its own versioning?
-5. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
+5. A contracts package: a convention only, or a package kind with its own versioning?
+6. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
    for the annotation pass.
