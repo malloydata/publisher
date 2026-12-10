@@ -54,7 +54,7 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 | Field | 0.23.x | 0.24.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | A model's `sourceInfos` (`GET …/models/{path}`, a notebook's cells) | One entry per source, plus one per named query, with the query's output columns as its fields | One entry per source the model can resolve, the same set as `sources`; named queries are listed in `queries` only | Read a named query from `queries`, or run it and read the result's schema | #2423 |
-| A field's `kind` (`get_context` cards, `GET …/packages/{packageName}/entities`, `sourceSchemas`) | `column` or `dimension` decided by reading the model's text for `<name> is` | Decided by the compiled model: a `rename:` and a query's output field are `column`s ([section 1](#reported-differently)) | Treat `column` and `dimension` alike when choosing fields to group or filter by | #2423 |
+| A field's `kind` (`GET …/packages/{packageName}/entities`, `sourceSchemas`; `get_context` cards are unchanged) | `column` or `dimension` decided by reading the model's text for `<name> is` | Decided by the compiled model: a `rename:` and a query's output field are `column`s ([section 1](#reported-differently)) | Treat `column` and `dimension` alike when choosing fields to group or filter by | #2423 |
 
 ## 3. Operators
 
