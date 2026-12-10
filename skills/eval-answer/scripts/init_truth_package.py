@@ -251,9 +251,14 @@ def place_ref(package: pathlib.Path, src: pathlib.Path,
     # model names, and resolving it made the ref an absolute path outside the
     # package, which the served truth package's DuckDB sandbox refuses.
     # copy_data_dir hard-links the file the symlink names.
-    root = lexical(package)
-    target = lexical(src.parent / ref)
-    from_root = lexical(package / ref)
+    # A `..` after a symlinked directory is where the OS goes, not where
+    # folding the text goes: data/link/../u.csv opens the file beside the
+    # link's target. Such a ref resolves its directories (never the file).
+    up = ".." in pathlib.PurePosixPath(ref).parts
+    fold = (lambda q: q.parent.resolve() / q.name) if up else lexical
+    root = package.resolve() if up else lexical(package)
+    target = fold(src.parent / ref)
+    from_root = fold(package / ref)
     if not target.exists() and from_root.exists():
         target = from_root
     try:
