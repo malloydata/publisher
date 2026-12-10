@@ -97,8 +97,14 @@ describe.serial("MCP Tool Handlers (E2E Integration)", () => {
             expect(typeof envelope._limit_hit).toBe("boolean");
             // Absent rather than false when nothing was dropped.
             expect("_rows_truncated" in envelope).toBe(false);
-            // The metadata flat rows drop.
-            expect(envelope._meta.schema).toBeDefined();
+            // The column names and types flat rows drop; the full schema only
+            // on request (includeMetadata).
+            expect(Array.isArray(envelope._meta.columns)).toBe(true);
+            expect(envelope._meta.columns[0]).toEqual({
+               name: expect.any(String),
+               type: expect.any(String),
+            });
+            expect("schema" in envelope._meta).toBe(false);
             expect(typeof envelope._meta.connection_name).toBe("string");
          },
          { timeout: 30000 },
