@@ -134,14 +134,26 @@ Publisher compiles and checks against. When #3216 and #3330 land, the Malloy fil
 everything and the machine form goes. Authors' files are never edited. The publish and its dry run
 return the contracts as `inferredContracts` (handle, columns, types, kinds), never as findings.
 
+**Where a contract lives.** The strict load that captures a contract returns it, in both forms: the
+`contracts.malloy` text and the machine form. Publisher never writes either into the package format.
+
+- **Behind a host,** the host stores the contract as a per-version artifact beside
+  `manifestLocation`, and sends its location, as `contractLocation` (name pending) on the placement
+  body, on every placement, bind and reload. A worker reads the contract from there in place of
+  inferring one, so every replica checks against the same capture. On main a placement reads only
+  `location` into the worker's own root and nothing is written back, so a contract captured on one
+  worker reaches no other replica.
+- **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
+
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
 republish of the same files, which makes a new version.
 
 **A declared contract must cover what the model reads.** A declared type that omits a column the
 model reads rejects the publish, with a finding naming the column.
 
-**A version published before contracts** infers its contract from the live tables on its first
-load on a release that has them, and the load counts it.
+**A version published before contracts** infers its contract from the live tables once, at its first
+strict load on a release that has them, and the load counts it. Behind a host that is the first
+strict load under the host, which stores what it returns as above; a worker never infers its own.
 
 **The type binds every provider, in Malloy types alone.** A provider whose own types differ fails
 the check; it does not widen the type. An ingest goes further: it passes the type's columns and
@@ -700,6 +712,11 @@ contract-backed connection and the refused flag must also reach:
 - `modelInfoOf`;
 - a `.sql()` whose `%{}` embeds a handle, which needs a map at translation time.
 
+The contract must reach every replica of its version. Behind a host, every placement, bind and
+reload carries it (`contractLocation`, name pending), and the worker reads it in place of inference
+([§2](#2-contracts)); standalone, it is read from `publisher.db`. Binding and flag changes reach
+every replica through the per-version push (P13), with no reload.
+
 The paths that still read live are listed in [§4](#4-the-binding-check).
 
 ## Appendix C: what a declared type cannot say yet
@@ -737,6 +754,7 @@ type and the connection's own name case, so only the last two limits apply to it
 | P11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan | P10 |
 | P12 | **Builds that span warehouse locations.** No plan check compares the locations of the sides a database build reads (only a `name=` container's location is checked), so a BigQuery build reading datasets in two locations fails at the warehouse. Read each side's dataset location at plan and refuse a build that spans two, advising an extract of each side into one database | — |
 | P13 | **A per-version push of bindings and flags,** applied with no reload: refuse a handle, heal a handle, and set an environment-binding target. A target change still recompiles the version, as [§3](#3-resolution-and-binding) says. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | P7 |
+| P14 | **The contract from the host:** the strict load returns the contract in both forms, `contracts.malloy` and the machine form; accept it on placement, bind and reload (`contractLocation`, name pending) and read it in place of inference; a pre-contract version inferred once, at its first strict load under the host; standalone, the contract kept in `publisher.db`. Publisher never writes the package format | P3, P4 |
 
 Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, the `…/checks` modes,
 `…/inputs` and `SOURCE_REFUSED`, with the finding `id` test vector.
