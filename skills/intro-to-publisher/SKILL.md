@@ -47,20 +47,31 @@ person sees where one step ends and the next begins. The checkpoint, in the chat
 lines: what happened, and why it matters (what the data showed, which skill's rule made a
 decision, what the model can now answer). Take them from the "Worth your eyes" list at the top of
 `modeling-notes.md`, keeping each bullet's type (Finding, Decision, Assumption, Added, Open
-question). Then ask with the question tool, never as typed text: the next step's line as the
+question), and rewrite each in plain words (see "Plain words"). Then ask with the question tool, never as typed text: the next step's line as the
 recommended option, "Ask something else first" as another. Lab 1's last checkpoint (after step
 5) is the lab's summary: what the person built, in four or five lines, ending on the app opened as
 two different people side by side. The chat carries the story; the board stays visual.
 
 ## How to conduct
 
+- **Plain words.** The person knows data and a little SQL, and has never seen Malloy, Publisher,
+  FeederWatch or birding. Every sentence they read must make sense on the first read.
+  - When you suggest something to explore or describe a result, say it in plain words, with what
+    they would see: "a winter when one kind of finch flooded south in huge numbers", not "the Pine
+    Siskin irruption"; "whether yards with cats see fewer birds", not "cats and birds".
+  - Never name a species, event, field or finding the person has not been shown.
+  - Define a Malloy or Publisher term (source, view, measure, givens, package, environment,
+    materialize, persona) the first time you use it, as `labs.md`'s "Words you will see" does, or
+    use the plain words instead. Never say "key", "holdout" or "keep rule" without saying what it
+    is.
+  - Lead with the answer. Short sentences, one idea each.
 - **Short turns.** One part of a step, in at most about three minutes of work, then hand back:
   what changed, and where to look.
 - **The person decides; you do all the writing.** They work only in Claude Code, with no editor,
   and never write Malloy. Ask each decision with the host's structured question tool when it has
   one (in Claude Code, AskUserQuestion): one question per decision, up to four in one call, your
   recommendation first and marked "(Recommended)", and the evidence for each option in its
-  description. Fall back to lettered text only when there is no such tool. Then write the change
+  description, all in plain words. Fall back to lettered text only when there is no such tool. Then write the change
   with the step's skill, show the few lines you wrote, and say in a short paragraph what they do.
   A change they want is something they ask for, never something they edit.
 - **Show it first, explain after.** Step 2 does not stop to ask: take the skills' recommended
@@ -141,7 +152,8 @@ two different people side by side. The chat carries the story; the board stays v
 
 - **Behind? Load the reference beside theirs.** Offer to load the finished reference model with
   the command under "If you're behind" in `labs.md`, and point at what the step names. Say it is
-  a finished example, not a key: their definitions may differ. It overwrites nothing. You can
+  one finished example, not the right answer: their definitions may differ. It changes nothing of
+  theirs. You can
   also do any part of a step for them on their own model, and say what you did.
 
 ## Step 1: set up
@@ -174,7 +186,7 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Pages.** Write the first `tour-progress.json`, showing the Console's package page, then open
   the board yourself: `open <url>` on macOS, otherwise print its address from `labs.md`.
 - **Reconnect.** Ask the person to run `/mcp`, select `malloy`, and choose Reconnect (not
-  Authenticate). Wait until `list_packages` answers. If they say `malloy` is not in the list,
+  Authenticate). Say why in one line: Claude Code tried to connect before Publisher was running. Wait until `list_packages` answers. If they say `malloy` is not in the list,
   the project's MCP servers were declined or are turned off for this folder, or the session
   started somewhere else. Give the one fix: run
   `claude mcp add --transport http malloy http://localhost:4040/mcp` from this folder, then
@@ -186,11 +198,11 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 The Console shows it, so keep the message to two or three lines, with no tables:
 
 - Show the Console's model page on the board, which shows each published
-  source, what it joins and each field's description, and at the ⓘ on any tile of the app, which
-  shows how that tile is made.
+  source, what it joins and each field's description, and at the ⓘ on any chart or table of the
+  app, which shows how it is made.
 - Say in one sentence where your assumptions are recorded: each field's description, which the
-  Console shows, and "Open decisions" in `modeling-notes.md`. A definition is a decision, and the
-  person can ask to change any of them.
+  Console shows, and "Open decisions" in `modeling-notes.md`. Say that each definition is a
+  choice, and they can ask you to change any they disagree with.
 - The Console shows no Malloy code, so show the few lines that define one published source and
   one of its measures, from the person's files, with the file's full path, and say in a sentence
   what each part does.
@@ -203,31 +215,32 @@ full address, so the person can tell it from the board.
 
 ## Step 4: answers that grow the model
 
-- With each answer, say in one sentence what the query read (the source and measures) and how
-  Publisher answered it (live, or from a stored table: `execute_query`'s `servedFrom`).
+- With each answer, say in one sentence which source and measures the query used, and whether
+  Publisher ran it on the raw data or read a table it saved earlier (`execute_query`'s
+  `servedFrom`: `null` or `live_fallback` is the raw data).
 - When a question needs something the model lacks and you add a view or measure, say why that
   matters: it lives in the model now, so the next question or person gets it without asking.
 - List the assumptions an answer made (a definition, a threshold, a list typed into the query)
-  and ask with the question tool whether to harden any into the model. Record what stays an
+  and ask with the question tool whether to make any of them a permanent part of the model. Record what stays an
   assumption in `modeling-notes.md`, and a view or measure you added under its Added section.
 
 ## Step 5: who sees what
 
-Ask one question with the question tool: "Use the usual setup? Analysts see only their state,
-coordinators see everything, and nobody sees exact home locations." (recommended) or "Let me
-choose". Ask about the people, rows and fields one by one only after "Let me choose". When the app
-opens as different people, name its persona picker ("Viewing as"),
-in the board's caption and in your message.
+Ask one question with the question tool: "Use the usual setup? Analysts see only their own
+state's data. Coordinators see everything. Nobody sees a participant's exact home location."
+(recommended) or "Let me choose". Ask about the people, rows and fields one by one only after "Let
+me choose". When the app opens as different people, name its "Viewing as" menu and say that it
+picks whose view you see, in the board's caption and in your message.
 
 When you report what each person may see, link the model page of every source you name
-(`…/index.malloy?source=<source>`) and the app as each person (the app's persona picker sets it
+(`…/index.malloy?source=<source>`) and the app as each person (the app's "Viewing as" menu sets it
 in the address), so the person can check every row of your table themselves.
 
 ## Lab 2: walk through a real optimization
 
-Lab 2 is a walkthrough, not hands-on. Open it with one line: "In Lab 2 we switch to a ready-made
-app and model, and walk through a real optimization we ran on it." Say it is a recording, made on
-December 9, and that nothing in it reruns live. Load `feederwatch-reference` (labs.md, "If you're
+Lab 2 is a walkthrough, not hands-on. Open it with one line: "In Lab 2 we switch to a finished
+app and model, and walk through how we improved them." Say it is a recording, made on December 9,
+and that nothing in it reruns live. Load `feederwatch-reference` (labs.md, "If you're
 behind") and the recording (labs.md, "Lab 2", whose first command fetches it if Step 1 did
 not), check each load answered 200, and show the
 optimization app on the board. Never run an evaluation or an optimization loop, and never apply
@@ -235,12 +248,15 @@ a change to the person's own package.
 
 Walk through it in three stops, one message each, each ending with "Next stop?" as a choice:
 
-1. **Quality.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question , then the Overview, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/ . Say the "Before and
+1. **Quality.** First say what was done, in plain words: an agent answered 88 test questions whose
+   right answers were already known, each answer was scored, and a change to the model was kept
+   only if more answers came out right. Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question , then the Overview, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/ . Say the "Before and
    after" numbers as the app says them, then show the kept change's code from
    `examples/feederwatch-evals/recorded-run/edits/` with one sentence on what it does.
 2. **Speed.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table , then the Latency page, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/latency . This run
    used a bigger dataset than the person's: every FeederWatch season since 1988-89, 45 million
-   counts, behind a ten-tile dashboard. Show `examples/feederwatch-evals/latency/slow-to-fast.diff`
+   counts, behind a dashboard of ten charts. Say first, in plain words, that Publisher saved the
+   results of slow queries as tables and answered from those. Show `examples/feederwatch-evals/latency/slow-to-fast.diff`
    with one sentence on what it does. Never run `fetch.sh --all` or load the slow and fast
    packages unless the person asks.
 3. **The record.** Show the runs' pages from the table in `examples/feederwatch-evals/README.md`
@@ -255,8 +271,11 @@ one sentence, in the words the app uses, and move on.
 
 - Work only in `examples/intro-to-publisher/work/`. Never edit the reference model in
   `examples/feederwatch/` or the eval sets.
-- Locally there are no users. When you query "as" someone, say you are sending givens by hand, and
-  that the rules enforce a policy only behind a gateway that authenticates people.
+- Publisher logs no one in. Each request says who it is for (Publisher calls these values givens,
+  for example "analyst, New York"). When you query "as" someone, say that you are filling these in
+  by hand. On a laptop anyone can pick anyone, so the rules show how access behaves but lock
+  nothing. In a real deployment, the login system in front of Publisher fills them in from the
+  person's account, and the person cannot change them.
 - Step 4 teaches the search in `get_context`, which only the Malloy tools have. If they are
   missing, ask the person to reconnect `/mcp` first, and do not answer it over REST.
 - **Lab 2 is step 6, a walkthrough of the pre-built example** (see "Lab 2"). Step 5 ends by
