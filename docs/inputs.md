@@ -380,9 +380,10 @@ first load on a fresh server root are strict. Placement,
 manifest bind and the reload of an accepted version are not: an accepted version degrades rather
 than failing. The one exception is the host's **capture load** ([§2](#2-contracts)): a one-time
 reload with `strict=true` of a version that has no contract yet, whose answer returns the contract
-it captures. A compile failure is not drift: it stays the compile error it is today, and it fails
-the publish. Since every table read compiles against its stored contract, a change in a database
-never becomes one.
+it captures. A compile failure is not drift. A strict publish fails on any compile error. On a
+non-strict reload of an accepted version, the file that fails to compile is refused with its
+importers ([§5](#5-serving-and-refusal), "A file is refused only for a compile failure"). Since
+every table read compiles against its stored contract, a change in a database never becomes one.
 
 **What a load answers.**
 
@@ -431,6 +432,12 @@ follows extend, join, query base and imports across files. Each refused source r
 and one alert; the rest of the package serves. There are no field-level partial answers.
 `load-virtual-source-bound-twice`, a configuration conflict, is the exception: it fails the load
 rather than refusing a handle.
+
+**A file is refused only for a compile failure.** `MODEL_REFUSED` (the file, plus every file that
+imports it, `load-import-refused`) applies only to a compile failure on a non-strict reload of an
+accepted version: the compile error is the file's finding, and the rest of the package serves. A
+strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
+as above.
 
 **The 409.** A query that reaches a refused source answers **409 `SOURCE_REFUSED`** (or
 `MODEL_REFUSED` for a refused model file), with the finding, its `why` and its `fix`, and MCP advice
@@ -603,7 +610,9 @@ registry, on by default:
 **What #2372 brings, and what it drops.** #2372 is re-scoped by this design (I9). It keeps:
 
 - `wholeFileRefusal`, which refuses one model file whole (`MODEL_REFUSED`), with
-  `load-import-refused` when what failed is a file it imports;
+  `load-import-refused` when what failed is a file it imports, for the one case
+  [§5](#5-serving-and-refusal) allows: a compile failure on a non-strict reload of an accepted
+  version;
 - `driftRefusals`, the dependency walk over the compiled model that refuses the definitions a
   drifted table or column reaches, and everything that extends, joins or queries them;
 - the table half of `planReads`, keyed by handle rather than by table path (its column half goes:
@@ -612,9 +621,9 @@ registry, on by default:
   eleven-element JSON array), with its published test vector.
 
 It drops `load-type-changed` and `load-gate-compare-changed`, which [Appendix A](#appendix-a-codes-and-warnings)'s
-codes replace, and the tolerant load with `load-compile-failed`. A compile failure stays a compile
-error ([§4](#4-the-binding-check), "Strict loads"), so #2372 must not emit `load-compile-failed`:
-`wholeFileRefusal`'s branch that returns it goes.
+codes replace, and the tolerant load with `load-compile-failed`. A compile failure is reported as
+the compile error itself, never as drift ([§4](#4-the-binding-check), "Strict loads"), so #2372
+must not emit `load-compile-failed`: `wholeFileRefusal`'s branch that returns it goes.
 
 ## 9. Decided, and open
 
@@ -748,7 +757,7 @@ code upper-cased.
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
 | `load-virtual-source-unbound` | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |
 | `load-dependency-refused` | error | a source depends on a refused source | that source |
-| `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused | the importer; the whole version for curation |
+| `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
 
