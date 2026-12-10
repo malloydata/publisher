@@ -154,8 +154,8 @@ export const retrieval = [
       type: structured(),
       kind: "structured",
       description:
-         "Local development: per package, the givens the value index reads with, so a source gated by `column = $GIVEN` is indexed for the listed values only.",
-      notes: 'An object of packages, each an object of givens, each one value or a list: `{ "<package>": { "REPORT_ID": [123, 456] } }`. Each `#(index)` dimension is read once per combination of the listed values (at most 50), through its gate. A source gated by `column = $GIVEN` is skipped unless its given is listed here. Never published with a package, and not a way to limit what hosted Credible indexes. See "Dimension value search" below.',
+         "Local development only: per package, givens passed to every value-index read, so a source that filters on one is indexed for the listed values only.",
+      notes: 'Local development only. An object of packages, each an object of givens, each one value or a list: `{ "<package>": { "REGION": ["West", "South"] } }`. Each `#(index)` dimension is read once per combination of the listed values (at most 50). A source whose model filters on a listed given is read with it, so its values come only from the matching rows; a source that does not use the given is read whole. A source gated by `column = $GIVEN`, or filtering on a given with no default, is skipped unless its given is listed here. Never published with a package, and hosted Credible never reads it. See "Narrowing the value index for local development" below.',
       defaultText: "_unset_ (gated sources skipped)",
       aliases: { file: ["retrieval.dimensionValues.givens"] },
    }),

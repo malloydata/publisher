@@ -35,6 +35,8 @@ export const DATABRICKS: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForDatabricks,
       tables: listTablesForDatabricks,
+      listedPathHasCatalog: (connection: ApiConnection) =>
+         !!connection.databricksConnection?.defaultCatalog,
    }),
 });
 

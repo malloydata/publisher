@@ -2,8 +2,31 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { isPlainNamePath, tableNameProblem } from "../domain/table_name";
+import {
+   isPlainNamePath,
+   RENAMED_TABLE_RECLAIM,
+   tableNameProblem,
+} from "../domain/table_name";
 import { nameContainer, readRollupContainer } from "./rollup_container";
+
+// The specs below compare messages against RENAMED_TABLE_RECLAIM itself, so
+// they would pass if it lost its guidance: pin the guidance here.
+describe("the renamed-table reclaim sentence", () => {
+   it("says which run reclaims the old table, under which rule, and what blocks it", () => {
+      expect(RENAMED_TABLE_RECLAIM).toContain(
+         "the table is renamed and rebuilt once under the new name, and the auto-run that rebuilds it, or a later one, reclaims the old one",
+      );
+      expect(RENAMED_TABLE_RECLAIM).toContain(
+         "docs/materialization.md#the-rename-rule",
+      );
+      expect(RENAMED_TABLE_RECLAIM).toContain(
+         "a host-instructed run never does",
+      );
+      expect(RENAMED_TABLE_RECLAIM).toContain(
+         "a run still in progress or a run of another serving line names the old table",
+      );
+   });
+});
 
 describe("one container rule for every stored mechanism", () => {
    const ACCEPTED = [
@@ -21,7 +44,7 @@ describe("one container rule for every stored mechanism", () => {
       expect(
          readRollupContainer({ namespace: c, grain: ["category"] }),
       ).toEqual({
-         retiredKey: `has namespace="${c}", which is retired: write name="${c}.by_category" in its place. A name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves`,
+         retiredKey: `has namespace="${c}", which is retired: write name="${c}.by_category" in its place. A name= leaf cannot spell the readable name namespace= gave the table, so ${RENAMED_TABLE_RECLAIM}`,
       });
       expect(readRollupContainer({ name: `${c}.orders` })).toEqual({
          container: c,

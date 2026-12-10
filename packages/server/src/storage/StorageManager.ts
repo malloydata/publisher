@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { existsSync } from "fs";
 import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { settings } from "../settings";
@@ -108,6 +109,45 @@ const interruptedRunSweepFailureCounter = lazyCounter(
 );
 
 /**
+ * Opens of publisher.db by how the previous process left it: `none` (a new
+ * store), `no_wal` (no write-ahead log beside it), `unclean` (its write-ahead
+ * log still there, so it exited without closing the store: a crash, a SIGKILL,
+ * or a shutdown that ran out of time). Read with the deployment's restarts: an
+ * `unclean` open after a planned restart means shutdown is not reaching the
+ * close.
+ *
+ * `no_wal` is not proof of a checkpoint. A closed store leaves no log, and so
+ * does a copy that took `publisher.db` without the log it still needed: from
+ * the files alone the two look the same.
+ */
+const storeOpensCounter = lazyCounter(
+   "publisher_store_opens_total",
+   "Opens of publisher.db by how the previous process left it (previous_close = none, no_wal or unclean). An unclean open replays the write-ahead log the previous process left. no_wal means no log was found: a closed store, or a copy that left its log behind, which look the same.",
+);
+
+export type PreviousClose = "none" | "no_wal" | "unclean";
+
+/** How the previous process left the store at `dbPath`, read before it is opened. */
+export function previousClose(dbPath: string): PreviousClose {
+   if (!existsSync(dbPath)) return "none";
+   return existsSync(`${dbPath}.wal`) ? "unclean" : "no_wal";
+}
+
+function recordOpen(previous: PreviousClose): void {
+   const counter = storeOpensCounter();
+   // Every label seeded, so an increase() over the first unclean open reads 1.
+   for (const label of ["none", "no_wal", "unclean"] as const) {
+      counter.add(label === previous ? 1 : 0, { previous_close: label });
+   }
+   if (previous === "unclean") {
+      logger.warn(
+         "publisher.db was not closed by the previous process; replaying its write-ahead log",
+         { code: "store_not_closed" },
+      );
+   }
+}
+
+/**
  * Owns the storage backend (DuckDB) and exposes the resource repository. Only
  * the publisher's own control records live here; build manifests are returned
  * inline on the materialization resource and persisted by the control plane.
@@ -126,7 +166,19 @@ export class StorageManager {
       } = {},
    ) {}
 
-   async initialize(reinit: boolean = false): Promise<void> {
+   /** The initialization in progress or done, for close() to wait on. */
+   private initializing: Promise<void> | null = null;
+
+   /** A failed initialization's own close that failed too, for close() to report once. */
+   private startupCloseError: unknown = undefined;
+
+   initialize(reinit: boolean = false): Promise<void> {
+      const initializing = this.open(reinit);
+      this.initializing = initializing;
+      return initializing;
+   }
+
+   private async open(reinit: boolean): Promise<void> {
       if (reinit) {
          // At info because --init discards whatever the API changed; the
          // per-table and per-path detail stays at debug.
@@ -141,23 +193,27 @@ export class StorageManager {
          throw new Error(`Unsupported storage type: ${this.config.type}`);
       }
       const connection = new DuckDBConnection(this.config.duckdb?.path);
+      const previous =
+         connection.path === ":memory:" ? null : previousClose(connection.path);
       try {
          await connection.initialize();
          await initializeSchema(connection, reinit);
       } catch (error) {
          // Never assigned, so close() would not reach it: release it here.
-         await connection
-            .close()
-            .catch((closeError: unknown) =>
-               logger.warn(
-                  "Could not close the storage database after a failed initialization",
-                  { code: errorCodeOf(closeError) },
-               ),
+         await connection.close().catch((closeError: unknown) => {
+            // Kept for close(): a shutdown must not report a clean close of
+            // a store whose own cleanup left its log unapplied.
+            this.startupCloseError = closeError;
+            logger.warn(
+               "Could not close the storage database after a failed initialization",
+               { code: errorCodeOf(closeError) },
             );
+         });
          throw error;
       }
 
       this.connection = connection;
+      if (previous) recordOpen(previous);
       const lease = this.leases.policy ?? createRunLeasePolicy();
       this.repository = createDuckDBRepository(connection, lease);
 
@@ -323,8 +379,20 @@ export class StorageManager {
 
    async close(): Promise<void> {
       this.closing = true;
+      // A close during startup (SIGTERM while the store opens) waits for the
+      // open, so it closes the handle the open made rather than finding none.
+      // A failed open already closed its own handle.
+      await this.initializing?.catch(() => undefined);
+      // Again: an open that finished while this waited started its sweep,
+      // which marks the store open.
+      this.closing = true;
       this.stopLeaseSweep?.();
       this.stopLeaseSweep = null;
+      if (this.startupCloseError !== undefined) {
+         const error = this.startupCloseError;
+         this.startupCloseError = undefined;
+         throw error;
+      }
       if (this.connection) {
          await this.connection.close();
          this.connection = null;
