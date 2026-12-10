@@ -128,30 +128,37 @@ export function malloySourceSnippet(
 
 /**
  * The table path to paste into `table('...')` on a connection of
- * `dialectName`, or undefined when there is none. The path as introspection
- * produced it when the dialect accepts it as written; otherwise each dotted
- * segment quoted for the dialect, when that is a path it accepts. A DuckDB
- * file path is taken as written or not at all, and a bare data-file name
- * (`orders.parquet`) never, since DuckDB reads it as schema `orders`, table
- * `parquet`.
+ * `dialectName`, or undefined when there is none. A file path (it holds a
+ * `/`) is taken as written when the dialect accepts it, or not at all. A
+ * dotted path of identifiers is written as it was listed when every segment
+ * is a bare identifier of the dialect, and otherwise with each segment
+ * quoted: DuckDB also accepts a file path without a `/` (`main.my-table`),
+ * which it then cannot read as a table. A bare data-file name
+ * (`orders.parquet`) gets none, since DuckDB reads it as schema `orders`,
+ * table `parquet`.
  */
 export function pasteableTablePath(
    resource: string,
    dialectName: string,
 ): string | undefined {
    if (!resource) return undefined;
-   if (!resource.includes("/") && DATA_FILE_EXTENSION.test(resource)) {
-      return undefined;
-   }
    try {
       const dialect = getDialect(dialectName);
-      if (dialect.sqlValidateTableName(resource).ok) return resource;
-      if (resource.includes("/")) return undefined;
-      const quoted = resource
-         .split(".")
-         .map((segment) => dialect.sqlQuoteIdentifier(segment))
-         .join(".");
-      return dialect.sqlValidateTableName(quoted).ok ? quoted : undefined;
+      if (resource.includes("/")) {
+         return dialect.sqlValidateTableName(resource).ok
+            ? resource
+            : undefined;
+      }
+      if (DATA_FILE_EXTENSION.test(resource)) return undefined;
+      const segments = resource.split(".");
+      const bare = (segment: string) =>
+         dialect.tablePathBareIdentRegex.exec(segment)?.[0] === segment;
+      const path = segments.every(bare)
+         ? resource
+         : segments
+              .map((segment) => dialect.sqlQuoteIdentifier(segment))
+              .join(".");
+      return dialect.sqlValidateTableName(path).ok ? path : undefined;
    } catch {
       // An unknown dialect, or a segment the dialect cannot quote.
       return undefined;

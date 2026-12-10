@@ -1,7 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { SingleConnectionRuntime } from "@malloydata/malloy";
 
 // Tiers 3, 4 and 5 go through ConnectionController, so they were never driven
 // through the handler at all: the tier-5 defect (returning a DIFFERENT table as
@@ -682,6 +684,16 @@ describe("a table path is pasted as its dialect reads it", () => {
       }
    });
 
+   // DuckDB's validator also takes its file-path grammar without a `/`, so
+   // these pass as written, but DuckDB cannot read them as a table.
+   it("quotes a DuckDB segment that is not a bare identifier, though the file grammar takes it", () => {
+      expect(pasteableTablePath("main.my-table", "duckdb")).toBe(
+         '"main"."my-table"',
+      );
+      expect(pasteableTablePath("main.1abc", "duckdb")).toBe('"main"."1abc"');
+      expect(pasteableTablePath("main.$x", "duckdb")).toBe('"main"."$x"');
+   });
+
    // DuckDB resolves `orders.parquet` as schema `orders`, table `parquet`,
    // because its validator tries identifiers before file paths.
    it("gives none for a bare data-file name, which DuckDB reads as schema.table", () => {
@@ -743,6 +755,38 @@ describe("the unpastable warning actually reaches both tiers", () => {
       );
       expect(payload.tables[0].malloySource).toBeUndefined();
       expect(payload.warnings?.join(" ")).toContain("malloySource is omitted");
+   });
+});
+
+describe("a DuckDB source line reads its table", () => {
+   let connection: DuckDBConnection;
+   beforeAll(async () => {
+      connection = new DuckDBConnection("duckdb", ":memory:");
+      for (const name of ["orders", "my-table", "1abc", "$x", "awkward name"]) {
+         await connection.runSQL(
+            `create table main."${name}" as select 1 as id`,
+         );
+      }
+   });
+   afterAll(async () => {
+      await connection.close();
+   });
+
+   it.each([
+      ["main.orders", "orders", "main.orders"],
+      ["main.my-table", "my-table", '"main"."my-table"'],
+      ["main.1abc", "1abc", '"main"."1abc"'],
+      ["main.$x", "$x", '"main"."$x"'],
+      ["main.awkward name", "awkward name", '"main"."awkward name"'],
+   ])("%p", async (resource, tableName, path) => {
+      const sourcePath = sourcePathOf({ tableName, resource }, "duckdb");
+      expect(sourcePath).toBe(path);
+      const line = malloySourceSnippet("duckdb", sourcePath!, tableName);
+      const runtime = new SingleConnectionRuntime({ connection });
+      const rows = await runtime
+         .loadQuery(`${line}\nrun: \`${tableName}\` -> { select: id }`)
+         .run();
+      expect(rows.data.toObject()).toEqual([{ id: 1 }]);
    });
 });
 
