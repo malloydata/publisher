@@ -2142,7 +2142,7 @@ class LatencyTest(Base):
         self.assertEqual(got[last(conf, "--label")[0]], ("host.example:443", "stg", "true"))
         self.assertEqual(got[last(base, "--label")[0]], ("host.example:443", "stg", "false"))
 
-    def confirm(self, compare, status="complete", served=None, summary=None):
+    def confirm(self, compare, status="complete", served=None, summary=None, simulated=False):
         """A candidate published, then its confirm replay, whose comparison
         with the baseline is `compare`. Returns the candidate's events."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -2168,9 +2168,11 @@ class LatencyTest(Base):
                         {**r, "served_by": {"kind": served.get(r["qid"], "live")},
                          "served_from": ["storage" if served.get(r["qid"]) else "none"]}) + "\n"
                         for r in rows))
-                if status != "complete":
+                if status != "complete" or simulated:
                     meta = json.loads((d / "run.json").read_text())
-                    (d / "run.json").write_text(json.dumps({**meta, "status": status}))
+                    (d / "run.json").write_text(json.dumps(
+                        {**meta, "status": status,
+                         **({"materializationMode": "simulated"} if simulated else {})}))
             return got
         record.call = with_compare
         self.R("measure", "--confirm", f"{wf}_c1")
@@ -2188,6 +2190,15 @@ class LatencyTest(Base):
         self.assertNotIn("confirmed", ev)
         (u,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"]
         self.assertEqual(u["reason"], "aborted")
+
+    def test_a_confirm_replayed_under_simulation_is_undecided_not_confirmed(self):
+        # Same answers, but no table exists: every answer and time is live.
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
+        ev = self.confirm(ok, served={"w1": "rollup"}, simulated=True)
+        self.assertNotIn("confirmed", ev)
+        self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
+                         {"simulated"})
+        self.assertIn("without --materialize-simulate", self.err)
 
     def test_a_confirm_replay_no_table_answered_leaves_it_undecided(self):
         ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}

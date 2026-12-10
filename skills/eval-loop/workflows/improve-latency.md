@@ -112,6 +112,26 @@ effect is measured by a confirm replay over the built tables.
       replay> --candidate <copy dir> --count-rows`. It loads the copy on the
       local server without building anything, and says whether each table
       would serve and whether each extract is planned.
+      **Then replay it under simulated materialization**, which the dry run
+      cannot stand in for: the dry run plans tables, while this sends every
+      workload query through the router over them. It shows exactly which
+      table answers each query, and every query the router refuses (FeederWatch's
+      first candidate passed the dry run, and its three rollups were refused
+      403 `INHERITED_FILTER_UNVERIFIED` here, unbuilt, as after the build).
+      Do it before any build that writes into a warehouse; on a local
+      package's own DuckDB it is optional, because a build and confirm there
+      cost about the same. Restart the model server with
+      `EVAL serve --role model --set <set> --watch-env <env>
+      --materialize-simulate` (`--stop` it first), replay the workload
+      (`R exec -- EVAL query-replay --set <set> --queries <workload> --label
+      <sim label>`; its cost rule applies, since every query runs live), and
+      rerun this step with `--served <sim label>`. Coverage is then `exact`;
+      speed and build time stay predicted, because every time in that replay
+      is live. Each `REFUSED under simulation` line is a query the built
+      table meets the same way: fix it in this candidate (for
+      `INHERITED_FILTER_UNVERIFIED` with `unresolved_declaration`, the import
+      step 4 names), and replay again. Restart without
+      `--materialize-simulate` before step 7, which builds.
    6. **Decide.** The report's "dry run:" line says one of four things.
       - **Its tables would serve, or its extracts are planned:** `R predict
         --metric p95_ms --before <x> --after <y> --basis predicted --dry-run

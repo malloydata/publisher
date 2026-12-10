@@ -2053,5 +2053,57 @@ class UnknownBuildTime(unittest.TestCase):
                          (None, 0.0))
 
 
+class ServedRefusalsTest(unittest.TestCase):
+    """A replay under simulated materialization shows a refusal the dry run
+    does not: FeederWatch's c1 rollups were refused 403 there, unbuilt."""
+
+    # The row a replay keeps: the error text cut at 300 characters, the
+    # reason whole in the call log.
+    ROW = {"qid": "dash-richness-state-2023",
+           "error": 'HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": '
+                    'a where: it inherits from a source it is built from could not be verified '
+                    'here (the source that declares it could not be found from this model; '
+                    'reason: unresolved_declaration). This is not a permission rule: the m',
+           "call_log": [{"role": "timed", "error": True,
+                         "error_reason": "INHERITED_FILTER_UNVERIFIED"}]}
+
+    def test_a_refused_query_is_named_with_its_reason_and_marks_its_sources_tables(self):
+        tables = [{"kind": "rollup", "source": "observations", "grain": ["season"]},
+                  {"kind": "materialized", "source": "checklists"}]
+        got = sim.served_refusals(tables, [self.ROW, {"qid": "ok", "error": None}])
+        self.assertEqual(got, [{"qid": "dash-richness-state-2023", "status": 403,
+                                "reason": "INHERITED_FILTER_UNVERIFIED",
+                                "reason_class": "unresolved_declaration",
+                                "source": "observations"}])
+        self.assertEqual(tables[0]["served_refusals"], ["dash-richness-state-2023"])
+        self.assertNotIn("served_refusals", tables[1])
+
+    def test_a_server_error_is_not_a_refusal(self):
+        row = {"qid": "q", "error": "HTTP 503: {\"reason\":\"QUERY_RESOURCES_EXHAUSTED\"}"}
+        self.assertEqual(sim.served_refusals([], [row]), [])
+
+
+class RouterOrderTest(unittest.TestCase):
+    def test_rollups_fewest_grain_fields_first_then_the_copy(self):
+        copy = {"kind": "materialized", "source": "checklists"}
+        wide = {"kind": "rollup", "source": "checklists", "grain": ["a", "b", "c"]}
+        narrow = {"kind": "rollup", "source": "checklists", "grain": ["a"]}
+        answer = {"kind": "answer", "source": "checklists", "name": "q1"}
+        self.assertEqual(sorted([copy, wide, narrow, answer], key=sim.router_order),
+                         [answer, narrow, wide, copy])
+
+    def test_a_copy_listed_first_does_not_take_a_rollups_query(self):
+        # FeederWatch's dry run listed the checklists copy ahead of its rollup,
+        # and every checklist query was scored on the copy; the server routes
+        # them to the rollup.
+        copy = {"kind": "materialized", "source": "order_items", "tier": "estimate", "name": "c"}
+        rollup = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+                  "measures": ["total_sales"], "tier": "estimate", "name": "r"}
+        _, preds = sim.score(ROWS, [copy, rollup], OBJ, "x")
+        by = {p["qid"]: p["table"] for p in preds}
+        self.assertEqual(by["by_category"], "r")
+        self.assertEqual(by["by_brand"], "c")
+
+
 if __name__ == "__main__":
     unittest.main()

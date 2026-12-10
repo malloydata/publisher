@@ -205,6 +205,7 @@ EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic"
 # No label says "query": a managed database refuses that word in SQL text.
 UNDECIDED_LABEL = {"aborted": "its confirm replay failed on every call",
                    "none_from_storage": "no stored table answered its confirm replay",
+                   "simulated": "its confirm replay ran under simulated materialization, which builds no table",
                    "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
@@ -3177,6 +3178,27 @@ def proxy_guard(a, role: str) -> None:
                       "--confirm <candidate> --candidate-package <test package> --baseline-package <target>)")
 
 
+def simulated_run(run: pathlib.Path) -> bool:
+    """Whether a replay ran under simulated materialization: its run.json
+    says so, or a row was routed to a table in `simulated` mode."""
+    try:
+        if json.loads((run / "run.json").read_text()).get("materializationMode") == "simulated":
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        lines = (run / "results.jsonl").read_text().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            if ((json.loads(line).get("served_by") or {}).get("mode")) == "simulated":
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
     if a.quick or a.slice:
         raise Refused("--quick and --slice are for quality runs.", "drop them")
@@ -3235,6 +3257,17 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         undecided(a, st, cand, cid, "aborted")
         st.save()
         return rc or 1
+    if role == "confirm" and simulated_run(run):
+        # Under simulated materialization no table exists: every time is live
+        # and every answer came from the warehouse, so a same-answers verdict
+        # would confirm tables that were never read.
+        print(f"# candidate {cid} is undecided: its confirm replay {label} ran on a server with "
+              f"--materialize-simulate, which builds no table, so it measured nothing of the "
+              f"candidate. Restart the model server without --materialize-simulate, build the "
+              f"candidate's tables, and run R measure --confirm {cid} again.", file=sys.stderr)
+        undecided(a, st, cand, cid, "simulated")
+        st.save()
+        return 1
     if role == "confirm":
         stored, told = storage_answered(run)
         if told and not stored:

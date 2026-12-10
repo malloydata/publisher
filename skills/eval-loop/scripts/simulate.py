@@ -1373,6 +1373,43 @@ def served_coverage(tables: list[dict[str, Any]], served: list[dict[str, Any]]) 
     return ambiguous
 
 
+# A refusal the router answers for a table it would serve: the replay keeps the
+# body's text, `HTTP <status>: {...}`, which may be cut short.
+REFUSAL_REASON = re.compile(r'"reason"\s*:\s*"([A-Z_]+)"')
+REFUSAL_SOURCE = re.compile(r'source \\?"([A-Za-z_][\w]*)\\?"')
+REFUSAL_CLASS = re.compile(r"reason: ([a-z_]+)")
+
+
+def served_refusals(tables: list[dict[str, Any]],
+                    served: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The queries a replay under simulated materialization saw refused (4xx),
+    each with its status, reason and the source the refusal names. A refusal
+    there is one the built table meets too: the router refuses the same way
+    whether the table exists or not, which no dry run shows. Each table on a
+    named source is marked `served_refusals` (its queries are refused, not
+    answered), and the list is returned for the report."""
+    out = []
+    for r in served:
+        err = str(r.get("error") or "")
+        m = re.match(r"HTTP (4\d\d)", err)
+        if not m:
+            continue
+        # The call log keeps the body's `reason` whole; the error text is cut.
+        logged = [c.get("error_reason") for c in r.get("call_log") or [] if c.get("error_reason")]
+        reason = REFUSAL_REASON.search(err)
+        src = REFUSAL_SOURCE.search(err)
+        cls = REFUSAL_CLASS.search(err)
+        out.append({"qid": r.get("qid"), "status": int(m.group(1)),
+                    "reason": logged[-1] if logged else (reason.group(1) if reason else None),
+                    "reason_class": cls.group(1) if cls else None,
+                    "source": src.group(1) if src else None})
+    for t in tables:
+        mine = [x["qid"] for x in out if x["source"] and x["source"] == str(t.get("source"))]
+        if mine:
+            t["served_refusals"] = sorted(mine)
+    return out
+
+
 def simulated_replay(rows: list[dict[str, Any]], meta: dict[str, Any]) -> bool:
     """Whether a replay ran on a server simulating materialization."""
     return meta.get("materializationMode") == "simulated" or any(
@@ -1444,6 +1481,17 @@ def table_location(t: dict[str, Any], obj: dict[str, Any]) -> str:
     return WAREHOUSE
 
 
+def router_order(t: dict[str, Any]) -> tuple[int, int, str]:
+    """The order Publisher's router tries tables in, so a query is scored on
+    the table that would answer it: a stored result of the exact view or
+    query called, then rollups with the fewest grain fields first (then by
+    name), then the stored copy (serve/leg.ts makeLegs, domain/read_cost.ts
+    byReadCost). The option's own list order decided before, so a copy listed
+    ahead of a rollup took the rollup's queries."""
+    rank = {"answer": 0, "rollup": 1, "materialized": 2}.get(t.get("kind"), 3)
+    return rank, len(t.get("grain") or []) if rank == 1 else 0, table_name(t)
+
+
 def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
           obj: dict[str, Any], label: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """One option: these tables added. Its predicted time and cost, and per
@@ -1465,6 +1513,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     model = obj.get("extract_model") or {"fields": {}, "joins": {}, "keys": {}}
     failing: list[str] = []
     stored = {t["source"] for t in serving if t["kind"] == "materialized"}
+    routed = sorted(serving, key=router_order)
     preds: list[dict[str, Any]] = []
     before, after, low, high = [], [], [], []
     saved = lake_read_ms = 0.0
@@ -1480,7 +1529,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             hit = extracted[src]
         evidence = (obj.get("stored_reads") or {}).get(str(r.get("qid"))) or {}
         gap, probed_out = (obj.get("probe_gaps") or {}).get(str(src)), False
-        for t in [] if (fail or hit) else serving:
+        for t in [] if (fail or hit) else routed:
             ok, w = covers(t, r)
             if ok and t["kind"] == "materialized":
                 # A stored source answers a query only when every source the
@@ -3306,12 +3355,17 @@ def main(argv: list[str] | None = None) -> int:
     # one of its tiles (domains.py).
     obj["reports"] = sorted(domains.report_paths(pathlib.Path(repo) if repo else None))
     obj["declared"] = declared_tables(pathlib.Path(repo) if repo else None)
-    obj["extends"] = model_extends(pathlib.Path(repo) if repo else None)
+    # The text the tables are built from: a --candidate is its own copy, whose
+    # imports and extends can differ from the base's (FeederWatch's first
+    # candidate lacked the import its base had gained later, and the
+    # prediction read the base and found nothing).
+    text = pathlib.Path(a.candidate) if a.candidate else (pathlib.Path(repo) if repo else None)
+    obj["extends"] = model_extends(text)
     # Which rollups inherit a where: from a file the target model does not
     # import (predicted_refusals: inherited_filter_unverified).
-    obj["source_filters"] = source_filters(pathlib.Path(repo) if repo else None)
+    obj["source_filters"] = source_filters(text)
     obj["target_model"] = cfg.set_meta.get("targetModelPath")
-    imports = model_imports(pathlib.Path(repo) if repo else None, obj["target_model"])
+    imports = model_imports(text, obj["target_model"])
     obj["target_imports"] = None if imports is None else sorted(imports)
     obj["join_aliases"] = join_aliases(pathlib.Path(repo) if repo else None)
     obj["extract_model"] = extracts.read_model(pathlib.Path(repo) if repo else None)
@@ -3375,6 +3429,19 @@ def main(argv: list[str] | None = None) -> int:
         for name in served_coverage(tables, served_rows):
             print(f"  ! {name}: another candidate of the same kind on the same source, so its "
                   f"coverage stays the grain rule's (predicted)", file=sys.stderr)
+        # read_replay leaves errors out; a refusal is an error, so read them all.
+        refused = served_refusals(tables, ledger.read_jsonl(runs / a.served / "results.jsonl"))
+        for x in refused:
+            why = " ".join(w for w in (x["reason"], x["reason_class"]) if w) or "see the replay"
+            print(f"  ! REFUSED under simulation: {x['qid']} (HTTP {x['status']} {why}"
+                  f"{', source ' + x['source'] if x['source'] else ''}). A built table is "
+                  f"refused the same way: fix it before building"
+                  + (" (INHERITED_FILTER_UNVERIFIED with unresolved_declaration: import the "
+                     "file that declares the inherited where: in the target model path)"
+                     if x["reason"] == "INHERITED_FILTER_UNVERIFIED"
+                     and x["reason_class"] in (None, "unresolved_declaration") else ""),
+                  file=sys.stderr)
+        obj["served_refusals"] = refused
     # A source whose table the router passed over for a string comparison it
     # cannot prove serves no table under that filter, whatever the grain:
     # beside the grain rule, never instead of it. Read from every replay
