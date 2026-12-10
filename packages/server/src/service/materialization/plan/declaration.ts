@@ -32,7 +32,12 @@
 import type { AnnotationFields } from "../domain/types";
 import { Annotations } from "@malloydata/malloy";
 import { payloadOfNote, routeOfNote } from "../../annotation_reader";
-import { hasEnvReference, parseRouteTag, routeHasKey } from "../../motly";
+import {
+   hasEnvReference,
+   parseRouteTag,
+   routeHasKey,
+   writesPath,
+} from "../../motly";
 import { Tag } from "@malloydata/malloy-tag";
 import {
    noteAttribution,
@@ -301,18 +306,43 @@ function persistNotesAsMaterialize(
       );
       const inherited = new Set<string>(INHERITED_KEYS);
       const properties = Object.fromEntries([
-         ...Object.entries(parsed.tag.properties ?? {}).filter(
-            ([key, value]) =>
-               key !== "persist" && !value.deleted && !inherited.has(key),
+         ...writtenEntries(parsed.tag).filter(
+            ([key]) => key !== "persist" && !inherited.has(key),
          ),
-         ...Object.entries((chain ?? parsed.tag).properties ?? {}).filter(
-            ([key, value]) => inherited.has(key) && !value.deleted,
+         ...writtenEntries(chain ?? parsed.tag).filter(([key]) =>
+            inherited.has(key),
          ),
       ]);
       return `#(materialize)${new Tag({ properties }).toString().slice("#".length)}`;
    } catch {
       return asWritten;
    }
+}
+
+/**
+ * The top-level entries of `tag` as the compiler applies its route (the one
+ * `-key` deletion policy, `writesPath`): a deleted key is left out, and a
+ * group a `-key` deleted that a later line writes into keeps only the keys
+ * written after the deletion.
+ */
+function writtenEntries(tag: Tag): [string, Tag][] {
+   const written = (path: string[], node: Tag): Tag | undefined => {
+      if (!writesPath(tag, ...path)) return undefined;
+      const properties = Object.fromEntries(
+         Object.entries(node.properties ?? {}).flatMap(([key, child]) => {
+            const kept = written([...path, key], child);
+            return kept ? [[key, kept]] : [];
+         }),
+      );
+      return new Tag({
+         ...(tag.has(...path) && node.eq !== undefined ? { eq: node.eq } : {}),
+         ...(Object.keys(properties).length > 0 ? { properties } : {}),
+      } as ConstructorParameters<typeof Tag>[0]);
+   };
+   return Object.entries(tag.properties ?? {}).flatMap(([key, node]) => {
+      const kept = written([key], node);
+      return kept ? [[key, kept] as [string, Tag]] : [];
+   });
 }
 
 /**
