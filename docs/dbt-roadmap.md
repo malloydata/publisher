@@ -301,8 +301,10 @@ Every front end that answers "is this right?" reports the same way: `publisher -
 `malloy-pub dbt import`, and the verdicts of `malloy-pub dbt refresh`. The format (exit codes,
 `text`, `github` and JSON output, a problem's fields including the optional `why` and `fix`, and the
 code namespace) is defined once, in [the check format](check-format.md). The dbt family's codes
-are `dbt-*` (listed under [the names](#the-names)); a dbt binding maps Malloy's `user-type-*` codes
-onto `dbt-column-*`, and `--allow` accepts only `dbt-doc-changed` in v1. Drift is an `error` in a
+are `dbt-*` (listed under [the names](#the-names)). At load, a dbt binding maps Malloy's
+`user-type-*` codes onto the shared `load-type-field-*` codes with `detail.provider: "dbt"`
+([inputs](inputs.md#5-one-contract-check-one-code-family)); `dbt-column-*` stays for `dbt check`
+and S4, which compare against dbt's own declaration. `--allow` `--allow` accepts only `dbt-doc-changed` in v1. Drift is an `error` in a
 check and a `warn` as a package warning at serve time, so it never blocks serving on its own.
 
 ## The open-source primitives
