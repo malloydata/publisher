@@ -128,7 +128,7 @@ already Publisher's [one grammar](materialization.md#freshness-a-window-and-a-fa
 
 ## 5. Open decisions
 
-Each is open, for the maintainers, except Decision 6, which is decided. Options are listed
+Each is open, for the maintainers, except Decisions 6 and 12, which are decided. Options are listed
 without a recommendation.
 
 **Decision 1 (open, for the maintainers): one name for the window and the bound across annotations.**
@@ -222,12 +222,12 @@ down takes the earlier time. Options:
 `freshness.max` on stored tables, and rules 1 to 3, 6 to 8, 10 and 11 are adopted, in whole or in
 part, and under which names.
 
-**Decision 12 (open, for the maintainers): a stored table with no bound: does stale serving end?**
-A stored table may declare a `freshness.window` and no `freshness.max`. Past the window it serves
-marked stale, and with no bound nothing ends that. Options:
-(a) a default bound derived from the window (a multiple of it, say);
-(b) no end: the table serves stale until a rebuild lands;
-(c) a package-level default bound that applies when a table declares none.
+**Decision 12 (decided): a stored table with no bound gets a default bound.** A stored table that
+declares a `freshness.window` and no `freshness.max` gets a default bound of twice its window,
+unless the author sets one. Past that default bound it is treated exactly as past an explicit
+bound, by Decision 6's rule: a warehouse-backed source under `live` answers live with a healthy
+upstream, and otherwise it is refused. (Options considered: a default derived from the window,
+chosen; no end; a package-level default.)
 
 ## 6. Pending names
 

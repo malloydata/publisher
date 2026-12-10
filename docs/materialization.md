@@ -1399,7 +1399,8 @@ from its own tag.
 > - **`stale_ok` is retired.** It is read as `refuse` past the bound, with a load warning (code name
 >   pending) telling the author to write `refuse`; within the bound the table serves stale anyway.
 >
-> What a table with a window and no bound does is open ([freshness](freshness.md), Decision 12).
+> - **A table with a window and no `freshness.max` gets a default bound of twice its window**, unless
+>   the author sets one ([freshness](freshness.md), Decision 12).
 
 Each key resolves on its own, most specific first: the source's own declaration, then the model
 file's (`## freshness.window="…"`, or inside `## materialization { … }`), then `materialization.freshness`

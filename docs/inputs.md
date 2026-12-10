@@ -471,8 +471,8 @@ when the broken binding is upstream, the input a build reads:
 
 - **Within the bound,** the source answers from its stored table: fresh within its window, marked
   stale past it. Rebuilds over a broken upstream fail, and the table keeps serving.
-- **When no stored table satisfies the contract** (none built yet, past its freshness bound, or
-  failing its check), what answers depends on where the data lives:
+- **When no stored table satisfies the contract** (none built yet, past its freshness bound,
+  explicit or the default of twice its window, or failing its check), what answers depends on where the data lives:
   - a **warehouse-backed** source (`#(materialize)`, a rollup, `#@ persist`) whose
     `freshness.fallback` is `live`, the default, answers live on the warehouse, provided its
     upstream is healthy. If the upstream is broken (it fails its own contract), the source is
@@ -502,7 +502,9 @@ no longer answers live while its table is within its bound, and a stale rollup i
 carries `{handle, provider, …}` in one shape.
 
 **Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
-table and extract generation. At that instant it removes the stored table's binding, with
+table and extract generation. A stored table that declares a freshness window and no
+`freshness.max` takes a default bound of twice its window, unless the author sets one, and is
+treated past it exactly as past an explicit bound ([freshness](freshness.md), Decision 12). At that instant it removes the stored table's binding, with
 `load-table-expired`. A warehouse-backed source then answers live if `live` applies and its
 upstream is healthy, and is refused under `refuse`; an extract or ingest source is refused, `409 SOURCE_REFUSED` with
 `load-table-expired`. The binding heals when a new build lands and passes the check. Every replica computes the instant from the same
