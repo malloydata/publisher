@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # When a publish, a load or a build is refused
 
-Every refusal in this area names its code and, almost always, the edit that fixes it. The loop that works: apply exactly the edit the message names, publish again, and read the next message. Most refusals clear in one step. The cases below take two, or have no fix.
+Every refusal in this area names its code and, almost always, the edit that fixes it. The loop that works: apply exactly the edit the message names, publish again, and read the next message. Most refusals clear in one step. A finding's structured `fix` marked `requiresConfirmation` (a cast, `compare="exact"`) changes answers: ask the user before applying it. The cases below take two, or have no fix.
 
 ## How much a refusal breaks
 
@@ -28,7 +28,7 @@ Every refusal in this area names its code and, almost always, the edit that fixe
 ## Goals no fix reaches (say so, and offer the nearest thing)
 
 - **Anything stored over an extract**: a rollup or `#(materialize)` over a source that reads an extract is refused alone (`extract_reader_stored`); the extract's copy answers instead.
-- **Another package's extract**: a package reads only its own. Declare the extract in the package that reads it.
+- **Another package's extract**: readable only by its physical table name, which warns `physical-table-read-by-name` and breaks when a rebuild renames it. Declare the extract in the package that reads it.
 - **A copy of a managed database's own table into another database**: refused (`extract-origin-unsupported`). `#(materialize)` on the table, built in its own database, is the nearest.
 - **A persisted view or named query over a gated source**: refused. Store a query-shaped source that declares the gate itself.
 - **A rollup over a source that sets its own `timezone:`**: refused alone (`time_zone`). Offer days in UTC (a source without the `timezone:`), or a `#(materialize)` source in that zone.
