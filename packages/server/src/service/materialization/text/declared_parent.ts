@@ -36,7 +36,7 @@ import {
    tokenOf,
    type ParsedFile,
    type ParseNode,
-} from "../../malloy_parse_tree";
+} from "../../malloy_adapter/parse_tree";
 import { parseSourceID } from "../../source_id";
 
 /** The grammar rules the reader walks, by the parser's rule-name table. */

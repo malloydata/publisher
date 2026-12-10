@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { malloyRuleNames, parseFile } from "../../malloy_parse_tree";
+import { malloyRuleNames, parseFile } from "../../malloy_adapter/parse_tree";
 import {
    DECLARED_PARENT_RULES,
    DECLARED_PARENT_TOKENS,

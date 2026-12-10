@@ -35,7 +35,7 @@ May import: itself, `domain/`, `governance/ir`, `service/malloy_text.ts`,
 `service/overlay_key.ts`, `service/annotation_reader.ts`,
 `service/annotations.ts`, `service/model_runtime.ts`, the Malloy lexer core
 (`service/malloy_lexer_core.ts`) and Malloy's parse tree
-(`service/malloy_parse_tree.ts`) (rule R6). It reads the compiled IR only through
+(`service/malloy_adapter/parse_tree.ts`) (rule R6). It reads the compiled IR only through
 `governance/ir`. Only `generated_files.ts` and `package_files.ts` compile: they are the
 module's only makers of a Malloy runtime (`layer_rules.spec.ts` checks it), over the
 package's files or a runtime factory a host hands it, and it never runs SQL.

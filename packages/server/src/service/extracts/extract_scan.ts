@@ -54,7 +54,7 @@ import {
    type ParsedFile,
    type ParseNode,
    type ParseToken,
-} from "../malloy_parse_tree";
+} from "../malloy_adapter/parse_tree";
 import {
    ImportOutsidePackageError,
    listPackageTree,

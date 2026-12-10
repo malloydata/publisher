@@ -7,11 +7,16 @@
  * declared-parent reader (materialization/text/declared_parent.ts) read files
  * through it, so there is one parser setup.
  *
+ * Malloy has no public parse-only API, so this is the one adapter that reads
+ * its parser's internals; each read is marked `MALLOY-GAP`. A reader of
+ * Malloy's parse tree goes through it rather than reaching past Malloy itself.
+ *
  * The tree's rules are named by the parser's rule-name table
  * ({@link malloyRuleNames}), not by context class names, so a reader can say
  * which rules it relies on and check they still exist.
  */
 
+// MALLOY-GAP: no public parse-only API; the translator's parse step is the parser.
 import { MalloyTranslator } from "@malloydata/malloy";
 import { ParseUtil } from "@malloydata/malloy-tag";
 import { createRequire } from "module";
@@ -37,6 +42,7 @@ export function call<T>(
    name: string,
 ): T | undefined {
    if (!node) return undefined;
+   // MALLOY-GAP: a context's accessors are the generated parser's, not public Malloy.
    const accessor = node[name];
    return typeof accessor === "function"
       ? (accessor.call(node) as T)
@@ -84,12 +90,14 @@ export function parseFile(
    modelPath: string,
    text: string,
 ): ParsedFile | undefined {
+   // MALLOY-GAP: no public parse-only API; run only the translator's parse step.
    const translator = new MalloyTranslator(url, null, {
       urls: { [url]: text },
    });
    const step = translator.parseStep.step(translator);
    const parse = step.parse;
    if (!parse) return undefined;
+   // MALLOY-GAP: the token stream and its vocabulary are ANTLR's, not public Malloy.
    const stream = parse.tokenStream as unknown as {
       tokenSource?: {
          vocabulary?: { getSymbolicName(type: number): string | null };
@@ -160,18 +168,21 @@ export function malloyRuleNames(): readonly string[] | undefined {
 
 /** A tree node's children: rules and tokens, in order. */
 export function childrenOf(node: ParseNode | undefined): ParseNode[] {
+   // MALLOY-GAP: a context's children are ANTLR's, not public Malloy.
    const children = (node as { children?: unknown } | undefined)?.children;
    return Array.isArray(children) ? (children as ParseNode[]) : [];
 }
 
 /** A rule node's index in {@link malloyRuleNames}; undefined for a token. */
 export function ruleIndexOf(node: ParseNode | undefined): number | undefined {
+   // MALLOY-GAP: a context's rule index is ANTLR's, not public Malloy.
    const index = (node as { ruleIndex?: unknown } | undefined)?.ruleIndex;
    return typeof index === "number" ? index : undefined;
 }
 
 /** A token node's token; undefined for a rule. */
 export function tokenOf(node: ParseNode | undefined): ParseToken | undefined {
+   // MALLOY-GAP: a token node's symbol is ANTLR's, not public Malloy.
    const symbol = (node as { symbol?: unknown } | undefined)?.symbol;
    return symbol && typeof symbol === "object"
       ? (symbol as ParseToken)
