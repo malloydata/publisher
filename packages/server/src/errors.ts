@@ -122,6 +122,9 @@ export type ErrorReason =
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
    // reason); retry shortly.
    | "CONNECTION_REPLACING"
+   // 503: a DuckDB stream returned no rows for duckdb.streamStallTimeoutMs, so
+   // its statement was interrupted; retry it, and raise the bound if it repeats.
+   | "DUCKDB_STREAM_STALLED"
    // 503: a query read an extract whose destination's catalog could not be
    // read here, with no generation served here before; retry shortly.
    | "EXTRACT_CATALOG_UNREADABLE"
@@ -2654,6 +2657,28 @@ export class DuckDBInstanceReplacingError extends ServiceUnavailableError {
 }
 
 /**
+ * A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its
+ * statement was interrupted (duckdb_statement_gate.ts): DuckDB 1.5.5 can spin
+ * forever in a streaming fetch. The connection is fine and serves the next
+ * statement, so a 503 to retry; a build reads it as retryable.
+ */
+export class DuckDBStreamStalledError extends ServiceUnavailableError {
+   override get kind(): "duckdb_stream_stalled" {
+      return "duckdb_stream_stalled";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(stalledMs: number, options?: ErrorOptions) {
+      super(
+         `A DuckDB stream returned no rows for ${Math.round(stalledMs / 1000)} s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.`,
+         options,
+      );
+      this.name = "DuckDBStreamStalledError";
+   }
+}
+
+/**
  * What a package load settles with when the database, or a DuckDB instance
  * being replaced, refused one of its reads: a 503 to retry or restart, never
  * a compile error, since the package itself may be fine.
@@ -3012,6 +3037,7 @@ type ServiceUnavailableKind =
    | "service_unavailable"
    | "database_busy"
    | "duckdb_instance_replacing"
+   | "duckdb_stream_stalled"
    | "ducklake_catalog_unavailable"
    | "extract_catalog_unreadable"
    | PackageAdmissionKind;
@@ -3101,6 +3127,7 @@ interface ErrorByKind {
    service_unavailable: ServiceUnavailableError;
    database_busy: DatabaseBusyError;
    duckdb_instance_replacing: DuckDBInstanceReplacingError;
+   duckdb_stream_stalled: DuckDBStreamStalledError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    extract_catalog_unreadable: ExtractCatalogUnreadableError;
    package_admission_refused: PackageAdmissionRefusedError;
@@ -3222,6 +3249,7 @@ const ERROR_CLASSES: {
    service_unavailable: ServiceUnavailableError,
    database_busy: DatabaseBusyError,
    duckdb_instance_replacing: DuckDBInstanceReplacingError,
+   duckdb_stream_stalled: DuckDBStreamStalledError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    extract_catalog_unreadable: ExtractCatalogUnreadableError,
    package_admission_refused: PackageAdmissionRefusedError,
@@ -3996,6 +4024,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
       mcpSetup: "resource",
+   },
+   duckdb_stream_stalled: {
+      status: 503,
+      reason: "DUCKDB_STREAM_STALLED",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry the same query: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one.",
+            "If it repeats, a slow read (a selective scan of a large remote table) is outlasting duckdb.streamStallTimeoutMs: ask the operator to raise PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS, or set it to 0 to turn the watchdog off.",
+         ],
+      },
    },
    // The same state and the same client action as an instance being replaced: retry.
    ducklake_catalog_unavailable: {

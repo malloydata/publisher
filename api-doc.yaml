@@ -12002,6 +12002,12 @@ components:
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
 
+            DUCKDB_STREAM_STALLED, on a 503 with `Retry-After: 5`, means a
+            DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`,
+            so its statement was interrupted and its connection serves the
+            next one. Retry it; if it repeats, a slow read is outlasting
+            that bound, which the operator can raise.
+
             EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
             the query reads an extract whose storage destination's catalog
             could not be read on this server just now, and no generation of
@@ -12320,7 +12326,7 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
+            CONNECTION_REPLACING, DUCKDB_STREAM_STALLED, EXTRACT_CATALOG_UNREADABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
