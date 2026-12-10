@@ -185,6 +185,24 @@ def fmt_table(levels: list[dict[str, Any]], surface: str, n_tiles: int) -> list[
     return lines
 
 
+def surface_tiles(path: pathlib.Path, rows: list[dict[str, Any]], surface: str,
+                  model: str | None) -> list[dict[str, Any]]:
+    """The surface's tiles: one per workload line whose `surface` is this one.
+    qr.workload merges two lines of the same query into one row (their
+    counts add), but two identical tiles on a page are two requests, so a
+    row is repeated once per line of it on this surface. `rows` is
+    qr.workload's reading of `path`, which has checked every line."""
+    by_qid = {q["qid"]: q for q in rows}
+    tiles = []
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        if (r.get("surface") or "").strip() == surface:
+            tiles.append(by_qid[qr.line_qid(r, model)])
+    return tiles
+
+
 def parse_users(text: str) -> list[int]:
     try:
         users = [int(x) for x in text.split(",") if x.strip()]
@@ -236,8 +254,9 @@ def main(argv: list[str] | None = None) -> int:
     a.publisher = cfg.model_publisher()
     if not a.queries.is_file():
         raise SystemExit(f"no workload file at {a.queries}")
-    rows = qr.workload(a.queries, a.model_path or cfg.set_meta.get("targetModelPath"))
-    tiles = [q for q in rows if a.surface in (q.get("surfaces") or {})]
+    model = a.model_path or cfg.set_meta.get("targetModelPath")
+    rows = qr.workload(a.queries, model)
+    tiles = surface_tiles(a.queries, rows, a.surface, model)
     if not tiles:
         named = sorted({s for q in rows for s in q.get("surfaces") or {}})
         raise SystemExit(f"Invalid --surface {a.surface!r}: no row of {a.queries} has that surface. "
@@ -262,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
 
     warm = []
     if not a.no_warmup:
-        for q in tiles:
+        for q in {q["qid"]: q for q in tiles}.values():
             w = fire(a, q)
             if not w["ok"]:
                 warm.append({"qid": q["qid"], "status": w["status"], "error": w["error"]})

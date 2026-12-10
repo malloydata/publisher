@@ -152,6 +152,13 @@ def source_of(query: str | None) -> str | None:
     return name
 
 
+def line_qid(r: dict[str, Any], default_model: str | None) -> str:
+    """A workload line's query id: its `qid`, else a hash of its query,
+    givens and model (workload)."""
+    key = json.dumps([r["query"], r.get("givens"), r.get("modelPath") or default_model], sort_keys=True)
+    return r.get("qid") or "wl-" + hashlib.sha256(key.encode()).hexdigest()[:10]
+
+
 def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, Any]]:
     """The queries of a workload file: what people actually ran, from a host's logs.
 
@@ -179,8 +186,7 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
             raise SystemExit(f"Invalid {path}:{n}: expected an object with a `query` string. "
                              f'Fix: {{"query": "run: orders -> by_month"}}')
         model = r.get("modelPath") or default_model
-        key = json.dumps([r["query"], r.get("givens"), model], sort_keys=True)
-        qid = r.get("qid") or "wl-" + hashlib.sha256(key.encode()).hexdigest()[:10]
+        qid = line_qid(r, default_model)
         count = r.get("count", 1)
         # A count is runs a day when workload_from_logs.py or build_set.py
         # wrote the file, so a fraction (0.4286, three runs over a week) is valid.

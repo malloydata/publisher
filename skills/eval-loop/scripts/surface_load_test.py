@@ -104,6 +104,14 @@ class SurfaceLoad(unittest.TestCase):
         self.assertEqual(SerialStub.calls, 4)   # only the dashboard's tiles; not the `ai` row
         self.assertIn("surface dashboard: 4 tiles", out)
 
+    def test_two_identical_tiles_are_two_requests(self):
+        # qr.workload merges the same query on two lines into one row.
+        same = json.dumps({"query": "run: s -> v", "modelPath": "m.malloy", "surface": "dashboard"}) + "\n"
+        self.wl.write_text(same * 2)
+        _, _, f = self.run_main("--users", "1")
+        [lvl] = json.loads(f.read_text())["levels"]
+        self.assertEqual((lvl["tiles"], SerialStub.calls), (2, 2))
+
     def test_two_users_wait_for_each_other(self):
         _, _, f = self.run_main("--users", "2")
         [lvl] = json.loads(f.read_text())["levels"]
