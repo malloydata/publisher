@@ -49,6 +49,22 @@ class Label(unittest.TestCase):
         self.assertIn("expected one run name, got 2", str(e.exception))
         self.assertIn("--run", str(e.exception))
 
+    def test_a_run_name_from_r_check_becomes_its_folder(self):
+        # improve-quality.md: --run <base run a> --compare-run <base run b>,
+        # as R check prints them; diagnose read them as paths and failed.
+        d, work = a_set()
+        for name in ("q-1a", "q-1b"):
+            (work / "runs" / name).mkdir(parents=True)
+        got = entry.run_dir_from_label(
+            ["--set", str(d), "--run", "q-1a", "--compare-run", "q-1b", "--both-arms"])
+        self.assertEqual(got, ["--set", str(d), "--run", str(work / "runs" / "q-1a"),
+                               "--compare-run", str(work / "runs" / "q-1b"), "--both-arms"])
+
+    def test_a_name_with_no_run_is_left_as_given(self):
+        d, _ = a_set()
+        got = entry.run_dir_from_label(["--set", str(d), "--run", "nothing-here"])
+        self.assertEqual(got, ["--set", str(d), "--run", "nothing-here"])
+
     def test_no_label_passes_through(self):
         self.assertEqual(entry.run_dir_from_label(["--set", "s", "--run", "/r"]),
                          ["--set", "s", "--run", "/r"])

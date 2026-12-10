@@ -63,8 +63,11 @@ Classes (pick one):
   period, population, measure, grain).
 - question_or_rubric: the question itself is open, or the rubric is too strict or vague.
 - key_wrong: the answer key is wrong.
-- run_failed: a timeout, error, turn limit or contamination explains the difference.
 - answerer_slip: the same reading, but one answer simply got it wrong.
+
+Both runs finished: the harness has already checked each run's record for a
+timeout, an error, the turn limit and contamination, and found none. A failed
+run is not one of your classes.
 
 Two rules decide between model_ambiguous and answerer_slip. Read the two final
 queries and the MODEL below:
@@ -140,8 +143,12 @@ def model_text(set_dir: pathlib.Path, run: pathlib.Path, cap: int = MODEL_CAP) -
 def classify(got: dict[str, Any]) -> tuple[str, str]:
     """The class and dimension of a classifier's reply. An answerer_slip
     without a quoted model line is not a slip: the model did not say which
-    reading was right, so it is model_ambiguous."""
-    cls = got.get("class") if got.get("class") in CLASSES else ""
+    reading was right, so it is model_ambiguous. A reply of run_failed is
+    left unclassified: only the run's record says a run failed."""
+    # run_failed is read from the run's own record (failed_run), never from
+    # an agent: on 2026-12-10 the agent called a holdout flip run_failed when
+    # both runs had finished cleanly, and that one reply made the check INVALID.
+    cls = got.get("class") if got.get("class") in CLASSES and got.get("class") != "run_failed" else ""
     dim = got.get("dimension") if got.get("dimension") in DIMENSIONS else ""
     if cls == "answerer_slip" and not str(got.get("quote") or "").strip():
         cls = "model_ambiguous"

@@ -215,10 +215,13 @@ def copy_data_dir(src: pathlib.Path, dst: pathlib.Path) -> None:
     configuration". A hard link is the file itself, so the check passes and
     no data is duplicated."""
     def link_or_copy(s: str, d: str) -> None:
+        # The file a symlink names, not the symlink: os.link does not follow
+        # one on every platform, and a symlink out of the package is refused.
+        real = os.path.realpath(s)
         try:
-            os.link(s, d)
+            os.link(real, d)
         except OSError:
-            shutil.copy2(s, d)
+            shutil.copy2(real, d)
     shutil.copytree(src, dst, copy_function=link_or_copy, symlinks=False)
 
 
@@ -243,18 +246,41 @@ def place_ref(package: pathlib.Path, src: pathlib.Path,
     # there, the ref was written from the package root, as a model in a
     # subfolder such as `_shared/` does: resolving it against that folder again
     # doubles the folder name and finds nothing.
-    target = (src.parent / ref).resolve()
-    from_root = (package / ref).resolve()
+    # Lexical, not resolve(): a data file that is itself a symlink (to a
+    # download kept elsewhere) is still the package's file by the path the
+    # model names, and resolving it made the ref an absolute path outside the
+    # package, which the served truth package's DuckDB sandbox refuses.
+    # copy_data_dir hard-links the file the symlink names.
+    root = lexical(package)
+    target = lexical(src.parent / ref)
+    from_root = lexical(package / ref)
     if not target.exists() and from_root.exists():
         target = from_root
     try:
-        rel = target.relative_to(package.resolve())
+        rel = target.relative_to(root)
     except ValueError:
-        return str(target), None
-    top = package.resolve() / rel.parts[0]
+        return unservable(target), None
+    top = root / rel.parts[0]
     if len(rel.parts) == 1 or not top.is_dir() or next(top.rglob("*.malloy"), None):
-        return str(target), None
+        return unservable(target), None
     return rel.as_posix(), rel.parts[0]
+
+
+def lexical(path: pathlib.Path) -> pathlib.Path:
+    """An absolute path with `..` and `.` folded, symlinks NOT followed."""
+    return pathlib.Path(os.path.normpath(os.path.abspath(path)))
+
+
+def unservable(target: pathlib.Path) -> str:
+    """An absolute ref, said aloud: Publisher 0.23 and later confine a
+    package's DuckDB to the package's own directory, so the truth server
+    refuses a file named by an absolute path outside it."""
+    print(f"warning: {target} is not under a data directory of the model package, so "
+          f"the truth model names it by absolute path, and a Publisher that sandboxes "
+          f"package DuckDB (0.23 and later) refuses it. Fix: move the file into a data "
+          f"directory of the package (one holding no .malloy file), or hard-link it into "
+          f"the truth package and edit the ref to be relative.", file=sys.stderr)
+    return str(target)
 
 
 # Data-file extensions a table ref may carry. Stripped before anything else

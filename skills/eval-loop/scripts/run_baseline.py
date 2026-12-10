@@ -2875,14 +2875,18 @@ def run_answerer(case: dict[str, Any], a: argparse.Namespace,
 def voided_reason(att: dict[str, Any]) -> str | None:
     """Why this attempt can carry no verdict, or None when it can.
 
-    The two harness-owned exclusions: an answer cut off at the turn cap, and
-    one whose isolation broke. Neither is evidence about the model, which is
-    the only reason answering it again is not answer-shopping.
+    The harness-owned exclusions: an answer cut off at the turn cap, one
+    whose isolation broke, and one whose answerer errored (run_judge gives it
+    no verdict, `environment_failure`). None is evidence about the model,
+    which is the only reason answering it again is not answer-shopping. An
+    attempt that finished and was judged, however wrong, is never one.
     """
     if att.get("error") == "error_max_turns":
         return "truncated"
     if att.get("breaches"):
         return "contaminated"
+    if att.get("error"):
+        return "failed"
     return None
 
 
@@ -2899,8 +2903,8 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
     """Answer each voided case once more, and return the qids answered again.
 
     A truncated case gets double the turn cap: the cap is a harness setting,
-    and the same cap would cut it off at the same place. A contaminated case
-    gets the same settings: a server that dropped recovers, and a harness
+    and the same cap would cut it off at the same place. A contaminated or
+    failed case gets the same settings: a server that dropped recovers, and a harness
     fault (a tool the CLI added, a path into the key) breaches again and stays
     voided, which is the right outcome.
 
@@ -4680,7 +4684,7 @@ def main(argv: list[str] | None = None) -> int:
                          "can pass it by up to --parallel cases. The run is "
                          "then aborted: it has no number and is not shared")
     ap.add_argument("--recover", action="store_true",
-                    help="answer each truncated or contaminated case once more "
+                    help="answer each truncated, contaminated or failed case once more "
                          "(a truncated one at double --max-turns), keeping the "
                          "first attempt under voided/. With --rebuild it "
                          "finishes a run that ended incomplete, in place. A run "
