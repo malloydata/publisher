@@ -109,8 +109,9 @@ Every row reflects shipped Publisher behaviour.
    - A stored table's identity is a content address, not its name.
    - Adding measures, views, joins or extensions over a stored source needs no rebuild, because the
      served copy re-evaluates them at read.
-   - Rollups only accelerate: an unbuilt or stale rollup answers from the base (main today; for a
-     broken upstream, [inputs](inputs.md#5-serving-and-refusal) replaces this).
+   - Rollups only accelerate: an unbuilt or stale rollup answers from the base (main today;
+  [inputs](inputs.md#5-serving-and-refusal) replaces stale-rollup skipping generally: within its
+  bound a stale rollup answers, marked stale).
    - `compile_model` at package scope, and a `dryRun` publish, preview an edit.
 2. **Governance in the model.**
    - `index.malloy` [curates the published surface](discovery-and-access.md);

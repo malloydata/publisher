@@ -86,7 +86,8 @@ One handle's life, in time order:
 ```
 publish, then load ──▶ bound ──check fails──▶ refused ──check passes──▶ bound (no reload)
                          │
-                         ├─ built table past its freshness bound ──▶ refused (load-table-expired)
+                         ├─ its stored table past the freshness bound ──▶ that table unbound
+                         │     (load-table-expired); the source answers per §5: live or refused
                          ├─ an environment admin rebinds it ──▶ bound to the new target (recompile)
                          └─ republish ──▶ a new version, with a new contract
 ```
@@ -247,7 +248,9 @@ Within one package, two providers of one handle fail the load.
 **The runtime owns every binding.** It keeps one binding record per `{version, handle}`: the
 provider, the target relation, the reason and the time. The reasons are exactly `fixture`,
 `provider`, `environment`, `runtime-default`, `refused` and `healed`. Staleness is not a binding: it
-belongs on the serve verdict. A freshness refusal is `refused`, with `load-table-expired`.
+belongs on the serve verdict. Expiry removes the stored table's binding: its record says
+`refused`, with `load-table-expired`, and the source answers per [§5](#5-serving-and-refusal), live
+or refused.
 
 - **Publisher returns its resolution** in the publish load's answer, as an `inputs` array with the
   rows `GET …/versions/{v}/inputs` serves ([§7](#7-the-read)).
@@ -275,8 +278,9 @@ belongs on the serve verdict. A freshness refusal is `refused`, with `load-table
   as it coordinates a reload. The stored tables, rollups and extracts over that handle are
   invalidated and rebuilt, since their input changed and so did their build identity, and the values
   index for those sources is rebuilt. Until a rebuild lands, those sources follow
-  [§5](#5-serving-and-refusal)'s rule: a source with no valid table is refused, never served from
-  the old target. In-flight queries finish on the snapshot they pinned.
+  [§5](#5-serving-and-refusal)'s rule for a source no stored table satisfies, and are never served
+  from the old target: a warehouse-backed source under `live` answers live with a healthy upstream,
+  and otherwise the source is refused. In-flight queries finish on the snapshot they pinned.
 
 ### Who may rebind
 
@@ -784,7 +788,7 @@ code upper-cased.
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
 | `load-table-unreadable`, `load-connection-unavailable` | error | the bound table, or its connection, cannot be read | the same |
-| `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream ([§5](#5-serving-and-refusal)) |
+| `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
 | `load-gate-collation-unsafe` | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
 | `load-virtual-source-unbound` | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |
@@ -795,8 +799,7 @@ code upper-cased.
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
 and `409 EXTRACT_REFUSED`, and a gate's own 403. An extract or ingest source past its
-freshness bound answers `SOURCE_REFUSED` with `load-table-expired`, and a warehouse-backed source
-answers live under `live` with a healthy upstream ([§5](#5-serving-and-refusal),
+freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal),
 "Expiry is a contract break"); in 0.24.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names
 other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,

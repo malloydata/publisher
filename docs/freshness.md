@@ -94,10 +94,11 @@ today's keys blur:
 | `refresh.check="<sql>"` | a cheap query whose answer changes when the data does. When the table comes due, the check runs first, and an unchanged answer skips the rebuild and counts the table as verified fresh as of the check |
 | `refresh.paused=true` | no rebuilds; readers still get the freshness rules |
 | `refresh.mode="incremental"` | today's `refresh="incremental"`, with `watermark=`, `merge_key=` and `lookback=` as [today](materialization.md#incremental-refresh); `refresh="incremental"` kept as a synonym for a deprecation window |
-| `freshness.max` on a stored table | past it the answer is refused; optional, no default. Extracts read it [today](extracts.md#the-build-plan); [extracts](extracts.md#the-build-plan) already notes that stored tables may later declare their own |
+| `freshness.max` on a stored table | past it the table loses its binding, and the source answers as [Decision 6](#5-open-decisions) says: live for a warehouse-backed source under `live` with a healthy upstream; refused under `refuse`, with a broken upstream, or for an extract or ingest source. Optional, no default. Extracts read it [today](extracts.md#the-build-plan); [extracts](extracts.md#the-build-plan) already notes that stored tables may later declare their own |
 
 Triggers compose as a union: any of them may start a rebuild, and none changes what readers are
-promised. `freshness.window` still says when data is late, and the bound still says when to refuse.
+promised. `freshness.window` still says when data is late, and the bound still says when the stored
+table stops answering; what answers then is Decision 6's rule.
 
 ### Rules (proposed)
 
