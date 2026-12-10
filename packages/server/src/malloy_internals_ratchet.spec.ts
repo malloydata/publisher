@@ -79,7 +79,7 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/caller_joins.ts": 7,
    "server/src/service/compile_document.ts": 2,
    "server/src/service/compile_restriction.ts": 9,
-   "server/src/service/compile_source.ts": 9,
+   "server/src/service/compile_source.ts": 5,
    "server/src/service/drill_metadata.ts": 1,
    "server/src/service/entities/field_helpers.ts": 3,
    "server/src/service/extracts/extract_binding.ts": 3,

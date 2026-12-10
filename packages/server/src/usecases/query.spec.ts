@@ -19,6 +19,7 @@ import {
 } from "bun:test";
 import sinon from "sinon";
 import {
+   AccessDeniedError,
    BadRequestError,
    ModelCompilationError,
    ModelNotFoundError,
@@ -79,7 +80,13 @@ function records(): AccessRecord[] {
 const slots = new QuerySlots();
 const getActiveQueryCount = () => slots.active;
 
-function useCaseOver(version?: string) {
+function useCaseOver(
+   version?: string,
+   refusedReloads: Map<
+      string,
+      { message: string; failedAt: string }
+   > = new Map(),
+) {
    const pkg = {
       getModel: (path: string) => (path === "m.malloy" ? model : undefined),
       getDeclaredQueryMetadata: () => null,
@@ -87,6 +94,7 @@ function useCaseOver(version?: string) {
    };
    const environment = {
       assertCanAdmitQuery: () => {},
+      getRefusedReloads: () => refusedReloads,
       getPackage: async () => pkg,
       getApiConnection: () => {
          throw new Error("no such connection");
@@ -369,6 +377,46 @@ describe("QueryUseCase", () => {
          .run({ ...COMMAND, queryClass: "nonsense" }, REST, (o) => o)
          .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(BadRequestError);
+   });
+
+   // A watched package whose save failed to compile keeps serving its last
+   // model, gate included; a refusal from that gate says so, never the error.
+   it("a 403 from a package whose last reload failed says so, and where to read why", async () => {
+      sinon
+         .stub(model, "runQuery")
+         .rejects(AccessDeniedError.forSource("s", "lock"));
+      const refused = new Map([
+         [
+            "pkg",
+            {
+               message: "the gate's own text",
+               failedAt: "2026-12-09T19:00:00.000Z",
+            },
+         ],
+      ]);
+      const err = await useCaseOver(undefined, refused)
+         .run(COMMAND, REST, (o) => o)
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AccessDeniedError);
+      expect((err as Error).message).toBe(
+         'Access denied for source "s". Package "pkg" is answering from the model it compiled before its last reload, which failed at 2026-12-09T19:00:00.000Z, so the access rules in force may not be the ones in its files. GET /api/v0/status (or get_status) lists that reload\'s error under loadErrors; fix the model and reload.',
+      );
+      expect(records()[0]).toMatchObject({ status: 403 });
+   });
+
+   it("a 403 is unchanged when the reload did not fail, or a published version answered", async () => {
+      sinon
+         .stub(model, "runQuery")
+         .rejects(AccessDeniedError.forSource("s", "lock"));
+      const refused = new Map([
+         ["pkg", { message: "x", failedAt: "2026-12-09T19:00:00.000Z" }],
+      ]);
+      for (const useCase of [useCaseOver(), useCaseOver("1.0.0", refused)]) {
+         const err = await useCase
+            .run(COMMAND, REST, (o) => o)
+            .catch((e: unknown) => e);
+         expect((err as Error).message).toBe('Access denied for source "s".');
+      }
    });
 
    it("honors the bypass only when the transport does", async () => {
