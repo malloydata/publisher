@@ -14,6 +14,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { DuckDBStreamStalledError } from "../../errors";
+import { installSettings } from "../../test_helpers/settings_env";
 import { recordConnectionType } from "../connection_type";
 import { installDuckDBStatementGate } from "../duckdb_statement_gate";
 import { removeStaleBuildDirs } from "../materialization";
@@ -41,17 +43,46 @@ const COLUMNS: StagedColumn[] = [
    { name: "name", type: "VARCHAR" },
 ];
 
+/**
+ * `read`, again when DuckDB's streaming fetch stalls: DuckDB 1.5.5 can spin in
+ * one (about 2 in 12,000 streams of 300,000 rows under a 1-CPU quota), and the
+ * watchdog fails that read retryably, as a build would retry it.
+ */
+async function retryingStall<T>(read: () => Promise<T>): Promise<T> {
+   for (let attempt = 1; ; attempt++) {
+      try {
+         return await read();
+      } catch (error) {
+         if (!(error instanceof DuckDBStreamStalledError) || attempt === 3) {
+            throw error;
+         }
+      }
+   }
+}
+
 describe("an extract's staged origin read", () => {
    let dir: string;
    let origin: DuckDBConnection;
    let dest: DuckDBConnection;
+   let restoreSettings: () => void;
 
    beforeAll(async () => {
+      // A stalled stream fails in seconds, not at the file's timeout.
+      restoreSettings = installSettings({
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "10000" },
+      }).restore;
       // The statement gate production installs: a stream holds its
       // connection from its first row to its end.
       installDuckDBStatementGate();
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "staged-read-"));
-      origin = new DuckDBConnection("duckdb", path.join(dir, "origin.duckdb"));
+      // One thread, as Publisher runs on a one-CPU host: DuckDB streams every
+      // read through its simple buffer, whose stall the watchdog's interrupt
+      // ends (its batched buffer never reads the interrupt).
+      origin = new DuckDBConnection({
+         name: "duckdb",
+         databasePath: path.join(dir, "origin.duckdb"),
+         threads: 1,
+      });
       dest = new DuckDBConnection("dest", path.join(dir, "dest.duckdb"));
       await dest.runSQL("INSTALL ducklake; LOAD ducklake;");
       await dest.runSQL(
@@ -77,6 +108,7 @@ describe("an extract's staged origin read", () => {
       await origin.close();
       await dest.close();
       fs.rmSync(dir, { recursive: true, force: true });
+      restoreSettings();
    });
 
    /** Every column of `table`, as text a comparison cannot round. */
@@ -311,14 +343,16 @@ describe("an extract's staged origin read", () => {
    it("streams a large read to its file rather than holding it", async () => {
       const staging = await stagingDirectory();
       try {
-         const { select, rows } = await stageOriginRead(
-            { connection: origin },
-            "SELECT i AS id, repeat('x', 200) AS pad FROM range(300000) r(i)",
-            [
-               { name: "id", type: "BIGINT" },
-               { name: "pad", type: "VARCHAR" },
-            ],
-            staging.dir,
+         const { select, rows } = await retryingStall(() =>
+            stageOriginRead(
+               { connection: origin },
+               "SELECT i AS id, repeat('x', 200) AS pad FROM range(300000) r(i)",
+               [
+                  { name: "id", type: "BIGINT" },
+                  { name: "pad", type: "VARCHAR" },
+               ],
+               staging.dir,
+            ),
          );
          expect(rows).toBe(300000);
          const [counted] = (
@@ -448,11 +482,13 @@ describe("an extract's staged origin read", () => {
    it("keeps the read whole while a serving query on its connection waits behind it", async () => {
       const staging = await stagingDirectory();
       try {
-         const read = stageOriginRead(
-            { connection: origin },
-            "SELECT i AS id FROM range(200000) r(i)",
-            [{ name: "id", type: "BIGINT" }],
-            staging.dir,
+         const read = retryingStall(() =>
+            stageOriginRead(
+               { connection: origin },
+               "SELECT i AS id FROM range(200000) r(i)",
+               [{ name: "id", type: "BIGINT" }],
+               staging.dir,
+            ),
          );
          const serving = origin.runSQL("SELECT 42 AS x");
          const [staged, served] = await Promise.all([read, serving]);

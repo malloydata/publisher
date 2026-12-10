@@ -6062,6 +6062,9 @@ components:
         CONNECTION_REPLACING (503, `Retry-After`) means a connection's DuckDB instance a fatal error invalidated is being
         replaced, or a DuckLake catalog was lost from its locked instance and is being attached again; the advice is
         the same: the next request gets a fresh instance, so retry shortly, here or on another replica.
+        DUCKDB_STREAM_STALLED (503, `Retry-After`) means a DuckDB stream returned no rows for
+        `duckdb.streamStallTimeoutMs`, so its statement was interrupted and its connection serves the next one.
+        Retry it; if it repeats, a slow read is outlasting that bound, which the operator can raise.
         CONNECTION_POOL_EXHAUSTED (503, `Retry-After`) means every session this server may open to one connection's
         database was busy for the whole wait; the message names the connection, and the server's other connections are
         unaffected. DATABASE_BUSY (503, `Retry-After`) means a package load's schema read found one connection's
@@ -6121,6 +6124,7 @@ components:
         - CONNECTION_POOL_EXHAUSTED
         - DATABASE_BUSY
         - CONNECTION_REPLACING
+        - DUCKDB_STREAM_STALLED
         - EXTRACT_CATALOG_UNREADABLE
         - EXTRACT_DECLARATIONS_UNREADABLE
         - CONNECTION_UNRECOVERABLE
