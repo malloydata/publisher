@@ -392,7 +392,13 @@ every table read compiles against its stored contract, a change in a database ne
 | 200 with findings | parts refused, the rest serves |
 | 200 with `load-nothing-servable` | every part refused; the version stays loaded, serving nothing |
 | 422 `VERSION_LOAD_REFUSED` | refused whole: its `index.malloy` is refused (`load-curation-refused`) |
-| 424 with findings | a strict load refused |
+| 400 with findings | a strict publish refused because the package text is wrong: an annotation, or `publisher.json` |
+| 424 with findings | a strict load refused because its inputs fail the binding check |
+
+A strict publish's rejection says whose problem it is: 400 when the package's own text is wrong,
+424 when the text is fine and its inputs fail the binding check. Today some unusable
+`publisher.json` keys answer 424 ([materialization](materialization.md#freshness-a-window-and-a-fallback),
+"One grammar, checked at load"); under this design they answer 400.
 
 **The finding shape.** Each finding follows the [check format](check-format.md) and carries `id`,
 `scope`, `cause`, `code`, `severity`, `message`, `why`, `fix`, `location`, `phase`, `detectedAt` and
