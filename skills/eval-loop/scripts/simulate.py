@@ -3457,7 +3457,8 @@ def annotation_lines(option: dict[str, Any]) -> list[str]:
                     f"connection):"]
         for t in said:
             out += [f"  {table_name(t)}:"] + [f"    {line}" for line in str(t["annotation"]).splitlines()]
-    results = [t for t in tables if t.get("stored_result")]
+    # A dry run's stored result is already written in the candidate.
+    results = [t for t in tables if t.get("stored_result") and t.get("tier") != "dry-run"]
     if results:
         out += ["", f"{option['option']}: model changes (changes_shape: true), for each stored result:"]
         for t in results:

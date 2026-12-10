@@ -141,7 +141,9 @@ effect is measured by a confirm replay over the built tables.
       --materialize-simulate` (`--stop` it first), replay the workload
       (`R exec -- EVAL query-replay --set <set> --queries <workload> --label
       <sim label>`; its cost rule applies, since every query runs live), and
-      rerun this step with `--served <sim label>`. Coverage is then `exact`;
+      rerun this step with `--served <sim label>`, keeping `--count-rows`
+      (without it a stored copy has no row count, and its read is forecast
+      at its live time). Coverage is then `exact`;
       speed and build time stay predicted, because every time in that replay
       is live. Each `REFUSED under simulation` line is a query the built
       table meets the same way: fix it in this candidate (for
