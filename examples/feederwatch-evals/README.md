@@ -17,8 +17,11 @@ default.
 
 The two runs, as the app's Overview reports them:
 
-- **Quality**, run `261210054637_6875a5`: answers right went from 74–81 to 83–84 of 88, after one
-  edit to three field descriptions.
+- **Quality**, two improve steps:
+  - run `261210054637_6875a5`: answers right went from 74–81 to 83–84 of 88, after one edit to
+    three field descriptions;
+  - run `261210152943_6f55a8`: a person repaired two answer keys and named three gaps in the
+    model, and one edit took answers right from 83–84 to 86–87 of 88.
 - **Latency**, run `261210054255_5b8717`: the typical query went from 0.71 s to 0.03 s, and the
   slowest 5% from 11.5 s to 2.02 s. The dashboard's ten tiles went from 27.1 s to 1.51 s.
 
@@ -49,8 +52,11 @@ after `#`.
 | What | Page |
 |---|---|
 | Both before-and-afters | `#/` |
-| The quality run: measure, improve, measure after | `#/run/261210054637_6875a5` |
+| Quality over time, both improve steps | `#/quality` |
+| The first quality run: measure, improve, measure after | `#/run/261210054637_6875a5` |
 | Its one candidate, kept | `#/candidate/261210054637_6875a5_c1` |
+| The second quality run: two keys repaired, then improve | `#/run/261210152943_6f55a8` |
+| Its one candidate, kept | `#/candidate/261210152943_6f55a8_c1` |
 | The latency run: measure, simulate, candidate, confirm | `#/run/261210054255_5b8717` |
 | Its one candidate, with query-by-query times | `#/candidate/261210054255_5b8717_c1` |
 | Latency, before and after | `#/latency` |
