@@ -223,25 +223,23 @@ A **check** is two runs of one model. **INVALID** means the harness failed,
 not the model. A check is VALID unless one of these holds; `R check` tests
 them and records the result:
 
-- cases with no verdict (cut off, contaminated, errored) are more than 5% of
-  the cases that have a golden. A case with no established golden is not
-  answered at all (a run skips it and counts it); one a run did answer, with
-  `--include-unscorable` or before 0.0.33, is counted apart as **no
-  golden**: that is a gap in the set for a person to fill, not a fault of
-  the run;
+- cases with no verdict are more than 5% of the cases that have a golden.
+  A case with no established golden is skipped and counted; one a run did
+  answer (`--include-unscorable`, or before 0.0.33) is counted apart as **no
+  golden**, a gap in the set for a person to fill;
 - the judge doubted more than 2 goldens. A doubt counts only when no run of
   the check matched that golden. A golden doubted in one run and matched in
   the other was reachable, so the doubt is the model's ambiguity: it is
   reported as "doubted, but matched in run X" and goes with the flip;
-- a flip is classed `run_failed`.
+- a flip is classed `run_failed`, or an answer is still voided
+  (`../reference/measurement.md`, "Voided answers").
 
-Otherwise it is VALID. If not, it is **INVALID**, with the test that failed.
+Otherwise it is VALID; if not, **INVALID**, naming the test that failed.
 The share of questions that flipped is reported with its 95% range, and is
 never a test: flips are often the model's gaps, which is what an improve
 loop fixes. One run alone
 (`R measure --quick`) is recorded as **unverified** and is never a baseline.
-Always report the cases with no verdict next to the number, never leave them
-out of it silently.
+Always report the cases with no verdict next to the number.
 
 Each flip has one class, set by the flip classifier. It reads the question,
 the golden, both answers, both final queries and the model's text. If the

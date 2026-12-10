@@ -267,10 +267,14 @@ FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_r
 TEST_LABEL = {"unscored": "too many answers had no verdict", "doubted_goldens": "the judge doubted too many keys",
               "run_failed": "a flip came from a failed run", "unclassified_flips": "its flips were not classified",
               "quick": "it is one measurement, not two", "triage_skipped": "its flips were not classified (skipped)",
-              "abandoned": "it was abandoned"}
+              "abandoned": "it was abandoned",
+              "voided": "an answer had no verdict because its run failed, ran out of turns or was contaminated"}
 CHECK_VERDICTS = ("VALID", "INVALID", "unverified")
 CHECK_TESTS = ("unscored", "doubted_goldens", "run_failed", "unclassified_flips",
-               "quick", "triage_skipped", "abandoned")
+               "quick", "triage_skipped", "abandoned", "voided")
+# The tests a voided answer can fail, and so the only ones `R check
+# --recover` answers again for (reference/measurement.md, "Voided answers").
+RECOVERABLE_TESTS = ("unscored", "run_failed", "voided")
 # Validity of a check (concepts.md): the one place these numbers live. A
 # check is INVALID only for the harness's faults; the flip share is reported
 # with its range and never gated, because flips are often the model's gaps.
@@ -3010,7 +3014,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     run = run_dir(a, label)
     st.save()
     words = ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--skip-golden-check",
-             "--no-coverage", "--parallel", "5", "--max-cost-usd", "15",
+             "--no-coverage", "--parallel", "5", "--max-cost-usd", "15", "--recover",
              *(["--slice", a.slice] if a.slice else []),
              *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra]
     rc = 0
@@ -3105,7 +3109,8 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     print(f"# rerun {i} of {RERUNS}, round {plan['round']}, on {model}. Serve it before this run.",
           file=sys.stderr)
     words = ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--skip-golden-check",
-             "--no-coverage", "--parallel", "5", "--max-cost-usd", "15", "--only", ",".join(plan[side]), *extra]
+             "--no-coverage", "--parallel", "5", "--max-cost-usd", "15", "--recover", "--only", ",".join(plan[side]),
+             *extra]
     rc = 0
     task = st.task()
     set_aside_unfinished(a, run)
@@ -3359,6 +3364,8 @@ def cmd_check(a) -> int:
     slices = slice_names(a.set_dir)
     if a.abandon:
         return abandon_check(a, st, p)
+    if a.recover:
+        p = recover_check(a, st, p, slices)
     if not p or not p["a"] or not side_complete(p["a"], slices) or not side_complete(p["b"], slices):
         raise Refused("a check needs run a and run b of one model.", "R measure until both are measured")
     sliced = lambda side: sorted(r.get("slice") or "" for r in side)  # noqa: E731
@@ -3406,6 +3413,11 @@ def cmd_check(a) -> int:
     unscored = max(unscored - len(no_golden), 0)
     doubted, matched_elsewhere = split_doubts(p["a"] + p["b"])
     run_failed = sum(f.get("class") == "run_failed" for f in flips)
+    voided, recovered = {}, {}
+    for r in p["a"] + p["b"]:
+        v, rec = voided_attempts(run_dir(a, r["label"]))
+        voided.update({f"{r['label']}: {q}": why for q, why in v.items()})
+        recovered.update({f"{r['label']}: {q}": why for q, why in rec.items()})
     unclassified = sum(not f.get("class") for f in flips) + untriaged
     flip_range = wilson(len(changed), len(compared))
     numbers = {"cases": cases, "unscored": unscored, "no_golden": len(no_golden), "doubted": len(doubted),
@@ -3420,7 +3432,7 @@ def cmd_check(a) -> int:
         failed = [t for t, bad in (
             ("unscored", unscored > MAX_UNSCORED_SHARE * max(cases - len(no_golden), 1)),
             ("doubted_goldens", len(doubted) > MAX_DOUBTED),
-            ("run_failed", run_failed > 0)) if bad]
+            ("run_failed", run_failed > 0), ("voided", bool(voided))) if bad]
         verdict = "INVALID" if failed else "VALID"
         if verdict == "VALID" and unclassified:
             verdict, failed = "unverified", ["unclassified_flips"]
@@ -3430,6 +3442,15 @@ def cmd_check(a) -> int:
           + f"; {json.dumps(numbers)}", file=sys.stderr)
     if doubted:
         print(f"# doubted goldens (counted, limit {MAX_DOUBTED}): {', '.join(doubted)}", file=sys.stderr)
+    if recovered:
+        print(f"# recovered: {len(recovered)} answer(s) voided once and answered again, the first attempt "
+              f"kept under the run's voided/ folder: "
+              + ", ".join(f"{k} ({why})" for k, why in sorted(recovered.items())), file=sys.stderr)
+    if voided:
+        print(f"# voided, no verdict: " + ", ".join(f"{k} ({why})" for k, why in sorted(voided.items()))
+              + (". Each was answered twice: the harness is at fault, find the cause" if
+                 set(voided) <= set(recovered) else
+                 ". R check --recover answers each once more and checks again"), file=sys.stderr)
     for q, labels in matched_elsewhere.items():
         print(f"# {q}: doubted, but matched in run {', '.join(labels)}. Not counted as a doubt: "
               f"the key was reachable, so it counts with the flip", file=sys.stderr)
@@ -3459,6 +3480,153 @@ def cmd_check(a) -> int:
     return 0
 
 
+VOID_REASONS = {"answerer_truncated": "out of turns", "contaminated": "contaminated"}
+
+
+def voided_attempts(run: pathlib.Path) -> tuple[dict[str, str], dict[str, str]]:
+    """(the answers of a run with no verdict for a harness reason, the answers
+    the harness answered a second time), each qid -> why in words. Voided: the
+    answerer ran out of turns, was contaminated, or failed (`environment_failure`
+    in run_baseline.run_judge). An answer with no verdict because its key is
+    not established (`golden_*`) is the set's, not voided. Read from the run's
+    own record: the events, run.json and voided/<qid>/recovered.json."""
+    from ledger import read_jsonl
+    events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
+    voided = {}
+    for e in events:
+        if e.get("kind") != "score" or e.get("verdict") is not None:
+            continue
+        why = str(e.get("reason") or "")
+        if why in VOID_REASONS:
+            voided[e["qid"]] = VOID_REASONS[why]
+        elif why.startswith("environment_failure"):
+            voided[e["qid"]] = "failed"
+    try:
+        meta = json.loads((run / "run.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    recovered = {}
+    for q in meta.get("recovered") or []:
+        try:
+            why = json.loads((run / "voided" / q / "recovered.json").read_text()).get("reason")
+        except (OSError, ValueError):
+            why = None
+        recovered[q] = {"truncated": "out of turns"}.get(why, why or "voided")
+    return voided, recovered
+
+
+def answered_in(run: pathlib.Path) -> list[str]:
+    from ledger import read_jsonl
+    return sorted({e["qid"] for e in read_jsonl(run / "events.jsonl") if e.get("kind") == "attempt"}) \
+        if (run / "events.jsonl").is_file() else []
+
+
+def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
+    """R check --recover: answer each voided answer of a check's runs once
+    more, in place, and return the check to take again on the same runs
+    (reference/measurement.md, "Voided answers"). For the open check once
+    both runs are measured, or for the last check when it is INVALID only
+    for tests a voided answer fails (RECOVERABLE_TESTS); that one is taken
+    again as the next check number, and the earlier stays INVALID.
+
+    The harness does the answering (`eval.py run --rebuild --recover`): once
+    per answer, ever, a run out of turns at double the turn limit, the first
+    attempt kept under the run's voided/ folder and marked recovered. An
+    answer that finished and was judged, however wrong, is never answered
+    again. A run with more than half its answers voided is refused: that is a
+    broken harness, not a measurement. Nothing here reads the set's keys; the
+    harness scores each answer it gives again."""
+    if p and not (p["a"] and side_complete(p["a"], slices) and side_complete(p["b"], slices)):
+        raise Refused(f"check {p['n']} is half measured.", "R measure until it has run a and run b, then R check")
+    if p:
+        sides, role, cand, cid, n = ({s: [r["label"] for r in p[s]] for s in ("a", "b")}, p["role"],
+                                     p.get("cand"), p.get("cid") or "", p["n"])
+    else:
+        n = int(st.get("check_n") or 0)
+        ck = (st.get("checks") or {}).get(str(n))
+        if not ck:
+            raise Refused("no check to recover.", "R measure, R measure, R check")
+        failed = ck.get("failed")
+        if failed is None:  # a check stored before its tests were kept in state
+            rows = read_rows(a.out, "check", workflow_run_id=st.wf, check_n=str(n))
+            failed = [t for t in ((rows[-1].get("failed_test") or "").split(",") if rows else []) if t]
+        if ck.get("verdict") != "INVALID" or not failed or not set(failed) <= set(RECOVERABLE_TESTS):
+            raise Refused(f"check {n} is {ck.get('verdict')}" + (f" ({', '.join(failed)})" if failed else "")
+                          + ": --recover is for a check INVALID only because answers were voided "
+                          f"({', '.join(RECOVERABLE_TESTS)}).", "R measure starts a new check")
+        if (st.get("confirm") or {}).get("check") == n:
+            raise Refused(f"check {n} is the confirm check, already decided on.", "measure the confirm check again")
+        role, cand = ck.get("role") or "", ck.get("cand")
+        cid = st.cands()[str(cand)]["id"] if cand is not None and str(cand) in st.cands() else ""
+        sides = {"a": list(ck["a"]), "b": list(ck["b"])}
+    served_guards(a, st, role)
+    for label in sides["a"] + sides["b"]:
+        run = need_dir(run_dir(a, label), "Run")
+        voided, recovered = voided_attempts(run)
+        answered = answered_in(run)
+        if 2 * len(voided) > max(len(answered), 1):
+            raise Refused(f"{len(voided)} of {len(answered)} answers of {label} are voided. More than half is a "
+                          f"broken harness, not a measurement, and answering them again would measure the same "
+                          f"fault.", "read why (its run.json and the attempts), fix the harness, then R check "
+                          "--abandon and measure again")
+        todo = sorted(q for q in voided if q not in recovered)
+        if not todo:
+            print(f"# {label}: no voided answer to answer again" + (
+                f" ({len(voided)} stay voided after their second attempt)" if voided else ""), file=sys.stderr)
+            continue
+        meta = json.loads((run / "run.json").read_text())
+        print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
+              + ", ".join(f"{q} ({voided[q]})" for q in todo), file=sys.stderr)
+        words = ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--rebuild", "--recover",
+                 "--skip-golden-check", "--no-coverage", "--parallel", "5",
+                 "--max-turns", str(meta.get("maxTurns") or 30)]
+        rc, _ = call(words, a.env_file)
+        after = json.loads((run / "run.json").read_text())
+        if (after.get("packageSha") or meta.get("packageSha")) != meta.get("packageSha"):
+            raise Refused(f"{label} was measured on one model and its voided answers were answered on another "
+                          f"(packageSha {meta.get('packageSha')} then {after.get('packageSha')}).",
+                          "R check --abandon, serve the model to measure, and measure again")
+        if rc not in (0, 3) and after.get("status") != "complete":
+            raise Refused(f"the harness exited {rc} answering {label} again, and the run is {after.get('status')!r}.",
+                          "read its output above; R check --recover again once fixed, or R check --abandon")
+    if p:
+        out = p
+        for side in ("a", "b"):
+            out[side] = [rerecord(a, st, label, role, cand, cid, n, side, None, p.get("selection") or "all",
+                                  p.get("params")) for label in sides[side]]
+        return out
+    meas = {r["run_id"]: r for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
+    first = meas.get(sides["a"][0]) or {}
+    try:
+        params = json.loads(first.get("selection_params") or "{}") or None
+    except ValueError:
+        params = None
+    sel = first.get("selection") or "all"
+    st["check_n"] = n + 1
+    out = {"n": n + 1, "role": role, "cand": cand, "cid": cid, "a": [], "b": [], "selection": sel,
+           "params": params, "requested": (params or {}).get("requested") or "all", "recovered_from_check": n}
+    if sel == "focus":
+        out["members"] = answered_in(run_dir(a, sides["a"][0]))
+    for side in ("a", "b"):
+        out[side] = [rerecord(a, st, label, role, cand, cid, n + 1, side, meas.get(label), sel, params)
+                     for label in sides[side]]
+    st["pending"] = out
+    st.save()
+    print(f"# check {n + 1}: check {n}'s runs, taken again after recovery", file=sys.stderr)
+    return out
+
+
+def rerecord(a, st: State, label: str, role: str, cand, cid: str, n: int, side: str, row: dict | None = None,
+             selection: str = "all", params: dict | None = None) -> dict:
+    """A run of a check recorded again after recovery: the same measurement
+    (the same run id, so its rows are written over), with its new answers."""
+    row = row or (read_rows(a.out, "measurement", run_id=label) or [{}])[-1]
+    seq = int(row.get("seq") or 0) or st.next_seq()
+    return record_measurement(a, st, run_dir(a, label), seq, "quality", role, cand, cid, n, side,
+                              row.get("slice") or None, selection=row.get("selection") or selection,
+                              params=params)
+
+
 # The readings a model can leave open (flip_triage.DIMENSIONS): a flip on one
 # of these is the model's to settle, even when triage called it a slip.
 READING_DIMENSIONS = ("period", "population", "measure", "grain")
@@ -3484,8 +3652,8 @@ def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
             out.append(f"# unstable {q}: the judge check split on it, so the rubric is graded inconsistently. "
                        f"Fix the rubric with evidence: R repair --golden (reference/repair-agent.md)")
         elif cls == "run_failed":
-            out.append(f"# unstable {q}: a run failed (timeout, error, turn limit). Rerun it; it says nothing "
-                       f"about the model")
+            out.append(f"# unstable {q}: a run failed (timeout, error, turn limit). It says nothing about the "
+                       f"model: R check --recover answers it again")
         elif cls in ("model_ambiguous", "question_or_rubric") or dim in READING_DIMENSIONS:
             out.append(f"# unstable {q}: the model leaves its {dim or 'reading'} open. A quality problem: "
                        f"diagnose it and make it a target")
@@ -3635,7 +3803,7 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
     write(a.out, "check_run", check_batch(st.wf, n, role, cand, verdict), [
         {**base_row(st), "check_n": n, "side": side, "position": i, "run_id": r["label"]}
         for side in ("a", "b") for i, r in enumerate(p[side])])
-    st["checks"][str(n)] = {"role": role, "cand": cand, "verdict": verdict,
+    st["checks"][str(n)] = {"role": role, "cand": cand, "verdict": verdict, "failed": list(failed),
                             "a": [r["label"] for r in p["a"]], "b": [r["label"] for r in p["b"]],
                             "sliced": any(r.get("slice") for r in p["a"] + p["b"])}
     write(a.out, "check_split", check_batch(st.wf, n, role, cand, verdict), [
@@ -5941,6 +6109,10 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--skip-triage", action="store_true", help="when triage cannot run: unverified")
     c.add_argument("--abandon", action="store_true",
                    help="drop the open check (stored as INVALID, abandoned); the next R measure starts anew")
+    c.add_argument("--recover", action="store_true",
+                   help="answer each voided answer (failed, out of turns, contaminated) of the check's runs once "
+                        "more, then check again: the open check, or the last one when it is INVALID only for "
+                        "voided answers (then taken again as the next check)")
 
     cd = P("candidate", "open the next candidate")
     cd.add_argument("--targets", default="", help="quality: the qids it targets, comma-separated")

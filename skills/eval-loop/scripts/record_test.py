@@ -75,6 +75,8 @@ class FakeEval:
         self.replay_meta: dict = {}      # extra fields of a replay's run.json
         self.replay_summary: dict = {}   # a replay's summary.json
         self.judge_got: dict[str, str] = {}  # check_judge.py --only: the verdict per run judged again
+        self.reasons: dict[str, dict[str, str]] = {}  # label -> qid -> a score's reason (why no verdict)
+        self.recovered: dict[str, list[str]] = {}  # label -> the qids its run answered a second time
 
     def __call__(self, words, env_file, capture=False):
         self.calls.append(list(words))
@@ -104,14 +106,18 @@ class FakeEval:
                                                     "maxTurns": 30, "answererCostUsd": 1.5,
                                                     "judgeCostUsd": 0.5,
                                                     "doubtedGoldens": [{"qid": q} for q in
-                                                                       self.doubted.get(label, [])]}))
+                                                                       self.doubted.get(label, [])],
+                                                    "recovered": self.recovered.get(label, [])}))
+            for q in self.recovered.get(label, []):
+                (d / "voided" / q).mkdir(parents=True, exist_ok=True)
+                (d / "voided" / q / "recovered.json").write_text(json.dumps({"reason": "truncated"}))
             with (d / "events.jsonl").open("w") as f:
                 for q in qids:
                     f.write(json.dumps({"kind": "attempt", "qid": q, "sample": 0, **self.attempt}) + "\n")
                     f.write(json.dumps({"kind": "tool_call", "qid": q, "sample": 0, "tool": "get_context",
                                         "rankedSummary": {"entityIds": ["measure:s:total"]}}) + "\n")
                     f.write(json.dumps({"kind": "score", "qid": q, "sample": 0, "verdict": vs.get(q),
-                                        **self.score}) + "\n")
+                                        "reason": self.reasons.get(label, {}).get(q), **self.score}) + "\n")
             if self.after_run:
                 self.after_run()
             return 0, ""
@@ -1350,7 +1356,7 @@ class RouteUnstableTest(unittest.TestCase):
         self.assertIn("graded inconsistently", got["j"])
         self.assertIn("leaves its population open", got["m"])
         self.assertIn("before calling it noise", got["s"])
-        self.assertIn("Rerun it", got["r"])
+        self.assertIn("R check --recover answers it again", got["r"])
         self.assertEqual(got["h"], "# unstable h: held out, never diagnosed; R check named the working "
                                    "questions on its patterns")
 
@@ -2519,6 +2525,89 @@ class AbandonTest(Base):
     def test_nothing_to_abandon(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("no check is open", self.refused("check", "--abandon"))
+
+
+class RecoverTest(Base):
+    """R check --recover (reference/measurement.md, "Voided answers"): a
+    check INVALID only because answers were voided answers just those again,
+    once, and is taken again on the same runs."""
+
+    def voided_baseline(self, qids=("q3",), reason="answerer_truncated"):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        b = f"q-{wf}-1b"
+        self.fake.verdicts[b] = {**self.fake.default, **{q: None for q in qids}}
+        self.fake.reasons[b] = {q: reason for q in qids}
+        self.R("measure"), self.R("measure"), self.R("check")
+        return wf, b
+
+    def test_measure_asks_the_harness_to_recover(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.R("measure")
+        self.assertIn("--recover", self.fake.calls[-1])
+
+    def test_a_voided_answer_is_answered_again_and_the_check_taken_again(self):
+        wf, b = self.voided_baseline()
+        (ck,) = self.rows("opt_check__")
+        self.assertEqual((ck["verdict"], ck["failed_test"]), ("INVALID", "unscored,voided"))
+        self.assertIn("R check --recover answers each once more", self.err)
+        # The harness answers q3 again; this time it finishes, and is judged.
+        self.fake.verdicts[b] = dict(self.fake.default)
+        self.fake.reasons[b] = {}
+        self.fake.recovered[b] = ["q3"]
+        calls = len(self.fake.calls)
+        self.assertEqual(self.R("check", "--recover")[0], 0)
+        runs = [c for c in self.fake.calls[calls:] if c[:2] == ["EVAL", "run"]]
+        self.assertEqual(len(runs), 1)  # only the run with a voided answer
+        self.assertEqual([runs[0][runs[0].index("--label") + 1], "--rebuild" in runs[0], "--recover" in runs[0]],
+                         [b, True, True])
+        checks = sorted(self.rows("opt_check__"), key=lambda r: int(r["check_n"]))
+        self.assertEqual([(c["check_n"], c["verdict"]) for c in checks], [("1", "INVALID"), ("2", "VALID")])
+        self.assertIn(f"# recovered: 1 answer(s) voided once and answered again", self.err)
+        self.assertIn(f"{b}: q3 (out of turns)", self.err)
+        st = self.state()
+        self.assertEqual((st["baseline_check"], st["checks"]["2"]["b"]), (2, [b]))
+        # The same measurement, written again: its rows now belong to check 2.
+        self.assertEqual({r["check_n"] for r in self.rows("opt_measurement__")}, {"2"})
+        self.R("candidate", "--targets", "q1", "--title", "t")  # a VALID baseline
+
+    def test_still_voided_after_its_second_attempt_stays_invalid(self):
+        wf, b = self.voided_baseline()
+        self.fake.recovered[b] = ["q3"]  # answered again, out of turns again
+        self.R("check", "--recover")
+        checks = sorted(self.rows("opt_check__"), key=lambda r: int(r["check_n"]))
+        self.assertEqual((checks[-1]["verdict"], checks[-1]["failed_test"]), ("INVALID", "unscored,voided"))
+        self.assertIn("Each was answered twice: the harness is at fault", self.err)
+        # Nothing is answered a third time.
+        calls = len(self.fake.calls)
+        self.R("check", "--recover")
+        self.assertEqual([c for c in self.fake.calls[calls:] if c[:2] == ["EVAL", "run"]], [])
+
+    def test_more_than_half_voided_is_refused(self):
+        self.voided_baseline(qids=QIDS[:6], reason="contaminated")
+        self.assertIn("broken harness", self.refused("check", "--recover"))
+
+    def test_a_check_invalid_for_another_reason_is_not_recovered(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        missed = {**self.fake.default, **{q: "no_match" for q in ("q1", "q2", "q3")}}
+        self.fake.verdicts[f"q-{wf}-1a"] = self.fake.verdicts[f"q-{wf}-1b"] = missed
+        self.fake.doubted[f"q-{wf}-1b"] = ["q1", "q2", "q3"]
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertIn("only because answers were voided", self.refused("check", "--recover"))
+
+    def test_a_judged_answer_is_never_voided(self):
+        # A wrong answer from a run that finished has a verdict: nothing to
+        # answer again, however the flip was classed.
+        d = self.work / "runs" / "x"
+        d.mkdir(parents=True)
+        (d / "run.json").write_text("{}")
+        (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (
+            {"kind": "score", "qid": "a", "verdict": "no_match"},
+            {"kind": "score", "qid": "b", "verdict": None, "reason": "golden_provisional"},
+            {"kind": "score", "qid": "c", "verdict": None, "reason": "environment_failure: server_dead"},
+            {"kind": "score", "qid": "d", "verdict": None, "reason": "contaminated"})))
+        self.assertEqual(record.voided_attempts(d), ({"c": "failed", "d": "contaminated"}, {}))
 
 
 class ServedGuardTest(Base):

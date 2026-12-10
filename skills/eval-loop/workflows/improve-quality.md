@@ -13,8 +13,12 @@ of the candidates and what became of each: usually up to 3 (`R candidate
    candidate is an edit the server must reload
    (`../reference/optimizing-locally.md`); its Fix line says how. Then a
    check of every question of the published model: `R measure`, `R measure`,
-   `R check` (no `--select`: a baseline is `all`). If it is
-   INVALID, the harness failed and the number measures nothing: find the
+   `R check` (no `--select`: a baseline is `all`). If it is INVALID only
+   because answers were voided (`unscored`, `run_failed` or `voided`), run
+   `R check --recover`: it answers just those again, once each, and checks
+   the same runs again (`../reference/measurement.md`, "Voided answers").
+   Otherwise, or if it is still INVALID, the harness failed and the number
+   measures nothing: find the
    cause and clear it ("When something is stuck" in `concepts.md`), then
    measure again. If it is INVALID a second time, usually stop: `R end
    --status stopped --reason check_invalid`, rebuild the history app (step

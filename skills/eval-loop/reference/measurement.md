@@ -142,8 +142,8 @@ The order `R` applies, first match wins:
 2. `key_wrong`: the key is wrong. Repair it.
 3. The judge check split on it: the rubric is graded inconsistently. Fix the
    rubric, then `R judge-check --again`.
-4. `run_failed`: a timeout or an error. Rerun it; it says nothing about the
-   model.
+4. `run_failed`: a timeout or an error. It says nothing about the model;
+   "Voided answers" below says how it is answered again.
 5. `model_ambiguous` or `question_or_rubric`, or any class whose reading is
    period, population, measure or grain: the model is ambiguous. Hand it to
    diagnose as a target.
@@ -193,6 +193,40 @@ A pair with no working question is a combination the loop could not learn.
 Add working questions on it, in new families (`sizing-a-set.md`, "Growing a
 set from the model's surface"). The set audit refuses a set with such a pair
 before the next run (`sizing-a-set.md`, "The set audit").
+
+## Voided answers
+
+A voided answer has no verdict because the harness, not the model, stopped
+it. There are three kinds:
+
+- **failed**: the answering agent errored, or found the server down;
+- **out of turns**: it hit the turn limit in the middle of its answer;
+- **contaminated**: it had something it should not have, such as an extra
+  tool or a path into the answer key.
+
+An answer that finished and was judged is never voided, however wrong it
+is. Flip triage reads `run_failed` from the run's own record, never from its
+agent: on 2026-12-10 the agent called a holdout flip `run_failed` when both
+runs had finished, and that one reply made the check INVALID.
+
+Voided answers are answered again, never written off:
+
+1. `R measure` asks the harness to answer each voided answer once more, in
+   the same run. One out of turns gets double the turn limit. The first
+   attempt is kept in the run's `voided/` folder and the answer is marked
+   recovered.
+2. A check whose runs still hold a voided answer is INVALID (test
+   `voided`). When that is its only problem, `R check --recover` answers
+   each one again in place, then checks the same two runs again. A finished
+   check is taken again as the next check number; the earlier one stays
+   INVALID.
+3. Each answer gets one second attempt, ever. If it is voided again, the
+   check stays INVALID: find the cause in the harness.
+4. A run with more than half its answers voided is refused. That is a broken
+   harness, not a measurement.
+
+`R check --recover` reads nothing in the set. The harness scores each answer
+it gives again, a holdout answer included, the same way it scored the first.
 
 ## The check does this part
 
