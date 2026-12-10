@@ -471,9 +471,9 @@ freshness and schedules.
 `GET …/versions/{v}/inputs` lists one row per `{connection, handle}` the version reads, from the
 binding record: the relation it resolved to, the provider's kind and scope, the reason and the step
 that resolved it, the contract and its origin, the verdict and its findings, `dataAsOf` and
-`dataVersion`. The `extracts[]` status rows are this row filtered by provider kind; whether
-ingests report through the same rows, with a `kind`, depends on whether ingest moves to generations,
-which is open. The Console, an agent and lineage read it to answer "where does this source's data
+`dataVersion`. The `extracts[]` status rows are this row filtered by provider kind. Ingest proposes
+generations (the dlt syncs design), with a `kind` on the extract status row; that is a proposal, not
+today's behaviour. The Console, an agent and lineage read it to answer "where does this source's data
 come from?".
 
 ## 8. How Publisher builds it
@@ -511,6 +511,18 @@ case for a handle.
 
 **Model info.** `modelInfoOf` compiles every query to SQL only to read its output schema. It
 compiles through the contract-backed connection, as the load does.
+
+**Two settings carry the rollout.** Both are server settings in the registry, on by default:
+
+- `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`): a publish, and a configured
+  package's first load on a fresh server root, load strictly. A publish request's `strict`
+  parameter overrides it for that request. A host's workers run with it off, since the host sends
+  `strict` on every load.
+- `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift`): a published version whose
+  binding check fails on a later load refuses only what the failure breaks, with `SOURCE_REFUSED`
+  or `MODEL_REFUSED`, and serves the rest. Off restores today's behaviour: such a load fails, and a
+  manifest bind keeps serving the last compiled model. It is the switch that turns drift refusal
+  off if it misbehaves.
 
 ## 9. Decided, and open
 
@@ -706,7 +718,10 @@ type and the connection's own name case, so only the last two limits apply to it
 | P6 | **The binding check** in the load worker: the column comparison for inferred contracts, the check file for declared ones, the codes, `detail.contractOrigin` | P4 |
 | P7 | **The refusal provider:** the pin-time flag per handle, and the one pre-run hook that answers `SOURCE_REFUSED`; a rebind to another target recompiles the version | P1, P6 |
 | P8 | **Stored tables under the contract:** serve within the bound, stale past the window, refused past the bound or with none built; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping | P7 |
-| P9 | **Load and check surfaces:** `strict` on every load path, `/status` `degraded`, `POST …/checks`, the 409 and 422 shapes, `GET …/versions/{v}/inputs`, and the query-time and "new data arrived" re-checks | P6, P7 |
+| P9 | **Load and check surfaces:** `strict` on every load path, `/status` `degraded`, `POST …/checks`, the 409 and 422 shapes, `GET …/versions/{v}/inputs`, and the query-time and "new data arrived" re-checks; the `strictPublish` and `refuseOnDrift` settings, both on by default ([§8](#8-how-publisher-builds-it)) | P6, P7 |
+| P10 | **Builds over joined stored sides.** A chained build re-roots only its parent: an extension's build reads its parent's table, but a stored source it joins is read from its origin, so a build over two stored rollups recomputes from raw data. Re-root every stored side a build reads, and treat a plan with a stored joined side as one that needs a build copy | P8 |
+| P11 | **Build order over joined sides.** `chainLevels` orders builds by parent only, so a stored side a build joins may build after it. Order by parents and every stored side a build reads, and refuse a cycle at plan | P10 |
+| P12 | **Builds that span warehouse locations.** No plan check compares the locations of the sides a database build reads (only a `name=` container's location is checked), so a BigQuery build reading datasets in two locations fails at the warehouse. Read each side's dataset location at plan and refuse a build that spans two, advising an extract of each side into one database | — |
 
 Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, the `…/checks` modes,
 `…/inputs` and `SOURCE_REFUSED`, with the finding `id` test vector.
