@@ -90,7 +90,7 @@ describe("executeTest: a named query", () => {
          failures: 0,
          details: [],
          runAs: "system",
-         actual: "the same rows",
+         actual: "0",
       });
       expect(port.requests).toEqual([
          {

@@ -94,9 +94,11 @@ export interface TestResult {
    reproduce?: string;
    /** Its content address (T6): the state `changed` compares against. */
    address?: string;
-   /** What the test requires, in words ("no repeated order_id"). */
+   /** What the test measures ("Repeated order_id"). */
+   measure?: string;
+   /** The value it allows ("0", "≥ 1", "≤ 24h"). */
    expected?: string;
-   /** What the run found: a count or an age, never a row value. */
+   /** The value the run found: a count or an age, never a row value. */
    actual?: string;
 }
 
@@ -478,9 +480,11 @@ export interface SharedTestResult {
    case: string | null;
    /** What happened, in words built from the fields above. */
    message: string;
-   /** What the test requires ("no repeated order_id"). */
+   /** What the test measures ("Repeated order_id"). */
+   measure: string | null;
+   /** The value it allows ("0", "≥ 1", "≤ 24h"). */
    expected: string | null;
-   /** What the run found: a count or an age, never a row value. */
+   /** The value the run found: a count or an age, never a row value. */
    actual: string | null;
    /** The fields, views and named queries a failure affects. */
    affects: string[];
@@ -552,6 +556,7 @@ export function sharedResult(
       line: r.line ?? null,
       case: r.caseId ?? null,
       message: sharedMessage(r),
+      measure: r.measure ?? null,
       expected: r.expected ?? null,
       actual: r.actual ?? null,
       affects: r.affects,

@@ -46,7 +46,7 @@ import { QuerySlots } from "../../query_concurrency";
 import { QueryUseCase, REST_QUERY_OPTIONS } from "../../usecases/query";
 import { affectsReader } from "./affects";
 import { joinIntegrityTests } from "./join_integrity";
-import { actualOf, expectedOf } from "./criteria";
+import { measureOf } from "./criteria";
 import {
    contentAddress,
    inShard,
@@ -1220,13 +1220,13 @@ export async function runPlanned(
          });
       }
       result.durationMs = performance.now() - t0;
-      // Expected and actual, for every result the executor judged.
+      // What it measures, the value allowed and the value found, for every
+      // result the executor judged.
       if (["passed", "failed", "xfailed", "xpassed"].includes(result.status)) {
-         result.expected = expectedOf({
-            ...test,
-            maxFailures: result.maxFailures,
-         });
-         result.actual ??= actualOf(result.failures);
+         const m = measureOf({ ...test, maxFailures: result.maxFailures });
+         result.measure = m.label;
+         result.expected = m.expected;
+         result.actual ??= String(result.failures);
       }
       const address = plan.addresses.get(test.name);
       if (address !== undefined) result.address = address;

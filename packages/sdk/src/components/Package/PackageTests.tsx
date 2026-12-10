@@ -148,11 +148,19 @@ function TestRow({
                {r.description && (
                   <Typography variant="body2">{r.description}</Typography>
                )}
-               {r.expected && <Detail label="Expected">{r.expected}</Detail>}
-               {r.actual ? (
-                  <Detail label="Actual">{r.actual}</Detail>
+               {r.measure && r.expected && r.actual ? (
+                  <Stack
+                     direction="row"
+                     sx={{ gap: 3, flexWrap: "wrap", alignItems: "baseline" }}
+                  >
+                     <Typography variant="body2">{r.measure}</Typography>
+                     <Detail label="Expected">{r.expected}</Detail>
+                     <Detail label="Actual">{r.actual}</Detail>
+                  </Stack>
                ) : (
-                  <Detail label="Actual">{outcome(r)}</Detail>
+                  <Typography variant="body2" color="text.secondary">
+                     {outcome(r)}
+                  </Typography>
                )}
                <Detail label="Location">
                   <Box component="span" sx={{ fontFamily: MONO_FONT_FAMILY }}>
