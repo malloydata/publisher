@@ -16,67 +16,77 @@ html, body { height: 100%; }
 body {
   margin: 0; background: var(--paper); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, sans-serif;
-  display: grid; grid-template-columns: 240px 1fr; overflow: hidden;
+  display: flex; flex-direction: column; overflow: hidden;
 }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
-.muted { color: var(--mute); }
-.small { font-size: 13px; }
 a { color: var(--accent); }
 
-/* The left column: the steps, then the pages shown earlier. */
-.side { overflow-y: auto; padding: 16px 14px; border-right: 1px solid var(--line); background: var(--card); }
-.side h1 { margin: 0; font-size: 17px; }
-.side h2 { margin: 16px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--mute); }
-.side > p { margin: 2px 0 0; }
-#status-note { margin-top: 16px; }
+/* The step bar across the top. */
+.bar {
+  display: flex; align-items: center; gap: 14px; padding: 6px 14px;
+  background: var(--card); border-bottom: 1px solid var(--line); min-width: 0;
+}
+.brand { font-size: 13px; font-weight: 650; white-space: nowrap; color: var(--mute); }
+.steps { flex: 1; min-width: 0; }
+.steps ol { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.step { display: flex; align-items: center; gap: 6px; min-width: 0; flex: none; }
+.step + .step::before, .lab-split + .step::before {
+  content: ""; width: 12px; height: 1px; background: var(--line); flex: none;
+}
+.dot {
+  position: relative; flex: none; display: inline-grid; place-items: center;
+  width: 22px; height: 22px; border-radius: 50%; font-size: 12px; font-weight: 650;
+  border: 1.5px solid var(--line); color: var(--mute); background: var(--card);
+}
+.step.is-done .dot { background: var(--good); border-color: var(--good); color: var(--card); width: 18px; height: 18px; font-size: 11px; }
+.step.is-now .dot { background: var(--accent); border-color: var(--accent); color: var(--card); }
+.step.is-next .dot { border-color: var(--accent); color: var(--accent); }
+.step-title { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step.is-now { flex: 0 1 auto; }
+/* When the bar is short of room, the next step's title gives way before the current one's. */
+.step.is-now .step-title { font-weight: 650; }
+.step.is-next { flex: 0 8 auto; }
+.step.is-next .step-title { color: var(--mute); }
+.step.is-next .step-title::before { content: "Next: "; }
 
-.tasks { list-style: none; margin: 0; padding: 0; }
-.task { display: grid; grid-template-columns: 14px 1fr; align-items: start; gap: 2px 8px; padding: 5px 0; }
-.task-mark { width: 10px; height: 10px; margin-top: 6px; border-radius: 50%; border: 2px solid var(--line); }
-.task-title { font-size: 14px; }
-.task.is-done .task-mark { background: var(--good); border-color: var(--good); }
-.task.is-done .task-title { color: var(--mute); }
-.task.is-done .task-title::after { content: " \2713"; color: var(--good); }
-.task.is-now .task-mark { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
-.task.is-now .task-title { font-weight: 650; }
-.task-note { grid-column: 2; margin: 0; font-size: 12.5px; color: var(--mute); }
+/* "Lab 1 | Lab 2": between the last Lab 1 step and the first Lab 2 step. */
+.lab-split { display: flex; align-items: center; gap: 6px; flex: none; margin: 0 4px; font-size: 11px; color: var(--mute); text-transform: uppercase; letter-spacing: .05em; }
+.lab-split .rule { width: 1px; height: 20px; background: var(--mute); }
 
-.earlier ol { list-style: none; margin: 0; padding: 0; }
-.earlier li { margin: 0 0 8px; }
-.earlier button { all: unset; cursor: pointer; display: block; font-size: 13px; line-height: 1.35; color: var(--accent); }
-.earlier button:hover { text-decoration: underline; }
-.earlier button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.earlier .path { display: block; font-size: 11.5px; color: var(--mute); overflow-wrap: anywhere; }
+/* The compile-error banner: one line, the message behind "Details". */
+.banner { margin: 8px 14px 0; padding: 6px 12px; border: 1.5px solid var(--bad); border-radius: 6px; background: var(--card); }
+.banner-line { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 13.5px; }
+.banner-line strong { color: var(--bad); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.banner-hint { color: var(--mute); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#banner-toggle { font: inherit; font-size: 12.5px; padding: 2px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--card); color: var(--accent); cursor: pointer; }
+.banner pre { margin: 6px 0 2px; white-space: pre-wrap; max-height: 30vh; overflow: auto; }
 
-/* The right side: caption, summary, frame. */
-.stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.caption { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
-.why { margin: 0; flex: 1; font-size: 16px; font-weight: 550; }
-.caption-actions { display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+/* The caption: why this page, and the two links. */
+.caption { display: flex; align-items: center; gap: 14px; padding: 8px 14px; }
+.why { margin: 0; flex: 1; min-width: 0; font-size: 15px; font-weight: 550; }
+.caption-actions { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
 .caption-actions button, .caption-actions a {
-  font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 6px; cursor: pointer;
+  font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
   border: 1px solid var(--line); background: var(--card); color: var(--accent); text-decoration: none;
 }
 #back-to-step { background: var(--accent); color: var(--card); border-color: var(--accent); }
 
-.summary { margin: 10px 16px 0; padding: 10px 14px; border-left: 4px solid var(--good); border-radius: 6px; background: var(--card); }
-.summary h2 { margin: 0 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--good); }
-.summary p { margin: 0; white-space: pre-line; }
+.offsite { margin: 0 14px 8px; }
 
-.offsite { margin: 10px 16px 0; }
+#frame { flex: 1; width: 100%; min-height: 0; border: 0; border-top: 1px solid var(--line); background: #fff; }
 
-#frame { flex: 1; width: 100%; min-height: 0; border: 0; border-top: 1px solid var(--line); margin-top: 10px; background: #fff; }
-
-.banner { margin: 10px 16px 0; padding: 10px 14px; border: 2px solid var(--bad); border-radius: 8px; background: var(--card); }
-.banner h2 { margin: 0 0 6px; font-size: 15px; color: var(--bad); }
-.banner pre { margin: 0 0 6px; white-space: pre-wrap; max-height: 30vh; overflow: auto; }
-.banner p { margin: 0; color: var(--mute); }
-
-@media (max-width: 800px) {
-  body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; overflow: auto; }
-  .side { border-right: 0; border-bottom: 1px solid var(--line); }
-  #frame { min-height: 70vh; }
+@media (max-width: 760px) {
+  .brand, .lab-split .label, .banner-hint { display: none; }
+  .banner-line strong { white-space: normal; flex: 1; }
+  .caption { gap: 10px; }
+  .why { font-size: 14px; }
+}
+/* On a phone the current step keeps its title; the next step shows only its number. */
+@media (max-width: 520px) {
+  .step.is-next .step-title, .wide { display: none; }
 }
 
 body.is-framed { display: block; height: auto; }
 .framed-note { margin: 16px; font-size: 15px; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

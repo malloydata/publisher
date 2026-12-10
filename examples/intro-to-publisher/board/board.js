@@ -3,13 +3,14 @@
 //
 // The tour board: a presenter the agent drives by writing tour-progress.json into the package's
 // public/ folder (board-steps.js describes the file). It shows:
-//   1. The tour's tasks in the left column, each to do, now or done.
+//   1. The tour's steps in a thin bar across the top: done steps as a checked dot, the current
+//      and next steps with their titles, later steps as their number.
 //   2. The Publisher page the agent is showing (`show.url`), in a same-origin frame, under a
 //      one-line caption that says why it matters (`show.why`).
-//   3. The step's checkpoint or the lab's summary (`summary`), as a card above the frame.
-//   4. "Earlier": the pages shown before, with their captions, to look at again.
-//   5. A banner when the last save to the package did not compile.
-// The board does not rebuild any Publisher page; it only frames them.
+//   3. A one-line banner when the package's last save did not compile and is still failing
+//      a few seconds later.
+// The story is told in the chat; the board does not rebuild any Publisher page, it only frames
+// them.
 //
 // It does not load /sdk/publisher.js, which reloads the whole page on every save. Instead it
 // listens to the package's events route and re-reads the progress file on each `changed` event,
@@ -50,12 +51,13 @@ async function getJson(url) {
   }
 }
 
-// ---- the tasks ----
+// ---- the step bar ----
 
 const taskById = new Map(TOUR.tasks.map((t, i) => [t.id, { ...t, index: i }]))
 
-/** Each task's state, 'todo' | 'now' | 'done'. A task done, or current, marks every task
- *  before it done. */
+/** Each task's state, 'done' | 'now' | 'next' | 'later'. A task done, or current, marks every
+ *  task before it done. The next step is the first one after the current step that is not done,
+ *  or with no current step, the first one not done. */
 function taskStates(progress) {
   const done = new Set((progress?.done || []).filter((id) => taskById.has(id)))
   const current = taskById.has(progress?.current) ? progress.current : null
@@ -63,24 +65,37 @@ function taskStates(progress) {
   for (const id of done) furthest = Math.max(furthest, taskById.get(id).index)
   if (current) furthest = Math.max(furthest, taskById.get(current).index - 1)
   for (let i = 0; i <= furthest; i++) if (TOUR.tasks[i].id !== current) done.add(TOUR.tasks[i].id)
-  return TOUR.tasks.map((t) => ({ ...t, state: done.has(t.id) ? 'done' : t.id === current ? 'now' : 'todo' }))
+  const from = current ? taskById.get(current).index + 1 : 0
+  const next = TOUR.tasks.find((t, i) => i >= from && !done.has(t.id) && t.id !== current)?.id
+  return TOUR.tasks.map((t, i) => ({
+    ...t,
+    number: i + 1,
+    state: done.has(t.id) ? 'done' : t.id === current ? 'now' : t.id === next ? 'next' : 'later',
+  }))
 }
 
-function renderTasks(progress) {
-  $('tasks').replaceChildren(h('ol', { class: 'tasks' }, taskStates(progress).map((t) => h('li', {
-    class: `task is-${t.state}`, 'data-task': t.id, 'aria-current': t.state === 'now' ? 'step' : null,
-  },
-  h('span', { class: 'task-mark', 'aria-hidden': 'true' }),
-  h('span', { class: 'task-title', text: t.title }),
-  t.state === 'now' && progress?.note ? h('p', { class: 'task-note', text: progress.note }) : null))))
-}
+const STATE_WORDS = { done: 'done', now: 'current step', next: 'next step', later: 'to come' }
 
-// ---- the summary card ----
-
-function renderSummary(progress) {
-  const text = typeof progress?.summary === 'string' ? progress.summary.trim() : ''
-  $('summary').hidden = !text
-  $('summary-text').textContent = text
+function renderSteps(progress) {
+  const items = []
+  let lab = null
+  for (const t of taskStates(progress)) {
+    if (lab !== null && t.lab !== lab) {
+      items.push(h('li', { class: 'lab-split', 'aria-hidden': 'true' },
+        h('span', { class: 'label', text: `Lab ${lab}` }), h('span', { class: 'rule' }),
+        h('span', { class: 'label', text: `Lab ${t.lab}` })))
+    }
+    lab = t.lab
+    const withTitle = t.state === 'now' || t.state === 'next'
+    items.push(h('li', {
+      class: `step is-${t.state}`, 'data-task': t.id, title: `${t.number}. ${t.title} (${STATE_WORDS[t.state]})`,
+      'aria-current': t.state === 'now' ? 'step' : null,
+    },
+    h('span', { class: 'dot', 'aria-hidden': 'true', text: t.state === 'done' ? '\u2713' : String(t.number) }),
+    h('span', { class: withTitle ? 'step-title' : 'sr-only', text: `${withTitle ? '' : `${t.number}. `}${t.title}` }),
+    withTitle ? null : h('span', { class: 'sr-only', text: ` (${STATE_WORDS[t.state]})` })))
+  }
+  $('steps').replaceChildren(...items)
 }
 
 // ---- the framed page ----
@@ -136,28 +151,6 @@ function syncControls() {
 setInterval(syncControls, 500)
 $('back-to-step').addEventListener('click', () => { if (shown.url) frameTo(shown.url) })
 
-// ---- "Earlier": the pages shown before ----
-
-const earlierKey = `tour-earlier:${ctx.environment}/${ctx.package}`
-let earlier = (() => { try { return JSON.parse(sessionStorage.getItem(earlierKey)) || [] } catch { return [] } })()
-
-function remember(url, why) {
-  earlier = earlier.filter((e) => e.url !== url)
-  earlier.push({ url, why })
-  earlier = earlier.slice(-20)
-  try { sessionStorage.setItem(earlierKey, JSON.stringify(earlier)) } catch { /* private mode */ }
-}
-
-function renderEarlier() {
-  const past = earlier.filter((e) => e.url !== shown.url).reverse()
-  $('earlier').hidden = past.length === 0
-  $('earlier-list').replaceChildren(...past.map((e) => {
-    const u = new URL(e.url)
-    return h('li', {}, h('button', { type: 'button', onclick: () => { frameTo(e.url); home = shown.url } },
-      e.why || u.pathname, h('span', { class: 'path', text: decodeURI(u.pathname + u.search + u.hash) })))
-  }))
-}
-
 function renderShow(progress) {
   const show = progress?.show && typeof progress.show === 'object' ? progress.show : null
   const raw = typeof show?.url === 'string' ? show.url : ''
@@ -179,9 +172,7 @@ function renderShow(progress) {
   if (key === shown.key) return
   const sameUrl = url === shown.url
   Object.assign(shown, { key, url, why })
-  remember(url, why)
   frameTo(url, { reload: sameUrl })
-  renderEarlier()
 }
 
 // ---- the progress file ----
@@ -197,8 +188,7 @@ async function readProgress() {
   lastText = text
   let progress = null
   try { progress = text ? JSON.parse(text) : null } catch { return } // a half-written file: wait for the next read
-  renderTasks(progress)
-  renderSummary(progress)
+  renderSteps(progress)
   renderShow(progress)
 }
 
@@ -239,23 +229,37 @@ function listen() {
 
 // ---- the compile-error banner ----
 
+// A watch-mode save that fails to compile is usually fixed by the next save a few seconds later,
+// so the banner waits: it shows only when the status reports a failure for this package on a read
+// at least TOUR.statusFailureSeconds after the read that first reported it, with no clean read
+// between. A status read that fails carries no evidence either way and changes nothing.
+let failingSince = null
+
 async function pollStatus() {
-  const banner = $('banner')
-  const note = $('status-note')
   const status = await getJson('/api/v0/status')
-  if (!status) {
-    note.textContent = 'This page cannot read the server status, so a save that does not compile will not show here.'
+  if (!status) return
+  const mine = (status.loadErrors || []).find((e) => e.environment === ctx.environment && (e.package === ctx.package || !e.package))
+  const now = Date.now()
+  if (!mine) failingSince = null
+  else if (failingSince === null) failingSince = now
+  const banner = $('banner')
+  if (!mine || now - failingSince < TOUR.statusFailureSeconds * 1000) {
+    banner.hidden = true
     return
   }
-  const mine = (status.loadErrors || []).find((e) => e.environment === ctx.environment && (e.package === ctx.package || !e.package))
-  note.textContent = `Publisher ${status.version || ''}`
-  if (!mine) { banner.hidden = true; return }
-  banner.hidden = false
-  banner.querySelector('h2').textContent = mine.stale
+  $('banner-title').textContent = mine.stale
     ? 'Your last save did not compile. Publisher still serves the model from before it.'
     : 'The package did not load.'
-  banner.querySelector('pre').textContent = mine.message || mine.lastError || 'No message.'
+  $('banner-detail').textContent = mine.message || mine.lastError || 'No message.'
+  banner.hidden = false
 }
+
+$('banner-toggle').addEventListener('click', () => {
+  const detail = $('banner-detail')
+  detail.hidden = !detail.hidden
+  $('banner-toggle').setAttribute('aria-expanded', String(!detail.hidden))
+  $('banner-toggle').textContent = detail.hidden ? 'Details' : 'Hide details'
+})
 
 // ---- the page ----
 
@@ -274,9 +278,7 @@ if (framed) {
 }
 
 if (!framed) {
-  $('where').textContent = `${ctx.environment} / ${ctx.package}`
-  renderTasks(null)
-  renderEarlier()
+  renderSteps(null)
   readProgress()
   listen()
   setInterval(readProgress, TOUR.progressPollSeconds * 1000)
