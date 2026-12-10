@@ -871,7 +871,7 @@ describe("the statements", () => {
          `to_regclass('"s''x"."t''y"')`,
       );
       expect(tableStatsRead("snowflake", parts)?.sql).toContain(
-         "table_name = 't''y' AND table_schema = 's''x'",
+         "table_name = 't\\'y' AND table_schema = 's\\'x'",
       );
       const bq = defaultCollationRead("standardsql", ["d", "t'y"]);
       expect(typeof bq === "object" && bq.sql).toContain("'t\\'y'");

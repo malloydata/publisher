@@ -6,7 +6,7 @@
 import { logger } from "../../logger";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    withIntrospectionFailure,
@@ -175,11 +175,10 @@ async function getSchemasForSQLServer(
 }
 
 /**
- * A SQL Server Unicode string literal, `N'…'`. Here rather than in
- * {@link sqlLiteral}, which serves dialects with no `N'…'` syntax.
+ * A SQL Server Unicode string literal, `N'…'` ({@link sqlLiteralForType}).
  */
 function sqlserverNLiteral(value: string): string {
-   return `N'${sqlLiteral(value, "sqlserver")}'`;
+   return sqlLiteralForType(value, "sqlserver");
 }
 
 /** {@link sqlInFilter} for SQL Server, with each value a Unicode literal. */

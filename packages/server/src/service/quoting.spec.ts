@@ -12,7 +12,7 @@ import {
    isUsableTableName,
    foldedTablePathParts,
    readTablePath,
-   sqlStringLiteral,
+   sqlString,
    tablePathParts,
    UnquotableIdentifierError,
 } from "./quoting";
@@ -676,11 +676,11 @@ describe("tablePathParts: the one parser of a bound table name", () => {
    });
 });
 
-describe("sqlStringLiteral", () => {
+describe("sqlString on DuckDB", () => {
    it("quotes a value as a standard string, doubling a single quote", () => {
-      expect(sqlStringLiteral("it's")).toBe("'it''s'");
-      expect(sqlStringLiteral("a\\b")).toBe("'a\\b'");
-      expect(sqlStringLiteral("")).toBe("''");
+      expect(sqlString("it's", "duckdb")).toBe("'it''s'");
+      expect(sqlString("a\\b", "duckdb")).toBe("'a\\b'");
+      expect(sqlString("", "duckdb")).toBe("''");
    });
 });
 

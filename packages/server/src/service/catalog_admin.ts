@@ -62,7 +62,7 @@ import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
 import { redactSecrets } from "../redaction";
 import { errMessage } from "../utils";
-import { quoteIdentifier } from "./quoting";
+import { quoteIdentifier, sqlString } from "./quoting";
 import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
@@ -459,7 +459,7 @@ export function connectionStringAsRole(
 }
 
 /** A Postgres string literal, for SQL sent through `postgres_query`. */
-const pgLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
+const pgLiteral = (value: string) => sqlString(value, "postgres");
 
 /** Postgres's own identifier quoting, for SQL sent through `postgres_query`. */
 const pgIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;

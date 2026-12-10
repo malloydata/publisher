@@ -21,7 +21,7 @@ import {
    RELAYED_COLUMNS_CUT,
    TOO_MANY_FIELD_PATHS,
 } from "../../../dialects/types";
-import { quoteIdentifier } from "../../../quoting";
+import { quoteIdentifier, sqlString } from "../../../quoting";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
@@ -96,7 +96,7 @@ async function bigqueryCollatedDatasets(
 
 /** A string literal for BigQuery SQL. */
 function bqString(s: string): string {
-   return `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+   return sqlString(s, "standardsql");
 }
 
 /**

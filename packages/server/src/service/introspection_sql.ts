@@ -3,110 +3,61 @@
 
 import { Connection } from "@malloydata/malloy";
 import { logger } from "../logger";
+import { dialectOfConnectionType } from "./connection_type";
+import { sqlString } from "./quoting";
 
 /**
- * Dialects where a backslash escapes inside a single-quoted string, AND which
- * also accept `''` as an escaped quote.
- *
- * Taken from Malloy's own dialect layer (`stringLiteralStyle`, EscapeStyle
- * Backslash vs Doubled), not from memory: BigQuery, Snowflake, MySQL and
- * Databricks are Backslash; Postgres, DuckDB, MotherDuck, DuckLake, Trino and
- * SQL Server are Doubled (the SQL Server connector runs every batch with
- * QUOTED_IDENTIFIER ON, and T-SQL has no backslash escape in a string
- * literal). BigQuery is deliberately absent here; see
- * UNSUPPORTED_LITERAL_DIALECTS below.
- *
- * Session settings do not move these in our deployments. The Malloy Postgres
- * driver never touches standard_conforming_strings (on by default since 9.1),
- * every MySQL session clears NO_BACKSLASH_ESCAPES from its sql_mode
- * (dialects/mysql.ts, MYSQL_SESSION_SETUP_SQL), the Databricks driver only sets
- * the time zone, and Snowflake has no parameter that disables
- * backslash escapes.
- */
-const BACKSLASH_ESCAPE_DIALECTS = new Set(["databricks", "mysql", "snowflake"]);
-
-/**
- * Dialects this function cannot produce a correct literal for.
- *
- * BigQuery is backslash-only: GoogleSQL does not treat `''` as an escaped
- * quote, and it does not concatenate adjacent string literals either, so the
- * doubling applied unconditionally below would not merely be redundant, it
- * would not parse. Every other escape rule here is additive on top of doubling,
- * which is why BigQuery cannot be expressed as a member of either set.
+ * Connection types this module cannot write a literal for.
  *
  * It reaches nothing today: `getSchemasForBigQuery` and `listTablesForBigQuery`
  * both go through the @google-cloud/bigquery client and never build SQL. This
  * exists so that if a BigQuery SQL path is ever added, it throws on the first
- * call instead of silently mis-escaping, and so the gap reads as a decision
- * rather than an omission somebody closes by adding "bigquery" to the set
- * above. If you need it, teach sqlLiteral to skip doubling for backslash-only
- * dialects first.
+ * call, and the gap reads as a decision rather than an omission.
  */
 const UNSUPPORTED_LITERAL_DIALECTS = new Map([
    [
       "bigquery",
-      "GoogleSQL does not accept '' as an escaped quote, so this function cannot build a correct BigQuery literal. BigQuery introspection goes through the @google-cloud/bigquery client instead of building SQL.",
+      "BigQuery introspection goes through the @google-cloud/bigquery client instead of building SQL.",
    ],
 ]);
 
-/** Dialects where `''` is the only escape for a quote. */
-const DOUBLED_ESCAPE_DIALECTS = new Set([
-   "ducklake",
-   "duckdb",
-   "motherduck",
-   "postgres",
-   "publisher",
-   "sqlserver",
-   "trino",
-]);
-
 /**
- * Escape a value for a single-quoted SQL string literal, for the dialect of the
- * connection it will run against.
+ * A SQL string literal (quotes included) for the dialect of the connection
+ * it will run against: {@link sqlString} for the connection type's dialect
+ * ({@link dialectOfConnectionType}).
  *
- * Takes the CONNECTION TYPE rather than a boolean on purpose. The boolean form
- * was set wrong twice in successive rounds of review: first applied to every
- * dialect (which corrupts a legitimate `data\archive` on Postgres, where a
- * backslash is an ordinary character), then applied only to MySQL (which leaves
- * Snowflake and Databricks open, since they escape with a backslash too). A call
- * site that passes the connection it already has cannot express the wrong
- * answer.
- *
- * Quote-doubling is applied for every dialect it supports; MySQL, Snowflake and
- * Databricks accept `''` as well as a backslash, so the backslash handling is
- * purely additive. BigQuery is the one dialect where that is untrue, and it
- * throws rather than being approximated.
+ * Takes the CONNECTION TYPE rather than a dialect or a boolean on purpose: a
+ * call site that passes the connection it already has cannot name the wrong
+ * one. No type at all, and a `publisher` proxy (whose dialect is the
+ * remote's), double the quote. A type that IS given but has no dialect throws
+ * rather than inherit a spelling nobody chose, and BigQuery throws (see
+ * UNSUPPORTED_LITERAL_DIALECTS).
  *
  * Lives here rather than in db_utils because gcs_s3_utils needs it too, and
  * gcs_s3_utils cannot import db_utils: db_utils imports IT, so that is a cycle.
  */
-export function sqlLiteral(value: string, connectionType?: string): string {
-   const dialect = (connectionType ?? "").toLowerCase();
-   const unsupported = UNSUPPORTED_LITERAL_DIALECTS.get(dialect);
+export function sqlLiteralForType(
+   value: string,
+   connectionType?: string,
+): string {
+   const type = (connectionType ?? "").toLowerCase();
+   const unsupported = UNSUPPORTED_LITERAL_DIALECTS.get(type);
    if (unsupported) {
       throw new Error(
-         `Cannot build a SQL literal for "${dialect}". ${unsupported}`,
+         `Cannot build a SQL literal for "${type}". ${unsupported}`,
       );
    }
-   const backslash = BACKSLASH_ESCAPE_DIALECTS.has(dialect);
-   // No type at all means the caller is not dialect-aware; doubling is the
-   // conservative answer and matches the ANSI majority. A type that IS given
-   // but unrecognised is the dangerous case: that is a dialect nobody
-   // classified, and it is the one that throws.
-   if (dialect && !backslash && !DOUBLED_ESCAPE_DIALECTS.has(dialect)) {
-      // Fail LOUDLY on a dialect nobody classified. Every value in the
-      // Connection.type enum is classified today, pinned by a spec that reads
-      // the enum from api-doc.yaml, so this is unreachable; it exists because
-      // the next dialect added would otherwise inherit quote-doubling silently,
-      // and doubling alone on a backslash dialect is exploitable rather than
-      // merely cosmetic. That classification has now been wrong three times in
-      // this file's history, so the failure direction is worth pinning.
+   if (type === "" || type === "publisher") return sqlString(value, "");
+   if (type === "mysql") {
+      return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+   }
+   const dialect = dialectOfConnectionType(type);
+   if (dialect === undefined) {
       throw new Error(
-         `Unclassified SQL dialect "${connectionType}": add it to BACKSLASH_ESCAPE_DIALECTS or DOUBLED_ESCAPE_DIALECTS in introspection_sql.ts before building SQL for it, or to UNSUPPORTED_LITERAL_DIALECTS if, like BigQuery, it does not accept '' as an escaped quote.`,
+         `Unclassified SQL dialect "${connectionType}": give it a dialect in connection_type.ts before building SQL for it, or add it to UNSUPPORTED_LITERAL_DIALECTS in introspection_sql.ts.`,
       );
    }
-   const escaped = backslash ? value.replace(/\\/g, "\\\\") : value;
-   return escaped.replace(/'/g, "''");
+   return sqlString(value, dialect);
 }
 
 /**

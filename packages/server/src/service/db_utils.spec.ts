@@ -1726,14 +1726,20 @@ describe("listTablesForSchema bigquery", () => {
 });
 
 describe("SQL escaping and identifier validation", () => {
-   it("escapes backslashes for exactly the dialects that treat them as escapes", async () => {
-      const { sqlLiteral } = await import("./db_utils");
-      // From Malloy's own dialect layer (stringLiteralStyle). Getting this set
-      // wrong is what left Snowflake and Databricks injectable after the fix
-      // that was supposed to close them.
-      for (const dialect of ["mysql", "snowflake", "databricks"]) {
-         expect(sqlLiteral("x\\' OR 1=1 #", dialect)).toBe("x\\\\'' OR 1=1 #");
+   it("writes each connection type's own literal", async () => {
+      const { sqlLiteralForType } = await import("./db_utils");
+      // Malloy's own literal (Dialect.sqlLiteralString) for Snowflake and
+      // Databricks: a backslash doubled and the quote escaped with one, so
+      // the value cannot end its literal early.
+      for (const dialect of ["snowflake", "databricks"]) {
+         expect(sqlLiteralForType("x\\' OR 1=1 #", dialect)).toBe(
+            "'x\\\\\\' OR 1=1 #'",
+         );
       }
+      // MySQL keeps its spelling, byte for byte.
+      expect(sqlLiteralForType("x\\' OR 1=1 #", "mysql")).toBe(
+         "'x\\\\'' OR 1=1 #'",
+      );
       // Doubled dialects: a backslash is an ordinary character, so doubling it
       // would corrupt a legitimate name like a Postgres schema `data\archive`.
       for (const dialect of [
@@ -1742,25 +1748,25 @@ describe("SQL escaping and identifier validation", () => {
          "motherduck",
          "ducklake",
          "trino",
-         "sqlserver",
       ]) {
-         expect(sqlLiteral("data\\archive", dialect)).toBe("data\\archive");
+         expect(sqlLiteralForType("data\\archive", dialect)).toBe(
+            "'data\\archive'",
+         );
       }
-      // Quote doubling applies everywhere, including with no dialect given.
-      expect(sqlLiteral("o'brien", "snowflake")).toBe("o''brien");
-      expect(sqlLiteral("o'brien")).toBe("o''brien");
-      expect(sqlLiteral("plain", "postgres")).toBe("plain");
+      expect(sqlLiteralForType("data\\archive", "sqlserver")).toBe(
+         "N'data\\archive'",
+      );
+      expect(sqlLiteralForType("o'brien", "snowflake")).toBe("'o\\'brien'");
+      expect(sqlLiteralForType("o'brien")).toBe("'o''brien'");
+      expect(sqlLiteralForType("plain", "postgres")).toBe("'plain'");
    });
 
    it("refuses to build a BigQuery literal rather than mis-escaping one", async () => {
-      const { sqlLiteral } = await import("./db_utils");
-      // GoogleSQL is backslash-only: it does not read '' as an escaped quote,
-      // and it does not concatenate adjacent literals either, so the doubling
-      // this function always applies would not parse. Nothing reaches it today
-      // (BigQuery introspects through its client, building no SQL), so this
-      // pins the failure DIRECTION for whoever adds the first BigQuery SQL
-      // path: throw, rather than inherit an escape rule that does not hold.
-      expect(() => sqlLiteral("o'brien", "bigquery")).toThrow(
+      const { sqlLiteralForType } = await import("./db_utils");
+      // Nothing reaches it today (BigQuery introspects through its client,
+      // building no SQL), so this pins the failure DIRECTION for whoever adds
+      // the first BigQuery SQL path: throw, rather than build one unreviewed.
+      expect(() => sqlLiteralForType("o'brien", "bigquery")).toThrow(
          /Cannot build a SQL literal for "bigquery"/,
       );
    });
@@ -1882,15 +1888,15 @@ describe("an unclassified dialect fails loudly", () => {
    // inherit quote-doubling silently, because doubling alone on a
    // backslash-escaping dialect is exploitable rather than merely cosmetic.
    it("throws for a type that is given but unrecognised", async () => {
-      const { sqlLiteral } = await import("./db_utils");
-      expect(() => sqlLiteral("x", "some_new_warehouse")).toThrow(
+      const { sqlLiteralForType } = await import("./db_utils");
+      expect(() => sqlLiteralForType("x", "some_new_warehouse")).toThrow(
          /Unclassified SQL dialect/,
       );
    });
 
    it("still doubles quotes when no dialect is supplied at all", async () => {
-      const { sqlLiteral } = await import("./db_utils");
-      expect(sqlLiteral("o'brien")).toBe("o''brien");
+      const { sqlLiteralForType } = await import("./db_utils");
+      expect(sqlLiteralForType("o'brien")).toBe("'o''brien'");
    });
 
    // Kyle verified this by hand in review, against api-doc.yaml, which is the
@@ -1899,7 +1905,7 @@ describe("an unclassified dialect fails loudly", () => {
    // the enum rather than restating it, so the two cannot drift. Behavioural on
    // purpose, so it needs no new exports from the module under test.
    it("classifies every connection type in the api-doc enum", async () => {
-      const { sqlLiteral } = await import("./db_utils");
+      const { sqlLiteralForType } = await import("./db_utils");
       const { readFileSync } = await import("node:fs");
       const { resolve } = await import("node:path");
       // Same resolution style as theme_key_parity.spec.ts, the other spec that
@@ -1935,7 +1941,7 @@ describe("an unclassified dialect fails loudly", () => {
          // "Unclassified" means nobody decided, which is the state this test
          // exists to prevent.
          try {
-            expect(typeof sqlLiteral("o'brien", type)).toBe("string");
+            expect(typeof sqlLiteralForType("o'brien", type)).toBe("string");
          } catch (error) {
             expect((error as Error).message).toContain(
                "Cannot build a SQL literal",

@@ -49,8 +49,8 @@ import {
    relationProbeSql,
    snowflakeCostSQL,
    snowflakeScriptingBlock,
-   sqlString,
 } from "./warehouse_sql";
+import { sqlString } from "../../quoting";
 import { ownedTableMarkSql } from "./table_ownership";
 
 const GOLDEN = path.join(__dirname, "dialect_statements.golden.json");

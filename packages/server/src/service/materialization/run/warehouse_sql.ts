@@ -25,7 +25,6 @@
 import { DUCKDB } from "../../dialects/duckdb";
 import { type RelationKind, relationKindWords } from "../../dialects/types";
 import { MOTHERDUCK } from "../../dialects/motherduck";
-import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import { SQLSERVER } from "../../dialects/sqlserver";
 import {
@@ -38,6 +37,8 @@ import {
    manifestTableParts,
    quoteIdentifier,
    quotePathParts,
+   sqlString,
+   sqlStringConstant,
    UnquotableIdentifierError,
 } from "../../quoting";
 import {
@@ -66,94 +67,6 @@ import {
  */
 function unregistered(knownDialect: undefined): void {
    void knownDialect;
-}
-
-// ---------------------------------------------------------------------------
-// String literals.
-// ---------------------------------------------------------------------------
-
-/**
- * A SQL string for `dialect`, as the marks and their probes write one: a
- * literal, except a MySQL value holding a backslash, which is an expression
- * (see {@link mysqlString}). An unknown dialect doubles the quote.
- */
-export function sqlString(value: string, dialect: string): string {
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
-      // Backslash is the escape character in these dialects' literals.
-      // A BigQuery quoted string cannot hold a raw newline.
-      case "standardsql":
-         return `'${bigQueryNewlines(value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}'`;
-      case "databricks":
-         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-      // Snowflake reads backslash escapes and the doubled quote.
-      case "snowflake":
-         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
-      case "mysql":
-         return mysqlString(value);
-      case "sqlserver":
-         return `N'${value.replace(/'/g, "''")}'`;
-      case "duckdb":
-      case "postgres":
-      case "trino":
-      case "presto":
-         return doubledQuoteString(value);
-      default:
-         unregistered(knownDialect);
-         return doubledQuoteString(value);
-   }
-}
-
-/**
- * Escape a string for a single-quoted SQL literal, as the incremental
- * refresh writes one (its bounds and its target-column probe).
- *
- * Snowflake and BigQuery read `\` in a single-quoted string as an escape
- * character, so a backslash must be doubled there or a value ending in one
- * swallows the closing quote; Postgres (standard_conforming_strings, its
- * default) reads a doubled backslash as two characters. A quote is doubled
- * everywhere except BigQuery, which has no `''` escape (adjacent literals are a
- * syntax error) and takes `\'`; its backslashes are escaped first so they
- * cannot pair with that escape.
- */
-export function escapeSqlString(value: string, dialect?: string): string {
-   const knownDialect = registeredDialect(dialect);
-   if (knownDialect === "standardsql") {
-      return bigQueryNewlines(
-         value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"),
-      );
-   }
-   const quoted = value.replace(/'/g, "''");
-   return knownDialect === "snowflake" ? quoted.replace(/\\/g, "\\\\") : quoted;
-}
-
-/**
- * A BigQuery string body with its line breaks escaped (`\n`, `\r`), which a
- * quoted BigQuery string cannot hold raw. Its backslashes are escaped first.
- */
-function bigQueryNewlines(escaped: string): string {
-   return escaped.replace(/\n/g, "\\n").replace(/\r/g, "\\r");
-}
-
-/**
- * A MySQL string that reads the same whatever the session's sql_mode. MySQL
- * reads `\` as an escape unless NO_BACKSLASH_ESCAPES is set, so no one
- * spelling of a backslash in a literal is right in both modes: `'a\\b'` is
- * `a\b` in one and `a\\b` in the other, and a probe written that way misses
- * the table it is looking for. A value holding one is therefore written as
- * `CONCAT('a', CHAR(92 USING utf8mb4), 'b')`, an expression, whose pieces hold
- * no backslash; any other value is a plain literal with its quotes doubled,
- * which both modes read alike.
- */
-function mysqlString(value: string): string {
-   if (!value.includes("\\")) return doubledQuoteString(value);
-   const pieces = value.split("\\").map(doubledQuoteString);
-   return `CONCAT(${pieces.join(", CHAR(92 USING utf8mb4), ")})`;
-}
-
-/** A SQL string literal with its single quotes doubled, in any dialect. */
-function doubledQuoteString(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
 }
 
 /** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */
@@ -409,9 +322,12 @@ export function tableCommentSql(
             segments.length === 2
                ? sqlString(segments[0], dialect)
                : "SCHEMA_NAME()";
-         const name = sqlString(segments[segments.length - 1], dialect);
+         // An EXEC argument takes a constant, not the expression a line
+         // break makes of a SQL Server string.
+         const name = sqlStringConstant(segments[segments.length - 1], dialect);
+         const value = sqlStringConstant(comment, dialect);
          const property =
-            `@name = N'MS_Description', @value = ${literal}, @level0type = N'SCHEMA', ` +
+            `@name = N'MS_Description', @value = ${value}, @level0type = N'SCHEMA', ` +
             `@level0name = @schema, @level1type = N'TABLE', @level1name = ${name}`;
          return [
             `DECLARE @schema sysname = ${schema};`,
@@ -784,7 +700,7 @@ export function targetColumnsProbeSql(
       // resolves the name the build created: a bare name in the session's
       // catalog and schema; `a.b` a schema of the session's catalog, else a
       // catalog's default schema; `a.b.c` a catalog, schema and table.
-      const lit = (v: string) => `'${escapeSqlString(v, dialect)}'`;
+      const lit = (v: string) => sqlString(v, dialect);
       const table = lit(segments[segments.length - 1]);
       const where =
          segments.length >= 3
@@ -813,7 +729,7 @@ export function targetColumnsProbeSql(
       // the same table name.
       const schema =
          segments.length >= 2
-            ? `'${escapeSqlString(segments[segments.length - 2], dialect)}'`
+            ? sqlString(segments[segments.length - 2], dialect)
             : "current_schema()";
       // Snowflake's information_schema is per-DATABASE, so a database-qualified
       // name must probe that database's view; Postgres cannot cross databases,
@@ -827,7 +743,7 @@ export function targetColumnsProbeSql(
          `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
            FROM ${infoSchema}
            WHERE table_schema = ${schema}
-             AND table_name = '${escapeSqlString(table, dialect)}'
+             AND table_name = ${sqlString(table, dialect)}
            ORDER BY ordinal_position`,
       );
    }
@@ -841,7 +757,7 @@ export function targetColumnsProbeSql(
       .join(".");
    return `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
               FROM ${container}.INFORMATION_SCHEMA.COLUMNS
-              WHERE table_name = '${escapeSqlString(table, dialect)}'
+              WHERE table_name = ${sqlString(table, dialect)}
               ORDER BY ordinal_position`;
 }
 
@@ -1603,7 +1519,7 @@ function snowflakeDatabaseQualifier(
  *   exclude it, and a text filter would misfire on a source that models
  *   Snowflake's query history.
  * - Aliases are QUOTED: Snowflake folds bare aliases to uppercase.
- * - The tag is escaped with `sqlLiteral`, not quote-doubling: it is JSON,
+ * - The tag is Snowflake's own literal, not quote-doubling: it is JSON,
  *   so backslashes arrive doubled and Snowflake consumes one as an escape.
  * - Always database-qualified: a database-less connection has no CURRENT
  *   database, so the unqualified form fails with `002004 (42601)`. The
@@ -1624,7 +1540,7 @@ export function snowflakeCostSQL(
              ROWS_PRODUCED  AS "rows_produced"
       FROM TABLE(${qualifier}.QUERY_HISTORY_BY_SESSION(
                  RESULT_LIMIT => ${SNOWFLAKE_HISTORY_LIMIT}))
-      WHERE QUERY_TAG = '${sqlLiteral(queryTag, "snowflake")}'
+      WHERE QUERY_TAG = ${sqlString(queryTag, "snowflake")}
         AND EXECUTION_STATUS = 'SUCCESS'`;
 }
 
@@ -1636,7 +1552,7 @@ export function snowflakeCostSQL(
  * Snowflake: the statement that sets `tag` as the `QUERY_TAG` of the build's
  * session, sent through the DuckDB passthrough on the secret `secretName`.
  *
- * <b>Escaped with `sqlLiteral` for the snowflake dialect, not by doubling
+ * <b>Written as Snowflake's own literal (`sqlString`), not by doubling
  * quotes.</b> A property value may contain a backslash — the contract admits
  * printable ASCII except `"` — and JSON renders one as `\\`. Snowflake treats
  * backslash as an escape inside a single-quoted literal, so quote-doubling alone
@@ -1648,10 +1564,9 @@ export function snowflakeSetQueryTagStatement(
    tag: string,
    secretName: string,
 ): string {
-   const inner = `ALTER SESSION SET QUERY_TAG = '${sqlLiteral(tag, "snowflake")}'`;
-   // The outer literal is parsed by DuckDB, which has no backslash escape, so
-   // the passthrough's own quote-doubling is the correct level here.
-   return `SELECT * FROM snowflake_query('${inner.replace(/'/g, "''")}', '${secretName.replace(/'/g, "''")}')`;
+   const inner = `ALTER SESSION SET QUERY_TAG = ${sqlString(tag, "snowflake")}`;
+   // The outer literal is parsed by DuckDB, so it is DuckDB's literal.
+   return `SELECT * FROM snowflake_query(${sqlString(inner, "duckdb")}, ${sqlString(secretName, "duckdb")})`;
 }
 
 /**

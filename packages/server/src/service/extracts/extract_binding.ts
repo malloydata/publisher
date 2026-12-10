@@ -235,6 +235,7 @@ import {
 } from "../annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import { runSQLBounded } from "../bounded_sql";
+import { sqlString } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -996,8 +997,8 @@ async function packageFilesIdentity(
    return { identity: JSON.stringify(out) };
 }
 
-/** A SQL string literal. */
-const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
+/** A DuckDB string literal. */
+const literal = (value: string) => sqlString(value, "duckdb");
 
 /** `extract-into-invalid`'s message, after `#(extract) on <q>: `. */
 const INTO_INVALID =

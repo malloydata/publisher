@@ -42,6 +42,7 @@ import {
 } from "../domain/extract_generation";
 import { fromSubselect, subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
+import { sqlString } from "../../quoting";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -61,7 +62,7 @@ function quoted(name: string): string {
 
 /** A DuckDB string literal. */
 function literal(text: string): string {
-   return `'${text.replace(/'/g, "''")}'`;
+   return sqlString(text, "duckdb");
 }
 
 type TimestampKind = "TIMESTAMP_NTZ" | "TIMESTAMP_LTZ" | "TIMESTAMP_TZ";

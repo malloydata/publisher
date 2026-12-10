@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { relationProbeSql, sqlString } from "./warehouse_sql";
+import { relationProbeSql } from "./warehouse_sql";
+import { sqlString } from "../../quoting";
 import { parseOwnedTableComment } from "./table_mark_sql";
 
 /**
@@ -17,7 +18,7 @@ describe("string literals per dialect", () => {
       expect(sqlString(`a'b`, "postgres")).toBe(`'a''b'`);
       expect(sqlString(`a'b\\`, "standardsql")).toBe(`'a\\'b\\\\'`);
       expect(sqlString(`a'b\\`, "databricks")).toBe(`'a\\'b\\\\'`);
-      expect(sqlString(`a'b\\`, "snowflake")).toBe(`'a''b\\\\'`);
+      expect(sqlString(`a'b\\`, "snowflake")).toBe(`'a\\'b\\\\'`);
       expect(sqlString(`a'b`, "sqlserver")).toBe(`N'a''b'`);
       expect(sqlString(`a'b`, "trino")).toBe(`'a''b'`);
    });

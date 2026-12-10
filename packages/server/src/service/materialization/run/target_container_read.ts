@@ -41,6 +41,7 @@ import {
    type TargetContainerReading,
    type TargetContainerReadings,
 } from "../domain/target_containers";
+import { sqlString } from "../../quoting";
 
 /** How long one container read may take: the upstream schema read's bound. */
 const CONTAINER_READ_TIMEOUT_MS = 15_000;
@@ -112,6 +113,7 @@ export async function readTargetContainer(
 ): Promise<TargetContainerReading> {
    const parts = container.split(".").map(unquoted);
    if (parts.some((p) => p === "")) return { unread: true };
+   const literal = (value: string) => sqlString(value, connection.dialectName);
    switch (capabilitiesOf(connection.dialectName).containerCatalog) {
       case "dataset":
          return readBigQueryDataset(connection, container);
@@ -298,11 +300,6 @@ function answer(
    const n = row === undefined ? NaN : Number(row.n);
    if (!Number.isFinite(n)) return { unread: true };
    return n > 0 ? { found: true } : { notFound: true };
-}
-
-/** A SQL string literal. */
-function literal(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
 }
 
 /** A name segment without the quotes a `name=` may carry around it. */

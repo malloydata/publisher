@@ -1,6 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { getDialect } from "@malloydata/malloy";
+import { registeredDialect } from "./materialization/domain/dialect";
+
 /**
  * The segment after the last dot of a table path (`s.t` -> `t`). Not a rename
  * target on its own: whether a bare target stays in its container is
@@ -103,24 +106,83 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
 export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
 
 /**
- * A SQL string literal as DuckDB and Postgres read one (standard strings):
- * single quotes around `value`, an embedded single quote doubled. Not for
- * BigQuery or MySQL, whose strings take backslash escapes.
+ * A SQL string for `dialect`, the one owner of SQL string literals: Malloy's
+ * own literal for the dialect (`Dialect.sqlLiteralString`), which also writes
+ * a control character escaped (Postgres and DuckDB `E'a\nb'`, Trino
+ * `U&'a\000Ab'`, BigQuery, Snowflake and Databricks `'a\nb'`, SQL Server
+ * `(N'a' + CHAR(10) + N'b')`). MySQL is written by {@link mysqlString}. A
+ * dialect Publisher does not register doubles the quote.
+ *
+ * On SQL Server a value holding a line break is an expression, not a
+ * literal; where the SQL takes a constant only (an `EXEC` argument), use
+ * {@link sqlStringConstant}.
  */
-export function sqlStringLiteral(value: string): string {
+export function sqlString(value: string, dialect: string): string {
+   const known = registeredDialect(dialect);
+   if (known === undefined) return doubledQuoteString(value);
+   // MALLOY-GAP(unfiled): getDialect("mysql").sqlLiteralString
+   if (known === "mysql") return mysqlString(value);
+   return getDialect(known).sqlLiteralString(value);
+}
+
+/**
+ * {@link sqlString} where the SQL takes a constant, not an expression: on SQL
+ * Server `N'…'` with its quotes doubled and any control character kept as
+ * written, which T-SQL reads as is; every other dialect's {@link sqlString}
+ * is already a constant.
+ */
+export function sqlStringConstant(value: string, dialect: string): string {
+   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString with a constant-only form (SQL Server, for an EXEC argument)
+   return registeredDialect(dialect) === "sqlserver"
+      ? `N${doubledQuoteString(value)}`
+      : sqlString(value, dialect);
+}
+
+/**
+ * A MySQL string that reads the same whatever the session's sql_mode. MySQL
+ * reads `\` as an escape unless NO_BACKSLASH_ESCAPES is set, so no one
+ * spelling of a backslash in a literal is right in both modes: `'a\\b'` is
+ * `a\b` in one and `a\\b` in the other, and a probe written that way misses
+ * the table it is looking for. A value holding one is therefore written as
+ * `CONCAT('a', CHAR(92 USING utf8mb4), 'b')`, an expression, whose pieces hold
+ * no backslash; any other value is a plain literal with its quotes doubled,
+ * which both modes read alike.
+ */
+function mysqlString(value: string): string {
+   if (!value.includes("\\")) return doubledQuoteString(value);
+   const pieces = value.split("\\").map(doubledQuoteString);
+   return `CONCAT(${pieces.join(", CHAR(92 USING utf8mb4), ")})`;
+}
+
+/** A SQL string literal with its single quotes doubled, in any dialect. */
+function doubledQuoteString(value: string): string {
    return `'${value.replace(/'/g, "''")}'`;
 }
 
 /**
+ * A DuckDB file path as the single-quoted literal Malloy's DuckDB table-path
+ * check reads in `.table('…')` (`'data/my file.csv'`), its quotes doubled.
+ * Not {@link sqlString}: the check takes no escaped (`E'…'`) form.
+ */
+export function duckdbTablePathLiteral(path: string): string {
+   // MALLOY-GAP(unfiled): Dialect.renderTablePath for a DuckDB file path
+   return doubledQuoteString(path);
+}
+
+/**
  * `value` as a DuckDB string expression that survives the connector's split
- * on {@link DUCKDB_STATEMENT_SEPARATOR}: a {@link sqlStringLiteral}, or, when
+ * on {@link DUCKDB_STATEMENT_SEPARATOR}: a quote-doubled literal, or, when
  * the text holds the separator, two literals joined with `||` and
  * parenthesized, which read back the same. NUL is dropped: a DuckDB VARCHAR
  * cannot hold it. Only where DuckDB takes an expression, so not as a struct
  * key or a constant argument; there, refuse text holding the separator.
+ *
+ * Not {@link sqlString}: the cut below must land inside one plain literal,
+ * and DuckDB's escaped form (`E'…'`) would read the second piece's escapes
+ * as written.
  */
 export function duckdbStringExpression(value: string): string {
-   const literal = sqlStringLiteral(value.replaceAll("\u0000", ""));
+   const literal = doubledQuoteString(value.replaceAll("\u0000", ""));
    if (!literal.includes(DUCKDB_STATEMENT_SEPARATOR)) return literal;
    // Each separator is cut after its first character. Matches do not
    // overlap and the separator cannot overlap itself, so no separator is

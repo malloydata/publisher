@@ -3,18 +3,20 @@
 
 /**
  * DuckDB quoting for domain/'s SQL builders, which may not import
- * quoting.ts: an identifier always double-quoted, a string single-quoted,
- * each quote doubled. Pure.
+ * quoting.ts: an identifier always double-quoted, each quote doubled, and a
+ * string as Malloy's DuckDB dialect writes one. Pure.
  */
+
+import { getDialect } from "@malloydata/malloy";
 
 /** `name` as a DuckDB identifier. */
 export function duckdbIdent(name: string): string {
    return `"${name.replace(/"/g, '""')}"`;
 }
 
-/** `value` as a DuckDB string literal (a backslash is never an escape). */
+/** `value` as a DuckDB string literal ({@link getDialect}'s `sqlLiteralString`). */
 export function duckdbString(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
+   return getDialect("duckdb").sqlLiteralString(value);
 }
 
 /**

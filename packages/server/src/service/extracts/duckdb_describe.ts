@@ -41,7 +41,7 @@ import {
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../materialization/domain/collation";
-import { sqlStringLiteral, tablePathParts } from "../quoting";
+import { sqlString, tablePathParts } from "../quoting";
 import { hasUrlScheme } from "../duckdb_lockdown";
 import { catalogIO } from "../materialization";
 import { assertSingleSelect, serializeSQL } from "../single_select";
@@ -398,7 +398,7 @@ export async function describeDuckdbColumns(
             .slice(0, parts.length)
             .map(
                (column, i) =>
-                  `lower(${column}) = lower(${sqlStringLiteral(parts[parts.length - 1 - i])})`,
+                  `lower(${column}) = lower(${sqlString(parts[parts.length - 1 - i], "duckdb")})`,
             )
             .join(" AND ");
          p = io

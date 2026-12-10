@@ -162,7 +162,7 @@ describe("renderSqlBound", () => {
             { malloyType: "string", value: "o'brien" },
             "snowflake",
          ),
-      ).toBe("'o''brien'");
+      ).toBe("'o\\'brien'");
    });
 
    it("keeps a timestamp's fraction of a second, spelled as an extract's bound is", () => {

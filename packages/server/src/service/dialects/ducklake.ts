@@ -58,7 +58,7 @@ import {
    type HeldConnection,
 } from "../connection_type";
 import { managedCatalogMessage } from "../managed_catalog_scope";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier, sqlString } from "../quoting";
 import { assertAttachableCatalogName } from "../reserved_catalog_names";
 import {
    METADATA_CATALOG_PREFIX,
@@ -71,7 +71,7 @@ import {
 import { catalogKey, reconcileDataInlining } from "./ducklake_inlining";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    sqlInFilter,
@@ -1031,7 +1031,7 @@ export function firstAttachClauses(options: {
  */
 export function managedSearchPathSql(dbName: string): string {
    const alias = `"${dbName.replace(/"/g, '""')}"`;
-   return `SET search_path = '${`${alias}.main`.replace(/'/g, "''")}'`;
+   return `SET search_path = ${sqlString(`${alias}.main`, "duckdb")}`;
 }
 
 async function getSchemasForDuckLake(
@@ -1045,7 +1045,7 @@ async function getSchemasForDuckLake(
          const catalogName = connection.name ?? "";
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT schema_name FROM information_schema.schemata WHERE catalog_name = '${sqlLiteral(catalogName, connection.type)}' ORDER BY schema_name`,
+            `SELECT schema_name FROM information_schema.schemata WHERE catalog_name = ${sqlLiteralForType(catalogName, connection.type)} ORDER BY schema_name`,
          );
          // A managed connection reads only its catalog's `main` and readable
          // schemas (managed_catalog_scope.ts): the others are not listed to it.
@@ -1113,7 +1113,7 @@ async function listTablesForDuckLake(
       async () => {
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = '${sqlLiteral(actualSchemaName, connection.type)}' AND table_catalog = '${sqlLiteral(catalogName, connection.type)}' ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
+            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ${sqlLiteralForType(actualSchemaName, connection.type)} AND table_catalog = ${sqlLiteralForType(catalogName, connection.type)} ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(rows, (t) => `${schemaName}.${t}`);

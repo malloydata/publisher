@@ -105,7 +105,7 @@ import type { ForwardedCollations } from "../service/dialects/types";
 import {
    foldedTablePathParts,
    quotePathParts,
-   sqlStringLiteral,
+   duckdbTablePathLiteral,
    tablePathParts,
 } from "../service/quoting";
 import {
@@ -1507,7 +1507,7 @@ export class ConnectionController {
                const table = await this.fetchTable(
                   malloyConnection,
                   fileName,
-                  sqlStringLiteral(fullFileUrl),
+                  duckdbTablePathLiteral(fullFileUrl),
                   fullFileUrl,
                );
                return { ...table, resource: tablePath };
