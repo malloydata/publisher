@@ -127,18 +127,44 @@ export function malloySourceSnippet(
 }
 
 /**
+ * A listed table's identifiers, split where introspection joined them: the
+ * listing builds `[<catalog>.]<schema>.<table>`, so the table is everything
+ * after the schema, dots included. Undefined when `resource` does not hold
+ * `schemaName` at a segment boundary.
+ */
+function identifierSegments(
+   resource: string,
+   schemaName: string,
+): string[] | undefined {
+   if (!schemaName) return undefined;
+   const marker = `${schemaName}.`;
+   let at = 0;
+   if (!resource.startsWith(marker)) {
+      const found = resource.indexOf(`.${marker}`);
+      if (found < 0) return undefined;
+      at = found + 1;
+   }
+   const table = resource.slice(at + marker.length);
+   if (!table) return undefined;
+   const catalog = at > 0 ? resource.slice(0, at - 1).split(".") : [];
+   return [...catalog, ...schemaName.split("."), table];
+}
+
+/**
  * The table path to paste into `table('...')` on a connection of
  * `dialectName`, or undefined when there is none. A file path (it holds a
  * `/`) is taken as written when the dialect accepts it, or not at all. A
- * dotted path of identifiers is written as it was listed when every segment
- * is a bare identifier of the dialect, and otherwise with each segment
- * quoted: DuckDB also accepts a file path without a `/` (`main.my-table`),
- * which it then cannot read as a table. A bare data-file name
+ * path of identifiers is written as it was listed when every segment is a
+ * bare identifier of the dialect, and otherwise with each segment quoted:
+ * DuckDB also accepts a file path without a `/` (`main.my-table`), which it
+ * then cannot read as a table. Quoting needs the segments' boundaries, so a
+ * path whose schema cannot be found in it gets none. A bare data-file name
  * (`orders.parquet`) gets none, since DuckDB reads it as schema `orders`,
  * table `parquet`.
  */
 export function pasteableTablePath(
    resource: string,
+   schemaName: string,
    dialectName: string,
 ): string | undefined {
    if (!resource) return undefined;
@@ -150,15 +176,20 @@ export function pasteableTablePath(
             : undefined;
       }
       if (DATA_FILE_EXTENSION.test(resource)) return undefined;
-      const segments = resource.split(".");
       const bare = (segment: string) =>
          dialect.tablePathBareIdentRegex.exec(segment)?.[0] === segment;
-      const path = segments.every(bare)
-         ? resource
-         : segments
-              .map((segment) => dialect.sqlQuoteIdentifier(segment))
-              .join(".");
-      return dialect.sqlValidateTableName(path).ok ? path : undefined;
+      const segments = identifierSegments(resource, schemaName);
+      let path: string | undefined;
+      if ((segments ?? resource.split(".")).every(bare)) {
+         path = resource;
+      } else if (segments) {
+         path = segments
+            .map((segment) => dialect.sqlQuoteIdentifier(segment))
+            .join(".");
+      }
+      return path !== undefined && dialect.sqlValidateTableName(path).ok
+         ? path
+         : undefined;
    } catch {
       // An unknown dialect, or a segment the dialect cannot quote.
       return undefined;
@@ -171,11 +202,11 @@ export function pasteableTablePath(
  * two cannot disagree.
  */
 export function sourcePathOf(
-   entity: { tableName: string; resource: string },
+   entity: { tableName: string; schemaName: string; resource: string },
    dialectName: string,
 ): string | undefined {
    return entity.tableName
-      ? pasteableTablePath(entity.resource, dialectName)
+      ? pasteableTablePath(entity.resource, entity.schemaName, dialectName)
       : undefined;
 }
 
@@ -730,6 +761,13 @@ async function describeTableTier(
    const { environmentStore, connectionController } = deps;
    const { environmentName, connectionName, schemaName, tableName } = tier;
    await assertCanAdmit(environmentStore, environmentName);
+   // Resolved before the listing, so a connection that cannot be resolved
+   // fails the call as the listing would, never after it succeeded.
+   const dialectName = await connectionController.dialectNameOf(
+      environmentName,
+      connectionName,
+      packageName,
+   );
    const tables = await connectionController.listTables(
       environmentName,
       connectionName,
@@ -769,11 +807,6 @@ async function describeTableTier(
    }
    const entities = matching.map((t) =>
       toEntity(t, connectionName, schemaName),
-   );
-   const dialectName = await connectionController.dialectNameOf(
-      environmentName,
-      connectionName,
-      packageName,
    );
    const metadataWarnings: string[] = [];
    const described = [];
@@ -940,6 +973,13 @@ async function listTablesTier(
    const max = limit ?? DEFAULT_LIMIT;
    const skip = offset ?? 0;
    await assertCanAdmit(environmentStore, environmentName);
+   // Resolved before the listing, so a connection that cannot be resolved
+   // fails the call as the listing would, never after it succeeded.
+   const dialectName = await connectionController.dialectNameOf(
+      environmentName,
+      connectionName,
+      packageName,
+   );
    const allTables = await connectionController.listTables(
       environmentName,
       connectionName,
@@ -949,11 +989,6 @@ async function listTablesTier(
    );
    const entities = allTables.map((t) =>
       toEntity(t, connectionName, schemaName),
-   );
-   const dialectName = await connectionController.dialectNameOf(
-      environmentName,
-      connectionName,
-      packageName,
    );
    const warnings: string[] = [
       ...ignoredWarning,

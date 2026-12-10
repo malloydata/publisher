@@ -625,45 +625,53 @@ describe("the ignored-argument warning", () => {
    });
 });
 
+/** The schema a listing gives a dotted path: all but its last segment. */
+const schemaOf = (resource: string) =>
+   resource.includes("/") || !resource.includes(".")
+      ? ""
+      : resource.slice(0, resource.lastIndexOf("."));
+
 describe("a table path is pasted as its dialect reads it", () => {
    it("takes a path the dialect accepts as written", () => {
-      expect(pasteableTablePath("main.orders", "duckdb")).toBe("main.orders");
-      expect(pasteableTablePath("memory.main.orders", "duckdb")).toBe(
-         "memory.main.orders",
+      expect(pasteableTablePath("main.orders", "main", "duckdb")).toBe(
+         "main.orders",
       );
-      expect(pasteableTablePath("data/customers.parquet", "duckdb")).toBe(
+      expect(
+         pasteableTablePath("memory.main.orders", "memory.main", "duckdb"),
+      ).toBe("memory.main.orders");
+      expect(pasteableTablePath("data/customers.parquet", "", "duckdb")).toBe(
          "data/customers.parquet",
       );
-      expect(pasteableTablePath("s3://bucket/data/x.parquet", "duckdb")).toBe(
-         "s3://bucket/data/x.parquet",
-      );
+      expect(
+         pasteableTablePath("s3://bucket/data/x.parquet", "", "duckdb"),
+      ).toBe("s3://bucket/data/x.parquet");
       // A leading digit is bare on MySQL; a hyphenated project on BigQuery.
-      expect(pasteableTablePath("mydb.2024_orders", "mysql")).toBe(
+      expect(pasteableTablePath("mydb.2024_orders", "mydb", "mysql")).toBe(
          "mydb.2024_orders",
       );
-      expect(pasteableTablePath("proj-1.ds.t", "standardsql")).toBe(
-         "proj-1.ds.t",
-      );
+      expect(
+         pasteableTablePath("proj-1.ds.t", "proj-1.ds", "standardsql"),
+      ).toBe("proj-1.ds.t");
    });
 
    // These were omitted, though quoting each segment for the dialect gives a
    // path Malloy's own table-path validator accepts.
    it("quotes each segment when the path needs it", () => {
-      expect(pasteableTablePath("main.awkward name", "duckdb")).toBe(
+      expect(pasteableTablePath("main.awkward name", "main", "duckdb")).toBe(
          '"main"."awkward name"',
       );
-      expect(pasteableTablePath("main.o'brien", "duckdb")).toBe(
+      expect(pasteableTablePath("main.o'brien", "main", "duckdb")).toBe(
          '"main"."o\'brien"',
       );
-      expect(pasteableTablePath("public.my-table", "postgres")).toBe(
+      expect(pasteableTablePath("public.my-table", "public", "postgres")).toBe(
          '"public"."my-table"',
       );
-      expect(pasteableTablePath("sales.Order Items", "standardsql")).toBe(
-         "`sales`.`Order Items`",
-      );
-      expect(pasteableTablePath("DB.PUBLIC.Order Items", "snowflake")).toBe(
-         '"DB"."PUBLIC"."Order Items"',
-      );
+      expect(
+         pasteableTablePath("sales.Order Items", "sales", "standardsql"),
+      ).toBe("`sales`.`Order Items`");
+      expect(
+         pasteableTablePath("DB.PUBLIC.Order Items", "DB.PUBLIC", "snowflake"),
+      ).toBe('"DB"."PUBLIC"."Order Items"');
    });
 
    it("gives none for a path the dialect cannot take, even quoted", () => {
@@ -680,26 +688,55 @@ describe("a table path is pasted as its dialect reads it", () => {
          ["sales.odd`name", "standardsql"],
          ["main.orders", "no_such_dialect"],
       ]) {
-         expect(pasteableTablePath(bad, dialect)).toBeUndefined();
+         expect(
+            pasteableTablePath(bad, schemaOf(bad), dialect),
+         ).toBeUndefined();
       }
    });
 
    // DuckDB's validator also takes its file-path grammar without a `/`, so
    // these pass as written, but DuckDB cannot read them as a table.
    it("quotes a DuckDB segment that is not a bare identifier, though the file grammar takes it", () => {
-      expect(pasteableTablePath("main.my-table", "duckdb")).toBe(
+      expect(pasteableTablePath("main.my-table", "main", "duckdb")).toBe(
          '"main"."my-table"',
       );
-      expect(pasteableTablePath("main.1abc", "duckdb")).toBe('"main"."1abc"');
-      expect(pasteableTablePath("main.$x", "duckdb")).toBe('"main"."$x"');
+      expect(pasteableTablePath("main.1abc", "main", "duckdb")).toBe(
+         '"main"."1abc"',
+      );
+      expect(pasteableTablePath("main.$x", "main", "duckdb")).toBe(
+         '"main"."$x"',
+      );
+   });
+
+   // A listing joins `<schema>.<table>` with a dot, and a table name may
+   // hold one: the table is everything after the schema.
+   it("keeps a dot inside a table name as one quoted segment", () => {
+      expect(
+         pasteableTablePath(
+            "memory.main.Order.Items X",
+            "memory.main",
+            "duckdb",
+         ),
+      ).toBe('"memory"."main"."Order.Items X"');
+      expect(
+         pasteableTablePath("proj.sales.Order.Items", "sales", "standardsql"),
+      ).toBe("`proj`.`sales`.`Order.Items`");
+      // A schema the path does not hold leaves the boundaries unknown.
+      expect(
+         pasteableTablePath("main.Order.Items X", "other", "duckdb"),
+      ).toBeUndefined();
    });
 
    // DuckDB resolves `orders.parquet` as schema `orders`, table `parquet`,
    // because its validator tries identifiers before file paths.
    it("gives none for a bare data-file name, which DuckDB reads as schema.table", () => {
-      expect(pasteableTablePath("orders.parquet", "duckdb")).toBeUndefined();
-      expect(pasteableTablePath("customers.csv", "duckdb")).toBeUndefined();
-      expect(pasteableTablePath("data/orders.parquet", "duckdb")).toBe(
+      expect(
+         pasteableTablePath("orders.parquet", "orders", "duckdb"),
+      ).toBeUndefined();
+      expect(
+         pasteableTablePath("customers.csv", "customers", "duckdb"),
+      ).toBeUndefined();
+      expect(pasteableTablePath("data/orders.parquet", "", "duckdb")).toBe(
          "data/orders.parquet",
       );
    });
@@ -708,10 +745,16 @@ describe("a table path is pasted as its dialect reads it", () => {
    // or one reason for omitting it goes unexplained.
    it("treats a nameless table as unpastable, not just an odd path", () => {
       expect(
-         sourcePathOf({ tableName: "", resource: "a/b/" }, "duckdb"),
+         sourcePathOf(
+            { tableName: "", schemaName: "", resource: "a/b/" },
+            "duckdb",
+         ),
       ).toBeUndefined();
       expect(
-         sourcePathOf({ tableName: "t", resource: "main.t" }, "duckdb"),
+         sourcePathOf(
+            { tableName: "t", schemaName: "main", resource: "main.t" },
+            "duckdb",
+         ),
       ).toBe("main.t");
    });
 });
@@ -762,7 +805,14 @@ describe("a DuckDB source line reads its table", () => {
    let connection: DuckDBConnection;
    beforeAll(async () => {
       connection = new DuckDBConnection("duckdb", ":memory:");
-      for (const name of ["orders", "my-table", "1abc", "$x", "awkward name"]) {
+      for (const name of [
+         "orders",
+         "my-table",
+         "1abc",
+         "$x",
+         "awkward name",
+         "Order.Items X",
+      ]) {
          await connection.runSQL(
             `create table main."${name}" as select 1 as id`,
          );
@@ -773,13 +823,25 @@ describe("a DuckDB source line reads its table", () => {
    });
 
    it.each([
-      ["main.orders", "orders", "main.orders"],
-      ["main.my-table", "my-table", '"main"."my-table"'],
-      ["main.1abc", "1abc", '"main"."1abc"'],
-      ["main.$x", "$x", '"main"."$x"'],
-      ["main.awkward name", "awkward name", '"main"."awkward name"'],
+      ["memory.main.orders", "orders", "memory.main.orders"],
+      ["memory.main.my-table", "my-table", '"memory"."main"."my-table"'],
+      ["memory.main.1abc", "1abc", '"memory"."main"."1abc"'],
+      ["memory.main.$x", "$x", '"memory"."main"."$x"'],
+      [
+         "memory.main.awkward name",
+         "awkward name",
+         '"memory"."main"."awkward name"',
+      ],
+      [
+         "memory.main.Order.Items X",
+         "Items X",
+         '"memory"."main"."Order.Items X"',
+      ],
    ])("%p", async (resource, tableName, path) => {
-      const sourcePath = sourcePathOf({ tableName, resource }, "duckdb");
+      const sourcePath = sourcePathOf(
+         { tableName, schemaName: "memory.main", resource },
+         "duckdb",
+      );
       expect(sourcePath).toBe(path);
       const line = malloySourceSnippet("duckdb", sourcePath!, tableName);
       const runtime = new SingleConnectionRuntime({ connection });
