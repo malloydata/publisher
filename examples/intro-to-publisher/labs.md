@@ -30,12 +30,10 @@ can look at it. Your own package is never touched.
 **Paste in a terminal:**
 
 ```bash
-git clone --depth 1 --branch jswir/feederwatch-example https://github.com/malloydata/publisher ~/publisher-tour && cd ~/publisher-tour && claude
+git clone --depth 1 https://github.com/malloydata/publisher ~/publisher-tour && cd ~/publisher-tour && claude
 ```
 
-The clone goes to `~/publisher-tour` wherever you run it. Until the tour is merged, it lives on
-the `jswir/feederwatch-example` branch; once merged, leave out `--branch jswir/feederwatch-
-example`. `--depth 1` downloads only the latest version of the files, not the repository's
+The clone goes to `~/publisher-tour` wherever you run it. `--depth 1` downloads only the latest version of the files, not the repository's
 history, which is much faster.
 
 You need [Claude Code](https://claude.com/claude-code). The agent checks for Node.js 24 and the
