@@ -198,16 +198,39 @@ async function readProgress() {
   renderShow(progress)
 }
 
+// A hidden page closes its stream and opens a new one when shown again. Each open
+// stream holds one of the browser's six connections to this server, across every
+// tab, so a few background tabs would otherwise freeze any new page. On return the
+// board re-reads the progress file, which catches a save made while it was hidden.
 function listen() {
   if (typeof EventSource === 'undefined') return
-  try {
-    const es = new EventSource(`${pkgApi}/events`, { withCredentials: true })
-    let pending = null
-    es.addEventListener('changed', () => {
-      clearTimeout(pending)
-      pending = setTimeout(readProgress, 100)
-    })
-  } catch { /* the poll still runs */ }
+  let es = null
+  let pending = null
+  const open = () => {
+    if (es) return
+    try {
+      es = new EventSource(`${pkgApi}/events`, { withCredentials: true })
+      es.addEventListener('changed', () => {
+        clearTimeout(pending)
+        pending = setTimeout(readProgress, 100)
+      })
+    } catch { es = null } // the poll still runs
+  }
+  const close = () => {
+    if (!es) return
+    es.close()
+    es = null
+  }
+  const sync = () => {
+    if (document.visibilityState === 'hidden') { close(); return }
+    const reopening = !es
+    open()
+    if (reopening && lastText !== null) readProgress()
+  }
+  document.addEventListener('visibilitychange', sync)
+  window.addEventListener('pagehide', close)
+  window.addEventListener('pageshow', sync)
+  sync()
 }
 
 // ---- the compile-error banner ----

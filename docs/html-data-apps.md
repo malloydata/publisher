@@ -372,6 +372,8 @@ the package (`{"paths":["public/app.js"]}`), and a periodic heartbeat. Without `
 connects and reports `mode: disabled`, and no reloads fire, which is the expected
 production posture.
 
+A hidden page (a background tab, or a frame inside one) closes its stream and opens a new one when it is shown again, because a browser allows only six connections to one server across all its tabs. A change saved while the page was hidden does not reload it when it returns; reload it by hand.
+
 One consequence for headless verification: because the runtime holds that stream open, a served
 page never reaches network idle, so a Playwright or Puppeteer check that waits for `networkidle`
 hangs. Wait on `load` plus a content selector instead. This holds with watch mode off too, since
