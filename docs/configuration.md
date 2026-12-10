@@ -385,7 +385,7 @@ What to know before turning it on:
 
 - What leaves the machine: for each field, its name, its doc text (`#(doc)`, else `#"`, else the database's
   description on a connection with `dbmeta` on) and the sentences derived from
-  them; the values of `#(index)` dimensions on ungated sources (`fcj.valueEmbeddings: false` in a
+  them; every value the index read (see [Dimension value search](#dimension-value-search)) (`fcj.valueEmbeddings: false` in a
   package, or `retrieval.dimensionValues.enabled: false`, stops that); and the query strings agents pass to `get_context`. Model source code, other data and query
   results are never sent. Point `PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL` at a local OpenAI-compatible server (Ollama, vLLM)
   to keep everything on the machine; with a local server also set `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` to a model that
@@ -658,7 +658,7 @@ The `fcj` keys, with their defaults:
 | `fcj.judge`           | `auto`  | The judge's calls (step 5). `auto`: on when an LLM is configured. `false` returns each target's best few hits instead, and sends nothing to the LLM at request time.                                                                                 |
 | `fcj.values`          | `true`  | Use the value index of `#(index)` dimensions and the value lists docs give.                                                                                                                                                                        |
 | `fcj.valueCap`        | `5000`  | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                          |
-| `fcj.valueEmbeddings` | `true`  | Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). `false` sends no stored value to the embedding provider. A gated source's values are never embedded. |
+| `fcj.valueEmbeddings` | `true`  | Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). `false` sends no stored value to the embedding provider. Every value the index read is embedded, the values read through a gate included (see [Dimension value search](#dimension-value-search)). |
 | `fcj.questions`       | `auto`  | Index-time questions written by the LLM for each field, embedded as extra rows. As for `sourceSummary.enabled`.                                                                                                                                    |
 | `fcj.docParts`        | `auto`  | Index-time split of long docs by the LLM; by rules otherwise. As for `fcj.questions`.                                                                                                                                                               |
 
@@ -828,6 +828,14 @@ accents, punctuation and spacing, a partial phrase, and a typo (one edit in a wo
 two in a longer one). With an embedding provider they are also matched by meaning: tagging a dimension
 `#(index)` is what allows its values to be sent to that provider, and `fcj.valueEmbeddings: false` keeps
 them on the server. A dimension no one tagged `#(index)` has no stored values to match.
+
+An `#(index)` dimension of a joined source is also read through a served source that joins it, when
+the package does not serve the joined source itself: `run: obs -> { group_by: species.species_name }`.
+Only the joining source's gate decides that read, as for a query, so a lock on `species` does not keep
+its values out of the index, or away from the embedding provider, once an ungated `obs` joins it. A
+source whose rows are split by a given is read once for each key `dimensionValues.givens` lists, and
+those values are embedded too. To keep a value off the provider, leave its dimension untagged, or set
+`fcj.valueEmbeddings: false`.
 
 Reads run one at a time, at most 60 seconds each and 5 minutes for the whole build. A read the server
 refuses because it is at `PUBLISHER_QUERY_MAX_CONCURRENT`, one that times out, and one the 5 minutes did
