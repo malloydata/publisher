@@ -70,6 +70,7 @@ import {
    ManifestEntry,
    ManifestReference,
    RefusedSource,
+   SourceFailure,
 } from "../domain/types";
 import {
    BuildRunFailedError,
@@ -468,6 +469,18 @@ function runQueryContext(run: RunScope): QueryContext {
       // Always set, so a run's statements group in query history.
       runId: opts.runContext?.runId ?? id,
    };
+}
+
+/**
+ * Whether the package the run builds serves an older model than its files
+ * (its last reload refused them), which a plan derived from those files is
+ * not the package's, as for a connection edit's re-derivation. A version's
+ * files never change.
+ */
+function servesOlderModel(run: RunScope, target: RunTarget): () => boolean {
+   return () =>
+      target.versionId === undefined &&
+      target.environment.getRefusedReloads().has(run.packageName);
 }
 
 /** What a run's failure handling reads, set as the run goes. */
@@ -1445,6 +1458,7 @@ export class MaterializationService {
                state,
             ),
          );
+         await this.replanWhereDefinitionChanged(run, target, built.failures);
          // The warehouse may have moved since the package's plan was
          // derived (a `name=` schema created after the load): a source this
          // run's plan built that the package's plan refused would serve
@@ -1469,6 +1483,13 @@ export class MaterializationService {
             // Each source's reason on the failed run's manifest, as a
             // committed run names them.
             const failed = failedRunManifestOf(err);
+            if (failed && state.target) {
+               await this.replanWhereDefinitionChanged(
+                  run,
+                  state.target,
+                  failed.failures,
+               );
+            }
             if (failed) {
                // failedRunManifestOf found it on an error that carries one.
                const relative = packageRelativeRun(
@@ -2158,16 +2179,43 @@ export class MaterializationService {
       target: RunTarget,
    ): Promise<void> {
       try {
-         // A plan derived from files the package's last reload refused is
-         // not the package's, as for a connection edit's re-derivation.
          await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs, {
-            isStale: () =>
-               target.versionId === undefined &&
-               target.environment.getRefusedReloads().has(run.packageName),
+            isStale: servesOlderModel(run, target),
          });
       } catch (err) {
          logger.warn(
             "Could not re-derive the build plan for the sources a run built that it refused",
+            {
+               packageName: run.packageName,
+               code: errorCodeOf(err),
+            },
+         );
+      }
+   }
+
+   /**
+    * See {@link RunTarget.pkg}'s `replanWhereDefinitionChanged`, for the
+    * sources `failures` reports `definition_changed`. Before the run
+    * settles, so a host that reads the plan on its answer reads the
+    * addresses those sources compile to now. Never changes the run's
+    * answer: each stays `definition_changed`.
+    */
+   private async replanWhereDefinitionChanged(
+      run: RunScope,
+      target: RunTarget,
+      failures: Readonly<Record<string, SourceFailure>>,
+   ): Promise<void> {
+      const dispatched = Object.values(failures)
+         .filter((failure) => failure.code === "definition_changed")
+         .map((failure) => failure.sourceEntityId);
+      if (dispatched.length === 0) return;
+      try {
+         await target.pkg.replanWhereDefinitionChanged?.(dispatched, {
+            isStale: servesOlderModel(run, target),
+         });
+      } catch (err) {
+         logger.warn(
+            "Could not re-derive the build plan for the sources a run found compiling to other addresses",
             {
                packageName: run.packageName,
                code: errorCodeOf(err),
