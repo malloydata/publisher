@@ -57,8 +57,14 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 
 ## 3. Operators
 
-Nothing operators do changes.
+### Configuration that fails at load
+
+| Configured | 0.23.x | 0.24.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `managed: true` on a connection whose `type` is not `ducklake` | Loaded; raw SQL on it ran only as a single `SELECT`, while builds treated it as unmanaged | The connection is refused when its configuration loads, naming it and its type: the environment's load fails (`/status` `loadErrors`), and an API create or update is refused | Remove `managed`, or set it to `false` | #2423 |
 
 ## 4. Check before you upgrade
 
-1. **Update clients** for the values in [section 2](#2-api-clients-and-hosts).
+1. **Find `managed: true` on a connection that is not DuckLake** in `publisher.config.json` and in
+   what your control plane sends: `jq '.environments[].connections[]? | select(.managed == true and .type != "ducklake") | .name' publisher.config.json`.
+2. **Update clients** for the values in [section 2](#2-api-clients-and-hosts).

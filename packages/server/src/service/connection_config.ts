@@ -444,6 +444,15 @@ function validateConnectionShape(
       validateProxyShape(connection, connection.proxy);
    }
 
+   // `managed` serves a DuckLake catalog of its own tables. On another type,
+   // raw SQL would be gated as managed while builds treated it as unmanaged.
+   if (connection.managed === true && connection.type !== "ducklake") {
+      throw new Error(
+         `Connection '${connection.name}' sets managed: true, which only a DuckLake connection takes; ` +
+            `it is type '${connection.type}'. Remove managed, or set it to false.`,
+      );
+   }
+
    // A direct connection's sslmode, when set, replaces the deployment
    // PGSSLMODE. A connectionString carries its own sslmode, so alongside one
    // the field is ignored; warn once per config load.

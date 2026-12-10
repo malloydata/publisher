@@ -10933,7 +10933,9 @@ components:
             `ducklakeConnection.readableSchemas` lists, so a SELECT reads only
             those schemas' files; another schema's files, and any other object
             in the bucket, are unsigned (403). Absent or false is the
-            pre-existing behavior.
+            pre-existing behavior. Only a `ducklake` connection takes `true`:
+            on any other type the connection is refused when its configuration
+            loads, naming it.
         fingerprint:
           type: string
           description: >
