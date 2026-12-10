@@ -24,6 +24,7 @@ import {
 } from "../../common/codeView";
 import { isEditSearch } from "../../common/documentRoutes";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
 import { PAGE_FRAME_SX } from "../pageFrame";
@@ -35,6 +36,7 @@ function ModelPage() {
    // package's route carries (`/<env>/<pkg>/<version>/<path>`). The listing
    // is asked for on every route (the splat route does too, so it is shared).
    const route = usePackageRoute({ always: true });
+   const watched = useWatchedEnvironment(params.environmentName);
    const { path: modelPath, versionId, versionSegment, writable } = route;
    const routerClick = useRouterClickHandler();
    const { server } = useServer();
@@ -141,7 +143,7 @@ function ModelPage() {
 
    if (modelPath?.endsWith(".malloy") && isCodeSearch(search)) {
       // The Code view's own read, never the Model view's: see `codeViewRead`.
-      const read = codeViewRead(route);
+      const read = codeViewRead({ ...route, watched });
       const environmentName = params.environmentName;
       const packageName = params.packageName;
       return (

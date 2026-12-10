@@ -11,23 +11,33 @@ import {
 } from "./codeView";
 
 describe("codeViewRead", () => {
-   it("waits for the version listing", () => {
-      expect(codeViewRead({ listed: false, writable: false })).toEqual({
-         ready: false,
-         includeHiddenFilesAndSources: false,
-      });
+   it("waits for the version listing and the watch status", () => {
+      expect(
+         codeViewRead({ listed: false, writable: false, watched: true }),
+      ).toEqual({ ready: false, includeHiddenFilesAndSources: false });
+      expect(
+         codeViewRead({ listed: true, writable: true, watched: undefined }),
+      ).toEqual({ ready: false, includeHiddenFilesAndSources: false });
    });
 
-   it("reads hidden text only for a package whose files may be written", () => {
-      expect(codeViewRead({ listed: true, writable: true })).toEqual({
-         ready: true,
-         includeHiddenFilesAndSources: true,
-      });
-      // A published version, or a listing that failed.
-      expect(codeViewRead({ listed: true, writable: false })).toEqual({
-         ready: true,
-         includeHiddenFilesAndSources: false,
-      });
+   it("reads hidden text only for an unversioned package in the watched environment", () => {
+      expect(
+         codeViewRead({ listed: true, writable: true, watched: true }),
+      ).toEqual({ ready: true, includeHiddenFilesAndSources: true });
+   });
+
+   it("does not read hidden text for an unversioned package that is not watched", () => {
+      // A package installed from a location by an earlier release has no
+      // versions, but the server refuses to write it.
+      expect(
+         codeViewRead({ listed: true, writable: true, watched: false }),
+      ).toEqual({ ready: true, includeHiddenFilesAndSources: false });
+   });
+
+   it("does not read hidden text for a published version or a failed listing", () => {
+      expect(
+         codeViewRead({ listed: true, writable: false, watched: true }),
+      ).toEqual({ ready: true, includeHiddenFilesAndSources: false });
    });
 });
 

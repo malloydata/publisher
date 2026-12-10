@@ -164,8 +164,9 @@ is a Console convenience.
   header, and every report page a **View code** button. The Code view (`?view=code`) shows the
   file's text, read-only and highlighted. Each `import` path links to that file's Code view, and
   `?source=<name>` scrolls to that source's declaration and marks it. It shows the files and text the
-  package's `index.malloy` hides only for a package you can edit: one in watch mode, with no
-  published versions. A published version shows only what it publishes, and a hidden file there says
+  package's `index.malloy` hides only for a package you can edit: one with no published
+  versions, in the environment the server watches (`--watch-env`). A package with no versions that
+  is not watched shows only what it publishes. A published version shows only what it publishes, and a hidden file there says
   it is not on the published surface. The Code view runs nothing.
 - **Read a legacy notebook** — a `.malloynb` in a package renders as a linear report: its markdown,
   and its query cells run inline, including `# dashboard` views (KPI tiles + nested charts). The

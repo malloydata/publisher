@@ -30,20 +30,31 @@ export const withoutCodeView = (search: string): string => {
 };
 
 /**
- * How the Code view reads its file's text, from the package route. It waits
- * for the version listing, since until then whether the package may be
- * written is unknown. It asks for the text the package's surface hides
- * (`includeHiddenFilesAndSources`) only for a package whose files may be
- * written: an unversioned, watch-mounted package, where the reader is the
- * package's author. A published version shows only what it publishes.
+ * How the Code view reads its file's text. It waits until it knows whether
+ * the package is being edited locally: the version listing and the server's
+ * watch status. It asks for the text the package's surface hides
+ * (`includeHiddenFilesAndSources`) only for a package that has no versions and
+ * sits in the environment the server watches, which mounts the package from
+ * its source folder, so the reader is the package's author. A package with no
+ * versions that is not watched (one installed from a location by an earlier
+ * release, say) is not editable, and shows only what it publishes, as a
+ * published version does. If the watch status cannot be read, it is taken as
+ * not watched.
  */
-export function codeViewRead(route: { listed: boolean; writable: boolean }): {
+export function codeViewRead(route: {
+   listed: boolean;
+   writable: boolean;
+   /** Whether the package's environment is the watched one; undefined until known. */
+   watched: boolean | undefined;
+}): {
    ready: boolean;
    includeHiddenFilesAndSources: boolean;
 } {
+   const ready = route.listed && route.watched !== undefined;
    return {
-      ready: route.listed,
-      includeHiddenFilesAndSources: route.listed && route.writable,
+      ready,
+      includeHiddenFilesAndSources:
+         ready && route.writable && route.watched === true,
    };
 }
 
