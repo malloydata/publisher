@@ -1029,3 +1029,12 @@ test('a rate axis starts near the lowest score, so 84% to 98% is not a flat line
   assert.deepEqual([0, 1, 2].map((i) => xAnchor(i, 3)), ['start', 'middle', 'end'])
   assert.equal(xAnchor(0, 1), 'middle')
 })
+
+test('a latency line says faster only of a measure that moved', async () => {
+  const { latencySentence, movedBy } = await import('./words.js')
+  assert.equal(movedBy(25, 26), 'same')
+  assert.equal(movedBy(2020, 820), 'faster')
+  assert.equal(movedBy(30, 240), 'slower')
+  assert.equal(latencySentence({ kept: true, label: 'confirmed', before: { p50: 25, p95: 2020 }, after: { p50: 26, p95: 820 } }),
+    'With the stored tables, the slowest 5% got faster, 2.02 s to 0.82 s; the typical query stayed about the same (25 ms to 26 ms).')
+})

@@ -1755,10 +1755,12 @@ function runStory(d, w, story) {
     out.push(h('li', {}, LATENCY_GOAL))
     if (w.options_scored) out.push(h('li', {}, `It scored ${plural(w.options_scored, 'set of tables', 'sets of tables')}: ${w.options_faster} predicted to make at least one query faster${w.options_over_budget ? `, ${w.options_over_budget} over the build budget` : ''}. `, link('latency', null, 'The Latency page'), ' lists each with its build time and why it was chosen or not.'))
   }
-  const cands = arr(w.candidates).filter((c) => c.candidate_id)
+  // The kept candidate first, marked kept: a reader who opens a run from the Overview and clicks its first candidate
+  // lands on the change it kept, not on a try it rejected.
+  const cands = arr(w.candidates).filter((c) => c.candidate_id).map((c, i) => ({ c, i })).sort((x, y) => Number(isKept(y.c)) - Number(isKept(x.c)) || x.i - y.i).map((x) => x.c)
   for (const c of cands) {
     const why = candidateWhy(c, candidateStory(c.candidate_id, story))
-    out.push(h('li', {}, link('candidate', c.candidate_id, c.title), ': ', why || [status(c.status, candidateStatus(c)), '.'], effectWithTokens(c) ? ` ${c.kind === 'latency' ? 'Predicted or measured, before and with it' : 'Questions right before and with it'}: ${effectWithTokens(c)}.` : '', c.pr_url ? [' ', prLink(c), '.'] : ''))
+    out.push(h('li', {}, isKept(c) ? [status(c.status, 'kept'), ' '] : null, link('candidate', c.candidate_id, c.title), ': ', why || [status(c.status, candidateStatus(c)), '.'], effectWithTokens(c) ? ` ${c.kind === 'latency' ? 'Predicted or measured, before and with it' : 'Questions right before and with it'}: ${effectWithTokens(c)}.` : '', c.pr_url ? [' ', prLink(c), '.'] : ''))
   }
   const improved = arr(w.kinds).some((k) => String(k.kind).startsWith('improve_'))
   if (improved && !cands.length) out.push(h('li', {}, 'It was an improve run, and it ', b2('tried no candidate'), '. The timeline below shows how far it got.'))

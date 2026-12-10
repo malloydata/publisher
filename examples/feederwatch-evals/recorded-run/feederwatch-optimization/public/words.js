@@ -1266,15 +1266,31 @@ export function qualitySentence(c, what = null) {
  * A latency pair's lead (one latencyPairs entry): "Stored tables made queries faster: typical 0.10 s to 0.01 s,
  * slowest 5% 1.85 s to 0.40 s." Null with no pair.
  */
+/** How much a time must change to count as moved, not noise: a fifth either way. */
+export const MOVED_RATIO = 1.2
+/** "faster", "slower" or "same": whether a time moved by at least MOVED_RATIO. */
+export function movedBy(beforeMs, afterMs) {
+  if (beforeMs == null || afterMs == null || beforeMs <= 0 || afterMs <= 0) return 'same'
+  return afterMs * MOVED_RATIO <= beforeMs ? 'faster' : afterMs >= beforeMs * MOVED_RATIO ? 'slower' : 'same'
+}
 export function latencySentence(p) {
   if (!p) return null
   const to = (b, a) => { const t = timesShown(b, a); return t ? `${t[0]} to ${t[1]}` : `${secs(b)} to ${secs(a)}` }
   const typical = to(p.before.p50, p.after.p50)
   const hasSlow = p.before.p95 != null && p.after.p95 != null
   const slow = hasSlow ? `, slowest 5% ${to(p.before.p95, p.after.p95)}` : ''
-  const noFaster = sameShown(p.before.p50, p.after.p50) && (!hasSlow || sameShown(p.before.p95, p.after.p95))
+  const typMove = movedBy(p.before.p50, p.after.p50), slowMove = hasSlow ? movedBy(p.before.p95, p.after.p95) : 'same'
+  const noFaster = (sameShown(p.before.p50, p.after.p50) || typMove === 'same') && (!hasSlow || sameShown(p.before.p95, p.after.p95) || slowMove === 'same')
   if (p.kept && noFaster) return `Stored tables kept the same answers, and query times did not change: typical ${typical}${slow}.`
-  if (p.kept) return `Stored tables made queries faster: typical ${typical}${slow}.`
+  // Say faster only of a measure that moved: one that moved by less than MOVED_RATIO is "about the same".
+  if (p.kept && typMove === 'faster' && (slowMove === 'faster' || !hasSlow)) return `Stored tables made queries faster: typical ${typical}${slow}.`
+  if (p.kept) {
+    const said = (name, move, b, a) => move === 'same' ? `${name} stayed about the same (${to(b, a)})` : `${name} got ${move}, ${to(b, a)}`
+    const parts = [said('the typical query', typMove, p.before.p50, p.after.p50)]
+    if (hasSlow) parts.push(said('the slowest 5%', slowMove, p.before.p95, p.after.p95))
+    const lead = parts.sort((x, y) => Number(/about the same/.test(x)) - Number(/about the same/.test(y)))
+    return `With the stored tables, ${lead.join('; ')}.`
+  }
   const why = /refused/.test(p.label) ? 'a query was refused' : /changed/.test(p.label) ? 'an answer changed' : 'it is not decided yet'
   return `Not kept because ${why}, though the typical query went from ${typical}.`
 }
