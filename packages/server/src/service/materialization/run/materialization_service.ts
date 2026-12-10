@@ -902,7 +902,10 @@ export class MaterializationService {
          versions,
          orchestrated,
          buildInstructions,
+         sourceNames,
       } = await this.resolveRunTarget(environmentName, packageName, options);
+      // The names it builds, as the plan names them.
+      options = { ...options, sourceNames };
 
       // The slot the run holds while it is active. An auto-run of a `scope:
       // package` package writes the tables every version shares, so one runs
@@ -1076,14 +1079,16 @@ export class MaterializationService {
       const extractPlan = pkg.getExtractPlan?.() ?? [];
       // A standalone run of named sources builds only what it names: a name
       // the package does not declare would build nothing and read as done.
-      if (!orchestrated && options.sourceNames?.length) {
-         refuseUnknownSourceNames(
-            options.sourceNames,
-            pkg.getBuildPlan(),
-            extractPlan,
-            packageName,
-         );
-      }
+      // A persisted view or query may be named as its author wrote it.
+      const sourceNames =
+         !orchestrated && options.sourceNames?.length
+            ? declaredSourceNames(
+                 options.sourceNames,
+                 pkg.getBuildPlan(),
+                 extractPlan,
+                 packageName,
+              )
+            : options.sourceNames;
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
          // edit re-derives it (build_plan_connection_refresh.spec.ts), and so
@@ -1161,6 +1166,7 @@ export class MaterializationService {
          versions,
          orchestrated,
          buildInstructions,
+         sourceNames,
       };
    }
 
@@ -2835,39 +2841,61 @@ export function incompatibleTablesOf(
 }
 
 /**
- * Refuse (400) a standalone run's `sourceNames` that name nothing the
- * package declares: a planned or refused source of its build plan, or an
- * extract's query. Not checked while the plan is unavailable, which the run
- * reports itself.
+ * A standalone run's `sourceNames` as its build plan names them: each a
+ * planned or refused source of its build plan, an extract's query, or a
+ * persisted view's or query's name as its author wrote it (`r2 -> v`, `mq`;
+ * `authorName`), which is read as its build source's name. Refuses (400)
+ * any name the package does not declare. Not checked while the plan is
+ * unavailable, which the run reports itself.
  */
-function refuseUnknownSourceNames(
+function declaredSourceNames(
    sourceNames: readonly string[],
    plan: {
-      sources?: Readonly<Record<string, { name: string }>>;
+      sources?: Readonly<Record<string, { name: string; authorName?: string }>>;
       refusedSources?: Readonly<Record<string, { name: string }>>;
    } | null,
    extracts: readonly { queryName: string }[],
    packageName: string,
-): void {
-   if (!plan) return;
-   const known = new Set<string>([
-      ...Object.values(plan.sources ?? {}).map((s) => s.name),
-      ...Object.values(plan.refusedSources ?? {}).map((s) => s.name),
-      ...extracts.map((e) => e.queryName),
-   ]);
-   const unknown = [...new Set(sourceNames)].filter((n) => !known.has(n));
-   if (unknown.length === 0) return;
-   throw new BadRequestError(
-      `sourceNames names ${unknown.length === 1 ? "a source" : "sources"} package ${packageName} does not declare: ${unknown.map((n) => `"${n}"`).join(", ")}. Name a persist, #(materialize) or rollup source of its build plan, or an extract's query.`,
-   );
+): string[] {
+   if (!plan) return [...sourceNames];
+   /** Each name a caller may write, to the name the run builds by. */
+   const named = new Map<string, string>();
+   for (const s of Object.values(plan.sources ?? {})) {
+      named.set(s.name, s.name);
+      if (s.authorName !== undefined) named.set(s.authorName, s.name);
+   }
+   for (const s of Object.values(plan.refusedSources ?? {})) {
+      named.set(s.name, s.name);
+      const author = authorNameOfBuildSource(s.name);
+      if (author !== undefined && !named.has(author)) named.set(author, s.name);
+   }
+   for (const e of extracts) named.set(e.queryName, e.queryName);
+   const unknown = [...new Set(sourceNames)].filter((n) => !named.has(n));
+   if (unknown.length > 0) {
+      throw new BadRequestError(
+         `sourceNames names ${unknown.length === 1 ? "a source" : "sources"} package ${packageName} does not declare: ${unknown.map((n) => `"${n}"`).join(", ")}. Name a persist, #(materialize) or rollup source of its build plan, a persisted view or query as its author wrote it, or an extract's query.`,
+      );
+   }
+   return [...new Set(sourceNames.map((n) => named.get(n)!))];
+}
+
+/**
+ * The author's name of a persisted view's or query's generated build source
+ * (`tq__v1__view` → `tq -> v1`, `q1__query` → `q1`), as `authorName` names
+ * it; undefined for any other name.
+ */
+function authorNameOfBuildSource(name: string): string | undefined {
+   const view = /^(.+)__(.+)__view$/.exec(name);
+   if (view) return `${view[1]} -> ${view[2]}`;
+   return /^(.+)__query$/.exec(name)?.[1];
 }
 
 /**
  * Of `prior` (the most recent manifest's entries), those a run of named
  * sources leaves as they are: not carried or rebuilt by its instructions,
- * not an extract it builds, and still at an address the package plans (a
- * source of its build plan, or an extract it declares), so nothing it no
- * longer declares is carried.
+ * not an extract it builds, and still at an address the package plans and
+ * does not refuse (a source of its build plan, or an extract it declares),
+ * so nothing it no longer declares, or now refuses, is carried.
  */
 function untouchedEntries(
    prior: Readonly<Record<string, ManifestEntry>>,
@@ -2881,10 +2909,15 @@ function untouchedEntries(
       ...instructions.map((i) => i.sourceEntityId),
       ...extracts.map((e) => e.planned.sourceEntityId),
    ]);
+   // A source the plan holds but also refuses (a rollup refused for its
+   // gate stays in `sources`): a full run would not carry its table, so
+   // neither does this.
+   const plan = target.pkg.getBuildPlan();
+   const refused = plan?.refusedSources ?? {};
    const planned = new Set<string>([
-      ...Object.values(target.pkg.getBuildPlan()?.sources ?? {}).map(
-         (s) => s.sourceEntityId,
-      ),
+      ...Object.entries(plan?.sources ?? {})
+         .filter(([sourceID]) => !(sourceID in refused))
+         .map(([, s]) => s.sourceEntityId),
       ...(target.pkg.getExtractPlan?.() ?? []).map((e) => e.sourceEntityId),
    ]);
    return Object.fromEntries(

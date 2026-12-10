@@ -63,6 +63,10 @@ export interface ExtractEnvironment {
    ): Promise<string | undefined>;
    /** Rewrite one file of a package in place, as an origin's data changes. */
    writeFile(name: string, file: string, text: string): void;
+   /** Reload package `name` from its files, as `?reload=true` does. */
+   reload(name: string): Promise<void>;
+   /** Package `name`'s build plan as its load derived it. */
+   buildPlan(name: string): Promise<ReturnType<Package["getBuildPlan"]>>;
    /** Run `query` in `model` of package `name`, as the package serves it now. */
    run(
       name: string,
@@ -295,6 +299,10 @@ export async function openExtractEnvironment(options: {
       },
       build: (name, options) =>
          runToSettled(service, repo, "e1", name, undefined, options),
+      reload: async (name) => {
+         await env!.getPackage(parsePackageName(name), true);
+      },
+      buildPlan: async (name) => (await packageOf(name)).getBuildPlan(),
       async refusals(name) {
          const pkg = await packageOf(name);
          const refused = Object.values(
