@@ -47,10 +47,17 @@ export function isReservedRoute(route: string): boolean {
  * only for a policy gate that must survive being imported.
  */
 export function ownModelAnnotations(modelDef: ModelDef): AnnotationsDef {
-   return foldModelAnnotations(
-      modelDef,
-      (id) => id === modelDef.modelID || id.startsWith("internal://"),
-   );
+   return foldModelAnnotations(modelDef, (id) => isOwnDocument(modelDef, id));
+}
+
+/**
+ * Whether a model id or a note's `at.url` names the document `modelDef` was
+ * compiled from: its own `modelID`, or one of Malloy's URL-less compiles (a
+ * `.malloynb`'s cells). Every import resolves to a real URL and is excluded;
+ * a renamed internal scheme fails safe, as "not this document".
+ */
+export function isOwnDocument(modelDef: ModelDef, url: string): boolean {
+   return url === modelDef.modelID || url.startsWith("internal://");
 }
 
 /**
@@ -136,8 +143,7 @@ export function ownModelNoteObjects(modelDef: ModelDef): AnnotationNote[] {
    // `modelID` would find nothing on a notebook. This is an allowlist: every
    // import resolves to a real URL and is excluded, and a renamed internal
    // scheme (malloy's `isInternalURL`) fails safe — tags dropped, not folded in.
-   const isSameDocument = (id: string) =>
-      id === modelDef.modelID || id.startsWith("internal://");
+   const isSameDocument = (id: string) => isOwnDocument(modelDef, id);
 
    const seen = new Set<string>();
    const notes: AnnotationNote[] = [];

@@ -34,9 +34,9 @@ function count(result: unknown): number | undefined {
    return rows.data?.array_value?.[0]?.record_value?.[0]?.number_value;
 }
 
-describe("a gate written in an importer against a renamed given", () => {
-   usePackageLoadPool();
+usePackageLoadPool();
 
+describe("a gate written in an importer against a renamed given", () => {
    it("#(authorize) admits the caller whose renamed given matches, and denies the rest", async () => {
       const loaded = await loadTempPackage({
          "a.malloy": DECLARING,
@@ -104,6 +104,70 @@ source: t is plain extend {}
          await expect(
             model.runQuery(unrecordedAudit(), {
                query: "run: t -> { aggregate: c }",
+            }),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+      } finally {
+         await loaded.cleanup();
+      }
+   });
+});
+
+describe("an imported gate on a given the importer renames", () => {
+   const GATED = `##! experimental.givens
+given: G :: string
+#(authorize) 'admin' = $G
+source: s is ${ROWS} extend { measure: c is count() }
+source: open is ${ROWS} extend { measure: c is count() }
+`;
+
+   it("loads the package, serves the other sources, and denies the gated source to every caller", async () => {
+      const loaded = await loadTempPackage({
+         "a.malloy": GATED,
+         "m.malloy": `##! experimental.givens
+import {s, open, H is G} from 'a.malloy'
+
+source: mine is open extend {}
+`,
+      });
+      try {
+         const importer = loaded.pkg.getModel("m.malloy")!;
+         expect(importer.getCompilationError()).toBeUndefined();
+         expect(
+            (loaded.pkg.getPackageMetadata().warnings ?? [])
+               .filter((w) => w.code === "row-level-gate-unexpressible")
+               .map((w) => [w.subject, w.model]),
+         ).toEqual([["s", "m.malloy"]]);
+
+         for (const query of [
+            "run: open -> { aggregate: c }",
+            "run: mine -> { aggregate: c }",
+         ]) {
+            const run = await importer.runQuery(unrecordedAudit(), { query });
+            expect(count(run.result)).toBe(4);
+         }
+         for (const givens of [{ H: "admin" }, { H: "nobody" }, {}] as Record<
+            string,
+            string
+         >[]) {
+            await expect(
+               importer.runQuery(unrecordedAudit(), {
+                  query: "run: s -> { aggregate: c }",
+                  givens,
+               }),
+            ).rejects.toBeInstanceOf(AccessDeniedError);
+         }
+
+         // The declaring file still enforces its own gate.
+         const declaring = loaded.pkg.getModel("a.malloy")!;
+         const admitted = await declaring.runQuery(unrecordedAudit(), {
+            query: "run: s -> { aggregate: c }",
+            givens: { G: "admin" },
+         });
+         expect(count(admitted.result)).toBe(4);
+         await expect(
+            declaring.runQuery(unrecordedAudit(), {
+               query: "run: s -> { aggregate: c }",
+               givens: { G: "nobody" },
             }),
          ).rejects.toBeInstanceOf(AccessDeniedError);
       } finally {

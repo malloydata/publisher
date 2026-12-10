@@ -22,6 +22,7 @@ import {
 import * as Malloy from "@malloydata/malloy-interfaces";
 import {
    annotationTexts,
+   isOwnDocument,
    modelAnnotations,
    notePositionKey,
    ownLevelNotes,
@@ -460,11 +461,16 @@ export function extractSourcesFromModelDef(
             ownNotesByRoute.set(route, notesForRoute);
             // The gate itself is still read by text below: it genuinely
             // applies to an inheriting entry point; only the diagnostic
-            // signal uses attribution.
+            // signal uses attribution. A note written in another file was
+            // validated by that file's own load; here it is inherited, so a
+            // gate this model's scope cannot compile (a given the import
+            // renamed) denies this entry point instead of failing the load.
             attributedOwnNotesByRoute.set(
                route,
                notesForRoute.filter(
-                  (note) => authorizeNoteDeclaredBy.get(note) === struct,
+                  (note) =>
+                     authorizeNoteDeclaredBy.get(note) === struct &&
+                     isOwnDocument(modelDef, note.at.url),
                ),
             );
          }
