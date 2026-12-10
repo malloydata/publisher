@@ -133,7 +133,7 @@ describe("a rollup's name= places its table", () => {
          'has namespace="analytics", which is retired: write name="analytics.by_category" in its place.',
       );
       expect(message).toContain(
-         "the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves",
+         "the table is renamed and rebuilt once under the new name, and an auto-run reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): never after a host-instructed run, nor while another run names it",
       );
    });
 

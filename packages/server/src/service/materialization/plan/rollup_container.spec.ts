@@ -21,7 +21,7 @@ describe("one container rule for every stored mechanism", () => {
       expect(
          readRollupContainer({ namespace: c, grain: ["category"] }),
       ).toEqual({
-         retiredKey: `has namespace="${c}", which is retired: write name="${c}.by_category" in its place. A name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves`,
+         retiredKey: `has namespace="${c}", which is retired: write name="${c}.by_category" in its place. A name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed and rebuilt once under the new name, and an auto-run reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): never after a host-instructed run, nor while another run names it`,
       });
       expect(readRollupContainer({ name: `${c}.orders` })).toEqual({
          container: c,

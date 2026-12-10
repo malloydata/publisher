@@ -45,8 +45,9 @@ every load. The error names the file, the line and, where there is one, the exac
 | A `query_metadata` property name that is not plain (`cost-center`, `1abc`, nested `a.b`), on any layer | `query-metadata-invalid` | A plain name | `query_metadata.cost-center="x"` → `query_metadata.cost_center="x"` | #2389 |
 
 **The `namespace=` table is renamed.** A `name=` leaf cannot spell the readable name `namespace=`
-gave the table, so after the rewrite the table is rebuilt once under its new name, and the old one is
-dropped once the new one serves (#2381). The other preaggregate rewrites plan the same rollup at the
+gave the table, so after the rewrite the table is rebuilt once under its new name, and an auto-run
+reclaims the old one under [the rename rule](materialization.md#the-rename-rule): never after a
+host-instructed run, nor while another run names it (#2381). The other preaggregate rewrites plan the same rollup at the
 same table name, so nothing rebuilds. The full mapping is in
 [materialization-migration.md](materialization-migration.md#preaggregate).
 
@@ -309,8 +310,8 @@ ledger and the downgrade window.
   twelve-hour margin, so the first refresh from it can miss late rows. If that refresh reports
   `lateRows` (the `incremental-late-rows` warning, `persist-incremental-late-rows` before #2400),
   rebuild the source once.
-- **A `#(rollup)` that used `namespace=`** rebuilds once under its new name, and the old table is
-  dropped once the new one serves (#2381).
+- **A `#(rollup)` that used `namespace=`** rebuilds once under its new name, and an auto-run
+  reclaims the old table under [the rename rule](materialization.md#the-rename-rule) (#2381).
 
 ### Metrics
 
