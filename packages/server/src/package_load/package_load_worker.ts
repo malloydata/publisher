@@ -56,7 +56,11 @@ import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
 import { wholeFileRefusal } from "./source_refusal";
-import { driftRefusals, type DeclaredAt } from "../service/column_record";
+import {
+   columnKey,
+   driftRefusals,
+   type DeclaredAt,
+} from "../service/column_record";
 import {
    compileOrder,
    dataStylesForModel,
@@ -148,6 +152,7 @@ import type {
    CompileServedCopyRequest,
    CompileServedCopyResult,
    ConnectionMetadata,
+   WireDrift,
    ConnectionMetadataRequest,
    ConnectionMetadataResponse,
    LoadPackageError,
@@ -833,6 +838,22 @@ function withDriftRefused<T extends object>(plan: T, drift: Drift): T {
    return drift.refusedIDs.size === 0
       ? plan
       : { ...plan, driftRefused: Object.fromEntries(drift.refusedIDs) };
+}
+
+/** A job's drift for the main thread, when anything drifted. */
+function wireDriftOf(jobId: string): { drift?: WireDrift } {
+   const drift = jobDrift.get(jobId);
+   if (!drift) return {};
+   const columns = (of: Map<string, Set<string>>) =>
+      [...of].flatMap(([table, cs]) => [...cs].map((c) => columnKey(table, c)));
+   const wire: WireDrift = {
+      lost: [...drift.lost],
+      changed: columns(drift.changed),
+      dropped: columns(drift.dropped),
+   };
+   return wire.lost.length + wire.changed.length + wire.dropped.length > 0
+      ? { drift: wire }
+      : {};
 }
 
 /** Forget a job's drift once its outcome is built. */
@@ -2262,6 +2283,7 @@ async function loadPackage(
       protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
       packageMetadata,
       models,
+      ...wireDriftOf(job.requestId),
       replacementMatchedExisting,
       ...(refresh ? { refreshedSchemaKeys: [...refresh.refetched] } : {}),
       fileDigests,

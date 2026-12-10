@@ -805,6 +805,62 @@ function pipelineColumns(struct: FieldLike, pipeline: unknown): string[] {
    return [...keys];
 }
 
+/**
+ * What a compiled query's plan reads of its warehouse: the tables its root
+ * and the joins it uses (`activeJoins`) read, by record key, and the table
+ * columns (`columnKey`) its field paths (`expandedFieldUsage`) reach.
+ * `unresolved` holds a table a path reaches but cannot be followed into to a
+ * column: the caller treats it as read whole (fail closed).
+ */
+export function planReads(
+   root: unknown,
+   fieldPaths: readonly (readonly string[])[],
+   joinPaths: readonly (readonly string[])[],
+): { tables: Set<string>; columns: Set<string>; unresolved: Set<string> } {
+   const tables = new Set<string>();
+   const columns = new Set<string>();
+   const unresolved = new Set<string>();
+   if (!root || typeof root !== "object")
+      return { tables, columns, unresolved };
+   let base = root as FieldLike;
+   const inline = (root as { query?: { structRef?: unknown } }).query
+      ?.structRef;
+   if (base.type === "query_source" && inline && typeof inline === "object") {
+      base = inline as FieldLike;
+   }
+   const own = relationKey(base);
+   if (own) tables.add(own);
+   const joinAt = (path: readonly string[]): FieldLike | undefined => {
+      let struct: FieldLike | undefined = base;
+      for (const step of path) {
+         const fields: FieldLike[] = Array.isArray(struct?.fields)
+            ? (struct!.fields as FieldLike[])
+            : [];
+         struct = fields.find(
+            (f: FieldLike) => f.join !== undefined && (f.as ?? f.name) === step,
+         );
+         if (!struct) return undefined;
+         const key = relationKey(struct);
+         if (key) tables.add(key);
+      }
+      return struct;
+   };
+   for (const path of joinPaths) joinAt(path);
+   for (const path of fieldPaths) {
+      if (path.length === 0) continue;
+      const reached = columnsReached(base, path, new Set());
+      if (reached) {
+         reached.forEach((k) => columns.add(k));
+         continue;
+      }
+      // Into the deepest join the path names, if any, else the root.
+      const at = joinAt(path.slice(0, -1)) ?? joinAt(path) ?? base;
+      const key = relationKey(at);
+      if (key) unresolved.add(key);
+   }
+   return { tables, columns, unresolved };
+}
+
 /** Every field path a compiled expression references. */
 function fieldReferences(expression: unknown): string[][] {
    const out: string[][] = [];

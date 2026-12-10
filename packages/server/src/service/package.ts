@@ -58,8 +58,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 
 import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { findingSeverity, isOnRoute } from "./annotation_reader";
-import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
+import { findingSeverity } from "./annotation_reader";
 import {
    Connection,
    ConnectionRuntime,
@@ -2196,7 +2195,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.dryRun = dryRun;
       pkg.columnRecord = columnRecord;
       pkg.collationChanged = collationChanged ?? [];
-      pkg.gatedFiles = await Package.gatedFilesOf(packagePath, refusals);
       pkg.installRefusals(refusals, outcome);
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
@@ -2667,7 +2665,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private installRefusals(
       refusals: ReadonlyMap<string, LoadFinding[]>,
-      outcome: Pick<LoadPackageOutcome, "models">,
+      outcome: Pick<LoadPackageOutcome, "models" | "drift">,
    ): void {
       this.loadFindings = [...refusals.values()].flat();
       // Its curation refused for drift: nothing may be served uncurated, so
@@ -2699,7 +2697,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                this.environmentName,
                findings,
                wire ? exportedRefusals(wire) : new Set(),
-               this.gatedFiles.get(modelPath),
             );
       }
       // A plan reaching a refused definition is refused when it would run,
@@ -2720,74 +2717,27 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
          return all;
       };
-      // A statement that reads a lost table, or a changed column, through a
-      // join is refused when it would run.
-      const refusedTables = this.loadFindings.flatMap((finding) => {
-         const { connection, table, tableColumn } = finding.detail ?? {};
-         if (!connection || !table || finding.cause === "model_text") return [];
-         return [
-            {
-               connection,
-               table,
-               // A lost table refuses any read of it; a changed or dropped
-               // column, a read of that column.
-               ...(tableColumn ? { column: tableColumn } : {}),
-               finding,
-               environment: this.environmentName,
-            },
-         ];
-      });
+      // A plan that reads a lost table, or a dropped or changed column, of
+      // any table the version reads is refused when it would run, whether
+      // or not a definition reads it (Model.refusedPlanRead).
+      const drift = outcome.drift
+         ? {
+              lost: new Map(outcome.drift.lost),
+              changed: new Set(outcome.drift.changed),
+              dropped: new Set(outcome.drift.dropped),
+              context: {
+                 environment: this.environmentName,
+                 package: this.packageName,
+                 versionId: this.getVersionId(),
+                 cause: "origin" as const,
+                 detectedAt: new Date().toISOString(),
+              },
+           }
+         : undefined;
       for (const model of this.models.values()) {
          model.setRefusedSources(refusedSources);
-         model.setRefusedTables(() => refusedTables);
+         model.setDrift(() => drift);
       }
-   }
-
-   /** The files refused whole whose text declares a gate (see {@link gatedFilesOf}). */
-   private gatedFiles: ReadonlyMap<string, ReadonlyMap<string, string>> =
-      new Map();
-
-   /**
-    * The files a load refused whole whose text carries an `#(authorize)` or
-    * `#(access_filter)` note, read line by line through the registry: no
-    * compiled gate of theirs can be decided, so a query on one answers the
-    * healthy denial, fail closed.
-    */
-   private static async gatedFilesOf(
-      packagePath: string,
-      refusals: ReadonlyMap<string, LoadFinding[]>,
-   ): Promise<Map<string, Map<string, string>>> {
-      const gated = new Map<string, Map<string, string>>();
-      for (const [modelPath, findings] of refusals) {
-         if (!findings.some((f) => f.scope === "model")) continue;
-         let text: string;
-         try {
-            text = await fs.readFile(path.join(packagePath, modelPath), "utf8");
-         } catch {
-            gated.set(modelPath, new Map());
-            continue;
-         }
-         const lines = text.split("\n");
-         if (
-            !lines.some(
-               (line) =>
-                  isOnRoute(line.trim(), AUTHORIZE_ROUTE) ||
-                  isOnRoute(line.trim(), ACCESS_FILTER_ROUTE),
-            )
-         ) {
-            continue;
-         }
-         // A named query's denial names the source it runs on, as the
-         // healthy gate does: each `query: q is base` of the file.
-         const bases = new Map<string, string>();
-         for (const match of text.matchAll(
-            /(?:^|\n)\s*query:\s*([A-Za-z_]\w*)\s+is\s+([A-Za-z_]\w*)/g,
-         )) {
-            bases.set(match[1], match[2]);
-         }
-         gated.set(modelPath, bases);
-      }
-      return gated;
    }
 
    /** See `BuildPlanPackage.extractReaderStored`. */
@@ -5113,9 +5063,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const discoveryStarted = performance.now();
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
-      const gatedFiles = await Package.gatedFilesOf(this.packagePath, refusals);
       this.models = nextModels;
-      this.gatedFiles = gatedFiles;
       this.installRefusals(refusals, outcome);
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);

@@ -279,7 +279,6 @@ read a value you do not know as the status's generic case. Every value the serve
 | `VERSION_REGISTRY_UNBOUND`        | 409                | The environment's version registry is not bound yet, so it cannot publish a version. Retry once the environment is added. |
 | `MODEL_REFUSED`                   | 409                | The query reached a model file a published version's load refused: its database no longer holds what it reads. `loadFinding` says why; it answers again once the cause is fixed and the version reloads. |
 | `SOURCE_REFUSED`                  | 409                | The query reached a source or named query a published version's load refused; the rest of the version serves. `loadFinding` says why. |
-| `LOAD_REFUSED`                    | 404                | The version did not load and serves nothing (its curation was refused); `findings` carry its own finding. |
 | `VERSION_LOAD_REFUSED`            | 422                | A load refused the version whole for its own content: republish to fix; retrying elsewhere fails the same way. |
 | `COLUMN_RECORD_REFUSED`           | 424                | A strict publish was sent a `columnRecord` that disagrees with what it reads, or with the record already accepted for the version. |
 

@@ -12540,9 +12540,6 @@ components:
                 refused (its database no longer holds what it reads); the
                 body's `loadFinding` says why. It answers again once the cause
                 is fixed and the version reloads.
-              * LOAD_REFUSED (404): the version did not load and serves
-                nothing (its curation was refused); the body's `findings`
-                carry its own finding.
               * VERSION_LOAD_REFUSED (422): a load refused its version whole
                 for its own content; republish to fix, since retrying
                 elsewhere fails the same way.
@@ -12594,7 +12591,7 @@ components:
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
             VERSION_REGISTRY_UNBOUND, MODEL_REFUSED, SOURCE_REFUSED,
-            LOAD_REFUSED, VERSION_LOAD_REFUSED, COLUMN_RECORD_REFUSED,
+            VERSION_LOAD_REFUSED, COLUMN_RECORD_REFUSED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE.
         problems:

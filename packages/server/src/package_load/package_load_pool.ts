@@ -446,6 +446,8 @@ export interface LoadPackageOutcome {
    sourceContentSha?: string;
    /** See {@link LoadPackageResult.refused}. */
    refused?: LoadPackageResult["refused"];
+   /** See {@link LoadPackageResult.drift}. */
+   drift?: LoadPackageResult["drift"];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2004,6 +2006,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
          ? { sourceContentSha: result.sourceContentSha }
          : {}),
       ...(result.refused ? { refused: result.refused } : {}),
+      ...(result.drift ? { drift: result.drift } : {}),
    };
 }
 

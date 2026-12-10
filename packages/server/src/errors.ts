@@ -234,9 +234,6 @@ export type ErrorReason =
    // body's `loadFinding` says why. The same query succeeds once the cause is
    // fixed and the package reloads.
    | RefusedPartReason
-   // 404: a version did not load and serves nothing (its curation refused
-   // for drift); the body's `findings` carry its own finding.
-   | "LOAD_REFUSED"
    // 422: a load refused its version whole for its own content (a refused
    // index.malloy, or its own text); the body's `findings` say why.
    // Republish to fix: retrying elsewhere fails the same way.
@@ -3855,7 +3852,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    load_refused: {
       status: 404,
-      reason: "LOAD_REFUSED",
       // A query route answers this: only the package's own finding, as a
       // caller reads it. Every finding, with its detail, is on /status.
       findings: (error) =>

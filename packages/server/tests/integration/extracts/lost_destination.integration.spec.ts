@@ -366,7 +366,9 @@ describe.skipIf(!url)(
                }),
             },
          );
-         expect(plain.status).toBe(409);
+         // Refused whole, nothing compiled decides a gate: the healthy
+         // denial's shape, fail closed.
+         expect(plain.status).toBe(403);
       });
 
       it("places a version every part of which is refused with strict=false as degraded (200, load-nothing-servable)", async () => {

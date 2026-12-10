@@ -25,6 +25,26 @@ import { QueryPrivileges } from "./model_query_request";
 import type { LoadFinding } from "./load_findings";
 import type { ColumnRecord } from "./column_record";
 import { MODEL_RECOMPILE_FAILED, Package } from "./package";
+
+/** A caller past the gates, who hears a refusal a gate would answer first. */
+const PAST_GATES = QueryPrivileges.of({ bypassAuthorize: true });
+
+/**
+ * A file refused whole compiled no gate that could be decided, so a caller
+ * the gates judge hears the healthy denial's shape (fail closed).
+ */
+async function deniedWhole(promise: Promise<unknown>, subject: string) {
+   const error = await promise.then(
+      () => undefined,
+      (e: unknown) => e,
+   );
+   const answer = internalErrorToHttpError(error as Error, { log: false });
+   expect([answer.status, answer.json.reason, answer.json.message]).toEqual([
+      403,
+      "ACCESS_DENIED",
+      `Access denied for source "${subject}".`,
+   ]);
+}
 import { PackageLoadPool } from "../package_load/package_load_pool";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
@@ -162,10 +182,19 @@ function summary(findings: readonly LoadFinding[]): string[] {
    );
 }
 
-async function count(pkg: Package, modelPath: string, source: string) {
-   const result = await pkg.getModel(modelPath)!.runQuery(unrecordedAudit(), {
-      query: `run: ${source} -> { aggregate: c is count() }`,
-   });
+async function count(
+   pkg: Package,
+   modelPath: string,
+   source: string,
+   privileges?: QueryPrivileges,
+) {
+   const result = await pkg
+      .getModel(modelPath)!
+      .runQuery(
+         unrecordedAudit(),
+         { query: `run: ${source} -> { aggregate: c is count() }` },
+         privileges,
+      );
    return (result as unknown as { compactResult: { c: number }[] })
       .compactResult[0].c;
 }
@@ -480,6 +509,72 @@ describe("a tolerant load refuses only what no longer compiles", () => {
       }
    });
 
+   it("refuses a plan reading a dropped column no definition reads, directly or through a join; the rest answers as healthy", async () => {
+      const pkg = await loadLost({
+         "a.malloy": [
+            `source: xs is ${X}`,
+            `source: ys is ${T} extend { join_one: o is xs on id = o.id }`,
+            "",
+         ].join("\n"),
+      });
+      // Nothing the version declares reads `extra`: no definition is refused.
+      expect(summary(pkg.getLoadFindings())).toEqual([]);
+      for (const query of [
+         "run: xs -> { group_by: extra }",
+         "run: ys -> { group_by: o.extra }",
+         "run: ys -> { group_by: name; where: o.extra = 'e1' }",
+      ]) {
+         expect(await expectHealthyParity(pkg, "a.malloy", { query })).toBe(
+            200,
+         );
+         const answer = await refusal(
+            pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), { query }),
+         );
+         expect([answer.status, answer.json.reason]).toEqual([
+            409,
+            "SOURCE_REFUSED",
+         ]);
+         expect(answer.json.loadFinding).toMatchObject({
+            code: "load-compile-failed",
+         });
+         expect(answer.json.loadFinding).not.toHaveProperty("detail");
+      }
+      // A plan that reads none of it answers as healthy.
+      for (const query of [
+         "run: xs -> { group_by: name }",
+         "run: ys -> { aggregate: c is count() }",
+         "run: ys -> { group_by: o.name }",
+      ]) {
+         await pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), { query });
+      }
+   });
+
+   it("matches a lost table by its identity, never by a name another table's contains", async () => {
+      const pkg = await loadLost(
+         {
+            "a.malloy": [
+               `source: rf is ${X}`,
+               "source: n is duckdb.table('data/x.csv.n.csv')",
+               `source: plain is ${T} extend { join_one: r is rf on id = r.id }`,
+               "",
+            ].join("\n"),
+            "data/x.csv.n.csv": CSV,
+         },
+         "gone",
+      );
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-table-missing rf",
+      ]);
+      expect(await count(pkg, "a.malloy", "n")).toBe(2);
+      expect(await count(pkg, "a.malloy", "plain")).toBe(2);
+      const through = await refusal(
+         pkg.getModel("a.malloy")!.runQuery(unrecordedAudit(), {
+            query: "run: plain -> { group_by: r.name }",
+         }),
+      );
+      expect(through.json.loadFinding?.location?.sourceName).toBe("plain");
+   });
+
    it("keeps every later position true: a refused source's file still points at the text as written", async () => {
       const pkg = await loadLost({
          "a.malloy": [
@@ -529,7 +624,10 @@ describe("model-file refusal", () => {
          file: "broken.malloy",
       });
       expect(await count(pkg, "fine.malloy", "f")).toBe(2);
-      const answer = await refusal(count(pkg, "reader.malloy", "r"));
+      await deniedWhole(count(pkg, "reader.malloy", "r"), "r");
+      const answer = await refusal(
+         count(pkg, "reader.malloy", "r", PAST_GATES),
+      );
       expect(answer.status).toBe(409);
       expect(answer.json.reason).toBe("MODEL_REFUSED");
       expect(answer.json.message).toStartWith(
@@ -546,9 +644,10 @@ describe("model-file refusal", () => {
          "model load-compile-failed a.malloy",
       ]);
       expect(pkg.getLoadFindings()[0].location).toBeUndefined();
-      expect((await refusal(count(pkg, "a.malloy", "x"))).json.reason).toBe(
-         "MODEL_REFUSED",
-      );
+      await deniedWhole(count(pkg, "a.malloy", "x"), "x");
+      expect(
+         (await refusal(count(pkg, "a.malloy", "x", PAST_GATES))).json.reason,
+      ).toBe("MODEL_REFUSED");
    });
 });
 
@@ -1457,8 +1556,11 @@ describe("a refused name resolves as the compiler resolves it for the file queri
          "model load-compile-failed m.malloy",
       ]);
       for (const source of ["unreadable", "ok"]) {
-         const answer = await ask(drifted, "m.malloy", source);
-         expect([answer.status, answer.reason]).toEqual([409, "MODEL_REFUSED"]);
+         await deniedWhole(count(drifted, "m.malloy", source), source);
+         expect(
+            (await refusal(count(drifted, "m.malloy", source, PAST_GATES))).json
+               .reason,
+         ).toBe("MODEL_REFUSED");
       }
    });
 
@@ -1573,7 +1675,9 @@ describe("a refused name resolves as the compiler resolves it for the file queri
       expect(healthyDenial.status).toBe(403);
       expect(await denied(drifted)).toEqual(healthyDenial);
       // A named query of it, run by its name: the healthy denial names the
-      // source it runs on, never the query.
+      // source it runs on; with nothing compiled, which source that is
+      // cannot be known, so the denial names the query (still a 403, never
+      // a row or a refusal).
       const byName = async (pkg: Package) => {
          const error = await pkg
             .getModel("m.malloy")!
@@ -1583,10 +1687,15 @@ describe("a refused name resolves as the compiler resolves it for the file queri
       };
       const healthyNamed = await byName(healthy);
       expect(healthyNamed.status).toBe(403);
-      expect(await byName(drifted)).toEqual(healthyNamed);
-      // The file is refused whole and its text declares a gate, so no name
-      // in it can be told ungated from its IR: each answers a 403, fail
-      // closed, never a row.
+      expect(await byName(drifted)).toEqual({
+         ...healthyNamed,
+         json: {
+            ...healthyNamed.json,
+            message: 'Access denied for source "lq".',
+         },
+      });
+      // The file is refused whole, so no name in it can be told ungated:
+      // each answers a 403, fail closed, never a row.
       const ungated = await ask(drifted, "m.malloy", "ungated");
       expect([ungated.status, ungated.reason]).toEqual([403, "ACCESS_DENIED"]);
       expect(ungated.message).toBe('Access denied for source "ungated".');
@@ -1686,8 +1795,10 @@ describe("a published version's manifest bind", () => {
          ),
       ).toEqual([]);
       expect(await count(pkg, "b.malloy", "ok")).toBe(2);
+      await deniedWhole(count(pkg, "a.malloy", "orders"), "orders");
       expect(
-         (await refusal(count(pkg, "a.malloy", "orders"))).json.reason,
+         (await refusal(count(pkg, "a.malloy", "orders", PAST_GATES))).json
+            .reason,
       ).toBe("MODEL_REFUSED");
    });
 });

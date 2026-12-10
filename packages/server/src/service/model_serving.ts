@@ -367,12 +367,10 @@ export interface ModelServingHost {
       subject: string | undefined,
       privileges: QueryPrivileges | undefined,
    ): RefusedPartError | LoadRefusedError | AccessDeniedError | undefined;
-   /** The 409 for a statement that reads a refused table (Model.refusedTableRead). */
-   refusedTableRead(prepared: {
-      sql: string;
-      connectionName: string;
-   }): RefusedPartError | undefined;
-   /** The 409 for a governed plan that reaches a refused definition (Model.refusedReached). */
+   /**
+    * The 409 for a governed plan that reaches a refused definition, or reads
+    * a table or column that drifted (Model.refusedReached).
+    */
    refusedReached(
       runnable: { getPreparedQuery(): Promise<unknown> },
       queryName?: string,
@@ -1392,12 +1390,8 @@ export class ModelServing {
       const runOptions = {
          abortSignal,
          maxRows,
-         beforeExecute: (statement: {
-            sql: string;
-            connectionName: string;
-         }) => {
-            const reads = refused ?? this.host.refusedTableRead(statement);
-            if (reads) throw reads;
+         beforeExecute: () => {
+            if (refused) throw refused;
          },
          usage: statementUsage(queryMetadataInput, this.host.packageName),
          queryMetadata: (connectionName: string | undefined) =>

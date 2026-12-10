@@ -119,7 +119,7 @@ function wording(
 }
 
 /** The findings for one part, one per name it declares (a `run:` gives one). */
-function partFindings(
+export function partFindings(
    part: WireRefusedPart,
    modelPath: string,
    context: LoadContextForFindings,

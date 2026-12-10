@@ -4020,7 +4020,6 @@
       "json": {
         "code": 404,
         "message": "pkg 1.0.0 did not load: every model in it is refused",
-        "reason": "LOAD_REFUSED",
         "findings": [
           {
             "id": "00112233aabbccdd",
@@ -4044,7 +4043,6 @@
         "This package version did not load: nothing in it may be served, because the database no longer holds what its models (or its index.malloy) read. Retrying fails the same way.",
         "get_status names the finding under loadErrors. It loads again once the cause is fixed."
       ],
-      "reason": "LOAD_REFUSED",
       "details": {
         "findings": [
           {
@@ -4068,7 +4066,6 @@
         "This package version did not load: nothing in it may be served, because the database no longer holds what its models (or its index.malloy) read. Retrying fails the same way.",
         "get_status names the finding under loadErrors. It loads again once the cause is fixed."
       ],
-      "reason": "LOAD_REFUSED",
       "details": {
         "findings": [
           {

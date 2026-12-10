@@ -69,7 +69,12 @@ import {
    deserializeError,
 } from "../package_load/package_load_pool";
 import { compileServedCopyOnWorker } from "../package_load/served_copy_compile";
-import type { SerializedModel } from "../package_load/protocol";
+import type {
+   SerializedModel,
+   WireRefusedPart,
+} from "../package_load/protocol";
+import { lostTableCode, planReads } from "./column_record";
+import { partFindings, type LoadContextForFindings } from "./load_refusals";
 import { decodeSerializedModel } from "../package_load/protocol_decode";
 import { BuildManifest } from "./materialization/domain/types";
 import {
@@ -554,7 +559,6 @@ export class Model {
            model?: LoadFinding;
            parts: ReadonlyMap<string, LoadFinding>;
            exported: ReadonlySet<string>;
-           fileGated?: ReadonlyMap<string, string>;
         }
       | undefined;
    /** Why the reader refused this linear report's cells; the model itself still compiled and serves. */
@@ -2877,12 +2881,6 @@ export class Model {
       findings: readonly LoadFinding[],
       /** The refused names this file's exports reached, which a caller may be told of. */
       exported: ReadonlySet<string> = new Set(),
-      /**
-       * For a file refused whole whose text declares a gate: the source each
-       * named query of it runs on (empty when it has none); undefined when
-       * it declares no gate.
-       */
-      fileGated?: ReadonlyMap<string, string>,
    ): void {
       const parts = new Map<string, LoadFinding>();
       let model: LoadFinding | undefined;
@@ -2900,7 +2898,6 @@ export class Model {
          ...(model ? { model } : {}),
          parts,
          exported,
-         ...(fileGated ? { fileGated } : {}),
       };
    }
 
@@ -2920,19 +2917,17 @@ export class Model {
    ): RefusedPartError | LoadRefusedError | AccessDeniedError | undefined {
       const refusals = this.refusals;
       if (!refusals?.model) return undefined;
-      // A file refused whole has no compiled gates to decide: one that
-      // declares a gate answers every caller the healthy denial, byte for
-      // byte, so what it holds never leaks (fail closed).
-      if (refusals.fileGated && !privileges?.bypassAuthorize && subject) {
-         return AccessDeniedError.forSource(
-            refusals.fileGated.get(subject) ?? subject,
-            "lock",
-         );
-      }
       // Refused with its package (its curation): a query hears what it hears
       // of a package that is not there, never which files exist.
       if (refusals.model.scope === "package") {
          return new LoadRefusedError([refusals.model]);
+      }
+      // A file refused whole compiled nothing, so no gate of it (its own,
+      // or one it inherits through an import) can be decided: every caller
+      // the gates would judge hears the healthy denial's shape, so what it
+      // holds never leaks (fail closed). Past the gates, its refusal.
+      if (subject && !privileges?.bypassAuthorize) {
+         return AccessDeniedError.forSource(subject, "lock");
       }
       return new RefusedPartError(refusals.model, {
          environment: refusals.environment,
@@ -2954,8 +2949,8 @@ export class Model {
       /** A named query of the model run by its name, refused by that name. */
       queryName?: string,
    ): Promise<RefusedPartError | undefined> {
-      const refused = this.refusedSources?.();
-      if (!refused || refused.size === 0) return undefined;
+      const refused = this.refusedSources?.() ?? new Map();
+      if (refused.size === 0 && !this.drift?.()) return undefined;
       const named =
          queryName !== undefined
             ? this.refusals?.parts.get(queryName)
@@ -2973,8 +2968,8 @@ export class Model {
          return undefined;
       }
       // The definition the query runs on, and the bases it extends: a join
-      // it never reads refuses nothing (`refusedTableRead` judges the
-      // statement it would run).
+      // it never reads refuses nothing (`refusedPlanRead` judges what the
+      // plan reads).
       const ids = new Set<string>();
       const contents = (view.modelDef ?? this.modelDef)?.contents ?? {};
       const follow = (node: unknown, depth = 0) => {
@@ -3011,52 +3006,113 @@ export class Model {
             });
          }
       }
-      return undefined;
+      return this.refusedPlanRead(view, planSubject(view, queryName));
    }
 
    /**
-    * The refusal (409) for the statement a query would run when it reads a
-    * table the load found lost, or a changed column of one, through a join
-    * or anything else its root does not declare: read from the statement,
-    * so a join it never reads refuses nothing.
+    * The refusal (409) for a compiled plan that reads what drifted under the
+    * version: a table the load found lost (its root's or a join's it uses),
+    * or a column dropped or changed, whether or not a definition of the
+    * version reads it. Read from the plan's own reads (`expandedFieldUsage`,
+    * `activeJoins`), by canonical record key: a join the plan never reads
+    * refuses nothing.
     */
-   public refusedTableRead(prepared: {
-      sql: string;
-      connectionName: string;
-   }): RefusedPartError | undefined {
-      for (const hit of this.refusedTables?.() ?? []) {
-         if (hit.connection !== prepared.connectionName) continue;
-         if (!prepared.sql.includes(hit.table)) continue;
-         if (
-            hit.column !== undefined &&
-            !new RegExp(
-               `\\b${hit.column.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
-            ).test(prepared.sql)
-         ) {
-            continue;
+   private refusedPlanRead(
+      view: Awaited<ReturnType<typeof readPreparedQuery>>,
+      subject: { name: string; keyword: "source" | "query" } | undefined,
+   ): RefusedPartError | undefined {
+      const drift = this.drift?.();
+      if (!drift || !subject) return undefined;
+      const contents = (view.modelDef ?? this.modelDef)?.contents ?? {};
+      let root: unknown = view.structRef;
+      if (typeof root === "string") root = contents[root];
+      const segment = (
+         Array.isArray(view.pipeline) ? view.pipeline[0] : undefined
+      ) as
+         | {
+              expandedFieldUsage?: { path?: unknown }[];
+              activeJoins?: { path?: unknown }[];
+           }
+         | undefined;
+      const paths = (list: { path?: unknown }[] | undefined) =>
+         (list ?? [])
+            .map((u) => u.path)
+            .filter(
+               (p): p is string[] =>
+                  Array.isArray(p) && p.every((x) => typeof x === "string"),
+            );
+      const reads = planReads(
+         root,
+         paths(segment?.expandedFieldUsage),
+         paths(segment?.activeJoins),
+      );
+      const hit = (): Omit<WireRefusedPart, "scope" | "names"> | undefined => {
+         for (const table of reads.tables) {
+            const lost = drift.lost.get(table);
+            if (lost !== undefined) {
+               return { code: lostTableCode(lost), ...tableOf(table) };
+            }
          }
-         return new RefusedPartError(hit.finding, {
-            environment: hit.environment,
-            package: this.packageName,
-         });
-      }
-      return undefined;
+         const column = (key: string) =>
+            drift.dropped.has(key)
+               ? "load-compile-failed"
+               : drift.changed.has(key)
+                 ? "load-type-changed"
+                 : undefined;
+         for (const key of reads.columns) {
+            const code = column(key);
+            if (code) {
+               const [table, col] = key.split("\u0000");
+               return { code, ...tableOf(table), tableColumn: col };
+            }
+         }
+         // A table read whole (a path not followed to a column): any of its
+         // drifted columns.
+         for (const key of [...drift.dropped, ...drift.changed]) {
+            const [table, col] = key.split("\u0000");
+            if (reads.unresolved.has(table)) {
+               return {
+                  code: column(key)!,
+                  ...tableOf(table),
+                  tableColumn: col,
+               };
+            }
+         }
+         return undefined;
+      };
+      const found = hit();
+      if (!found) return undefined;
+      const [finding] = partFindings(
+         {
+            scope: "source",
+            names: [subject.name],
+            keyword: subject.keyword,
+            ...found,
+         },
+         this.modelPath,
+         drift.context,
+      );
+      return new RefusedPartError(finding, {
+         environment: drift.context.environment,
+         package: this.packageName,
+      });
    }
 
-   /** The package's refused tables; set by the package. */
-   private refusedTables:
-      | (() => readonly {
-           connection: string;
-           table: string;
-           column?: string;
-           finding: LoadFinding;
-           environment: string;
-        }[])
+   /** What the package's load found drifted; set by the package. */
+   private drift:
+      | (() =>
+           | {
+                lost: ReadonlyMap<string, string>;
+                changed: ReadonlySet<string>;
+                dropped: ReadonlySet<string>;
+                context: LoadContextForFindings;
+             }
+           | undefined)
       | undefined;
 
-   /** See {@link refusedTables}. */
-   public setRefusedTables(tables: NonNullable<Model["refusedTables"]>): void {
-      this.refusedTables = tables;
+   /** See {@link drift}. */
+   public setDrift(drift: NonNullable<Model["drift"]>): void {
+      this.drift = drift;
    }
 
    /** The package's refused definitions by compiled identity; set by the package. */
@@ -4000,7 +4056,6 @@ export class Model {
             this.refusedModelError(subject, privileges),
          refusedReached: (runnable, queryName) =>
             this.refusedReached(runnable, queryName),
-         refusedTableRead: (prepared) => this.refusedTableRead(prepared),
          assertFileQueryable: () => this.assertFileQueryable(),
          modelMaterializer: () => this.modelMaterializer,
          modelDef: () => this.modelDef,
@@ -4716,4 +4771,35 @@ function withoutGeneratedEntries(
       ...info,
       entries: info.entries.filter((e) => !isGeneratedExtractName(e.name)),
    };
+}
+
+/** A record key (`connection:table`) as a finding's detail names it. */
+function tableOf(key: string): { connection: string; table: string } {
+   const [connection, ...rest] = key.split(":");
+   const table = rest.join(":");
+   return {
+      connection,
+      table: /^'.*'$/s.test(table) ? table.slice(1, -1) : table,
+   };
+}
+
+/**
+ * The part a refused plan is reported as: the named query run by name, else
+ * the source the query runs on.
+ */
+function planSubject(
+   view: { structRef: unknown },
+   queryName: string | undefined,
+): { name: string; keyword: "source" | "query" } | undefined {
+   if (queryName !== undefined) return { name: queryName, keyword: "query" };
+   const ref = view.structRef as { as?: unknown; name?: unknown } | string;
+   const name =
+      typeof ref === "string"
+         ? ref
+         : typeof ref?.as === "string"
+           ? ref.as
+           : typeof ref?.name === "string"
+             ? ref.name
+             : undefined;
+   return name === undefined ? undefined : { name, keyword: "source" };
 }

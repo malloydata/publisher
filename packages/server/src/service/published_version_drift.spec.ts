@@ -16,6 +16,7 @@ import {
    internalErrorToHttpError,
    LoadRefusedError,
    ModelCompilationError,
+   AccessDeniedError,
    RefusedPartError,
 } from "../errors";
 import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
@@ -263,8 +264,10 @@ describe("publishing a new version", () => {
                ["load-nothing-servable", "origin"],
                ["load-compile-failed", "origin"],
             ]);
+            // A file refused whole decides no gate: the healthy denial's
+            // shape, fail closed.
             await expect(count(loaded, "names")).rejects.toBeInstanceOf(
-               RefusedPartError,
+               AccessDeniedError,
             );
          },
       );

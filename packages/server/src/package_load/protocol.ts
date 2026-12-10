@@ -299,6 +299,21 @@ export interface LoadPackageRequest {
 }
 
 /**
+ * What a tolerant load found drifted, for every table the version reads,
+ * whether or not a definition reads what drifted: a query whose plan reaches
+ * one is refused when it would run (Model.refusedPlanRead). Keys are record
+ * keys (`connection:table`); columns are `columnKey`s.
+ */
+export interface WireDrift {
+   /** Tables the warehouse could not answer, with what it said. */
+   lost: [string, string][];
+   /** Columns whose Malloy type changed, or that the record holds no type for. */
+   changed: string[];
+   /** Recorded columns the table no longer holds. */
+   dropped: string[];
+}
+
+/**
  * One part a tolerant load refused in a model file: the whole file
  * (`scope: model`), or one definition (`scope: source`). Model names and
  * positions only; `compilerMessage` is logged by the main thread and never
@@ -471,6 +486,11 @@ export interface LoadPackageResult {
       workflowsRead?: WorkflowsRead;
    };
    models: SerializedModel[];
+   /**
+    * A tolerant load's drift, every table the version reads against its
+    * accepted record (see {@link WireDrift}); absent when nothing drifted.
+    */
+   drift?: WireDrift;
    /** Whether the replacement path exactly matched an enumerated package file. */
    replacementMatchedExisting?: boolean;
    /**
