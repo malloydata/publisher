@@ -1,0 +1,17 @@
+[
+ {
+  "has_cats": false,
+  "described_site_count": 9723,
+  "avg_feeders": 6.16023860948267
+ },
+ {
+  "has_cats": true,
+  "described_site_count": 6899,
+  "avg_feeders": 6.4067256124075955
+ },
+ {
+  "has_cats": null,
+  "described_site_count": 242,
+  "avg_feeders": 3.0330578512396693
+ }
+]

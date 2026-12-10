@@ -1,1 +1,133 @@
-[]
+[
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's events.jsonl"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a7356c3b789968516.jsonl",
+  "line": 63,
+  "tool": "Bash",
+  "tool_use_id": "toolu_011N5tfvwwYzJa5AxrhZz1EH"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's events.jsonl"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a7356c3b789968516.jsonl",
+  "line": 67,
+  "tool": "Bash",
+  "tool_use_id": "toolu_01RVZtGaKZ7PPVKNN4JRqXQF"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's events.jsonl"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a7356c3b789968516.jsonl",
+  "line": 71,
+  "tool": "Bash",
+  "tool_use_id": "toolu_01T7v8gdMhesEH6FamSz8VXB"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's events.jsonl"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a7356c3b789968516.jsonl",
+  "line": 189,
+  "tool": "Bash",
+  "tool_use_id": "toolu_01Jt9iwioUYNA1jTueSQsS9p"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's events.jsonl"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a7356c3b789968516.jsonl",
+  "line": 197,
+  "tool": "Bash",
+  "tool_use_id": "toolu_019aJoAubFnrVhaW1sk1Dv3M"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's artifacts/ folder",
+   "a run's events.jsonl"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a7356c3b789968516.jsonl",
+  "line": 242,
+  "tool": "Bash",
+  "tool_use_id": "toolu_01N13YAgWiCyYA1f4Nz5knz5"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's events.jsonl"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a7356c3b789968516.jsonl",
+  "line": 282,
+  "tool": "Bash",
+  "tool_use_id": "toolu_01TYwruRnLNozH3SYxw7VtdX"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's artifacts/ folder"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a7356c3b789968516.jsonl",
+  "line": 321,
+  "tool": "Bash",
+  "tool_use_id": "toolu_01J1j8XQXj8tAi97ReH6sjF8"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "a run's events.jsonl"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a915fb24c936fcd45.jsonl",
+  "line": 249,
+  "tool": "Bash",
+  "tool_use_id": "toolu_016ia4FHKdSmyMpYc4kHWzzd"
+ },
+ {
+  "strength": "strong",
+  "check": "inputs",
+  "qid": null,
+  "what": [
+   "the sealed held-out keys (held-out/)"
+  ],
+  "agent": "conductor",
+  "file": "~/.claude/projects/-Users-me-code-work-malloy-publisher/47cbc50f-d2f6-4227-92c9-de4639af5811/subagents/agent-a915fb24c936fcd45.jsonl",
+  "line": 288,
+  "tool": "Bash",
+  "tool_use_id": "toolu_01TVXKQ7nN3abLgjPty5oMnC"
+ }
+]

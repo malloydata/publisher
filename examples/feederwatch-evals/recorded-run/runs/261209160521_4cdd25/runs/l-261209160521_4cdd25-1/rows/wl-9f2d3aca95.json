@@ -1,0 +1,42 @@
+[
+ {
+  "common_name": "Dark-eyed Junco",
+  "birds_counted": 853001
+ },
+ {
+  "common_name": "House Sparrow",
+  "birds_counted": 782377
+ },
+ {
+  "common_name": "American Goldfinch",
+  "birds_counted": 708435
+ },
+ {
+  "common_name": "House Finch",
+  "birds_counted": 662890
+ },
+ {
+  "common_name": "Mourning Dove",
+  "birds_counted": 655379
+ },
+ {
+  "common_name": "Northern Cardinal",
+  "birds_counted": 401732
+ },
+ {
+  "common_name": "Blue Jay",
+  "birds_counted": 340542
+ },
+ {
+  "common_name": "European Starling",
+  "birds_counted": 325108
+ },
+ {
+  "common_name": "Black-capped Chickadee",
+  "birds_counted": 319918
+ },
+ {
+  "common_name": "Downy Woodpecker",
+  "birds_counted": 224652
+ }
+]

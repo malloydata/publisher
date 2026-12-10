@@ -4263,7 +4263,7 @@ source: checks is duckdb.sql("""
       on cf.confirm_run_id = m.run_id and m.role = 'candidate'
     )
     select * from (
-    select k.*, replace(replace(replace(replace(replace(replace(replace(replace(k.failed_test, 'unclassified_flips', 'its flips were not classified'), 'doubted_goldens', 'the judge doubted too many keys'), 'triage_skipped', 'its flips were not classified (skipped)'), 'run_failed', 'a flip came from a failed run'), 'abandoned', 'it was abandoned'), 'unscored', 'too many answers had no verdict'), 'quick', 'it is one measurement, not two'), ',', '; ') as failed_test_words, coalesce(m.selection, 'all') as selection
+    select k.*, replace(replace(replace(replace(replace(replace(replace(replace(replace(k.failed_test, 'unclassified_flips', 'its flips were not classified'), 'doubted_goldens', 'the judge doubted too many keys'), 'triage_skipped', 'its flips were not classified (skipped)'), 'run_failed', 'a flip came from a failed run'), 'abandoned', 'it was abandoned'), 'unscored', 'too many answers had no verdict'), 'voided', 'an answer had no verdict because its run failed, ran out of turns or was contaminated'), 'quick', 'it is one measurement, not two'), ',', '; ') as failed_test_words, coalesce(m.selection, 'all') as selection
     from (select * from h_check) k
     left join (select run_id, selection from (select * from h_measurement_labelled)) m on m.run_id = k.first_run
     )
@@ -9111,7 +9111,7 @@ source: timeline is duckdb.sql("""
       coalesce(k.passed_a::varchar, '?') || ' and ' || coalesce(k.passed_b::varchar, '?') || ' of '
         || coalesce(k.cases::varchar, '?') || ' right'
         || (case when coalesce(k.flips, 0) > 0 then ', ' || k.flips || ' flipped' else '' end)
-        || (case when nullif(k.failed_test, '') is not null then '; not a valid number: ' || replace(replace(replace(replace(replace(replace(replace(replace(k.failed_test, 'unclassified_flips', 'its flips were not classified'), 'doubted_goldens', 'the judge doubted too many keys'), 'triage_skipped', 'its flips were not classified (skipped)'), 'run_failed', 'a flip came from a failed run'), 'abandoned', 'it was abandoned'), 'unscored', 'too many answers had no verdict'), 'quick', 'it is one measurement, not two'), ',', '; ') else '' end),
+        || (case when nullif(k.failed_test, '') is not null then '; not a valid number: ' || replace(replace(replace(replace(replace(replace(replace(replace(replace(k.failed_test, 'unclassified_flips', 'its flips were not classified'), 'doubted_goldens', 'the judge doubted too many keys'), 'triage_skipped', 'its flips were not classified (skipped)'), 'run_failed', 'a flip came from a failed run'), 'abandoned', 'it was abandoned'), 'unscored', 'too many answers had no verdict'), 'voided', 'an answer had no verdict because its run failed, ran out of turns or was contaminated'), 'quick', 'it is one measurement, not two'), ',', '; ') else '' end),
       null, null, null, null,
       k.verdict, k.verdict, null, 'measurement', k.first_run,
       false, null, null, null, null, null, null, null
@@ -10460,7 +10460,7 @@ source: run_facts is duckdb.sql("""
       on cf.confirm_run_id = m.run_id and m.role = 'candidate'
     ),
     h_check_labelled as materialized (
-    select k.*, replace(replace(replace(replace(replace(replace(replace(replace(k.failed_test, 'unclassified_flips', 'its flips were not classified'), 'doubted_goldens', 'the judge doubted too many keys'), 'triage_skipped', 'its flips were not classified (skipped)'), 'run_failed', 'a flip came from a failed run'), 'abandoned', 'it was abandoned'), 'unscored', 'too many answers had no verdict'), 'quick', 'it is one measurement, not two'), ',', '; ') as failed_test_words, coalesce(m.selection, 'all') as selection
+    select k.*, replace(replace(replace(replace(replace(replace(replace(replace(replace(k.failed_test, 'unclassified_flips', 'its flips were not classified'), 'doubted_goldens', 'the judge doubted too many keys'), 'triage_skipped', 'its flips were not classified (skipped)'), 'run_failed', 'a flip came from a failed run'), 'abandoned', 'it was abandoned'), 'unscored', 'too many answers had no verdict'), 'voided', 'an answer had no verdict because its run failed, ran out of turns or was contaminated'), 'quick', 'it is one measurement, not two'), ',', '; ') as failed_test_words, coalesce(m.selection, 'all') as selection
     from (select * from h_check) k
     left join (select run_id, selection from (select * from h_measurement_labelled)) m on m.run_id = k.first_run
     ),

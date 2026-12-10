@@ -1,0 +1,98 @@
+{
+ "runId": "l-261209160521_4cdd25-1",
+ "label": "l-261209160521_4cdd25-1",
+ "target": "local",
+ "answererModel": null,
+ "phase": "query-replay",
+ "started": "2026-12-09T16:05:25Z",
+ "status": "complete",
+ "packageVersion": {
+  "id": null,
+  "contentHash": null,
+  "latest": null,
+  "served": "publisher",
+  "baseVersion": "0.0.1"
+ },
+ "fromRun": "workload.jsonl",
+ "packageSha": "674d25bd95779ddef4fd647092e53474301ad9eed48f47415188e79fc2a6d38a",
+ "setName": "feederwatch-quality",
+ "datasetVersion": 1,
+ "datasetSha": "34bea41dbc4053c868b3e21d74cee7c2f348c8e76f42887acea5a1719da2eb01",
+ "workloadSha": "6226310f8adb4f61e0374c62308ee8f9e2f91721de0d5f9d38d0d6afb5f27522",
+ "environment": "examples",
+ "package": "feederwatch",
+ "modelPath": "index.malloy",
+ "asOf": null,
+ "publisher": "http://localhost:4911",
+ "publisherVersion": "0.22.1",
+ "publisherVersionOf": "local",
+ "localPublisherVersion": "0.22.1",
+ "repeats": 3,
+ "cold": true,
+ "budgetMs": null,
+ "latencyBand": 0.2,
+ "materialization": {
+  "persistSources": [
+   "checklists",
+   "observations__rollup__season_species_species_level_code_state___1d789bf8"
+  ],
+  "refusedSources": [],
+  "extractSources": [],
+  "manifestBindingStatus": "bound",
+  "manifestEntryCount": 2,
+  "serveVerdicts": [
+   {
+    "source": "checklists",
+    "origin": "materialize",
+    "tier": "database",
+    "verdict": "serves",
+    "message": "`checklists` serves from its table, through its served copy."
+   },
+   {
+    "source": "observations__rollup__season_species_species_level_code_state___1d789bf8",
+    "origin": "rollup",
+    "tier": "database",
+    "verdict": "serves",
+    "message": "The rollup of `observations` at (season, species.species_level_code, state_province) serves from its table."
+   }
+  ],
+  "notServing": [],
+  "latestMaterialization": {
+   "id": "1796832272525-ffu5ccira",
+   "status": "MANIFEST_FILE_READY",
+   "completedAt": "2026-12-09T16:04:34.774Z"
+  },
+  "builds": [
+   {
+    "source": "checklists",
+    "origin": "persist",
+    "table": "feederwatch__feederwatch__checklists__p91325885",
+    "tableId": "local-8e7375eae1dd",
+    "storage": null,
+    "rows": null,
+    "buildMs": 1330,
+    "scannedBytes": null,
+    "dataAsOf": "2026-12-09T16:04:32.528Z",
+    "builtAt": "2026-12-09T16:04:34.365Z",
+    "mode": null
+   },
+   {
+    "source": "observations__rollup__season_species_species_level_code_state___1d789bf8",
+    "origin": "rollup",
+    "table": "feederwatch__feederwatch__observations_by_season_species_species_level_code_state_province__p63653dd6",
+    "tableId": "local-a6ea2ec9c79d",
+    "storage": null,
+    "rows": null,
+    "buildMs": 245,
+    "scannedBytes": null,
+    "dataAsOf": "2026-12-09T16:04:32.528Z",
+    "builtAt": "2026-12-09T16:04:34.614Z",
+    "mode": null
+   }
+  ],
+  "bound": true
+ },
+ "materializationMode": "local",
+ "harnessVersion": "a6b199b1347f6ae6d586114efd3a7898c6a7529a",
+ "mode": "workload"
+}

@@ -1,0 +1,218 @@
+{
+ "queries": 18,
+ "errors": 1,
+ "p50_ms": 37.0,
+ "p95_ms": 242.6,
+ "max_ms": 333,
+ "total_ms": 1003,
+ "weighted_ms": 6131.0,
+ "budget_ms": null,
+ "slow": [],
+ "served_from_storage": 0,
+ "answered_by": {
+  "live": 14,
+  "materialized": 3
+ },
+ "live_fallback": [],
+ "extract_refused": {},
+ "extract_data_as_of": null,
+ "table_not_timed": [],
+ "unstable_rows": [],
+ "not_cold": [],
+ "as_of_not_applied": [],
+ "as_of_extended": [],
+ "cached_every_call": [],
+ "timed_first_call": 0,
+ "cost_bytes": null,
+ "weighted_cost_bytes": null,
+ "cost_bytes_unreported": 17,
+ "by_surface": null,
+ "by_source": {
+  "observations": {
+   "queries": 11,
+   "total_ms": 954.0,
+   "slow": 0,
+   "weighted_ms": 5686.0,
+   "live_weighted_ms": 5686.0
+  },
+  "sites": {
+   "queries": 3,
+   "total_ms": 33.0,
+   "slow": 0,
+   "weighted_ms": 297.0,
+   "live_weighted_ms": 297.0
+  },
+  "checklists": {
+   "queries": 3,
+   "total_ms": 16.0,
+   "slow": 0,
+   "weighted_ms": 148.0,
+   "live_weighted_ms": 0.0
+  }
+ },
+ "materialization_mode": "local",
+ "build": {
+  "tables": 2,
+  "build_ms": 1575,
+  "scanned_bytes": null,
+  "rows": null,
+  "unreported": {
+   "build_ms": 0,
+   "scanned_bytes": 2
+  },
+  "each": [
+   {
+    "source": "checklists",
+    "table": "feederwatch__feederwatch__checklists__p91325885",
+    "build_ms": 1330,
+    "scanned_bytes": null,
+    "rows": null
+   },
+   {
+    "source": "observations__rollup__season_species_species_level_code_state___1d789bf8",
+    "table": "feederwatch__feederwatch__observations_by_season_species_species_level_code_state_province__p63653dd6",
+    "build_ms": 245,
+    "scanned_bytes": null,
+    "rows": null
+   }
+  ]
+ },
+ "source_rows_calls": {
+  "checklists": {
+   "start": "2026-12-09T16:05:29.419Z",
+   "end": "2026-12-09T16:05:29.424Z",
+   "modelPath": "index.malloy",
+   "error": false,
+   "as_of": null
+  },
+  "observations": {
+   "start": "2026-12-09T16:05:29.424Z",
+   "end": "2026-12-09T16:05:29.438Z",
+   "modelPath": "index.malloy",
+   "error": false,
+   "as_of": null
+  },
+  "sites": {
+   "start": "2026-12-09T16:05:29.438Z",
+   "end": "2026-12-09T16:05:29.444Z",
+   "modelPath": "index.malloy",
+   "error": false,
+   "as_of": null
+  }
+ },
+ "source_rows": {
+  "checklists": 971180,
+  "observations": 10985574,
+  "sites": 61382
+ },
+ "compare": {
+  "baseline": "l-261209092146_b6a14e-1",
+  "compared": 17,
+  "rows_changed": [],
+  "broke": [
+   "wl-76a5e93baa"
+  ],
+  "fixed": [],
+  "missing": [],
+  "added": [],
+  "rows_unverifiable": [],
+  "query_changed": [],
+  "unstable": [],
+  "not_timed": [],
+  "data_moved": [],
+  "moved_sources": {},
+  "within_float_tolerance": [],
+  "faster": [
+   {
+    "qid": "wl-16c673b685",
+    "before_ms": 2116,
+    "after_ms": 7,
+    "ratio": 0.003
+   },
+   {
+    "qid": "wl-1d75580227",
+    "before_ms": 157,
+    "after_ms": 61,
+    "ratio": 0.389
+   },
+   {
+    "qid": "wl-3f77252557",
+    "before_ms": 80,
+    "after_ms": 37,
+    "ratio": 0.463
+   },
+   {
+    "qid": "wl-4fcf5fd454",
+    "before_ms": 90,
+    "after_ms": 40,
+    "ratio": 0.444
+   },
+   {
+    "qid": "wl-5e352077ec",
+    "before_ms": 113,
+    "after_ms": 48,
+    "ratio": 0.425
+   },
+   {
+    "qid": "wl-5fcf0b9847",
+    "before_ms": 853,
+    "after_ms": 333,
+    "ratio": 0.39
+   },
+   {
+    "qid": "wl-7063b9eba5",
+    "before_ms": 352,
+    "after_ms": 5,
+    "ratio": 0.014
+   },
+   {
+    "qid": "wl-9787148271",
+    "before_ms": 87,
+    "after_ms": 38,
+    "ratio": 0.437
+   },
+   {
+    "qid": "wl-9f2d3aca95",
+    "before_ms": 156,
+    "after_ms": 66,
+    "ratio": 0.423
+   },
+   {
+    "qid": "wl-ae39ab2326",
+    "before_ms": 87,
+    "after_ms": 40,
+    "ratio": 0.46
+   },
+   {
+    "qid": "wl-ba5c34c8d0",
+    "before_ms": 657,
+    "after_ms": 4,
+    "ratio": 0.006
+   },
+   {
+    "qid": "wl-dddc2d6d2c",
+    "before_ms": 77,
+    "after_ms": 34,
+    "ratio": 0.442
+   },
+   {
+    "qid": "wl-e9088d0d0b",
+    "before_ms": 73,
+    "after_ms": 37,
+    "ratio": 0.507
+   }
+  ],
+  "slower": [],
+  "within_band": 4,
+  "band": 0.2,
+  "min_delta_ms": 10.0,
+  "swing": 0.997,
+  "swing_qid": "wl-16c673b685",
+  "total_before_ms": 5172.0,
+  "total_after_ms": 1003.0,
+  "total_ratio": 0.194,
+  "blocked": true,
+  "build_before": null,
+  "sameVersion": false
+ }
+}

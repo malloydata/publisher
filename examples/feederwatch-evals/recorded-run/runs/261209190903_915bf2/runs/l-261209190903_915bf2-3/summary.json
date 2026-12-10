@@ -1,0 +1,190 @@
+{
+ "queries": 18,
+ "errors": 0,
+ "p50_ms": 65.5,
+ "p95_ms": 655.6,
+ "max_ms": 1849,
+ "total_ms": 3781,
+ "weighted_ms": 33807.0,
+ "budget_ms": null,
+ "slow": [],
+ "served_from_storage": 0,
+ "answered_by": {
+  "live": 18
+ },
+ "live_fallback": [],
+ "extract_refused": {},
+ "extract_data_as_of": null,
+ "table_not_timed": [],
+ "unstable_rows": [],
+ "not_cold": [],
+ "as_of_not_applied": [],
+ "as_of_extended": [],
+ "cached_every_call": [],
+ "timed_first_call": 0,
+ "cost_bytes": null,
+ "weighted_cost_bytes": null,
+ "cost_bytes_unreported": 18,
+ "by_surface": null,
+ "by_source": {
+  "checklists": {
+   "queries": 3,
+   "total_ms": 2419.0,
+   "slow": 0,
+   "weighted_ms": 24628.0,
+   "live_weighted_ms": 24628.0
+  },
+  "observations": {
+   "queries": 12,
+   "total_ms": 1339.0,
+   "slow": 0,
+   "weighted_ms": 8991.0,
+   "live_weighted_ms": 8991.0
+  },
+  "sites": {
+   "queries": 3,
+   "total_ms": 23.0,
+   "slow": 0,
+   "weighted_ms": 188.0,
+   "live_weighted_ms": 188.0
+  }
+ },
+ "materialization_mode": null,
+ "build": null,
+ "source_rows_calls": {
+  "checklists": {
+   "start": "2026-12-09T19:10:49.161Z",
+   "end": "2026-12-09T19:10:49.605Z",
+   "modelPath": "index.malloy",
+   "error": false,
+   "as_of": null
+  },
+  "observations": {
+   "start": "2026-12-09T19:10:49.605Z",
+   "end": "2026-12-09T19:10:49.620Z",
+   "modelPath": "index.malloy",
+   "error": false,
+   "as_of": null
+  },
+  "sites": {
+   "start": "2026-12-09T19:10:49.620Z",
+   "end": "2026-12-09T19:10:49.625Z",
+   "modelPath": "index.malloy",
+   "error": false,
+   "as_of": null
+  }
+ },
+ "source_rows": {
+  "checklists": 971180,
+  "observations": 10985574,
+  "sites": 61382
+ },
+ "compare": {
+  "baseline": "l-261209092146_b6a14e-1",
+  "compared": 18,
+  "rows_changed": [],
+  "broke": [],
+  "fixed": [],
+  "missing": [],
+  "added": [],
+  "rows_unverifiable": [],
+  "query_changed": [],
+  "unstable": [],
+  "not_timed": [],
+  "data_moved": [],
+  "moved_sources": {},
+  "within_float_tolerance": [],
+  "faster": [
+   {
+    "qid": "wl-1d75580227",
+    "before_ms": 157,
+    "after_ms": 78,
+    "ratio": 0.497
+   },
+   {
+    "qid": "wl-3f77252557",
+    "before_ms": 80,
+    "after_ms": 42,
+    "ratio": 0.525
+   },
+   {
+    "qid": "wl-4fcf5fd454",
+    "before_ms": 90,
+    "after_ms": 47,
+    "ratio": 0.522
+   },
+   {
+    "qid": "wl-5e352077ec",
+    "before_ms": 113,
+    "after_ms": 67,
+    "ratio": 0.593
+   },
+   {
+    "qid": "wl-5fcf0b9847",
+    "before_ms": 853,
+    "after_ms": 445,
+    "ratio": 0.522
+   },
+   {
+    "qid": "wl-7063b9eba5",
+    "before_ms": 352,
+    "after_ms": 170,
+    "ratio": 0.483
+   },
+   {
+    "qid": "wl-76a5e93baa",
+    "before_ms": 219,
+    "after_ms": 113,
+    "ratio": 0.516
+   },
+   {
+    "qid": "wl-9787148271",
+    "before_ms": 87,
+    "after_ms": 64,
+    "ratio": 0.736
+   },
+   {
+    "qid": "wl-9f2d3aca95",
+    "before_ms": 156,
+    "after_ms": 98,
+    "ratio": 0.628
+   },
+   {
+    "qid": "wl-ae39ab2326",
+    "before_ms": 87,
+    "after_ms": 56,
+    "ratio": 0.644
+   },
+   {
+    "qid": "wl-ba5c34c8d0",
+    "before_ms": 657,
+    "after_ms": 400,
+    "ratio": 0.609
+   },
+   {
+    "qid": "wl-dddc2d6d2c",
+    "before_ms": 77,
+    "after_ms": 43,
+    "ratio": 0.558
+   },
+   {
+    "qid": "wl-e9088d0d0b",
+    "before_ms": 73,
+    "after_ms": 43,
+    "ratio": 0.589
+   }
+  ],
+  "slower": [],
+  "within_band": 5,
+  "band": 0.2,
+  "min_delta_ms": 10.0,
+  "swing": 0.517,
+  "swing_qid": "wl-7063b9eba5",
+  "total_before_ms": 5391.0,
+  "total_after_ms": 3781.0,
+  "total_ratio": 0.701,
+  "blocked": false,
+  "build_before": null,
+  "sameVersion": true
+ }
+}

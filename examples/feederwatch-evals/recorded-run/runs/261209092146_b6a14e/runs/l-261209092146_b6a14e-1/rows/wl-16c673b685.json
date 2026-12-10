@@ -1,0 +1,27 @@
+[
+ {
+  "country": "US",
+  "checklist_count": 797279,
+  "avg_species_per_checklist": 11.820682596681964
+ },
+ {
+  "country": "CA",
+  "checklist_count": 173335,
+  "avg_species_per_checklist": 8.597640407303777
+ },
+ {
+  "country": "XX",
+  "checklist_count": 471,
+  "avg_species_per_checklist": 7.777070063694268
+ },
+ {
+  "country": "PM",
+  "checklist_count": 84,
+  "avg_species_per_checklist": 9.107142857142858
+ },
+ {
+  "country": "MN",
+  "checklist_count": 11,
+  "avg_species_per_checklist": 3.909090909090909
+ }
+]

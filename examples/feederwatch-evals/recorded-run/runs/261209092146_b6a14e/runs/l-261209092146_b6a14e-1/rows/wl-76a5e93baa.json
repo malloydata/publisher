@@ -1,0 +1,62 @@
+[
+ {
+  "state_province": "US-TX",
+  "species_richness": 143
+ },
+ {
+  "state_province": "US-CA",
+  "species_richness": 134
+ },
+ {
+  "state_province": "US-FL",
+  "species_richness": 112
+ },
+ {
+  "state_province": "US-AZ",
+  "species_richness": 110
+ },
+ {
+  "state_province": "CA-ON",
+  "species_richness": 104
+ },
+ {
+  "state_province": "US-NM",
+  "species_richness": 103
+ },
+ {
+  "state_province": "US-NC",
+  "species_richness": 100
+ },
+ {
+  "state_province": "CA-BC",
+  "species_richness": 96
+ },
+ {
+  "state_province": "US-SC",
+  "species_richness": 95
+ },
+ {
+  "state_province": "US-GA",
+  "species_richness": 93
+ },
+ {
+  "state_province": "US-CO",
+  "species_richness": 92
+ },
+ {
+  "state_province": "US-VA",
+  "species_richness": 92
+ },
+ {
+  "state_province": "US-NY",
+  "species_richness": 88
+ },
+ {
+  "state_province": "US-OR",
+  "species_richness": 88
+ },
+ {
+  "state_province": "US-WA",
+  "species_richness": 86
+ }
+]

@@ -1,0 +1,62 @@
+[
+ {
+  "state_province": "CA-ON",
+  "checklist_count": 21373
+ },
+ {
+  "state_province": "US-NY",
+  "checklist_count": 17923
+ },
+ {
+  "state_province": "US-PA",
+  "checklist_count": 12948
+ },
+ {
+  "state_province": "US-VA",
+  "checklist_count": 12089
+ },
+ {
+  "state_province": "US-CA",
+  "checklist_count": 9319
+ },
+ {
+  "state_province": "US-TX",
+  "checklist_count": 8585
+ },
+ {
+  "state_province": "US-OH",
+  "checklist_count": 8443
+ },
+ {
+  "state_province": "US-MA",
+  "checklist_count": 8340
+ },
+ {
+  "state_province": "US-MI",
+  "checklist_count": 7407
+ },
+ {
+  "state_province": "US-WA",
+  "checklist_count": 7378
+ },
+ {
+  "state_province": "US-MN",
+  "checklist_count": 7092
+ },
+ {
+  "state_province": "US-CO",
+  "checklist_count": 6660
+ },
+ {
+  "state_province": "US-WI",
+  "checklist_count": 6302
+ },
+ {
+  "state_province": "US-NC",
+  "checklist_count": 6041
+ },
+ {
+  "state_province": "US-OR",
+  "checklist_count": 5729
+ }
+]
