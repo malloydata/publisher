@@ -591,6 +591,18 @@ class DryRun(unittest.TestCase):
         self.assertEqual(view["verdict"], "awaiting_build")
         self.assertEqual((query["name"], query["answers"]), ("stored query top_sellers", ["named"]))
 
+    def test_a_stored_named_query_answers_the_callers_the_candidate_rewrote(self):
+        body = {"buildPlan": {"sources": {"by_month__query@f": {"name": "by_month__query", "origin": "query",
+                                                                 "preaggregate": None}}}}
+        with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=self.reply(body)):
+            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
+        rows = [{"qid": "by-month", "query": "run: observations -> { group_by: m }", "n_rows": 170,
+                 "median_ms": 2000}]
+        sim.stored_view_answers(tables, rows)
+        self.assertEqual(tables[0]["answers"], [])
+        sim.stored_view_answers(tables, rows, {"by-month": "run: by_month"})
+        self.assertEqual((tables[0]["answers"], tables[0]["build_ms"]), (["by-month"], 2000))
+
     def test_a_package_that_will_not_load_is_one_refused_option_with_the_servers_words(self):
         err = urllib.error.HTTPError("u", 400, "Bad", {},
                                      io.BytesIO(b'{"message": "[rollup-not-mergeable]"}'))
@@ -2237,6 +2249,12 @@ class StoredResults(unittest.TestCase):
         self.assertEqual(sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)],
                                             [], self.obj), [])
         self.assertIn("dash-season: an ad hoc query", "\n".join(self.obj["result_skips"]))
+
+    def test_rewrite_callers_proposes_a_named_query_for_a_slow_ad_hoc_query(self):
+        q = "run: observations -> { group_by: season; aggregate: checklist_count }"
+        got = sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)], [], self.obj,
+                                 ad_hoc=True)
+        self.assertEqual([(t["form"], t["answers"]) for t in got], [("answer", ["dash-season"])])
 
     def test_an_ad_hoc_query_becomes_a_named_query_with_materialize(self):
         q = "run: observations -> { group_by: season; aggregate: checklist_count }"

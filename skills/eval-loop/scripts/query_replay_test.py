@@ -421,6 +421,23 @@ class Compare(unittest.TestCase):
         self.assertEqual((c["total_before_ms"], c["total_after_ms"]), (2102, 1506))
         self.assertFalse(c["blocked"])
 
+    def test_a_declared_rewrite_is_compared_on_rows_and_time_and_an_undeclared_one_is_not(self):
+        old = [result("by-month", 2000), result("other", 500)]
+        new = [{**result("by-month", 20), "query": "run: by_month_since_2010"},
+               {**result("other", 500), "query": "run: t -> other"}]
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
+        self.assertEqual((c["rewritten"], c["query_changed"]), (["by-month"], ["other"]))
+        self.assertEqual([e["qid"] for e in c["faster"]], ["by-month"])
+        self.assertFalse(c["blocked"])
+        self.assertIn("compared across a rewrite", "\n".join(qr.fmt_compare(c, "x", "y")))
+        # The rewrite must return the old text's rows.
+        new[0]["rows_sha"] = "s2"
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
+        self.assertEqual((c["rows_changed"], c["blocked"]), (["by-month"], True))
+        # Without the declaration a changed text is left out, as before.
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        self.assertEqual(c["query_changed"], ["by-month", "other"])
+
     def test_a_result_the_default_row_limit_cut_off_cannot_show_rows_held(self):
         old = [result("big", 1000), result("ok", 100)]
         new = [{**result("big", 500), "rows_capped": 1000}, result("ok", 100)]

@@ -1422,7 +1422,8 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             # sends the query as written, so a confirm replay can never see
             # the table: the forecast would promise what no replay confirms.
             why = ("an ad hoc query: storing it adds a named query and rewrites its callers, "
-                   "which a replay of the workload cannot confirm (--answers proposes it)")
+                   "which a replay of the workload as written cannot confirm (--rewrite-callers "
+                   "proposes it, confirmed over the rewritten workload)")
         elif key in declared:
             why = f"the model already stores {key.split(':', 1)[1]}"
         elif (d["nests"] if d else bool(NESTS.search(code))):
@@ -1628,16 +1629,32 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
     return tables, errors, old
 
 
-def stored_view_answers(tables: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
+def rewritten_text(path: pathlib.Path | None) -> dict[str, str]:
+    """Each qid's query text in a rewritten workload (--rewritten-workload)."""
+    if path is None:
+        return {}
+    out = {}
+    for line in path.read_text().splitlines():
+        if line.strip():
+            r = json.loads(line)
+            out[str(r.get("qid"))] = r.get("query") or ""
+    return out
+
+
+def stored_view_answers(tables: list[dict[str, Any]], rows: list[dict[str, Any]],
+                        rewritten: dict[str, str] | None = None) -> None:
     """Fill each dry-run stored view or query with the replayed queries it
     answers: a call of it by name, as written (`run: s -> v`, `run: q`), with
     its rows and its live time as the build time, the way stored_results
-    scores one it proposes."""
+    scores one it proposes. `rewritten` is the text each caller sends after
+    the candidate rewrites it (rewritten_text): a query matched there is
+    answered by the table, and its old live time is its build time."""
+    rewritten = rewritten or {}
     for t in tables:
         if t.get("kind") != "answer" or t.get("tier") != "dry-run":
             continue
         for r in rows:
-            code = rules.code_only(r.get("query") or "").strip()
+            code = rules.code_only(rewritten.get(r["qid"], r.get("query") or "")).strip()
             v, q = VIEW_CALL.match(code), QUERY_CALL.match(code)
             hit = ((t["form"] == "view" and v and (v.group(1), v.group(2)) == (t["source"], t["view"]))
                    or (t["form"] == "query" and q and q.group(1) == t["view"]))
@@ -3884,6 +3901,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="propose a stored result for every live query, not only the slow ones no "
                          "rollup or copy serves (each a model change: #(materialize) on the view or "
                          "named query it calls, or a named query it is rewritten to call)")
+    ap.add_argument("--rewrite-callers", action="store_true",
+                    help="also propose a stored named query for each slow ad hoc query nothing else "
+                         "serves: the query becomes `query: <name> is ...` with #(materialize), and "
+                         "its callers run it by name. A model change and a change to every caller; "
+                         "confirm it with the rewritten workload (improve-latency.md, "
+                         "\"Rewriting callers\")")
+    ap.add_argument("--rewritten-workload", type=pathlib.Path, default=None, metavar="FILE",
+                    help="with --candidate: the workload as the candidate's callers send it, so a "
+                         "stored named query or view it declares matches the rewritten calls "
+                         "(the same qids as the replay)")
     ap.add_argument("--no-answers", action="store_true",
                     help="propose no stored result (on by default for each slow live query no rollup "
                          "or copy serves; [performance] stored_results = false does the same)")
@@ -4050,7 +4077,7 @@ def main(argv: list[str] | None = None) -> int:
         tables, errors, old_forms = dry_run_tables(
             cfg.model_publisher(), cfg.get("model", "environment"),
             f"{cfg.get('model', 'package')}-sim", a.candidate.resolve())
-        stored_view_answers(tables, rows)
+        stored_view_answers(tables, rows, rewritten_text(a.rewritten_workload))
     elif a.tables:
         tables = hand_tables(json.loads(a.tables.read_text()))
     else:
@@ -4130,7 +4157,8 @@ def main(argv: list[str] | None = None) -> int:
     # fast (by its rows) leaves no stored result to propose for it.
     added: list[dict[str, Any]] = []
     if not (a.candidate or a.tables):
-        added = answer_tables(rows, obj) if a.answers else stored_results(rows, tables, obj)
+        added = (answer_tables(rows, obj) if a.answers
+                 else stored_results(rows, tables, obj, ad_hoc=a.rewrite_callers))
     elif a.answers:
         added = answer_tables(rows, obj)
     # A stored result is refused like a rollup when its source inherits a

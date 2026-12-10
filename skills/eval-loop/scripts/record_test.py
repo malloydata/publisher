@@ -1716,6 +1716,12 @@ class LatencyTest(Base):
         self.assertEqual(self.R("measure", "--workload", str(wl))[0], 0)
         self.assertEqual(len(self.rows("opt_timing__")), 3)
 
+    def test_rewritten_goes_only_with_a_confirm_and_its_workload(self):
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        with self.assertRaises(record.Refused) as e:
+            self.R("measure", "--rewritten", "w0")
+        self.assertIn("--rewritten names the queries", str(e.exception))
+
     def test_a_timing_row_says_what_answered_it_where_it_ran_and_its_tags(self):
         # The first row a stored copy in the lake answered, under the retired tier name.
         self.fake.replay_extra = {

@@ -24,7 +24,8 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     rebuild state from the run's stored rows (DIR holds them,
                     one file or folder per table); --print-queries names the
                     query that reads each table
-  R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE] [-- EXTRA]
+  R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE]
+            [--rewritten QIDS] [-- EXTRA]
                     quality: one eval run (a check is two: run a, run b) of
                     the questions its selection names (default all; run b
                     answers run a's questions); latency: one cold replay
@@ -3325,6 +3326,10 @@ def cmd_measure(a) -> int:
         served_guards(a, st, "rerun")
         wait_for_index(a, st)
         return measure_rerun(a, st, extra)
+    if getattr(a, "rewritten", None) and (kind != "latency" or not a.confirm or not a.workload):
+        raise Refused("--rewritten names the queries a latency candidate's rewritten workload changed on "
+                      "purpose; it goes with --confirm and that workload.",
+                      "R measure --confirm <candidate> --workload <rewritten workload> --rewritten <qids>")
     role, cand, cid = role_for(st, kind, a.confirm)
     p = st.get("pending")
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
@@ -3723,7 +3728,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     served = [*(["--package", a.candidate_package] if getattr(a, "candidate_package", None) else []),
               *(["--target-version", a.candidate_version] if getattr(a, "candidate_version", None) else [])]
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
-             "--cold", "--repeats", "3", *(["--baseline", base] if base else []), *extra, *served]
+             "--cold", "--repeats", "3", *(["--baseline", base] if base else []),
+             *(["--rewritten", a.rewritten] if getattr(a, "rewritten", None) and base else []),
+             *extra, *served]
     st.save()
     rc, _, seq = command_step(a, st, words, run_id=label, label={
         "baseline": "Baseline replay", "confirm": f"Confirm replay of candidate {cand}"}.get(role, "Replay"))
@@ -3794,6 +3801,13 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             event(a, st, cid, ev, target=st.get("target"))
             if str(cand) in st.cands() and cid.startswith(st.wf):
                 st.cands()[str(cand)]["last"] = ev
+        if cmp_.get("rewritten"):
+            print(f"# {len(cmp_['rewritten'])} rewritten callers were compared with the baseline's rows for "
+                  f"their old text ({_qids(cmp_['rewritten'])})", file=sys.stderr)
+        if cmp_.get("query_changed"):
+            print(f"# {len(cmp_['query_changed'])} queries changed text and were not compared "
+                  f"({_qids(cmp_['query_changed'])}): replay the baseline's workload, or, for callers the "
+                  f"candidate rewrote on purpose, name them with --rewritten", file=sys.stderr)
         if ev == "answers_changed":
             print(refusal_message(cid, run, cmp_), file=sys.stderr)
         elif cmp_.get("data_moved"):
@@ -7224,6 +7238,10 @@ def parser() -> argparse.ArgumentParser:
                    help="quality: one rerun of the questions R decide asked for, on the model it names")
     m.add_argument("--workload", type=pathlib.Path, default=None,
                    help="latency: the queries to replay; default <set>/workload.jsonl")
+    m.add_argument("--rewritten", default=None, metavar="QIDS",
+                   help="latency, with --confirm and the candidate's rewritten --workload: the "
+                        "queries whose callers the candidate rewrote to run a stored named query or "
+                        "view by name, comma-separated. Each must return the baseline's rows")
     m.add_argument("extra", nargs=argparse.REMAINDER, help="-- then flags passed to eval.py")
 
     c = P("check", "quality: classify flips and test validity of run a and run b")
