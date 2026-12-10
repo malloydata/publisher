@@ -392,10 +392,18 @@ const RUN = "run";
  * parentheses, other spelling of `run:` or optional quoting. On every such
  * text the lexer readers below answer the same (query_text_calls.spec.ts
  * pins it over a corpus); the rest falls through to them.
+ *
+ * A text holding `{`, `(` or `+` is never parsed here: no plain call is
+ * printed with one outside a quoted name, so a refinement, a stage body or
+ * a call with arguments goes straight to the lexer readers, and a quoted
+ * name holding one does too, where they answer the same.
  */
-function plainCall(
+export function plainCall(
    text: string,
 ): { source?: string; name: string } | undefined {
+   if (text.includes("{") || text.includes("(") || text.includes("+")) {
+      return undefined;
+   }
    try {
       const { query, logs } = malloyToQuery(text);
       if (

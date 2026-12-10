@@ -18,7 +18,11 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { LEXER_CORPUS } from "./lexer_corpus";
-import { extractRunQueryCall, extractRunViewCall } from "./query_text";
+import {
+   extractRunQueryCall,
+   extractRunViewCall,
+   plainCall,
+} from "./query_text";
 
 const GOLDEN = path.join(__dirname, "query_text_calls.golden.json");
 
@@ -210,5 +214,31 @@ describe("extractRunViewCall and extractRunQueryCall", () => {
       expect(parsed).toContain("run: q1");
       expect(parsed).toContain("run: `my col` -> v");
       expect(parsed.length).toBeGreaterThan(NAMES.length * 2);
+   });
+
+   it("dispatches a printed plain call to Malloy's reading and the rest to the lexer", () => {
+      // Taken by the parser: each reader answers what plainCall read.
+      for (const [text, call] of [
+         ["run: orders -> by_month", { source: "orders", name: "by_month" }],
+         ["run: q1", { name: "q1" }],
+         ["run: `my col` -> v", { source: "my col", name: "v" }],
+      ] as const) {
+         expect(plainCall(text)).toEqual(call);
+      }
+      expect(extractRunViewCall("run: orders -> by_month")).toMatchObject({
+         source: "orders",
+         view: "by_month",
+      });
+      // Left to the lexer: not what Malloy prints, or never parsed here.
+      for (const text of [
+         "run: q1;",
+         "RUN: q1",
+         "run: (q1)",
+         "run: orders -> by_month + { where: x > 1 }",
+         "run: orders -> { group_by: region }",
+         "run: q1 // a comment",
+      ]) {
+         expect(plainCall(text)).toBeUndefined();
+      }
    });
 });
