@@ -501,8 +501,11 @@ export class PackageMaterialization {
    }
 
    /**
-    * Point every model's policy at this package's snapshot; idempotent. New
-    * models (a reload) start with no unproven answer reported.
+    * Point every model's policy at this package's snapshot. Called once per
+    * set of models the package installs: at load, and by `reloadAllModels`
+    * whenever it recompiles them (a reload, or a bind of new tables). The
+    * unproven answers reported are for the models being replaced, so the
+    * list starts empty; a bind that recompiles nothing never calls this.
     */
    wireServingResolvers(): void {
       if (this.droppedUnprovenAnswers > 0) {

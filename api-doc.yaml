@@ -7659,7 +7659,7 @@ components:
             gives the skip: `rollup_access_unproven`,
             `served_copy_access_unproven`, `view_access_unproven` or
             `query_access_unproven`; `warn`). Cleared when the package
-            reloads. The same code with no `subject` and `reason`
+            recompiles its models: a reload, or a bind of new tables. The same code with no `subject` and `reason`
             `parser_unavailable`: Malloy's parser could not be loaded, so a
             stored table reached through a refinement is not read and its
             queries are answered live (one per package; `warn`).
