@@ -126,18 +126,29 @@ export function malloySourceSnippet(
    return `source: ${alias} is ${connection}.table(${stringLiteral(resource)}) extend { }`;
 }
 
+/** How a connection's listing writes a table's path ({@link ConnectionController.listedTablePathShape}). */
+export interface TablePathShape {
+   dialectName: string;
+   /** Identifiers in a listed path; undefined when the listing is not known. */
+   depth: number | undefined;
+}
+
 /**
- * A listed table's identifiers, split where introspection joined them: the
- * listing builds `[<catalog>.]<schema>.<table>`, so the table is everything
- * after the schema, dots included. Undefined when `resource` holds
- * `schemaName` at no segment boundary, or at more than one (a catalog and a
- * schema of one name, `SALES.SALES.ORDERS`, or a schema's name inside the
- * table's): then the boundaries are not known.
+ * A listed table's identifiers. When the path has as many dot-separated
+ * parts as the listing writes identifiers, each part is one. When it has
+ * more, a name holds a dot, and the table is everything after the schema,
+ * read only when `schemaName` starts at exactly one segment boundary with as
+ * many parts before it as the listing puts there. Undefined otherwise: then
+ * the boundaries are not known.
  */
 function identifierSegments(
    resource: string,
    schemaName: string,
+   depth: number | undefined,
 ): string[] | undefined {
+   const parts = resource.split(".");
+   if (depth !== undefined && parts.length === depth) return parts;
+   if (depth !== undefined && parts.length < depth) return undefined;
    if (!schemaName) return undefined;
    const marker = `${schemaName}.`;
    const starts: number[] = [];
@@ -154,30 +165,33 @@ function identifierSegments(
    const table = resource.slice(at + marker.length);
    if (!table) return undefined;
    const catalog = at > 0 ? resource.slice(0, at - 1).split(".") : [];
-   return [...catalog, ...schemaName.split("."), table];
+   const schema = schemaName.split(".");
+   if (depth !== undefined && catalog.length + schema.length + 1 !== depth) {
+      return undefined;
+   }
+   return [...catalog, ...schema, table];
 }
 
 /**
- * The table path to paste into `table('...')` on a connection of
- * `dialectName`, or undefined when there is none. A file path (it holds a
+ * The table path to paste into `table('...')` on a connection whose listing
+ * has `shape`, or undefined when there is none. A file path (it holds a
  * `/`) is taken as written when the dialect accepts it, or not at all. A
  * path of identifiers is written as it was listed when every segment is a
  * bare identifier of the dialect, and otherwise with each segment quoted:
  * DuckDB also accepts a file path without a `/` (`main.my-table`), which it
  * then cannot read as a table. Either form needs the segments' boundaries
  * (a table name may hold a dot), so a path whose boundaries are not known
- * gets none. A bare data-file name
- * (`orders.parquet`) gets none, since DuckDB reads it as schema `orders`,
- * table `parquet`.
+ * gets none. A bare data-file name (`orders.parquet`) gets none, since
+ * DuckDB reads it as schema `orders`, table `parquet`.
  */
 export function pasteableTablePath(
    resource: string,
    schemaName: string,
-   dialectName: string,
+   shape: TablePathShape,
 ): string | undefined {
    if (!resource) return undefined;
    try {
-      const dialect = getDialect(dialectName);
+      const dialect = getDialect(shape.dialectName);
       if (resource.includes("/")) {
          return dialect.sqlValidateTableName(resource).ok
             ? resource
@@ -186,7 +200,7 @@ export function pasteableTablePath(
       if (DATA_FILE_EXTENSION.test(resource)) return undefined;
       const bare = (segment: string) =>
          dialect.tablePathBareIdentRegex.exec(segment)?.[0] === segment;
-      const segments = identifierSegments(resource, schemaName);
+      const segments = identifierSegments(resource, schemaName, shape.depth);
       if (!segments) return undefined;
       const path = segments.every(bare)
          ? resource
@@ -207,10 +221,10 @@ export function pasteableTablePath(
  */
 export function sourcePathOf(
    entity: { tableName: string; schemaName: string; resource: string },
-   dialectName: string,
+   shape: TablePathShape,
 ): string | undefined {
    return entity.tableName
-      ? pasteableTablePath(entity.resource, entity.schemaName, dialectName)
+      ? pasteableTablePath(entity.resource, entity.schemaName, shape)
       : undefined;
 }
 
@@ -301,10 +315,10 @@ interface ResponseTable {
 
 function toResponseTable(
    entity: SchemaTableEntity,
-   dialectName: string,
+   shape: TablePathShape,
    options: { maxColumns: number; score?: number },
 ): ResponseTable {
-   const sourcePath = sourcePathOf(entity, dialectName);
+   const sourcePath = sourcePathOf(entity, shape);
    return {
       connectionName: entity.connectionName,
       schemaName: entity.schemaName,
@@ -634,10 +648,10 @@ async function assertCanAdmit(
  */
 function unpastableWarning(
    entities: SchemaTableEntity[],
-   dialectName: string,
+   shape: TablePathShape,
 ): string[] {
    const n = entities.filter(
-      (e) => sourcePathOf(e, dialectName) === undefined,
+      (e) => sourcePathOf(e, shape) === undefined,
    ).length;
    if (n === 0) return [];
    return [
@@ -767,9 +781,10 @@ async function describeTableTier(
    await assertCanAdmit(environmentStore, environmentName);
    // Resolved before the listing, so a connection that cannot be resolved
    // fails the call as the listing would, never after it succeeded.
-   const dialectName = await connectionController.dialectNameOf(
+   const shape = await connectionController.listedTablePathShape(
       environmentName,
       connectionName,
+      schemaName,
       packageName,
    );
    const tables = await connectionController.listTables(
@@ -821,7 +836,7 @@ async function describeTableTier(
             deps,
             tier,
             // No column cap: asking for one table is how you get all its columns.
-            toResponseTable(e, dialectName, {
+            toResponseTable(e, shape, {
                maxColumns: Number.MAX_SAFE_INTEGER,
             }),
             packageName,
@@ -839,7 +854,7 @@ async function describeTableTier(
       ...withWarnings([
          ...warnings,
          ...unreadMembersWarning(matching),
-         ...unpastableWarning(entities, dialectName),
+         ...unpastableWarning(entities, shape),
          ...metadataWarnings,
       ]),
    });
@@ -979,9 +994,10 @@ async function listTablesTier(
    await assertCanAdmit(environmentStore, environmentName);
    // Resolved before the listing, so a connection that cannot be resolved
    // fails the call as the listing would, never after it succeeded.
-   const dialectName = await connectionController.dialectNameOf(
+   const shape = await connectionController.listedTablePathShape(
       environmentName,
       connectionName,
+      schemaName,
       packageName,
    );
    const allTables = await connectionController.listTables(
@@ -1075,7 +1091,7 @@ async function listTablesTier(
    warnings.push(
       ...unpastableWarning(
          page.map(({ entity }) => entity),
-         dialectName,
+         shape,
       ),
    );
 
@@ -1093,7 +1109,7 @@ async function listTablesTier(
       connectionName,
       schemaName,
       tables: page.map(({ entity, score }) =>
-         toResponseTable(entity, dialectName, {
+         toResponseTable(entity, shape, {
             maxColumns: MAX_COLUMNS_PER_TABLE,
             score,
          }),

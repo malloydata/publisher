@@ -15,8 +15,11 @@ let tablesResult: unknown[] = [];
 /** The dialect the controller resolves every connection to. */
 const dialectResult = "standardsql";
 const fakeController = {
-   async dialectNameOf() {
-      return dialectResult;
+   async listedTablePathShape(_env: string, _conn: string, schemaName: string) {
+      return {
+         dialectName: dialectResult,
+         depth: schemaName.split(".").length + 1,
+      };
    },
    async listSchemas() {
       controllerCalls.push("listSchemas");
@@ -60,7 +63,10 @@ const statsResult = {
    bytes: 8192,
    lastModified: null,
 };
-import type { ConnectionController } from "../../controller/connection.controller";
+import {
+   type ConnectionController,
+   listedPathDepth,
+} from "../../controller/connection.controller";
 import type { EnvironmentStore } from "../../service/environment_store";
 import {
    ConnectionError,
@@ -631,46 +637,109 @@ const schemaOf = (resource: string) =>
       ? ""
       : resource.slice(0, resource.lastIndexOf("."));
 
+describe("a listing's path depth", () => {
+   it("counts the identifiers each listing writes", () => {
+      const depth = (connection: object, schema: string) =>
+         listedPathDepth(connection as never, schema);
+      expect(depth({ type: "postgres" }, "public")).toBe(2);
+      expect(depth({ type: "duckdb" }, "memory.main")).toBe(3);
+      expect(depth({ type: "bigquery" }, "sales")).toBe(2);
+      // Snowflake puts the connection's database in front of a bare schema.
+      expect(depth({ type: "snowflake" }, "SALES")).toBe(3);
+      expect(depth({ type: "snowflake" }, "SALES.SALES")).toBe(3);
+      // Trino and Databricks put a configured catalog in front.
+      expect(
+         depth({ type: "trino", trinoConnection: { catalog: "hive" } }, "hive"),
+      ).toBe(3);
+      expect(depth({ type: "trino" }, "hive")).toBe(2);
+      expect(depth({ type: "trino" }, "hive.hive")).toBe(3);
+      expect(
+         depth(
+            {
+               type: "databricks",
+               databricksConnection: { defaultCatalog: "main" },
+            },
+            "s",
+         ),
+      ).toBe(3);
+      // A proxied connection relays its remote's listing.
+      expect(depth({ type: "publisher" }, "s")).toBeUndefined();
+   });
+});
+
 describe("a table path is pasted as its dialect reads it", () => {
    it("takes a path the dialect accepts as written", () => {
-      expect(pasteableTablePath("main.orders", "main", "duckdb")).toBe(
-         "main.orders",
-      );
       expect(
-         pasteableTablePath("memory.main.orders", "memory.main", "duckdb"),
+         pasteableTablePath("main.orders", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe("main.orders");
+      expect(
+         pasteableTablePath("memory.main.orders", "memory.main", {
+            dialectName: "duckdb",
+            depth: 3,
+         }),
       ).toBe("memory.main.orders");
-      expect(pasteableTablePath("data/customers.parquet", "", "duckdb")).toBe(
-         "data/customers.parquet",
-      );
       expect(
-         pasteableTablePath("s3://bucket/data/x.parquet", "", "duckdb"),
+         pasteableTablePath("data/customers.parquet", "", {
+            dialectName: "duckdb",
+            depth: undefined,
+         }),
+      ).toBe("data/customers.parquet");
+      expect(
+         pasteableTablePath("s3://bucket/data/x.parquet", "", {
+            dialectName: "duckdb",
+            depth: undefined,
+         }),
       ).toBe("s3://bucket/data/x.parquet");
       // A leading digit is bare on MySQL; a hyphenated project on BigQuery.
-      expect(pasteableTablePath("mydb.2024_orders", "mydb", "mysql")).toBe(
-         "mydb.2024_orders",
-      );
       expect(
-         pasteableTablePath("proj-1.ds.t", "proj-1.ds", "standardsql"),
+         pasteableTablePath("mydb.2024_orders", "mydb", {
+            dialectName: "mysql",
+            depth: 2,
+         }),
+      ).toBe("mydb.2024_orders");
+      expect(
+         pasteableTablePath("proj-1.ds.t", "proj-1.ds", {
+            dialectName: "standardsql",
+            depth: 3,
+         }),
       ).toBe("proj-1.ds.t");
    });
 
    // These were omitted, though quoting each segment for the dialect gives a
    // path Malloy's own table-path validator accepts.
    it("quotes each segment when the path needs it", () => {
-      expect(pasteableTablePath("main.awkward name", "main", "duckdb")).toBe(
-         '"main"."awkward name"',
-      );
-      expect(pasteableTablePath("main.o'brien", "main", "duckdb")).toBe(
-         '"main"."o\'brien"',
-      );
-      expect(pasteableTablePath("public.my-table", "public", "postgres")).toBe(
-         '"public"."my-table"',
-      );
       expect(
-         pasteableTablePath("sales.Order Items", "sales", "standardsql"),
+         pasteableTablePath("main.awkward name", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."awkward name"');
+      expect(
+         pasteableTablePath("main.o'brien", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."o\'brien"');
+      expect(
+         pasteableTablePath("public.my-table", "public", {
+            dialectName: "postgres",
+            depth: 2,
+         }),
+      ).toBe('"public"."my-table"');
+      expect(
+         pasteableTablePath("sales.Order Items", "sales", {
+            dialectName: "standardsql",
+            depth: 2,
+         }),
       ).toBe("`sales`.`Order Items`");
       expect(
-         pasteableTablePath("DB.PUBLIC.Order Items", "DB.PUBLIC", "snowflake"),
+         pasteableTablePath("DB.PUBLIC.Order Items", "DB.PUBLIC", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
       ).toBe('"DB"."PUBLIC"."Order Items"');
    });
 
@@ -689,7 +758,10 @@ describe("a table path is pasted as its dialect reads it", () => {
          ["main.orders", "no_such_dialect"],
       ]) {
          expect(
-            pasteableTablePath(bad, schemaOf(bad), dialect),
+            pasteableTablePath(bad, schemaOf(bad), {
+               dialectName: dialect,
+               depth: schemaOf(bad).split(".").length + 1,
+            }),
          ).toBeUndefined();
       }
    });
@@ -697,55 +769,111 @@ describe("a table path is pasted as its dialect reads it", () => {
    // DuckDB's validator also takes its file-path grammar without a `/`, so
    // these pass as written, but DuckDB cannot read them as a table.
    it("quotes a DuckDB segment that is not a bare identifier, though the file grammar takes it", () => {
-      expect(pasteableTablePath("main.my-table", "main", "duckdb")).toBe(
-         '"main"."my-table"',
-      );
-      expect(pasteableTablePath("main.1abc", "main", "duckdb")).toBe(
-         '"main"."1abc"',
-      );
-      expect(pasteableTablePath("main.$x", "main", "duckdb")).toBe(
-         '"main"."$x"',
-      );
+      expect(
+         pasteableTablePath("main.my-table", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."my-table"');
+      expect(
+         pasteableTablePath("main.1abc", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."1abc"');
+      expect(
+         pasteableTablePath("main.$x", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."$x"');
    });
 
-   // A listing joins `<schema>.<table>` with a dot, and a table name may
-   // hold one: the table is everything after the schema.
+   // A path with as many parts as the listing writes identifiers is one
+   // identifier a part, whatever names repeat: a Snowflake database and
+   // schema of one name, a Trino catalog and schema of one name.
+   it("reads a path of the listing's depth one identifier a part", () => {
+      expect(
+         pasteableTablePath("SALES.SALES.ORDERS", "SALES", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBe("SALES.SALES.ORDERS");
+      expect(
+         pasteableTablePath("hive.hive.orders", "hive", {
+            dialectName: "trino",
+            depth: 3,
+         }),
+      ).toBe("hive.hive.orders");
+      expect(
+         pasteableTablePath("SALES.SALES.Order Items", "SALES", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBe('"SALES"."SALES"."Order Items"');
+      expect(
+         pasteableTablePath("hive.hive.my-table", "hive", {
+            dialectName: "trino",
+            depth: 3,
+         }),
+      ).toBe('"hive"."hive"."my-table"');
+      // Fewer parts than the listing writes: not one of its paths.
+      expect(
+         pasteableTablePath("ORDERS", "SALES", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBeUndefined();
+   });
+
+   // More parts than the listing writes: a name holds a dot, and the table is
+   // everything after the schema, when that is found exactly once.
    it("keeps a dot inside a table name as one quoted segment", () => {
       expect(
-         pasteableTablePath(
-            "memory.main.Order.Items X",
-            "memory.main",
-            "duckdb",
-         ),
+         pasteableTablePath("memory.main.Order.Items X", "memory.main", {
+            dialectName: "duckdb",
+            depth: 3,
+         }),
       ).toBe('"memory"."main"."Order.Items X"');
       expect(
-         pasteableTablePath("proj.sales.Order.Items", "sales", "standardsql"),
+         pasteableTablePath("proj.sales.Order.Items", "proj.sales", {
+            dialectName: "standardsql",
+            depth: 3,
+         }),
       ).toBe("`proj`.`sales`.`Order.Items`");
-      // A catalog and a schema of one name, or the schema's name inside the
-      // table's, leave the boundaries unknown: no line rather than a wrong one.
+      // The schema's name at two boundaries leaves them unknown: no line
+      // rather than a wrong one, bare parts or not.
       expect(
-         pasteableTablePath("SALES.SALES.Order Items", "SALES", "snowflake"),
+         pasteableTablePath("SALES.SALES.A.B", "SALES", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
       ).toBeUndefined();
       expect(
-         pasteableTablePath("hive.hive.my-table", "hive", "trino"),
+         pasteableTablePath("main.main.x", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
       ).toBeUndefined();
       expect(
-         pasteableTablePath("main.Order.main.x y", "main", "duckdb"),
+         pasteableTablePath("main.Order.main.x y", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
       ).toBeUndefined();
-      // Bare parts do not settle it: the table's own name may hold a dot
-      // (Snowflake table "A.B", DuckDB table "main.x" in schema main).
+      // Found once, but with a prefix the listing does not write.
       expect(
-         pasteableTablePath("SALES.SALES.A.B", "SALES", "snowflake"),
-      ).toBeUndefined();
-      expect(
-         pasteableTablePath("main.main.x", "main", "duckdb"),
-      ).toBeUndefined();
-      expect(
-         pasteableTablePath("SALES.SALES.ORDERS", "SALES", "snowflake"),
+         pasteableTablePath("x.y.sales.a.b", "sales", {
+            dialectName: "postgres",
+            depth: 2,
+         }),
       ).toBeUndefined();
       // A schema the path does not hold leaves the boundaries unknown.
       expect(
-         pasteableTablePath("main.Order.Items X", "other", "duckdb"),
+         pasteableTablePath("main.Order.Items X", "other", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
       ).toBeUndefined();
    });
 
@@ -753,14 +881,23 @@ describe("a table path is pasted as its dialect reads it", () => {
    // because its validator tries identifiers before file paths.
    it("gives none for a bare data-file name, which DuckDB reads as schema.table", () => {
       expect(
-         pasteableTablePath("orders.parquet", "orders", "duckdb"),
+         pasteableTablePath("orders.parquet", "orders", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
       ).toBeUndefined();
       expect(
-         pasteableTablePath("customers.csv", "customers", "duckdb"),
+         pasteableTablePath("customers.csv", "customers", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
       ).toBeUndefined();
-      expect(pasteableTablePath("data/orders.parquet", "", "duckdb")).toBe(
-         "data/orders.parquet",
-      );
+      expect(
+         pasteableTablePath("data/orders.parquet", "", {
+            dialectName: "duckdb",
+            depth: undefined,
+         }),
+      ).toBe("data/orders.parquet");
    });
 
    // The field and the warning explaining its absence must share a predicate,
@@ -769,13 +906,13 @@ describe("a table path is pasted as its dialect reads it", () => {
       expect(
          sourcePathOf(
             { tableName: "", schemaName: "", resource: "a/b/" },
-            "duckdb",
+            { dialectName: "duckdb", depth: undefined },
          ),
       ).toBeUndefined();
       expect(
          sourcePathOf(
             { tableName: "t", schemaName: "main", resource: "main.t" },
-            "duckdb",
+            { dialectName: "duckdb", depth: 2 },
          ),
       ).toBe("main.t");
    });
@@ -862,7 +999,7 @@ describe("a DuckDB source line reads its table", () => {
    ])("%p", async (resource, tableName, path) => {
       const sourcePath = sourcePathOf(
          { tableName, schemaName: "memory.main", resource },
-         "duckdb",
+         { dialectName: "duckdb", depth: 3 },
       );
       expect(sourcePath).toBe(path);
       const line = malloySourceSnippet("duckdb", sourcePath!, tableName);

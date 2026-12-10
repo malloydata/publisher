@@ -913,19 +913,33 @@ export class ConnectionController {
       }
    }
 
-   /** The Malloy dialect of a connection, as the listing routes resolve it. */
-   public async dialectNameOf(
+   /**
+    * How {@link listTables} writes a table's `resource` for `schemaName`: the
+    * connection's Malloy dialect, and how many identifiers the path holds
+    * (the schema's, the table, and a catalog the listing puts in front).
+    * `depth` is undefined where the listing is not this server's (a proxied
+    * connection relays its remote's).
+    */
+   public async listedTablePathShape(
       environmentName: string,
       connectionName: string,
+      schemaName: string,
       packageName?: string,
-   ): Promise<string> {
-      return (
-         await this.getMalloyConnection(
-            environmentName,
-            connectionName,
-            packageName,
-         )
-      ).dialectName;
+   ): Promise<{ dialectName: string; depth: number | undefined }> {
+      const { dialectName } = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+         packageName,
+      );
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const connection = this.getApiConnectionForLookup(
+         environment,
+         connectionName,
+      );
+      return { dialectName, depth: listedPathDepth(connection, schemaName) };
    }
 
    /**
@@ -2356,4 +2370,33 @@ export function lookupFailureDriverMessage(
       return source.slice(sqlserverPrefix.length).replace(/^\d+: /, "");
    }
    return undefined;
+}
+
+/**
+ * The number of identifiers in a table's `resource` as the dialect listings
+ * build it: `<schema>.<table>`, with the connection's catalog in front on
+ * Trino and Databricks when one is configured, and the connection's database
+ * in front on Snowflake when the schema names none. Undefined for a proxied
+ * connection, whose remote builds it.
+ */
+export function listedPathDepth(
+   connection: ApiConnection,
+   schemaName: string,
+): number | undefined {
+   const schemaParts = schemaName.split(".").length;
+   switch (connection.type) {
+      case "publisher":
+         return undefined;
+      case "snowflake":
+         return schemaParts === 1 ? 3 : schemaParts + 1;
+      case "trino":
+         return schemaParts + (connection.trinoConnection?.catalog ? 2 : 1);
+      case "databricks":
+         return (
+            schemaParts +
+            (connection.databricksConnection?.defaultCatalog ? 2 : 1)
+         );
+      default:
+         return schemaParts + 1;
+   }
 }
