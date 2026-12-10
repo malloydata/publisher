@@ -9,12 +9,17 @@ import { useQuery } from "@tanstack/react-query";
  * mounts its packages from their source folders: undefined until the server
  * answers. A server that cannot say (an older one, a failed request) counts as
  * watching nothing.
+ *
+ * It asks only while `enabled` (the Code view is open), and asks again each
+ * time it is enabled: an answer kept from earlier is not used while the new
+ * one is on its way, so a watch started or stopped since is never missed.
  */
 export function useWatchedEnvironment(
    environmentName: string | undefined,
+   enabled: boolean,
 ): boolean | undefined {
    const { apiClients, server } = useServer();
-   const { data, isPending } = useQuery({
+   const { data, isPending, isFetching } = useQuery({
       queryKey: ["watchStatus", server],
       queryFn: async () => {
          try {
@@ -24,9 +29,11 @@ export function useWatchedEnvironment(
             return { enabled: false, environmentName: undefined };
          }
       },
-      staleTime: 60_000,
+      enabled,
+      staleTime: 0,
+      refetchOnMount: "always",
    });
-   if (isPending) return undefined;
+   if (!enabled || isPending || isFetching) return undefined;
    return (
       data?.enabled === true &&
       environmentName !== undefined &&

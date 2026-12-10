@@ -36,8 +36,10 @@ function ModelPage() {
    // package's route carries (`/<env>/<pkg>/<version>/<path>`). The listing
    // is asked for on every route (the splat route does too, so it is shared).
    const route = usePackageRoute({ always: true });
-   const watched = useWatchedEnvironment(params.environmentName);
    const { path: modelPath, versionId, versionSegment, writable } = route;
+   const codeView = !!modelPath?.endsWith(".malloy") && isCodeSearch(search);
+   // Asked only for the Code view, and afresh each time it opens.
+   const watched = useWatchedEnvironment(params.environmentName, codeView);
    const routerClick = useRouterClickHandler();
    const { server } = useServer();
    // Given values ride in the query string, beside `?source=`, so a link to a
@@ -141,7 +143,7 @@ function ModelPage() {
       versionId,
    });
 
-   if (modelPath?.endsWith(".malloy") && isCodeSearch(search)) {
+   if (codeView) {
       // The Code view's own read, never the Model view's: see `codeViewRead`.
       const read = codeViewRead({ ...route, watched });
       const environmentName = params.environmentName;
