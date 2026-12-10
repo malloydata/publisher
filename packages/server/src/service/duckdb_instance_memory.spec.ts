@@ -1,0 +1,297 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { MalloyConfig } from "@malloydata/malloy";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import "./connection";
+import { kill } from "../test_helpers/duckdb_fatal_fake";
+import { closeMalloyConfig } from "./duckdb_hard_close";
+import {
+   readDuckDBMemory,
+   readDuckDBMemoryOf,
+   resetDuckDBMemoryReaderForTesting,
+} from "./duckdb_instance_memory";
+import {
+   openDuckDBInstances,
+   withDuckDBIsolationScope,
+} from "./duckdb_instance_sharing";
+import { Package } from "./package";
+import { withPackageSandboxUse } from "./package_sandbox_use";
+
+type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];
+
+const roots: string[] = [];
+const configs: MalloyConfig[] = [];
+const others: DuckDBConnection[] = [];
+
+function tempDir(prefix: string): string {
+   const dir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-`)),
+   );
+   roots.push(dir);
+   return dir;
+}
+
+function packageConfig(): MalloyConfig {
+   const config = (
+      Package as unknown as {
+         buildPackageMalloyConfig(
+            packagePath: string,
+            environment: () => MalloyConfig,
+         ): MalloyConfig;
+      }
+   ).buildPackageMalloyConfig(
+      tempDir("memory-pkg"),
+      () => new MalloyConfig({ connections: {} }),
+   );
+   configs.push(config);
+   return config;
+}
+
+/** A package's sandbox, looked up and opened as the load's own upkeep: it has served no query. */
+async function sandboxOf(config: MalloyConfig): Promise<DuckDBConnection> {
+   return withPackageSandboxUse({ upkeep: true }, async () => {
+      const sandbox = (await config.connections.lookupConnection(
+         "duckdb",
+      )) as DuckDBConnection;
+      // The lookup does not wait for the lazy open; a statement does.
+      await sandbox.runSQL("SELECT 1");
+      return sandbox;
+   });
+}
+
+function environmentConnection(): DuckDBConnection {
+   const connection = withDuckDBIsolationScope(
+      { owner: "environment", root: tempDir("memory-env"), kind: "duckdb" },
+      () =>
+         new DuckDBConnection({ name: "warehouse", databasePath: ":memory:" }),
+   );
+   others.push(connection);
+   return connection;
+}
+
+function instanceOf(connection: DuckDBConnection): ActiveDB {
+   const shareKey = (connection as unknown as { shareKey: string }).shareKey;
+   const activeDB = DuckDBConnection.activeDBs[shareKey];
+   expect(activeDB).toBeDefined();
+   return activeDB;
+}
+
+/** `connection`'s instance as the registry lists it, with its owner. */
+function listed(connection: DuckDBConnection) {
+   const activeDB = instanceOf(connection);
+   const entry = openDuckDBInstances().find((i) => i.activeDB === activeDB);
+   expect(entry).toBeDefined();
+   return entry!;
+}
+
+/** What DuckDB itself says `connection`'s instance holds, asked on that connection. */
+async function ownBytes(connection: DuckDBConnection): Promise<number> {
+   const { rows } = await connection.runSQL(
+      "SELECT COALESCE(SUM(memory_usage_bytes), 0)::BIGINT AS b FROM duckdb_memory()",
+   );
+   return Number(rows[0].b);
+}
+
+/** Count the native connections a reader opens on `activeDB`'s instance. */
+function spyOnConnects(activeDB: ActiveDB): { count: number; restore(): void } {
+   const instance = activeDB.instance as unknown as {
+      connect(): Promise<unknown>;
+   };
+   const connect = instance.connect;
+   const spy = {
+      count: 0,
+      restore: () => {
+         instance.connect = connect;
+      },
+   };
+   instance.connect = function (this: unknown) {
+      spy.count++;
+      return connect.call(this);
+   };
+   return spy;
+}
+
+const holdTable = (connection: DuckDBConnection, rows: number) =>
+   withPackageSandboxUse({ upkeep: true }, () =>
+      connection.runSQL(
+         `CREATE TABLE held AS SELECT range AS x FROM range(${rows})`,
+      ),
+   );
+
+beforeEach(() => {
+   resetDuckDBMemoryReaderForTesting({ minIntervalMs: 0 });
+});
+
+afterEach(async () => {
+   for (const config of configs.splice(0)) await closeMalloyConfig(config);
+   for (const connection of others.splice(0)) await connection.close();
+   for (const root of roots.splice(0)) {
+      fs.rmSync(root, { recursive: true, force: true });
+   }
+   resetDuckDBMemoryReaderForTesting();
+});
+
+describe("DuckDB instance memory", () => {
+   it("sums duckdb_memory() over each instance, by its owner", async () => {
+      const first = await sandboxOf(packageConfig());
+      const second = await sandboxOf(packageConfig());
+      const warehouse = environmentConnection();
+      await holdTable(first, 300_000);
+      await holdTable(second, 600_000);
+      await warehouse.runSQL(
+         "CREATE TABLE held AS SELECT range AS x FROM range(400000)",
+      );
+
+      const snapshot = await readDuckDBMemoryOf(
+         [listed(first), listed(second), listed(warehouse)],
+         10_000,
+      );
+
+      const packageBytes = (await ownBytes(first)) + (await ownBytes(second));
+      expect(packageBytes).toBeGreaterThan(0);
+      expect(snapshot?.bytesByOwner.get("package")).toBe(packageBytes);
+      expect(snapshot?.bytesByOwner.get("environment")).toBe(
+         await ownBytes(warehouse),
+      );
+      // Every owner is reported, at 0 when it has none.
+      expect([...(snapshot?.bytesByOwner.keys() ?? [])].sort()).toEqual([
+         "destination",
+         "environment",
+         "package",
+         "session",
+         "unscoped",
+      ]);
+      expect(snapshot?.bytesByOwner.get("destination")).toBe(0);
+      expect(snapshot?.read).toBe(3);
+   });
+
+   it("splits package sandboxes by whether they have served a query", async () => {
+      const probedOnly = await sandboxOf(packageConfig());
+      const queriedConfig = packageConfig();
+      const queried = await sandboxOf(queriedConfig);
+      await holdTable(probedOnly, 200_000);
+      // A model's query: outside any upkeep scope.
+      await (
+         (await queriedConfig.connections.lookupConnection(
+            "duckdb",
+         )) as DuckDBConnection
+      ).runSQL("SELECT 42 AS answer");
+
+      const snapshot = await readDuckDBMemoryOf(
+         [listed(probedOnly), listed(queried)],
+         10_000,
+      );
+
+      expect(snapshot?.packageSandboxes.get("false")).toEqual({
+         count: 1,
+         bytes: await ownBytes(probedOnly),
+      });
+      expect(snapshot?.packageSandboxes.get("true")).toEqual({
+         count: 1,
+         bytes: await ownBytes(queried),
+      });
+   });
+
+   it("never reads an instance busy with a query, and counts it at its last reading", async () => {
+      const sandbox = await sandboxOf(packageConfig());
+      await holdTable(sandbox, 300_000);
+      const entry = listed(sandbox);
+      const before = await readDuckDBMemoryOf([entry], 10_000);
+      expect(before?.read).toBe(1);
+
+      const rows = sandbox.runSQLStream("SELECT * FROM range(1000000)");
+      await rows.next();
+      const connects = spyOnConnects(entry.activeDB);
+      try {
+         const during = await readDuckDBMemoryOf([entry], 10_000);
+         expect(connects.count).toBe(0);
+         expect(during?.busy).toBe(1);
+         expect(during?.read).toBe(0);
+         expect(during?.bytesByOwner.get("package")).toBe(
+            before?.bytesByOwner.get("package") ?? -1,
+         );
+      } finally {
+         connects.restore();
+         await rows.return?.();
+      }
+   });
+
+   it("never reads a released sandbox still draining a stream, and leaves it out once it closed", async () => {
+      const config = packageConfig();
+      const sandbox = await sandboxOf(config);
+      const entry = listed(sandbox);
+      const rows = sandbox.runSQLStream("SELECT * FROM range(1000000)");
+      await rows.next();
+      // The package is released while the stream runs: its handle drains.
+      await closeMalloyConfig(config);
+      const connects = spyOnConnects(entry.activeDB);
+      try {
+         const draining = await readDuckDBMemoryOf([entry], 10_000);
+         expect(connects.count).toBe(0);
+         expect(draining?.busy).toBe(1);
+         expect(draining?.read).toBe(0);
+      } finally {
+         await rows.return?.();
+      }
+
+      // Drained and closed: no longer listed, and never reopened by a read.
+      expect(
+         openDuckDBInstances().some((i) => i.activeDB === entry.activeDB),
+      ).toBe(false);
+      const closed = await readDuckDBMemoryOf([entry], 10_000);
+      connects.restore();
+      expect(connects.count).toBe(0);
+      expect(closed?.leftOut).toBe(1);
+      expect(closed?.bytesByOwner.get("package")).toBe(0);
+   });
+
+   it("never touches an instance a fatal error invalidated", async () => {
+      const sandbox = await sandboxOf(packageConfig());
+      const entry = listed(sandbox);
+      await kill(sandbox);
+      const connects = spyOnConnects(entry.activeDB);
+
+      const snapshot = await readDuckDBMemoryOf([entry], 10_000);
+
+      connects.restore();
+      expect(connects.count).toBe(0);
+      expect(snapshot?.leftOut).toBe(1);
+      expect(snapshot?.read).toBe(0);
+      expect(snapshot?.bytesByOwner.get("package")).toBe(0);
+   });
+
+   it("starts no read past its budget, and counts the rest at their last reading", async () => {
+      const sandbox = await sandboxOf(packageConfig());
+      await holdTable(sandbox, 100_000);
+      const entry = listed(sandbox);
+      const first = await readDuckDBMemoryOf([entry], 10_000);
+
+      const late = await readDuckDBMemoryOf([entry], 0);
+
+      expect(late?.read).toBe(0);
+      expect(late?.leftOut).toBe(1);
+      expect(late?.bytesByOwner.get("package")).toBe(
+         first?.bytesByOwner.get("package") ?? -1,
+      );
+   });
+
+   it("reads at most once per window, and shares a read already running", async () => {
+      await sandboxOf(packageConfig());
+      resetDuckDBMemoryReaderForTesting({ minIntervalMs: 60_000 });
+      const [one, two] = await Promise.all([
+         readDuckDBMemory(),
+         readDuckDBMemory(),
+      ]);
+      expect(one).toBeDefined();
+      expect(two).toBe(one);
+      expect(await readDuckDBMemory()).toBe(one);
+
+      resetDuckDBMemoryReaderForTesting({ minIntervalMs: 0 });
+      expect(await readDuckDBMemory()).not.toBe(one);
+   });
+});

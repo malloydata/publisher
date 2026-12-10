@@ -121,6 +121,7 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
+import { withPackageSandboxUse } from "../service/package_sandbox_use";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration
@@ -987,20 +988,58 @@ export class PackageLoadPool {
          case "load-package-error":
             this.errorJob(pw, msg);
             return;
+         // A compile's lookups and schema reads are a package's upkeep, not
+         // its queries; an unnamed lookup says so (package_sandbox_use.ts).
          case "connection-metadata":
-            this.answerWorker(pw, msg, this.handleConnectionMetadata(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse(
+                  {
+                     upkeep: true,
+                     ...(msg.defaulted
+                        ? { trigger: "unnamed_default" as const }
+                        : {}),
+                  },
+                  () => this.handleConnectionMetadata(pw, msg),
+               ),
+            );
             return;
          case "schema-for-tables":
-            this.answerWorker(pw, msg, this.handleSchemaForTables(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleSchemaForTables(pw, msg),
+               ),
+            );
             return;
          case "schema-for-sql":
-            this.answerWorker(pw, msg, this.handleSchemaForSql(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleSchemaForSql(pw, msg),
+               ),
+            );
             return;
          case "upstream-schemas":
-            this.answerWorker(pw, msg, this.handleUpstreamSchemas(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleUpstreamSchemas(pw, msg),
+               ),
+            );
             return;
          case "target-containers":
-            this.answerWorker(pw, msg, this.handleTargetContainers(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleTargetContainers(pw, msg),
+               ),
+            );
             return;
          case "read-url":
             this.answerWorker(pw, msg, this.handleReadUrl(pw, msg));

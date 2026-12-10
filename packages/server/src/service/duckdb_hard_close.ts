@@ -423,7 +423,7 @@ const invalidationOff = new WeakMap<object, boolean>();
 const attachingWrappers = new WeakSet<object>();
 /** Instances that ran any ATTACH, or open as a catalog (MotherDuck); never cleared, since a dead instance cannot say what it held. */
 const carriesCatalog = new WeakSet<DuckDBActiveInstance>();
-/** Instances a death probe's connection failed to disconnect from: it is in no handle set, so only this record keeps their close from running with it open. */
+/** Instances a fresh connection of this module's (a death probe's, or a memory read's) failed to disconnect from: it is in no handle set, so only this record keeps their close from running with it open. */
 const strandedProbes = new WeakSet<DuckDBActiveInstance>();
 /** Instances a watched step's own statement killed: a failure of the connection's configuration, which its death listeners must not list as down. */
 const setupKilledInstances = new WeakSet<DuckDBActiveInstance>();
@@ -508,6 +508,27 @@ export function instanceOfHandle(
    handle: object,
 ): DuckDBActiveInstance | undefined {
    return handleInstance.get(handle);
+}
+
+/**
+ * The wrappers bound to `activeDB` whose handles are not yet disconnected,
+ * retired ones still draining included, and the native calls running or
+ * queued on them. Undefined when the count is off (db-duckdb's internals
+ * changed shape), so a reader cannot take an unknown for idle.
+ */
+export function duckDBInstanceUse(
+   activeDB: DuckDBActiveInstance,
+): { wrappers: object[]; callsInFlight: number } | undefined {
+   if (!available) return undefined;
+   const wrappers: object[] = [];
+   let callsInFlight = 0;
+   for (const ref of boundHandles.get(activeDB)?.values() ?? []) {
+      const wrapper = ref.deref();
+      if (!wrapper) continue;
+      wrappers.push(wrapper);
+      callsInFlight += inFlight.get(wrapper) ?? 0;
+   }
+   return { wrappers, callsInFlight };
 }
 
 /** Whether `activeDB` died of a statement a watched lookup step ran itself: its connection's own configuration crashes it. */
@@ -758,20 +779,42 @@ function streamedPart(sql: string): string {
    return at < 0 ? sql : sql.slice(at + DUCKDB_STATEMENT_SEPARATOR.length);
 }
 
-/** `SELECT 1` on a fresh native connection to `instance`, opened and disconnected before it returns: the error DuckDB answered, or undefined. Never throws, and never goes through the wrapped `runDuckDBQuery`, so its own error cannot recurse into {@link statementFailed}. */
+/** A native connection of `@duckdb/node-api`, as `instance.connect()` resolves it. */
+export type FreshDuckDBConnection = Awaited<
+   ReturnType<DuckDBActiveInstance["instance"]["connect"]>
+>;
+
+/** `SELECT 1` on a fresh native connection to `instance`: the error DuckDB answered, or undefined. Never throws, and never goes through the wrapped `runDuckDBQuery`, so its own error cannot recurse into {@link statementFailed}. */
 async function probeInstance(instance: DuckDBActiveInstance): Promise<unknown> {
    // The sharing module holds an instance open while a call is in flight on a wrapper that detached from it, so this connect never races a close (which segfaults).
-   let fresh: Awaited<ReturnType<DuckDBActiveInstance["instance"]["connect"]>>;
+   const outcome = await withFreshDuckDBConnection(instance, async (fresh) => {
+      await fresh.run("SELECT 1");
+   });
+   return "error" in outcome ? outcome.error : undefined;
+}
+
+/**
+ * `work` on a fresh native connection to `instance`, opened and disconnected
+ * before this returns: its value, or the error the connect or `work` threw.
+ * Never throws, and never goes through the wrapped `runDuckDBQuery`. The
+ * caller keeps the instance open meanwhile (a connect racing its close
+ * segfaults). A connection that fails to disconnect is recorded, so the
+ * instance is abandoned rather than closed under it if it dies.
+ */
+export async function withFreshDuckDBConnection<T>(
+   instance: DuckDBActiveInstance,
+   work: (fresh: FreshDuckDBConnection) => Promise<T>,
+): Promise<{ value: T } | { error: unknown }> {
+   let fresh: FreshDuckDBConnection;
    try {
       fresh = await instance.instance.connect();
    } catch (connectError) {
-      return connectError;
+      return { error: connectError };
    }
    try {
-      await fresh.run("SELECT 1");
-      return undefined;
-   } catch (selectError) {
-      return selectError;
+      return { value: await work(fresh) };
+   } catch (workError) {
+      return { error: workError };
    } finally {
       try {
          fresh.disconnectSync();

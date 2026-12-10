@@ -69,6 +69,10 @@ export interface MetricsHarness {
     * fired for this gauge yet.
     */
    collectGauge(name: string): Promise<number | undefined>;
+   /** Force a collection cycle and return each data point of the named gauge with its attributes. */
+   collectGaugePoints(
+      name: string,
+   ): Promise<{ attributes: Record<string, unknown>; value: number }[]>;
    /**
     * Force a collection cycle and return the aggregate `count`/`sum` across all
     * data points for the named histogram (optionally scoped to one label set).
@@ -202,6 +206,22 @@ export async function startMetricsHarness(): Promise<MetricsHarness> {
             }
          }
          return undefined;
+      },
+      async collectGaugePoints(name: string) {
+         const result = await reader.collect();
+         return result.resourceMetrics.scopeMetrics.flatMap((scope) =>
+            scope.metrics
+               .filter((metric) => metric.descriptor.name === name)
+               .flatMap((metric) =>
+                  metric.dataPoints.map((dp) => ({
+                     attributes: (dp.attributes ?? {}) as Record<
+                        string,
+                        unknown
+                     >,
+                     value: dp.value as number,
+                  })),
+               ),
+         );
       },
       async shutdown(): Promise<void> {
          await reader.shutdown();

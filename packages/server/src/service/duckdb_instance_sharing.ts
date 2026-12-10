@@ -962,7 +962,34 @@ function recordScope(
    if (!activeDB || connection.setupError) return;
    // A fresh open under another key or file brings the connection back, whatever an old key still refuses; a retired generation's does not.
    if (isCurrentConnection(connection)) heldDownScopes.delete(scope);
-   if (!instanceScopes.has(activeDB)) instanceScopes.set(activeDB, scope);
+   if (!instanceScopes.has(activeDB)) {
+      instanceScopes.set(activeDB, scope);
+      for (const listener of [...instanceOpenedListeners]) {
+         try {
+            listener(connection);
+         } catch {
+            // Telemetry: a listener never fails the open.
+         }
+      }
+   }
+}
+
+/** Who hears of each instance opened, by the connection that opened it. */
+const instanceOpenedListeners: Array<(connection: object) => void> = [];
+
+/**
+ * Call `listener` with the connection that opened each new instance, once per
+ * instance: a connection that joins an open instance is not heard of. Returns
+ * the unsubscribe.
+ */
+export function onDuckDBInstanceOpened(
+   listener: (connection: object) => void,
+): () => void {
+   instanceOpenedListeners.push(listener);
+   return () => {
+      const at = instanceOpenedListeners.indexOf(listener);
+      if (at >= 0) instanceOpenedListeners.splice(at, 1);
+   };
 }
 
 /**
@@ -1049,10 +1076,12 @@ const INSTANCE_OWNERS: readonly (
  * The open DuckDB instances of this thread, each counted once whatever
  * aliases it is cached under, by the owner of the isolation scope it was
  * opened for (`unscoped` for one opened outside any). Every owner is in the
- * map, at 0 when it has none. Package loads run in worker threads, each with
- * its own instance cache, so their sandboxes are not counted; a storage
- * destination's instances live in the main thread and all are. Publisher's
- * own metadata store is not a db-duckdb instance and is not counted.
+ * map, at 0 when it has none. Every package sandbox is counted: package loads
+ * run in worker threads, but those own no DuckDB instance and look every
+ * connection up through the main thread (package_load_worker.ts), so a
+ * package's sandbox is opened here. A storage destination's instances live in
+ * the main thread too. Publisher's own metadata store is not a db-duckdb
+ * instance and is not counted.
  *
  * Read at every metrics scrape, so it never throws: when db-duckdb's
  * instance cache is not where this module expects it, every owner reads 0.
@@ -1061,20 +1090,56 @@ export function openDuckDBInstancesByOwner(): Map<string, number> {
    const counts = new Map<string, number>(
       INSTANCE_OWNERS.map((owner) => [owner, 0]),
    );
-   if (!hasActiveDBs()) return counts;
-   try {
-      for (const activeDB of new Set(
-         Object.values(DuckDBConnection.activeDBs),
-      )) {
-         const scope = instanceScopes.get(activeDB);
-         const owner =
-            scope === undefined ? UNSCOPED : describeScope(scope).owner;
-         counts.set(owner, (counts.get(owner) ?? 0) + 1);
-      }
-   } catch {
-      return new Map(INSTANCE_OWNERS.map((owner) => [owner, 0]));
+   for (const { owner } of openDuckDBInstances()) {
+      counts.set(owner, (counts.get(owner) ?? 0) + 1);
    }
    return counts;
+}
+
+/**
+ * The open DuckDB instances of this thread, each once whatever aliases it is
+ * cached under, with the owner of the isolation scope it was opened for, as
+ * {@link openDuckDBInstancesByOwner} counts them. Empty when db-duckdb's
+ * instance cache is not where this module expects it. Never throws.
+ */
+export function openDuckDBInstances(): {
+   activeDB: DuckDBActiveInstance;
+   owner: HeldDownConnection["owner"];
+}[] {
+   if (!hasActiveDBs()) return [];
+   try {
+      return [...new Set(Object.values(DuckDBConnection.activeDBs))].map(
+         (activeDB) => {
+            const scope = instanceScopes.get(activeDB);
+            return {
+               activeDB,
+               owner:
+                  scope === undefined ? UNSCOPED : describeScope(scope).owner,
+            };
+         },
+      );
+   } catch {
+      return [];
+   }
+}
+
+/**
+ * Hold `activeDB` open for a reader's own native connection, as a joining
+ * open is held ({@link pinInstance}): a connect or statement racing the last
+ * detach's close would use a freed database. Undefined, and nothing held, when
+ * the instance is already closing (no connection left on it). The release
+ * closes the instance if nothing else holds it, as the last detach would
+ * have.
+ */
+export function holdDuckDBInstanceOpen(
+   activeDB: DuckDBActiveInstance,
+   owner: object,
+): (() => void) | undefined {
+   if (activeDB.connections.length === 0) return undefined;
+   const unpin = pinInstance(activeDB, owner);
+   return () => {
+      unpin();
+   };
 }
 
 /** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
