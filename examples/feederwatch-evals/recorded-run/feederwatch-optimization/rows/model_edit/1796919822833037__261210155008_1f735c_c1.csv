@@ -1,0 +1,46 @@
+key,edit_id,candidate_id,workflow_run_id,target,kind,at,base_commit,commit,branch,pr_url,undoes,caveat,files,added,removed,diff,diff_bytes,truncated
+261210155008_1f735c_c1,261210155008_1f735c_c1,261210155008_1f735c_c1,261210155008_1f735c,feederwatch,candidate,2026-12-10T15:56:00+00:00,7518a050ea78e23b299da7f28106457bfba8cedd,fb6c18bfd9895d7c72516b4ad03a46c5340d7950,fast,,,,feederwatch-dashboard/index.malloy,35,1,"diff --git a/feederwatch-dashboard/index.malloy b/feederwatch-dashboard/index.malloy
+index 2c9c1e2..e16763b 100644
+--- a/feederwatch-dashboard/index.malloy
++++ b/feederwatch-dashboard/index.malloy
+@@ -13,4 +13,38 @@ import ""feederwatch.malloy""
+ // observations and checklists inherit, which a stored table on them must prove. Not exported.
+ import ""observations_base.malloy""
+ 
+-export { observations, checklists, species, sites }
++
++// Stored results of the team's slow ad hoc queries. Each answers only a call of it by name,
++// so the callers run them as `run: <name>` (the latency loop's ""Rewriting callers"").
++
++#(materialize) freshness.window=""24h""
++#(doc) The stored answer to the team's query by-month-since-2010.
++query: stored_by_month_since_2010 is observations -> { where: season >= 2010; group_by: count_month; aggregate: checklist_count, birds_counted; order_by: count_month }
++
++#(materialize) freshness.window=""24h""
++#(doc) The stored answer to the team's query calendar-2023-by-date.
++query: stored_calendar_2023_by_date is observations -> { where: observation_date >= @2023-01-01 and observation_date < @2024-01-01; aggregate: checklist_count }
++
++#(materialize) freshness.window=""24h""
++#(doc) The stored answer to the team's query export-site-seasons.
++query: stored_export_site_seasons is observations -> { where: season >= 2018; group_by: site_id, season; aggregate: checklist_count, species_richness }
++
++#(materialize) freshness.window=""24h""
++#(doc) The stored answer to the team's query heavy-yoy-growth.
++query: stored_heavy_yoy_growth is observations -> { where: country = 'US'; group_by: species.common_name, season; aggregate: checklist_count } -> { group_by: common_name, season, checklist_count; calculate: prev is lag(checklist_count) { partition_by: common_name; order_by: season } } -> { where: prev > 1000; group_by: common_name; aggregate: avg_growth is avg(checklist_count / prev); order_by: avg_growth desc; limit: 10 }
++
++#(materialize) freshness.window=""24h""
++#(doc) The stored answer to the team's query near-lab-by-season.
++query: stored_near_lab_by_season is observations -> { where: km_from_ithaca < 100; group_by: season; aggregate: checklist_count, species_richness; order_by: season }
++
++#(materialize) freshness.window=""24h""
++#(doc) The stored answer to the team's query widespread-species.
++query: stored_widespread_species is observations -> { group_by: species.common_name; aggregate: site_count, checklist_count, state_count; order_by: site_count desc; limit: 20 }
++
++export { observations, checklists, species, sites,
++  stored_by_month_since_2010,
++  stored_calendar_2023_by_date,
++  stored_export_site_seasons,
++  stored_heavy_yoy_growth,
++  stored_near_lab_by_season,
++  stored_widespread_species }
+",2753,false

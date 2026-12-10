@@ -300,5 +300,24 @@ class StoredReadDefaults(unittest.TestCase):
         old = cm.stored_read_ms(table, row, {**obj, "stored_distinct_rows_per_second": 220_000})[0]
         self.assertGreater(old, 500.0)
 
+class ListPriceDialects(unittest.TestCase):
+    def test_only_a_dialect_the_list_knows_is_list_priced(self):
+        self.assertEqual(cm.not_priced_note({"duckdb"}), "not priced (DuckDB: no list price)")
+        self.assertIsNone(cm.not_priced_note({"bigquery", "duckdb"}))
+        # A dialect nobody could read keeps the old assumption, BigQuery's list.
+        self.assertIsNone(cm.not_priced_note({"duckdb", None}))
+        self.assertIsNone(cm.not_priced_note(None))
+        o = cm.with_list_prices({"objective": "latency"}, {"duckdb"})
+        self.assertEqual((o["price_basis"], o["list_priced"], o.get("usd_per_tib_scanned")),
+                         (None, None, None))
+        self.assertEqual(cm.warehouse_usd(o, [{"count": 1, "ms": 5, "bytes": 1e9, "cache": 0}], [], 1),
+                         (None, "not priced (DuckDB: no list price)"))
+        # A price the set gives is still used, as a price card.
+        o = cm.with_list_prices({"usd_per_compute_hour": 2.0}, {"duckdb"})
+        self.assertEqual((o["price_basis"], o["not_priced"]), ("price_card", None))
+        o = cm.with_list_prices({}, {"bigquery"})
+        self.assertEqual((o["price_basis"], o["usd_per_tib_scanned"]), ("list_price", 6.25))
+
+
 if __name__ == "__main__":
     unittest.main()

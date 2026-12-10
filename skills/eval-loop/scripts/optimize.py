@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""One command for a whole improve-quality run. Stdlib only.
+
+  python3 eval.py optimize --set <set> --budget-usd 80 [--out <dir>] [--target <package>]
+                           [--max-candidates 3] [--package <history copy>] [--recording]
+
+It runs, in order, every step of workflows/improve-quality.md that a script
+can run:
+
+1. `R begin`, which takes the run's lock and seals the held-out keys;
+2. the baseline check (R measure answers voided answers again itself), the
+   repair of every key the judge doubted, and the judge check;
+3. diagnose;
+4. each candidate: the conductor agent chooses and writes the edit, R
+   measures it, and `R decide` decides, running the reruns it needs and
+   repairing doubted keys itself; a candidate rejected on a key repaired
+   since is reopened and decided again;
+5. the confirm check when one is due, `R end` and `R push`;
+6. `R publish-recording`, when a history package is named.
+
+It calls the conductor agent only for judgement: which targets and what
+edit, and the written explanation the keep rule sometimes asks for. The
+agent is $R_AGENT, eval.toml's [optimize] agent, else `optimize.py agent`
+(one Claude Code session per call). Each call's transcript is kept in <out>/agents/, and the key audit
+reads every conductor call's transcript: a read of a held-out key before a
+decision voids the run.
+
+It stops for two reasons only: the budget (`--budget-usd`, checked before
+every step that spends), or a safety breach (a held-out key read, another
+conductor holding the lock). Either way the run is ended and its rows are
+pushed, so the history shows why it stopped.
+
+Exit 0 when the run reached its end, 1 on a safety breach, 2 when the
+budget stopped it, 3 when it could not start, 4 when R refused a step this
+command cannot clear (its message says which).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import shlex
+import sys
+
+sys.dont_write_bytecode = True
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
+
+import record  # noqa: E402
+
+SAFETY = ("read a held-out answer key", "another conductor holds", "key audit could not run")
+JUDGEMENT = "asks for your judgement"
+EXIT_DONE, EXIT_SAFETY, EXIT_BUDGET, EXIT_CANNOT, EXIT_REFUSED = 0, 1, 2, 3, 4
+
+
+class Stop(Exception):
+    def __init__(self, code: int, reason: str, why: str):
+        super().__init__(why)
+        self.code, self.reason = code, reason
+
+
+class Run:
+    """The run's R, with its set, out folder and workdir."""
+
+    def __init__(self, a):
+        self.a = a
+        self.ns = argparse.Namespace(out=a.out, set_dir=a.set_dir, workdir=a.workdir, env_file=a.env_file,
+                                     transcript=[])
+        self.log: list[str] = []
+
+    def R(self, verb: str, *argv: str) -> int:
+        """One R verb. A refusal is raised as Stop when it is a safety breach
+        or the budget, and returned as the refusal text otherwise."""
+        try:
+            return record.r_verb(self.ns, verb, *argv)
+        except record.Refused as exc:
+            text = str(exc)
+            if any(w in text for w in SAFETY):
+                raise Stop(EXIT_SAFETY, "key_read" if "held-out" in text else "refused", text) from exc
+            if "budget" in text and "budget_reached" in text:
+                raise Stop(EXIT_BUDGET, "budget_reached", text) from exc
+            raise
+
+    def try_R(self, verb: str, *argv: str) -> str | None:
+        """R, with a plain refusal returned as its text (None when it ran)."""
+        try:
+            self.R(verb, *argv)
+            return None
+        except record.Refused as exc:
+            return str(exc)
+
+    def st(self) -> record.State:
+        return record.State.load(self.a.out)
+
+    def say(self, line: str) -> None:
+        self.log.append(line)
+        print(f"# optimize: {line}", file=sys.stderr)
+
+    def afford(self, questions: int, runs: int, what: str) -> None:
+        """Stop before a step whose estimate passes the budget left."""
+        need = questions * runs * record.answer_cost(self.ns) * 1.3
+        left = self.a.budget_usd - record.spent_usd(self.ns, self.st())
+        if need > left:
+            raise Stop(EXIT_BUDGET, "budget_reached",
+                       f"{what} would cost about ${need:.2f}; ${max(left, 0):.2f} of ${self.a.budget_usd:.2f} left")
+
+    def conductor(self, task: str, request: dict, name: str) -> dict:
+        got = record.agent_call(self.ns, self.st(), "conductor", {"task": task, **request}, name)
+        return got or {}
+
+
+def set_size(a) -> int:
+    return record.count_lines(a.set_dir / "cases.jsonl")
+
+
+def check(run: Run, *select: str) -> dict:
+    """R measure twice and R check: one check. INVALID only for voided
+    answers is recovered; another INVALID is measured again once."""
+    for attempt in (1, 2):
+        run.afford(set_size(run.a), 2, "a check")
+        for _ in range(2):
+            run.R("measure", *select)
+        run.R("check")
+        st = run.st()
+        ck = st["checks"][str(st["check_n"])]
+        if ck["verdict"] == "INVALID" and set(ck.get("failed") or []) <= set(record.RECOVERABLE_TESTS):
+            run.try_R("check", "--recover")
+            st = run.st()
+            ck = st["checks"][str(st["check_n"])]
+        if ck["verdict"] != "INVALID":
+            return ck
+        run.say(f"check {st['check_n']} INVALID ({', '.join(ck.get('failed') or [])})"
+                + ("; measuring it again" if attempt == 1 else ""))
+    raise Stop(EXIT_DONE, "check_invalid", "the check was INVALID twice: the harness failed, not the model")
+
+
+def repair_doubted(run: Run, labels: list[str], why: str) -> None:
+    for q in sorted(record.doubted_in(run.ns, labels)):
+        got = record.auto_repair(run.ns, run.st(), q, why)
+        run.say(f"{q}: {got}")
+
+
+def judge_check(run: Run) -> list[str]:
+    """Run the judge check when the set version has none. Returns the --why
+    a candidate needs to go past a gate it still finds."""
+    gate = record.judge_check_refusal(run.ns, run.st())
+    if gate and gate[0] == "no_judge_check":
+        run.afford(set_size(run.a), 3, "the judge check")
+        run.R("judge-check")
+        gate = record.judge_check_refusal(run.ns, run.st())
+    if gate:
+        run.say(f"judge check gate {gate[0]}: going on with the mixed questions left out of the targets")
+        return ["--why", f"optimize goes past {gate[0]}: {gate[1]} R leaves those questions out of the targets"]
+    return []
+
+
+def decide(run: Run, cid: str) -> str:
+    """R decide until the candidate is decided: the explanation the keep rule
+    asks for comes from the conductor, a candidate a repair reopened is
+    decided again. Returns its last status."""
+    for _ in range(6):
+        refused = run.try_R("decide")
+        st = run.st()
+        c = next(x for x in st.cands().values() if x["id"] == cid)
+        if refused and JUDGEMENT in refused:
+            got = run.conductor("explain", {"candidate": cid, "message": refused, "show": record.show_report(run.ns, st)},
+                                f"{cid}-explain")
+            if got.get("explain") and len(str(got["explain"])) >= 20:
+                run.R("decide", "--explain", str(got["explain"]))
+            else:
+                run.R("reject", "--reason", "trade", "--note", str(got.get("why") or "the conductor judged it a trade"))
+            st = run.st()
+            c = next(x for x in st.cands().values() if x["id"] == cid)
+        elif refused:
+            run.say(f"{cid}: R decide refused: {refused.splitlines()[0][:200]}")
+            run.R("reject", "--reason", "other", "--note", refused[:500])
+            return "rejected"
+        if c.get("last") == "open":
+            continue  # more runs: R decide ran them, or the conductor serves them below
+        changes = record.reopen_changes(run.ns, st, c)
+        if c.get("last") in ("rejected", "inconclusive") and changes:
+            run.say(f"{cid}: reopened ({'; '.join(changes)})")
+            run.R("candidate", "--reopen", cid, "--why", "; ".join(changes))
+            continue
+        return c.get("last") or "open"
+    return run.st().cands()[cid.rsplit("_c", 1)[1]].get("last") or "open"
+
+
+def candidates(run: Run, why_gate: list[str]) -> None:
+    a = run.a
+    tried = 0
+    while tried < a.max_candidates:
+        st = run.st()
+        rep = record.show_report(run.ns, st)
+        if not any(o != "pass" for by in rep["working"].values() for outs in by.values() for o in outs):
+            run.say("every working question passed: nothing left to fix")
+            return
+        run.afford(set_size(a), 2, f"candidate {tried + 1}'s check")
+        base_tree = record.snapshot_tree(run.ns)
+        got = run.conductor("candidate", {"show": rep, "notes": notes(a), "repo": str(record.model_repo(run.ns) or ""),
+                                          "procedure": "workflows/improve-quality.md, step 2"}, f"c{tried + 1}")
+        tried += 1
+        if got.get("action") != "edit" or not got.get("targets"):
+            run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
+            return
+        argv = ["--targets", ",".join(got["targets"]), "--title", str(got.get("title") or "edit"),
+                "--what", str(got.get("what") or ""), *(["--base-tree", base_tree] if base_tree else []), *why_gate]
+        refused = run.try_R("candidate", *argv)
+        if refused:
+            run.say(f"candidate not opened: {refused.splitlines()[0][:200]}")
+            continue
+        cid = run.st().open_candidate()[1]["id"]
+        try:
+            check(run)
+        except Stop as stop:
+            if stop.reason != "check_invalid":
+                raise
+            run.R("reject", "--reason", "other", "--note", str(stop))
+            continue
+        run.say(f"{cid}: {decide(run, cid)}")
+
+
+def notes(a) -> list[str]:
+    d = a.out / "notes"
+    return [f.read_text()[:2000] for f in sorted(d.glob("*.md"))] if d.is_dir() else []
+
+
+def confirm(run: Run) -> None:
+    if record.confirm_due(run.st()):
+        run.say("confirm check of the kept edits")
+        check(run)
+        run.R("decide")
+
+
+def finish(run: Run, status: str, reason: str) -> None:
+    """End the step, push the rows, build the recording. Each is tried; a
+    refusal is said, never hidden."""
+    if run.st().get("step"):
+        try:
+            refused = run.try_R("end", *(["--status", status, "--reason", reason] if reason else []))
+        except Stop as stop:  # a key read: R end records it on the step and refuses, as it should
+            refused = str(stop)
+        if refused:
+            run.say(f"R end: {refused.splitlines()[0][:200]}")
+    for verb, argv in (("push", []), ("publish-recording", (["--package", str(run.a.package)] if run.a.package else [])
+                                      + (["--recording"] if run.a.recording else []))):
+        if verb == "publish-recording" and not (run.a.package or os.environ.get("OPTIMIZE_PUBLISH")):
+            continue
+        refused = run.try_R(verb, *argv)
+        if refused:
+            run.say(f"R {verb}: {refused.splitlines()[0][:200]}")
+
+
+def optimize(a) -> int:
+    if not os.environ.get("R_AGENT") and not record.agent_command(argparse.Namespace(set_dir=a.set_dir)):
+        os.environ["R_AGENT"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'optimize.py'))} agent"
+    run = Run(a)
+    target = a.target or record.model_setting(a.set_dir, "package")
+    if not target:
+        print("optimize: no target: --target <package>, or [model] package in eval.toml", file=sys.stderr)
+        return EXIT_CANNOT
+    try:
+        run.R("begin", "--task", "improve-quality", "--target", target, "--new")
+    except Stop as stop:
+        print(f"optimize: could not start: {stop}", file=sys.stderr)
+        return EXIT_SAFETY
+    st = run.st()
+    st.update(optimize=True, budget_usd=a.budget_usd)
+    st.save()
+    status, reason, code = "done", "", EXIT_DONE
+    try:
+        ck = check(run)
+        repair_doubted(run, ck["a"] + ck["b"], "the judge doubted its key in the baseline check")
+        why_gate = judge_check(run)
+        st = run.st()
+        ck = st["checks"][str(st["baseline_check"])]
+        run.R("exec", "--", "EVAL", "diagnose", "--set", str(a.set_dir), "--run", ck["a"][0],
+              "--compare-run", ck["b"][0], "--both-arms")
+        candidates(run, why_gate)
+        confirm(run)
+    except Stop as stop:
+        code, reason, status = stop.code, stop.reason, "stopped"
+        run.say(f"stopped: {stop}")
+    except record.Refused as exc:
+        # A refusal no step here knows how to clear: said, and the run ends.
+        code, reason, status = EXIT_REFUSED, "refused", "stopped"
+        run.say(f"stopped on a refusal: {exc}")
+    finish(run, status, reason if status == "stopped" else "")
+    st = run.st()
+    summary = {"workflow": st.get("workflow"), "exit": code, "reason": reason or None,
+               "spent_usd": record.spent_usd(run.ns, st),
+               "candidates": {c["id"]: c.get("last") for c in st.cands().values()}}
+    (a.out / "optimize.json").write_text(json.dumps({**summary, "log": run.log}, indent=1))
+    print(json.dumps(summary))
+    return code
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["agent"]:
+        return agent_main(argv[1:])
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--set", dest="set_dir", type=pathlib.Path, required=True)
+    ap.add_argument("--budget-usd", type=float, required=True, help="what the whole run may spend")
+    ap.add_argument("--out", type=pathlib.Path, default=None, help="R's state folder; default <workdir>/opt")
+    ap.add_argument("--workdir", type=pathlib.Path, default=None)
+    ap.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/tmp/eval-env.sh"))
+    ap.add_argument("--target", default=None, help="default eval.toml's [model] package")
+    ap.add_argument("--max-candidates", type=int, default=record.MAX_TRIES)
+    ap.add_argument("--package", type=pathlib.Path, default=None,
+                    help="the history package's editable copy: R publish-recording builds the app there")
+    ap.add_argument("--recording", action="store_true", help="build the app as a recording")
+    a = ap.parse_args(argv)
+    if a.out is None:
+        a.out = record.workdir(argparse.Namespace(workdir=a.workdir, set_dir=a.set_dir)) / "opt"
+    return optimize(a)
+
+
+# ---------------------------------------------------------------- the default agent
+# `python3 optimize.py agent --role conductor|repair --request R --response P --transcript T`:
+# what `eval.py optimize` and `R decide` call for judgement when no other agent
+# is set. It runs one Claude Code session (`claude -p`) with a prompt built
+# from the request, saves the session's stream as the transcript (the key
+# audit reads a conductor's), and writes the last JSON object of its reply to
+# the response, with the session's cost as `cost_usd`. $OPTIMIZE_CLAUDE_FLAGS
+# adds flags (the model, a permission mode) to `claude`. The conductor never
+# opens a run's files or held-out/: the request already holds `R show`.
+
+import subprocess  # noqa: E402
+
+SKILL = pathlib.Path(__file__).resolve().parent.parent
+
+RULES = ("Never open a run's folder (events.jsonl, artifacts/), the set's held-out/ folder, or the stored "
+         "golden or answer rows: the key audit voids the run if you do. Everything you need is in the request.")
+
+PROMPTS = {
+    ("conductor", "candidate"): (
+        "You conduct an improve-quality run of the eval loop ({skill}/workflows/improve-quality.md, step 2, "
+        "and the eval-improve skill). The request below holds `R show`: each check's scores per group, each "
+        "working question's verdicts, the failure clusters, and every candidate so far with its notes. "
+        "Choose the working questions to target from a cluster owned by model or package-skill, and make "
+        "the smallest edit to the model's files in {repo} that fixes them. Check every claim about the data "
+        "with a query before you write it. Never write an answer into the model. {rules} Reply with one "
+        'JSON object, last: {{"action": "edit", "targets": [...], "title": "...", "what": "..."}}, or '
+        '{{"action": "stop", "why": "..."}} when nothing is worth trying.'),
+    ("conductor", "explain"): (
+        "The keep rule asks for your judgement on candidate {candidate} of an eval-loop run "
+        "({skill}/reference/keep-rule.md). Its message: {message}. Judge from the request alone. {rules} "
+        'Reply with one JSON object, last: {{"explain": "<what changed in behaviour, and why the gains '
+        'outweigh the losses>"}}, or {{"reject": true, "why": "..."}} when it only reshuffles which questions pass.'),
+    ("repair", ""): (
+        "You are the repair agent of an eval-loop run: follow {skill}/reference/repair-agent.md for question "
+        "{qid} of the set {set}; the judge doubted its key ({why}). A changed key needs three derivations that "
+        "return the same rows: yours on the truth model, an independent agent's that saw only the question "
+        "and the raw tables, and a direct query of the raw data. Do not run R repair yourself. Reply with one "
+        'JSON object, last: {{"outcome": "repaired", "golden": {{...}}, "record": {{"truthQuery": "...", '
+        '"truthRows": [...], "independent": {{"saw": ["question", "tables"], "query": "...", "rows": [...]}}, '
+        '"direct": {{"query": "...", "rows": [...]}}}}, "reason": "<one paragraph>"}}, or {{"outcome": "hold", '
+        '"reason": "..."}}, or {{"outcome": "nothing", "reason": "..."}}.'),
+}
+
+
+def prompt(role: str, req: dict) -> str:
+    key = (role, req.get("task") or "") if role == "conductor" else (role, "")
+    fields = {"skill": SKILL, "rules": RULES, "repo": req.get("repo") or "the model repo", **req}
+    body = PROMPTS[key].format(**{k: v for k, v in fields.items() if isinstance(v, (str, int, float, pathlib.Path))},
+                               **{k: "" for k in ("candidate", "message", "qid", "set", "why") if k not in fields})
+    return body + "\n\nThe request:\n" + json.dumps(req, indent=1, default=str)[:60000]
+
+
+def last_json(text: str) -> dict:
+    """The last JSON object in a reply."""
+    end = text.rfind("}")
+    while end >= 0:
+        start = text.rfind("{", 0, end)
+        while start >= 0:
+            try:
+                got = json.loads(text[start:end + 1])
+                if isinstance(got, dict):
+                    return got
+            except ValueError:
+                pass
+            start = text.rfind("{", 0, start)
+        end = text.rfind("}", 0, end)
+    return {}
+
+
+def agent_main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="optimize.py agent", description="the default agent: one claude -p call")
+    ap.add_argument("--role", required=True, choices=("conductor", "repair"))
+    ap.add_argument("--request", type=pathlib.Path, required=True)
+    ap.add_argument("--response", type=pathlib.Path, required=True)
+    ap.add_argument("--transcript", type=pathlib.Path, required=True)
+    a = ap.parse_args(argv)
+    req = json.loads(a.request.read_text())
+    words = ["claude", "-p", prompt(a.role, req), "--output-format", "stream-json", "--verbose",
+             *shlex.split(os.environ.get("OPTIMIZE_CLAUDE_FLAGS", ""))]
+    result, cost = "", None
+    with a.transcript.open("w") as t:
+        p = subprocess.Popen(words, stdout=subprocess.PIPE, text=True)
+        for line in p.stdout:
+            t.write(line)
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("type") == "result":
+                result, cost = str(e.get("result") or ""), e.get("total_cost_usd")
+        rc = p.wait()
+    got = last_json(result)
+    a.response.write_text(json.dumps({**got, "cost_usd": cost}))
+    return 0 if got else (rc or 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

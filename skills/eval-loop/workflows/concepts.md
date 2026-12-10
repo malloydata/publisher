@@ -56,6 +56,8 @@ Two things about a target can be optimized:
   - **holdout**: scored, its key never read; it guards the keep rule;
   - **test**: reported on every run, its key never read, never used to
     choose or keep an edit.
+  Under about 100 questions, every question is usually dev, and the
+  holdout checks skipped (`../reference/sizing-a-set.md`).
 - **golden**: a question's answer key; the history app calls it a **key**.
   It is scored only once it is verified (Set states, below). You read the
   dev keys and never a holdout or test key (Who reads which key, below). A
@@ -221,25 +223,23 @@ A **check** is two runs of one model. **INVALID** means the harness failed,
 not the model. A check is VALID unless one of these holds; `R check` tests
 them and records the result:
 
-- cases with no verdict (cut off, contaminated, errored) are more than 5% of
-  the cases that have a golden. A case with no established golden is not
-  answered at all (a run skips it and counts it); one a run did answer, with
-  `--include-unscorable` or before 0.0.33, is counted apart as **no
-  golden**: that is a gap in the set for a person to fill, not a fault of
-  the run;
+- cases with no verdict are more than 5% of the cases that have a golden.
+  A case with no established golden is skipped and counted; one a run did
+  answer (`--include-unscorable`, or before 0.0.33) is counted apart as **no
+  golden**, a gap in the set for a person to fill;
 - the judge doubted more than 2 goldens. A doubt counts only when no run of
   the check matched that golden. A golden doubted in one run and matched in
   the other was reachable, so the doubt is the model's ambiguity: it is
   reported as "doubted, but matched in run X" and goes with the flip;
-- a flip is classed `run_failed`.
+- a flip is classed `run_failed`, or an answer is still voided
+  (`../reference/measurement.md`, "Voided answers").
 
-Otherwise it is VALID. If not, it is **INVALID**, with the test that failed.
+Otherwise it is VALID; if not, **INVALID**, naming the test that failed.
 The share of questions that flipped is reported with its 95% range, and is
 never a test: flips are often the model's gaps, which is what an improve
 loop fixes. One run alone
 (`R measure --quick`) is recorded as **unverified** and is never a baseline.
-Always report the cases with no verdict next to the number, never leave them
-out of it silently.
+Always report the cases with no verdict next to the number.
 
 Each flip has one class, set by the flip classifier. It reads the question,
 the golden, both answers, both final queries and the model's text. If the
@@ -415,12 +415,14 @@ Latency: `open` → `predicted` or `rejected`. A `predicted` candidate is
 **proposed**: its annotations are written, with its prediction, and a person
 decides. Then `pr_opened` → `merged` → `published`, or straight to
 `published` where a person publishes the draft; then `confirmed` (a confirm
-replay on the published version returned the same rows) or
+replay over the built tables returned the same rows) or
 `answers_changed` (it did not, on the same data: refused), or `undecided`
 (the replay failed, no stored table answered it, or its data moved). Each
 confirm replay records one of these three, and the latest is the
-candidate's status. A candidate is
-not measured before it is published: an editable copy cannot build tables.
+candidate's status. On a direct connection a local server builds the
+candidate's tables, so its confirm replay can run before anyone publishes
+it (`improve-latency.md`, step 3.7); over a proxy to a host it is measured only
+after it is published.
 
 An improve loop usually tries at most 3 candidates; a fourth needs
 `--max-tries` and `--why`. A kept candidate is the base of

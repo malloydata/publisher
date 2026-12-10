@@ -147,3 +147,145 @@
 .glossary dt { color: var(--ink); font-weight: 500; }
 .glossary dd { margin: 0; color: var(--body); line-height: 1.5; }
 @media (max-width: 560px) { .glossary div { grid-template-columns: 1fr; } .timeline li { grid-template-columns: 1fr; } .timeline__status { text-align: left; } }
+.asked--caveat { border-left-color: var(--accent); }
+
+/* What a change did to the model's files: a toggle per file, then its lines. Added lines are green, removed lines red,
+   unchanged lines and part headers muted. Tints are the kit's own good and bad colours, mixed thin. */
+.edit__count { margin: 6px 0 0; color: var(--body); font-size: 14px; }
+.edit .facts { margin-top: 8px; }
+.diff { margin: 10px 0 0; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+.diff > summary { cursor: pointer; padding: 7px 12px; background: var(--hover); font-size: 13px; color: var(--ink); }
+.diff__path { font: 13px var(--mono); }
+.diff__n { color: var(--muted); }
+.diff__body { margin: 0; padding: 6px 0; font: 12.5px/1.5 var(--mono); overflow-x: auto; max-height: 560px; overflow-y: auto; }
+.diff__line { display: block; padding: 0 12px; white-space: pre; color: var(--muted); }
+.diff__line--add { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
+.diff__line--del { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.diff__line--hunk { color: var(--faint); font-style: italic; }
+
+/* The key above a trend: one item per line or kind of dot, with what it means. */
+.trend-key { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 6px; font-size: 13px; color: var(--text-muted); }
+.trend-key__item { display: inline-flex; align-items: baseline; gap: 6px; }
+.trend-key__item strong { color: var(--text-strong); font-weight: 600; }
+.trend-key__swatch { display: inline-block; width: 14px; height: 3px; border-radius: 2px; align-self: center; }
+.trend-key__swatch--accent { background: var(--accent); }
+.trend-key__swatch--soft { background: var(--text-soft); }
+.trend-key__swatch--hollow { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--accent); background: var(--surface); }
+.trend-key__swatch--dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.fx-ref-hit:hover, .fx-ref-hit:focus { outline: none; }
+/* An Overview section: what it is measured on, now, and what was kept, as three short lines. */
+.loop-facts { margin: 0 0 10px; }
+.misses td { vertical-align: top; }
+
+/* Latency: one before-and-after pair per candidate, oldest first. Each pair opens its candidate. */
+.lpairs { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 14px; }
+.lpair { padding: 10px 14px; border-left: 3px solid var(--text-soft); background: var(--hover); border-radius: 4px; }
+.lpair--kept { border-left-color: var(--accent); }
+.lpair__head { margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.lpair__at { color: var(--text-muted); font-size: 13px; }
+.lpair__why { margin: 0 0 6px; font-size: 13px; color: var(--body); max-width: 96ch; }
+
+/* The two "How it works" pages: a figure, then numbered steps, each with this package's example under it. */
+.explainer__figure { margin: 12px 0 4px; }
+.explainer__figure img { display: block; width: 100%; max-width: 960px; height: auto; background: #fff; border-radius: 6px; }
+.life { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+.life__step { margin: 0; }
+.life__say { margin: 0 0 4px; max-width: 86ch; }
+.life__example { margin: 0 0 0 18px; padding: 6px 12px; border-left: 2px solid var(--text-soft); font-size: 14px; }
+.life__head { margin: 26px 0 4px; }
+.life__label { margin: 6px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+.life__quote { margin: 0; font-size: 15px; }
+.life__doc { margin: 2px 0 6px; padding: 6px 10px; background: var(--hover); border-radius: 4px; white-space: pre-wrap; }
+.life__code { margin: 2px 0 6px; padding: 8px 10px; background: var(--hover); border-radius: 4px; white-space: pre-wrap; font-size: 13px; overflow-x: auto; }
+
+/* A recording's banner, at the top of every page: nothing here runs live. */
+.recording { margin: 0; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--rule-strong); color: var(--ink); font-size: 14px; text-align: center; }
+
+/* The lead of a page: one big before-and-after chart. Before is grey, after the accent, on one scale per chart. */
+.ba { margin: 14px 0 0; max-width: 820px; }
+.ba__title { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.ba__group { margin: 0 0 16px; }
+.ba__name { margin: 0 0 6px; font-size: 15px; color: var(--ink); font-weight: 500; }
+.ba__row { display: grid; grid-template-columns: 7ch 1fr 14ch; gap: 12px; align-items: center; margin: 4px 0; }
+.ba__label { font-size: 13px; color: var(--muted); }
+.ba__track { position: relative; height: 26px; background: var(--rule); border-radius: 3px; overflow: hidden; }
+.ba__bar { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+.ba__bar--before { background: var(--muted); }
+.ba__bar--after { background: var(--accent); }
+.ba__value { font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.ba-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 40px; }
+.needs { margin: 14px 0 0; font-size: 14px; color: var(--body); }
+
+/* More detail: everything past the lead, closed until a reader opens it. */
+.detail { margin: 24px 0 0; }
+.detail > summary { cursor: pointer; font-size: 15px; color: var(--ink); padding: 10px 0; border-top: 1px solid var(--rule-strong); }
+.detail[open] > summary { margin-bottom: 8px; }
+
+/* Summary cards: a page's detail, two or three numbers and a sentence each, every card opening its own page. */
+.cards__head { margin: 28px 0 10px; font-size: 15px; font-weight: 500; color: var(--ink); border-top: 1px solid var(--rule-strong); padding-top: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.card { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 1px solid var(--rule-strong); border-radius: 6px; color: var(--body); text-decoration: none; background: var(--surface); }
+.card:hover, .card:focus-visible { border-color: var(--accent); }
+.card__title { margin: 0; font-size: 15px; color: var(--ink); font-weight: 500; }
+.card__numbers { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; }
+.card__numbers dt { font-size: 12px; color: var(--faint); }
+.card__numbers dd { margin: 0; font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.card__say { margin: 0; font-size: 13.5px; line-height: 1.45; flex: 1; }
+.card__open { font-size: 13px; color: var(--accent); }
+.card__open::after { content: ' →'; }
+
+/* A detail page's way back. */
+.backlink { margin: 6px 0 0; font-size: 14px; }
+.backlink--end { margin: 28px 0 8px; }
+
+/* Each query, before and after, as paired bars on one time scale: grey before, the accent after. */
+.qbars { margin: 8px 0 0; padding: 0; list-style: none; max-width: 980px; }
+.qbar { display: grid; grid-template-columns: minmax(12ch, 22ch) 1fr minmax(22ch, 30ch); gap: 12px; align-items: center; padding: 4px 0; font-size: 13.5px; }
+.qbar__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qbar__track { position: relative; height: 16px; background: var(--rule); border-radius: 3px; }
+.qbar__bar { position: absolute; left: 0; height: 7px; border-radius: 2px; }
+.qbar__bar--before { top: 1px; background: var(--muted); }
+.qbar__bar--after { bottom: 1px; background: var(--accent); }
+.qbar__value { color: var(--body); font-variant-numeric: tabular-nums; }
+
+/* A share-of-time bar with the same query after the stored tables under it, on one scale. */
+.barpair { display: inline-flex; flex-direction: column; gap: 2px; }
+.bar--before i { background: var(--muted); }
+
+/* A reason's first sentence, the rest behind "more". */
+.why__more { display: inline; }
+.why__more > summary { display: inline; cursor: pointer; color: var(--accent); font-size: 13px; }
+.why__more[open] > p { margin: 6px 0 0; }
+
+/* A chart over time: one point per measurement, each point's tries as a short band, each change a labelled line. */
+.ot { margin: 10px 0 0; max-width: 820px; }
+.ot__svg { width: 100%; height: auto; display: block; }
+.ot__grid line { stroke: var(--rule); }
+.ot__grid text, .ot__x text { fill: var(--faint); font-size: 11px; }
+.ot__x .ot__x2 { fill: var(--muted); }
+.ot__line { fill: none; stroke-width: 2; }
+.ot__series--a .ot__line, .ot__series--a .ot__dot { stroke: var(--accent); }
+.ot__series--a .ot__dot, .ot__series--a .ot__band { fill: var(--accent); }
+.ot__series--b .ot__line { stroke: var(--muted); }
+.ot__series--b .ot__dot, .ot__series--b .ot__band { fill: var(--muted); }
+.ot__series--c .ot__line { stroke: var(--watch); stroke-dasharray: 5 3; }
+.ot__series--c .ot__dot, .ot__series--c .ot__band { fill: var(--watch); }
+.ot__band { opacity: 0.35; }
+.ot__dot { stroke-width: 0; }
+.ot__mark line { stroke: var(--rule-strong); stroke-dasharray: 3 3; }
+.ot__mark-text { font-size: 11px; fill: var(--ink); }
+.ot__mark--repair line { stroke: var(--watch); }
+.ot__mark-text--repair { fill: var(--watch); }
+.ot-swatch { display: inline-block; width: 14px; height: 3px; margin-right: 6px; vertical-align: middle; border-radius: 2px; background: var(--accent); }
+.ot-swatch--b { background: var(--muted); }
+.ot-swatch--c { background: var(--watch); }
+
+/* The Overview's numbers, first → latest, each with its trend. */
+.sparks { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 4px 0 14px; }
+.sparks__item { display: flex; flex: none; align-items: center; gap: 10px; margin: 0; font-size: 14px; white-space: nowrap; }
+.sparks__name { color: var(--muted); }
+.sparks__value { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+.spark { display: inline-flex; }
+.spark__line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+.spark__dot { fill: var(--accent); }
+.runs-list li { gap: 12px; }

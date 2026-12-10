@@ -34,8 +34,14 @@ A report's tiles load together, so a report waits on its slowest tile
 under contention. Tiles share parallel slots where they run: `lake_slots`
 (4: a managed-lake worker runs 4 DuckDB threads) for a tile a stored table in
 the lake answers, `warehouse_slots` for one the warehouse runs. N tiles on P
-slots load in ceil(N/P) waves, each as long as its slowest tile. That is an
-estimate, and every report says so.
+slots load in ceil(N/P) waves, each as long as its slowest tile. On a
+package's own DuckDB (`warehouse_serial`, set when every connection the model
+reads is DuckDB) queries run one at a time on one session, so a page's
+warehouse tiles add up. That is an estimate, and every report says so.
+
+A query's page is its `report` (or its `modelPath` when that is a report);
+where it has none, each surface that asks it (a workload line's `surface`, a
+replay's `surfaces`) is its page, named `<surface> (surface)`.
 """
 from __future__ import annotations
 
@@ -124,6 +130,28 @@ def report_of(row: dict[str, Any], reports: set[str]) -> str | None:
     return path if path and path in reports else None
 
 
+def surfaces_of(row: dict[str, Any]) -> dict[str, int]:
+    """The surfaces that ask this query and how many times a day each does:
+    a replay's `surfaces` ({name: runs}), else a workload line's `surface`
+    with its `count`. Empty when the workload names none."""
+    if isinstance(row.get("surfaces"), dict) and row["surfaces"]:
+        return {str(k): int(v or 0) for k, v in row["surfaces"].items()}
+    if row.get("surface"):
+        return {str(row["surface"]): int(row.get("count") or 1)}
+    return {}
+
+
+def reports_of(row: dict[str, Any], reports: set[str]) -> list[str]:
+    """The pages a query loads on, for the tile and load checks: its report
+    (report_of) when it has one, else each surface that asks it, named
+    `<surface> (surface)`. A workload line carries `surface` and no `report`,
+    so without this the tile and load checks saw no page at all."""
+    rep = report_of(row, reports)
+    if rep:
+        return [rep]
+    return [f"{name} (surface)" for name in sorted(surfaces_of(row))]
+
+
 def waves_ms(tiles: list[float], slots: int) -> float:
     """N tiles on `slots` parallel slots: ceil(N/slots) waves, slowest
     first, each as long as its slowest tile."""
@@ -134,10 +162,21 @@ def waves_ms(tiles: list[float], slots: int) -> float:
 
 def load_ms(tiles: list[tuple[float, str]], s: dict[str, Any]) -> float:
     """A report's load time, an estimate: its tiles in the lake and in the
-    warehouse each load in waves on their own slots, side by side."""
+    warehouse each load in waves on their own slots, side by side. On a
+    package's own DuckDB (`warehouse_serial`) the warehouse's tiles run one
+    after another on its one session, so they add up."""
     lake = [ms for ms, where in tiles if where == "lake"]
     wh = [ms for ms, where in tiles if where != "lake"]
-    return max(waves_ms(lake, s["lake_slots"]), waves_ms(wh, s["warehouse_slots"]))
+    wh_ms = sum(wh) if s.get("warehouse_serial") else waves_ms(wh, s.get("warehouse_slots") or WAREHOUSE_SLOTS)
+    return max(waves_ms(lake, s.get("lake_slots") or LAKE_SLOTS), wh_ms)
+
+
+def load_basis(s: dict[str, Any]) -> str:
+    """How load_ms added the warehouse's tiles up, for the report."""
+    return ("serial: the package's own DuckDB runs one query at a time, so tiles add up"
+            if s.get("warehouse_serial") else
+            f"parallel: {s.get('warehouse_slots') or WAREHOUSE_SLOTS} warehouse slots, "
+            f"{s.get('lake_slots') or LAKE_SLOTS} lake slots, in waves")
 
 
 def span(ms: float | None) -> str:
@@ -169,8 +208,7 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
         x["queries"] += 1
         measured = str(p.get("method") or "").startswith("measured")
         x["forecast"] += 0 if measured else 1
-        rep = report_of(r, reports)
-        if rep:
+        for rep in reports_of(r, reports):
             slow = max(p["predicted_ms"], r.get("max_ms") or 0) if measured else p["predicted_ms"]
             where = "lake" if p.get("ran_on") == rules.LAKE else "warehouse"
             x["tiles"].append((str(p["qid"]), slow, rep))

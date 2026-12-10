@@ -163,6 +163,15 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # is in its grain (Publisher #2140). Default yes; false
                     # for a server older than that.
                     "rollup_distinct_counts": bool,
+                    # Whether the simulator proposes an exact stored result
+                    # (`#(materialize)` on a view or named query) for each
+                    # slow live query no rollup or copy serves. Default yes.
+                    "stored_results": bool,
+                    # A table in the simulator's fastest set must earn its
+                    # place: save this much query time a day (default
+                    # 10000), or move the objective by more than this share
+                    # (default latency_band), or a run under slow_query_ms.
+                    "min_table_saved_ms_per_day": "count", "min_table_gain": "fraction",
                     # The person said yes to replaying the workload against
                     # this warehouse (eval-loop's optimizing-locally.md): the
                     # conductor asks once and records it here. Read by no script.

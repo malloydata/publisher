@@ -35,10 +35,27 @@ These are honesty guards, and only these reject on their own:
   lower.
 - **An explanation when a trigger fires** (below).
 
+A set of one group (every question working, `reference/sizing-a-set.md`) has
+no holdout: the holdout checks are skipped, and the result says "No holdout:
+this set has one group". Net over all questions decides, with the same
+triggers.
+
 The older checks stand: both checks VALID, dev and holdout both answered,
-only the model changed, and no golden the judge doubted unless a candidate
-run matched it. A doubt also raised on a base run predates the edit: that
-question is **held for repair** and blocks only itself.
+and only the model changed.
+
+A key the judge doubted, and no candidate run matched:
+
+- **Doubted on a base run too.** The doubt came before the edit. The
+  question is **held for repair**, left out of every rule, and blocks only
+  itself.
+- **Doubted only with the edit.** It counts as the worst case for the edit:
+  a loss when it was lost, and it is never rerun. The other rules decide as
+  usual. If the edit is kept anyway, the question is held for repair with
+  the reason "doubted only with the edit", and `R decide` prints it. Repair
+  its key, and a person reviews it.
+- **The decision hinges on it.** Net would be above 0 without it and is not
+  with it, or the holdout drops only on it. Then the check halts and says
+  so. Repair the key before you decide.
 
 Each target needs 3 tries a side, 5 when it is the only target, before
 `R decide` decides. Their pass rate is reported, and does not decide. A
@@ -82,9 +99,44 @@ candidates tried the same targets, prefer the best net, all else equal:
 
 `R decide` answers **more runs needed**, naming what to rerun on each model:
 a target short of tries, and a question that passed before and failed with
-the candidate. Each round reruns them 3 times with `R measure --rerun`, then
-`R decide` again. After 2 rounds it decides on what is there: a score that
-rose with too few target tries is **inconclusive**, not a rejection.
+the candidate. Each round reruns them 3 times on each model, then decides again.
+After 2 rounds it decides on what is there: a score that rose with too few
+target tries is **inconclusive**, not a rejection.
+
+`R decide` runs the reruns itself when it can serve each model: with
+`[optimize] serve` in `eval.toml` (a command; `{side}` is `candidate` or
+`baseline`), or with `[model] repo`, where it records the model's files when
+the candidate opens and when it is first decided, and writes back the side
+it needs. It checks the run's budget first, then decides. Otherwise it
+prints how many reruns to run, and you serve each model and run `R measure
+--rerun` yourself. `R decide --no-auto` always leaves them to you.
 
 Rerunning is measurement, never the fix (`../workflows/improve-quality.md`, 2.1).
-The test split never decides.
+The test split never decides. A set with no test group, the usual case under about 100
+questions (`sizing-a-set.md`), is decided the same way.
+
+## Reopening a rejected candidate
+
+A rejection can rest on something that later changes: the keep rule itself,
+or a key the judge doubted and someone then repaired. Then the edit can be
+decided again on the runs it already has:
+
+    R candidate --reopen <candidate> --why "<what changed, and where>"
+
+`R` allows it only when the keep rule's version (`KEEP_RULE_VERSION` in
+`accept.py`) is newer than the one that decided it, or a key of a question
+the decision read was repaired after the decision. Otherwise it refuses:
+running the same decision again is not a reason. A candidate closed with
+`R reject` was never decided by the rule, so it is not reopened.
+
+You do not have to spot this yourself. After a decision that held or halted
+on a doubted key, `R decide` repairs the key when an agent is set
+(`repair-agent.md`, "When R starts the repair agent itself") and then says
+when the candidate can be decided again. With no candidate open, `R decide`
+and `R show` name each rejected candidate that can be reopened, and why.
+
+The reason and what changed are stored on the candidate's `reopened` event
+and in its notes. Its runs are judged again on any repaired question, under
+the new key. Then `R decide` reads its check and reruns again, asks only for
+the tries still missing, and writes a new decision round. The old rejection
+stays in the history.

@@ -285,6 +285,52 @@ class ExtractBuildTests(unittest.TestCase):
         with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
             return publisher_rest.materialization_state("http://x", "e", "p")
 
+    def test_a_build_the_served_plan_no_longer_names_is_not_reported(self):
+        # The candidate was built, then the model before it was served again.
+        built = {"id": "r1", "manifest": {"entries": {"orders__x8": {**self.ENTRY, "extract": None}}}}
+        responses = {
+            "api/v0/environments/e/packages/p/build-plan": {"sources": {}, "refusedSources": {}},
+            "api/v0/environments/e/packages/p/materializations?limit=1": [built]}
+
+        def get_json(base, path, timeout=30):
+            if path in responses:
+                return responses[path]
+            raise OSError("HTTP Error 404")
+        with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
+            self.assertNotIn("builds", publisher_rest.materialization_state("http://x", "e", "p"))
+            responses["api/v0/environments/e/packages/p/build-plan"] = {
+                "sources": {"orders@m.malloy": {"name": "orders"}}, "refusedSources": {}}
+            got = publisher_rest.materialization_state("http://x", "e", "p")
+        self.assertEqual([b["source"] for b in got["builds"]], ["orders"])
+
+    def test_a_built_table_gets_its_rows_and_bytes_from_the_stats_route(self):
+        # The manifest reports no rows on a local build; one stats read of the table fills them in.
+        entry = {**self.ENTRY, "extract": None, "rowCount": None, "connectionName": "duckdb"}
+        built = {"id": "r1", "manifest": {"entries": {"orders__x8": entry}}}
+        stats = "api/v0/environments/e/packages/p/connections/duckdb/schemas/main/tables/orders__x8__g1/stats"
+        responses = {
+            "api/v0/environments/e/packages/p/build-plan": {"sources": {"orders@m.malloy": {"name": "orders"}},
+                                                            "refusedSources": {}},
+            "api/v0/environments/e/packages/p/materializations?limit=1": [built],
+            stats: {"status": "answered", "resource": "main.orders__x8__g1", "method": "counted",
+                    "asOf": "2026-12-09T19:10:00Z", "rowCount": 971180, "bytes": 31457280}}
+
+        def get_json(base, path, timeout=30):
+            if path in responses:
+                return responses[path]
+            raise OSError("HTTP Error 404")
+        with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
+            (b,) = publisher_rest.materialization_state("http://x", "e", "p")["builds"]
+            self.assertEqual((b["rows"], b["storedBytes"]), (971180, 31457280))
+            # An estimate is not a row count: the bytes are kept, the rows stay unknown.
+            responses[stats] = {**responses[stats], "method": "estimated", "rowCountBand": {"low": 0, "high": 971180}}
+            (b,) = publisher_rest.materialization_state("http://x", "e", "p")["builds"]
+            self.assertEqual((b["rows"], b["storedBytes"]), (None, 31457280))
+            # A table that is gone, or a server without the route: nothing, never zero.
+            del responses[stats]
+            (b,) = publisher_rest.materialization_state("http://x", "e", "p")["builds"]
+            self.assertEqual((b["rows"], b["storedBytes"]), (None, None))
+
     def test_an_extract_is_bound_by_its_own_state_not_the_package_binding(self):
         got = self.state("bound")
         self.assertEqual((got["extractSources"], got["bound"]), (["orders"], True))
