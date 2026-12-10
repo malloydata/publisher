@@ -123,9 +123,9 @@ export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
 /**
  * A SQL string for `dialect`, the one owner of SQL string literals: Malloy's
  * own literal for the dialect (`Dialect.sqlLiteralString`), which also writes
- * a control character escaped (Postgres and DuckDB `E'a\nb'`, Trino
+ * a control character escaped (Postgres `E'a\nb'`, Trino
  * `U&'a\000Ab'`, BigQuery, Snowflake and Databricks `'a\nb'`, SQL Server
- * `(N'a' + CHAR(10) + N'b')`). Any other dialect doubles the quote.
+ * `(N'a' + CHAR(10) + N'b')`). DuckDB and any other dialect double the quote.
  *
  * On SQL Server a value holding a line break is an expression, not a
  * literal; where the SQL takes a constant only (an `EXEC` argument), use
@@ -134,7 +134,11 @@ export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
 export function sqlString(value: string, dialect: string): string {
    const known = registeredDialect(dialect);
    // MALLOY-GAP(unfiled): Dialect.sqlLiteralString for every registered dialect
-   if (known === undefined || known === "mysql") {
+   // DuckDB keeps the plain quote-doubled form: Publisher's bounded statement
+   // reader also reads DuckDB text without escapes, where Malloy's `E'…'`
+   // form with an escaped quote would end the string early. DuckDB reads a
+   // control character inside a plain string as written.
+   if (known === undefined || known === "mysql" || known === DUCKDB_SQL) {
       return doubledQuoteString(value);
    }
    return getDialect(known).sqlLiteralString(value);

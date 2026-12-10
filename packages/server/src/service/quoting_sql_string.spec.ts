@@ -136,7 +136,6 @@ const BEFORE: Record<string, Record<string, string>> = {
  * quote with a backslash rather than doubling it. Nothing else moved.
  */
 const CHANGED = new Set([
-   "duckdb.newline",
    "postgres.newline",
    "trino.newline",
    "presto.newline",

@@ -12,7 +12,7 @@
     "unknown_dialect": "'it''s \\ here'"
   },
   "sqlString.lineBreaks": {
-    "duckdb": "E'a\\nb\\rc'",
+    "duckdb": "'a\nb\rc'",
     "postgres": "E'a\\nb\\rc'",
     "standardsql": "'a\\nb\\rc'",
     "snowflake": "'a\\nb\\rc'",

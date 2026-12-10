@@ -195,7 +195,7 @@ function escapeControl(text: string): string {
  * cannot break out. Use it wherever the text is not meant to be read by a
  * person (probes, `run:` strings).
  */
-// MALLOY-GAP(unfiled): export maybeQuoteIdentifier/RESERVED_WORDS from malloy-interfaces
+// MALLOY-GAP(unfiled): an always-quoting identifier printer exported from malloy-interfaces
 export function quotedIdentifier(name: string): string {
    return "`" + escapeIdentifierText(name) + "`";
 }
